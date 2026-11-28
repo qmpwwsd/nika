@@ -17,6 +17,7 @@ import {
   DETECTED_MAX, sidebarModel, orchState, savedPick, otherRunning, roleTag, spawnLimits, effectiveAgents, resetEndedState, KINDS, KIND_TEXT, ROLE_KIND, kindFromModel,
 } from './dash-model.js';
 import { pluginView, pluginSave, sortIds, countText, filterNote } from './plugin-view.js';
+import { diffEl } from './save-view.js';
 
 const PERM_LABEL = {
   default: 'Claude Code default (no flag)',
@@ -1503,45 +1504,6 @@ async function rulesApply() {
   rulesRender();
   if (['conflict', 'refused'].includes(ru.phase) || ru.message) $('#ru-alert')?.focus();
   else if (ru.phase === 'success') $('#ru-done')?.focus();
-}
-
-function diffEl(text) {
-  const pre = h('pre', { class: 'diff', tabindex: '0', 'aria-label': 'Changes' });
-  const lines = text.split('\n');
-  let o = 0;
-  let n = 0;
-  let inHunk = false;
-  const cap = 1500;
-  for (const [i, line] of lines.entries()) {
-    if (i >= cap) {
-      pre.append(h('span', { class: 'dl d-note' }, `… ${lines.length - cap} more lines are not shown.`));
-      break;
-    }
-    if (line === '' || (!inHunk && (line.startsWith('--- ') || line.startsWith('+++ ')))) continue;
-    if (line.startsWith('@@')) {
-      inHunk = true;
-      const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-      if (m) {
-        o = Number(m[1]);
-        n = Number(m[2]);
-      }
-      pre.append(h('span', { class: 'dl d-hunk' }, h('span', { class: 'dn' }), h('span', { class: 'dn' }), h('span', { class: 'dm' }), h('span', { text: line })));
-      continue;
-    }
-    if (line.startsWith('\\')) {
-      pre.append(h('span', { class: 'dl d-hunk' }, h('span', { class: 'dn' }), h('span', { class: 'dn' }), h('span', { class: 'dm' }), h('span', { text: line })));
-      continue;
-    }
-    const k = line[0];
-    pre.append(h('span', { class: `dl ${k === '+' ? 'd-add' : k === '-' ? 'd-del' : 'd-ctx'}` },
-      h('span', { class: 'dn', text: k === '+' ? '' : String(o) }),
-      h('span', { class: 'dn', text: k === '-' ? '' : String(n) }),
-      h('span', { class: 'dm', text: k === '+' ? '+' : k === '-' ? '−' : '' }),
-      h('span', { text: line.slice(1) || ' ' })));
-    if (k !== '+') o += 1;
-    if (k !== '-') n += 1;
-  }
-  return pre;
 }
 
 const keptText = (f) => (f.keptKeys === undefined ? 'other keys are kept as they are (values not shown)'

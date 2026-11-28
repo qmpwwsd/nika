@@ -9,6 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { El, installDom, withClass } from './fake-dom.js';
 import { h, icon } from '../public/dom.js';
+import { diffEl } from '../public/save-view.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const read = (f) => fs.readFileSync(path.join(PUBLIC, f), 'utf8');
@@ -49,7 +50,7 @@ function rig(files) {
     throw new Error(`unexpected request ${url}`);
   };
   const ctx = {
-    h, icon, $: node, state: { settings: {}, projects: [], modes: { map: {} } }, hooks: {}, appFetch, announce: () => {}, copyText: (text, what) => copied.push([text, what]),
+    h, icon, diffEl, $: node, state: { settings: {}, projects: [], modes: { map: {} } }, hooks: {}, appFetch, announce: () => {}, copyText: (text, what) => copied.push([text, what]),
     parseModes: () => null, modesAfter: (modes) => modes, // the poll that follows an apply finds nothing new here
     errText: (r) => r?.body?.message ?? `The server answered ${r?.status}.`,
     openDialog: (dlg) => { dlg.open = true; }, swap: (host, list) => host.replaceChildren(...list.flat().filter(Boolean)),

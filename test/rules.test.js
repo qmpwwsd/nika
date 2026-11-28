@@ -1352,6 +1352,23 @@ describe('apply', () => {
     assert.deepEqual((await prev(bare)).files.map((f) => f.action), ['unchanged', 'unchanged', 'unchanged']);
   });
 
+  test('(+) two applies of one preview started together: the project lock lets the first write, the second re-plans, finds another hash and writes nothing (409)', async () => {
+    const setup = async () => {
+      const w = await world({ plugins: ['alpha@demo-market'] });
+      put(w, 'CLAUDE.md', '# Mine\n'); // an existing file, so a write leaves a backup folder behind
+      return w;
+    };
+    const w = await setup();
+    const body = await prev(w);
+    const [first, second] = await Promise.all([go(w, body), go(w, body)]);
+    assert.deepEqual([first.status, first.body.written], [200, ['rules/orchestration.md', 'CLAUDE.md', '.claude/settings.local.json']]);
+    assert.deepEqual([second.status, second.body], [409, { error: 'conflict', message: 'the project changed since the preview; preview again' }]);
+    const once = await setup(); // the same project, applied once
+    await go(once, await prev(once));
+    assert.deepEqual(snapshot(w.dir), snapshot(once.dir), 'the files on disk equal one apply');
+    assert.deepEqual(fs.readdirSync(backupsDir(w.project.key, w.env)), [STAMP], 'one backup folder: the second apply made none');
+  });
+
   test('(+) existing files are backed up (0600 files, 0700 folders) outside the repo before being overwritten', async () => {
     const w = await world({ plugins: ['alpha@demo-market'] });
     put(w, 'CLAUDE.md', '# Mine\n');
@@ -1659,11 +1676,14 @@ describe('symlinks and hard links (T8)', () => {
 });
 
 describe('post-write check (F6) is wired into every project write', () => {
-  test('(+) each writeAtomic call in src/rules.js passes the project root, so a directory swapped for a symlink is caught after the rename', () => {
-    const src = fs.readFileSync(new URL('../src/rules.js', import.meta.url), 'utf8');
-    const calls = src.match(/writeAtomic\(c\.dir[^\n]*/g) ?? [];
+  test('(+) each writeAtomic call in src/project-save.js passes the project root, so a directory swapped for a symlink is caught after the rename; src/rules.js and src/rule-files.js make no such call', () => {
+    const read = (rel) => fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+    const calls = read('../src/project-save.js').match(/writeAtomic\([^\n]*/g) ?? [];
     assert.ok(calls.length >= 1);
-    for (const c of calls) assert.match(c, /root: dir/, c);
+    for (const c of calls) assert.match(c, /root: project\.dir/, c);
+    for (const rel of ['../src/rules.js', '../src/rule-files.js']) { // rule-files.js arrives with the rule file editor
+      if (fs.existsSync(new URL(rel, import.meta.url))) assert.doesNotMatch(read(rel), /writeAtomic\(/, rel);
+    }
   });
 
   test('(+) a normal apply passes the check: files land where planned, nothing is unlinked', async () => {
