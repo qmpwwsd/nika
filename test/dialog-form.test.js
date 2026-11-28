@@ -5339,3 +5339,75 @@ describe('FU-1 (0.6.0, F5): the note-taken sentence follows the step: it survive
     });
   });
 });
+
+// ---- 0.6.0, FU-4 (late ok, review-FU2 Open issues 1): A's ok answer lands after A's form left and step B was built; it must not take down B's line ----
+describe('FU-4 (0.6.0, late ok): an ok answer clears the form lines only for its own step (the form on screen, or the form that left with no newer step built)', () => {
+  const gate = () => { const g = {}; g.promise = new Promise((resolve) => { g.release = resolve; }); return g; }; // a request held until the test lets it go
+  const lineOf = (r) => [r.line.msg, r.line.owner];
+  const BUSY = 'Another action is running on this session.';
+  const NOTES_OPEN = "Claude's notes field is open in the terminal. Close it there, then press Try again.";
+  const OK = { status: 200, body: { done: 'next', sent: 1 } };
+  const size = (over = {}) => askPv({ sig: SIG2, question: 'Which size?', ...over }); // step B: another sig
+  /** A rig whose requests answer in turn: each entry is a reply or 'hold' (the request waits for the returned gate). */
+  const scripted = (...replies) => {
+    const g = gate();
+    let n = 0;
+    const r = rig({ reply: () => { const out = replies[n] ?? OK; n += 1; return out === 'hold' ? g.promise : out; } });
+    return [r, g];
+  };
+
+  test('(\u2212) case (a): B\'s busy-switching line survives A\'s late ok', async () => {
+    const [r, g] = scripted('hold', { status: 409, body: { error: 'busy-switching' } });
+    r.render(askPv()); // step A
+    byText(r.root, 'Answer').click(); // A's answer is in flight
+    await settle();
+    r.render(null); // a capture with no dialog: A's form leaves
+    r.render(size()); // step B is built
+    byText(r.root, 'Answer').click(); // B's answer: 409 busy-switching at once (A's request holds the pane)
+    await settle();
+    assert.equal(sentBodies(r).length, 2);
+    assert.deepEqual(lineOf(r), [BUSY, 'dialog-answer'], 'B\'s own line');
+    g.release(OK); // A's late ok
+    await settle();
+    assert.deepEqual(lineOf(r), [BUSY, 'dialog-answer'], 'B\'s line stays');
+  });
+
+  test('(\u2212) case (b): B\'s notes-field line survives A\'s late ok, and with it the reason B is locked', async () => {
+    const [r, g] = scripted('hold');
+    r.render(askPv());
+    byText(r.root, 'Answer').click();
+    await settle();
+    r.render(null);
+    r.render(size({ notes: { text: '', editing: true } })); // B with Claude's notes field open: the guard's line, B locked with Try again
+    assert.deepEqual(lineOf(r), [NOTES_OPEN, 'dialog']);
+    g.release(OK);
+    await settle();
+    assert.deepEqual(lineOf(r), [NOTES_OPEN, 'dialog'], 'B\'s line stays');
+    r.render(size({ notes: { text: '', editing: true } })); // the next capture of the same step
+    assert.deepEqual(lineOf(r), [NOTES_OPEN, 'dialog'], 'and stays on the next capture');
+    assert.equal(off(byText(r.root, 'Answer')), true, 'B is still locked');
+    assert.equal(hiddenUp(byText(r.root, 'Try again')), false, 'with Try again');
+    assert.equal(sentBodies(r).length, 1, 'nothing else was sent');
+  });
+
+  test('(+) A\'s ok with no newer form still clears A\'s own line: after A left, and after the same step was rebuilt', async () => {
+    for (const [how, go] of Object.entries({
+      left: (r) => r.render(null), // F is null and the gone step is A
+      rebuilt: (r) => { r.render(null); r.render(askPv()); }, // the same step again: the form on screen has A's sig
+    })) {
+      const [r, g] = scripted({ status: 409, body: { error: 'busy-switching' } }, 'hold');
+      r.render(askPv());
+      byText(r.root, 'Answer').click(); // A's first answer: refused, the form stays live
+      await settle();
+      assert.deepEqual(lineOf(r), [BUSY, 'dialog-answer'], `${how}: A's own line`);
+      byText(r.root, 'Answer').click(); // A's second answer is in flight
+      await settle();
+      go(r);
+      assert.deepEqual(lineOf(r), [BUSY, 'dialog-answer'], `${how}: the line stays while A's request runs`);
+      g.release(OK);
+      await settle();
+      assert.deepEqual(lineOf(r), ['', ''], `${how}: A's ok takes A's line down`);
+      assert.equal(sentBodies(r).length, 2, how);
+    }
+  });
+});

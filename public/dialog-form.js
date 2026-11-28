@@ -513,7 +513,7 @@ export function createDialogForm(io) {
     } else if (out.dropNote && (F === null ? goneSig : F.sig) === f.sig) noteTakenSig = f.sig; // 0.6.0 (FU-1b, S1): the refusal came after this form left (F is null; the gone step is this one) or after the same step was rebuilt (F has this sig): the step is marked all the same; another step, shown or gone, is not
     if (out.ok) {
       if (noteTakenSig === f.sig) noteTakenSig = null; // 0.6.0 (FU-1b, N2): a late ok answer from a form that already left ends only its own step's sentence, never a newer step's
-      clearProblemOfForm();
+      if ((F === null ? goneSig : F.sig) === f.sig) clearProblemOfForm(); // 0.6.0 (FU-4, late ok): only this step's lines (the same test as S1 above); a newer step's line stays
       if (out.sent > 0) io.say(`Sent ${out.sent} ${out.sent === 1 ? 'key' : 'keys'} to ${io.paneId}`);
       if (out.announce) io.announce(out.announce); // a move says nothing; the step it lands on is announced when it is drawn
       if (body.tab === undefined && f.dialog.at === 'question') keep.delete(keyOf(f.dialog)); // sent: Claude holds it now, an older draft would only be stale

@@ -2540,13 +2540,14 @@ describe('the bar in front of the review step\'s question rows (FX2)', () => {
       assert.equal(readC(three).unreadable, 'wide', 'a short first row and a full last row');
     });
 
-    test('(−) a full-width answer row, a wrapped answer under it, and a full-width heading or question line stay wide, though the question above is exempt', () => {
+    test('(\u2212) a full-width answer row with nothing of its answer below it, and a full-width heading or question line stay wide, though the question above is exempt; a full answer row with its wrapped rest below reads (0.6.0, FU-4, I1)', () => {
       const exempt = [{ q: [sentence(BARRED), REST], a: 'amber' }, { q: Q2, a: 'two' }];
       assert.equal(readC(review(pairRows(exempt))).unreadable, undefined, 'control: the exempt question alone reads');
       assert.equal(readC(review(pairRows([{ q: exempt[0].q, a: sentence(BARRED, 1) }, exempt[1]]))).unreadable, 'wide', 'an answer row as wide as the pane');
       assert.equal(readC(review(pairRows([{ q: exempt[0].q, a: sentence(BARRED - 1, 1) }, exempt[1]]))).unreadable, undefined, 'control: one cell narrower reads');
-      assert.equal(readC(review(pairRows([{ q: exempt[0].q, a: [sentence(BARRED, 1), 'on the quay'] }, exempt[1]]))).unreadable, 'wide', 'a full answer row with its wrapped rest below');
-      assert.equal(readC(review(pairRows([exempt[0], { q: Q2, a: [sentence(BARRED, 1), 'on the quay'] }]))).unreadable, 'wide', 'the same in the second pair');
+      // 0.6.0 (FU-4, I1): changed on purpose. Was `wide` for both; Claude wraps a long answer at the pane width (LC-FU F2), so the full row with its rest right below is a wrap and reads.
+      assert.equal(readC(review(pairRows([{ q: exempt[0].q, a: [sentence(BARRED, 1), 'on the quay'] }, exempt[1]]))).pairs[0].answer, `${sentence(BARRED, 1)} on the quay`, 'a full answer row with its wrapped rest below reads');
+      assert.equal(readC(review(pairRows([exempt[0], { q: Q2, a: [sentence(BARRED, 1), 'on the quay'] }]))).pairs[1].answer, `${sentence(BARRED, 1)} on the quay`, 'the same in the second pair');
       const rows = review(pairRows(exempt));
       const pad = (find, t) => swap(rows, rowAt(rows, find), () => [span(`${' '.repeat(C - t.length)}${t}`)]);
       assert.equal(readC(pad((t) => t === 'Ready to submit your answers?', 'Ready to submit your answers?')).unreadable, 'wide', 'the question line, indented to the pane width');
@@ -2574,5 +2575,143 @@ describe('the bar in front of the review step\'s question rows (FX2)', () => {
       const gap = [...rows.slice(0, at + 1), [], ...rows.slice(at + 1)];
       assert.equal(readC(gap).unreadable, 'wide');
     });
+  });
+});
+
+// ---- 0.6.0, FU-4 (M1): a question row that is not the question's last row and ends in an ellipsis. Claude shortened that row, so the question is `clipped`, though the row
+// is exempt from `wide` (the row below continues the question). Only the end of the joined text was checked before. ASCII source: every symbol is an escape. Made-up words.
+describe('FU-4 (0.6.0, M1): an ellipsis at the end of a question row that is not the last one is clipped, in a plain step, a step with a preview and the review', () => {
+  const ELL = '\u2026';
+  const ROW1 = 'Which of the pewter kettles on the north shelf';
+  const ROW2 = 'should go to the tea room first?';
+  const ROW3 = 'and which one stays behind?';
+  const barQ = (t) => [span('\u2502', { d: true }), span(' '), span(t, { b: true, fg: 231 })];
+  const plainQ = (t) => [span(t, { b: true, fg: 231 })];
+  const pvRows = (qrows) => rowsFrom({ ...previewParts(), question: qrows.map(plainQ) }, { cols: 119 });
+  const reviewRows = (qrows) => rowsFrom({
+    ...reviewParts(),
+    pairs: [...qrows.map((t, j) => [span(j === 0 ? ` \u25cf ${t}` : `   ${t}`)]), [span('   \u2192 amber', { fg: 114 })], [span(' \u25cf Which second?')], [span('   \u2192 two', { fg: 114 })]],
+  });
+
+  test('(\u2212) a plain question step: the first of two rows, or the middle of three, ends in an ellipsis; barred or not', () => {
+    assert.equal(reason(ask({ question: [`${ROW1}${ELL}`, ROW2] })), 'clipped');
+    assert.equal(reason(ask({ question: [ROW1, `${ROW2}${ELL}`, ROW3] })), 'clipped', 'the middle row of three');
+    assert.equal(reason(ask({ question: [barQ(`${ROW1}${ELL}`), barQ(ROW2)] })), 'clipped', 'barred rows');
+  });
+
+  test('(+) control: the same plain step with no ellipsis reads, the rows joined with one space', () => {
+    assert.equal(read(ask({ question: [ROW1, ROW2] })).question, `${ROW1} ${ROW2}`);
+    assert.equal(read(ask({ question: [ROW1, ROW2, ROW3] })).question, `${ROW1} ${ROW2} ${ROW3}`);
+    assert.equal(read(ask({ question: [barQ(ROW1), barQ(ROW2)] })).question, `${ROW1} ${ROW2}`);
+  });
+
+  test('(\u2212) a step with a preview: the first of two question rows ends in an ellipsis', () => {
+    assert.equal(reason(pvRows([`${ROW1}${ELL}`, ROW2]), 119), 'clipped');
+    assert.equal(reason(pvRows([ROW1, `${ROW2}${ELL}`, ROW3]), 119), 'clipped', 'the middle row of three');
+  });
+
+  test('(+) control: the same step with a preview and no ellipsis reads', () => {
+    const S = read(pvRows([ROW1, ROW2]), 119);
+    assert.equal(S.unreadable, undefined);
+    assert.equal(S.question, `${ROW1} ${ROW2}`);
+    assert.equal(read(pvRows([ROW1, ROW2, ROW3]), 119).question, `${ROW1} ${ROW2} ${ROW3}`);
+  });
+
+  test('(\u2212) the review: the first row of a wrapped question ends in an ellipsis', () => {
+    assert.equal(reason(reviewRows([`${ROW1}${ELL}`, ROW2])), 'clipped');
+    assert.equal(reason(reviewRows([ROW1, `${ROW2}${ELL}`, ROW3])), 'clipped', 'the middle row of three');
+  });
+
+  test('(+) control: the same review with no ellipsis reads the pairs', () => {
+    const S = read(reviewRows([ROW1, ROW2]));
+    assert.equal(S.unreadable, undefined);
+    assert.deepEqual(S.pairs, [{ question: `${ROW1} ${ROW2}`, answer: 'amber' }, { question: 'Which second?', answer: 'two' }]);
+  });
+
+  test('(+) an ellipsis inside a row, not at its end, is text: it reads in all three shapes', () => {
+    const mid = `Which of the pewter${ELL} kettles on the north shelf`;
+    assert.equal(read(ask({ question: [mid, ROW2] })).question, `${mid} ${ROW2}`);
+    assert.equal(read(pvRows([mid, ROW2]), 119).question, `${mid} ${ROW2}`);
+    assert.equal(read(reviewRows([mid, ROW2])).pairs[0].question, `${mid} ${ROW2}`);
+  });
+});
+
+// ---- 0.6.0, FU-4 (I1; live check LC-FU F2): Claude wraps a long review answer at the pane width. At 105 columns the answer row reached the last column with the
+// rest of the answer on the row right below it (indented 3), and nika read `wide`. Like a question row, an answer row is exempt from `wide` when the next row of the
+// SAME answer is directly below it; the answer's last row still reads `wide` at the pane width. The words are made up; no captured text is copied.
+describe('FU-4 (0.6.0, I1): a review answer wrapped at the pane width', () => {
+  const ELL = '\u2026';
+  const WORDS = ['pewter', 'thistle', 'marigold', 'saddle', 'kettle', 'bramble', 'juniper', 'lichen', 'basalt', 'heron', 'quill', 'tundra', 'walnut', 'sorrel'];
+  /** Made-up words, exactly `n` characters: whole words from `from` on, then a filler word that closes the gap. */
+  const fill = (n, from = 0) => {
+    let s = '';
+    for (let i = from; ; i += 1) {
+      const next = s === '' ? WORDS[i % WORDS.length] : `${s} ${WORDS[i % WORDS.length]}`;
+      if (next.length > n) break;
+      s = next;
+    }
+    const gap = n - s.length;
+    return gap === 0 ? s : gap === 1 ? `${s}k` : `${s} ${'k'.repeat(gap - 1)}`;
+  };
+  const Q = ['Which kettle goes first?', 'Which shelf keeps the rest?'];
+  const REST1 = 'thistle bramble quill';
+  const REST2 = 'heron walnut';
+  const A1 = fill(96); // `   \u2192 ` + 96 = 101 columns
+  const A2 = fill(100, 5); // `   \u2192 ` + 100 = 105 columns
+  /** The pairs' rows: each answer is its rows, the first after `   \u2192 `, every other one at indent 3 (as Claude draws the rest of a wrapped answer). */
+  const pairs = (items) => items.flatMap(({ q, a }) => [[span(` \u25cf ${q}`)], ...[].concat(a).map((t, j) => [span(j === 0 ? `   \u2192 ${t}` : `   ${t}`, { fg: 114 })])]);
+  const review = (cols, items) => rowsFrom({ ...reviewParts({ cols }), pairs: pairs(items) }, { cols });
+  const LIVE = [{ q: Q[0], a: [A1, REST1] }, { q: Q[1], a: [A2, REST2] }]; // the shape of the live capture at 106 and 105 columns
+  const ONE = [{ q: Q[0], a: `${A1} ${REST1}` }, { q: Q[1], a: `${A2} ${REST2}` }]; // the same answers on one row each (147 columns)
+  const JOINED = [{ question: Q[0], answer: `${A1} ${REST1}` }, { question: Q[1], answer: `${A2} ${REST2}` }];
+  const widest = (rows) => Math.max(...rows.map(text).filter((t) => !/^\u2500+$/.test(t)).map((t) => t.length));
+
+  test('(+) 105 columns: an answer row exactly as wide as the pane with the rest of the same answer right below it reads, with the rows joined', () => {
+    const rows = review(105, LIVE);
+    assert.equal(widest(rows), 105, 'the fixture has an answer row as wide as the pane');
+    assert.equal(rowAt(rows, (t) => t === `   \u2192 ${A2}`) + 1, rowAt(rows, (t) => t === `   ${REST2}`), 'with its rest right below it');
+    const S = read(rows, 105);
+    assert.equal(S.unreadable, undefined);
+    assert.deepEqual(S.pairs, JOINED);
+    const got = dialogCapture(parseCapture(ansiOf(rows, 105), 105), 105);
+    assert.equal(got.state, 'ready');
+    assert.deepEqual(got.pairs, JOINED);
+    assert.equal(got.sig, sigOf(S));
+  });
+
+  test('(+) 106 and 147 columns: the same answers (wrapped one cell short of the pane, or on one row) read as the same pairs with the same sig', () => {
+    const at105 = read(review(105, LIVE), 105);
+    const at106 = read(review(106, LIVE), 106);
+    const at147 = read(review(147, ONE), 147);
+    assert.equal(at105.unreadable, undefined, '105 reads (the sig below is compared with it)');
+    assert.equal(widest(review(106, LIVE)), 105, '106: no row reaches the pane');
+    for (const [name, S] of Object.entries({ at106, at147 })) {
+      assert.equal(S.unreadable, undefined, name);
+      assert.deepEqual(S.pairs, JOINED, name);
+      assert.equal(sigOf(S), sigOf(at105), `${name}: the sig is over the text, not the wrapping`);
+    }
+  });
+
+  test('(\u2212) an answer\'s last row as wide as the pane stays wide: a one-row answer, and the second row of a wrapped answer', () => {
+    assert.equal(reason(review(105, [{ q: Q[0], a: A1 }, { q: Q[1], a: A2 }]), 105), 'wide', 'a one-row answer as wide as the pane');
+    assert.equal(reason(review(105, [{ q: Q[0], a: A1 }, { q: Q[1], a: fill(99, 5) }]), 105), undefined, 'control: one cell narrower reads');
+    assert.equal(reason(review(105, [{ q: Q[0], a: [A1, REST1] }, { q: Q[1], a: [fill(60), fill(102, 3)] }]), 105), 'wide', 'the last row of a wrapped answer, as wide as the pane');
+    assert.equal(reason(review(105, [{ q: Q[0], a: [A1, REST1] }, { q: Q[1], a: [fill(60), fill(101, 3)] }]), 105), undefined, 'control: one cell narrower reads');
+  });
+
+  test('(\u2212) a full answer row followed by a row that is not the rest of the same answer stays wide: the next pair\'s question row, a blank row before the rest', () => {
+    assert.equal(reason(review(105, [{ q: Q[0], a: A2 }, { q: Q[1], a: 'two' }]), 105), 'wide', 'the next pair\'s question row right below');
+    const rows = review(105, LIVE);
+    const at = rowAt(rows, (t) => t === `   \u2192 ${A2}`);
+    const gap = [...rows.slice(0, at + 1), [], ...rows.slice(at + 1)];
+    assert.equal(reason(gap, 105), 'wide', 'a blank row between the full row and its rest');
+    assert.equal(reason(rows, 105), undefined, 'control: no blank row');
+  });
+
+  test('(\u2212) a wrapped answer row that is not the answer\'s last row and ends in an ellipsis is clipped (the 4a rule); an ellipsis inside the row is text', () => {
+    assert.equal(reason(review(106, [{ q: Q[0], a: [`${fill(60)}${ELL}`, REST1] }, { q: Q[1], a: 'two' }]), 106), 'clipped');
+    assert.equal(reason(review(105, [{ q: Q[0], a: [A1, REST1] }, { q: Q[1], a: [`${fill(99, 5)}${ELL}`, REST2] }]), 105), 'clipped', 'a full answer row with its rest below');
+    assert.equal(reason(review(106, [{ q: Q[0], a: [fill(60), REST1] }, { q: Q[1], a: 'two' }]), 106), undefined, 'control: no ellipsis');
+    assert.equal(read(review(106, [{ q: Q[0], a: [`pewter${ELL} ${fill(50)}`, REST1] }, { q: Q[1], a: 'two' }]), 106).pairs[0].answer, `pewter${ELL} ${fill(50)} ${REST1}`);
   });
 });
