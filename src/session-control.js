@@ -95,10 +95,24 @@ export function readDraft(seen) {
   return input === null ? null : parseDraft(input.rows, input.cursor, input.cols);
 }
 const draftOf = readDraft;
-/** The box under Claude's paste hint (src/draft.js pastedHintDraft), read from a capture as readDraft reads one; null without one. Only `submit` asks (0.6.0, FU-4, 4d). */
+/**
+ * The mode line hintBox puts in the row of Claude's paste hint, to read the screen as it will be once the hint has gone: the `manual` entry of
+ * src/mode.js FOOTER (not bypass, not the shell footer). Used only for that check; never shown, sent or returned. (0.6.0, FU-4, 4d.)
+ */
+export const AFTER_HINT_MODE_LINE = '  \u23f8 manual mode on';
+/**
+ * The box under Claude's paste hint (src/draft.js pastedHintDraft), read from a capture as readDraft reads one; null without one. The same
+ * capture with the hint's row (the last non-blank row) replaced by AFTER_HINT_MODE_LINE must also show no permission prompt, no dialog and a
+ * box that readDraft reads as pasted: the auto-mode nudge (src/mode.js nudgeFooterAt) is found only from a mode line in the last row, and the
+ * hint holds that row. Only `submit` asks (0.6.0, FU-4, 4d).
+ */
 function hintBox(seen) {
   const input = boxInput(seen);
-  return input === null ? null : pastedHintDraft(input.rows, input.cursor);
+  const hint = input === null ? null : pastedHintDraft(input.rows, input.cursor);
+  if (hint === null) return null;
+  const last = seen.rows.findLastIndex((row) => rowText(row).trim() !== '');
+  const after = { ...seen, rows: seen.rows.map((row, i) => (i === last ? [{ t: AFTER_HINT_MODE_LINE, s: {} }] : row)) };
+  return promptFromRows(after.rows) === null && !dialogOnScreen(after.rows) && readDraft(after)?.reason === 'pasted' ? hint : null;
 }
 /** The box of a capture with its whitespace-blind text (src/draft.js boxSquash, the attachment send's reader): { draft, squash, ghost } or null. */
 function boxOf(seen) {

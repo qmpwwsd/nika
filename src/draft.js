@@ -329,9 +329,10 @@ const PASTED_ONLY = /^\[Pasted text #\d+(?: \+\d+ lines)?\]$/;
  * this screen: (1) the last non-blank row is the hint (at most two spaces before it, spaces after it, nothing else) and sits directly below the
  * box's lower rule; (2) the box between the last two rules holds one row, the prompt glyph, Claude's no-break space and `[Pasted text #N]` or
  * `[Pasted text #N +K lines]` (not `[Image #N]`, text, a `!` box or a second row), under an upper rule with no History label; (3) readBox's own
- * gates: no feedback survey or its follow-up (surveyOrFollowUpShown) and no permission prompt (promptFromRows, the T51 anchor; it cannot fire
- * under (1), whose hint owns the last row, as in readBox). A dialog is the caller's gate: src/dialog.js imports this module, and `submit` checks
- * dialogOnScreen (promptOpen) before it asks. (4) readBox's cursor rule: a cursor with integer x and y sits between the two rules. `rows` and
+ * gates: no feedback survey or its follow-up (surveyOrFollowUpShown) and no permission prompt (promptFromRows; it cannot fire
+ * under (1), whose hint owns the last row, as in readBox). A dialog is the caller's gate (src/dialog.js imports this module): src/session-control.js
+ * hintBox checks dialogOnScreen on the same capture with a mode line in the hint's row, because the nudge's anchor (src/mode.js nudgeFooterAt)
+ * needs a mode line in the last row. (4) readBox's cursor rule: a cursor with integer x and y sits between the two rules. `rows` and
  * `cursor` are boxInput's. Only `submit` asks, so Stop, End, Send's typing, the capture route and the draft and attachment routes read the hint
  * screen as no box, as before.
  */
@@ -454,4 +455,3 @@ export function chunks(text) {
   if (cur !== '') out.push(cur);
   return out;
 }
-

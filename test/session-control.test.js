@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSessionControl, promptSig, boxInput, readDraft, READBACK_TRIES, READBACK_MS } from '../src/session-control.js';
-import { promptFromRows, rowText, modeFromRows, bypassWindow, surveyOrFollowUpShown } from '../src/mode.js';
+import { createSessionControl, promptSig, boxInput, readDraft, READBACK_TRIES, READBACK_MS, AFTER_HINT_MODE_LINE } from '../src/session-control.js';
+import { promptFromRows, rowText, modeFromRows, bypassWindow, surveyOrFollowUpShown, FOOTER, SHELL_FOOTER, nudgeFooterAt } from '../src/mode.js';
 import { RULE_ROW, parseDraft, boxSquash } from '../src/draft.js';
 import { boxRows, subagentRows } from './helpers.js';
 import { dialogOnScreen } from '../src/dialog.js';
@@ -3319,6 +3319,24 @@ function hintWorld({ box = ['\u276f [Pasted text #11]'], foot = PASTE_HINT, abov
   return w;
 }
 const PROMPT_BELOW = ['', 'Do you want to proceed?', `${PROMPT_CHAR} 1. Yes`, '  2. No', 'Esc to cancel \u00b7 Tab to amend'];
+// Claude's auto-mode nudge drawn above the input box (its footer is not the last row; src/mode.js nudgeFooterAt), in the shape of
+// test/dialog.test.js nudgeScreen with this file's own words: only the title and the footer rows are the ones src/mode.js matches.
+const NUDGE_ABOVE = [
+  'Checked the three config files.',
+  '',
+  RULE,
+  '  Teach auto mode about your environment?',
+  '',
+  '  A short setup lets it learn the tools of this machine first.',
+  '',
+  `  ${PROMPT_CHAR} 1. Start the setup`,
+  '    2. Ask me later',
+  '    3. Skip it',
+  '',
+  '  Enter to confirm \u00b7 Esc to cancel',
+];
+// A permission prompt left above the box (no longer the last rows of the screen).
+const STALE_PROMPT = ['Do you want to run the formatter?', `${PROMPT_CHAR} 1. Yes`, '  2. No', 'Esc to cancel \u00b7 Tab to amend'];
 
 describe('submit under Claude\'s paste hint (0.6.0, FU-4, 4d)', () => {
   test('(+) a `[Pasted text #N]` and a `[Pasted text #N +K lines]` box under the hint: exactly one Enter, and the emptied box is taken', async () => {
@@ -3396,5 +3414,36 @@ describe('submit under Claude\'s paste hint (0.6.0, FU-4, 4d)', () => {
     const w = hintWorld({ box: [`${PROMPT_CHAR} [Pasted text #12 +6 lines]`] });
     const { body } = await w.mirror.capture('%2');
     assert.equal(readDraft(body), null);
+  });
+
+  test('(\u2212) the auto-mode nudge above a `[Pasted text #N]` or `[Pasted text #N +K lines]` box, the hint last: 409 screen-unclear, no key (the nudge is found only from a mode line in the last row, which the hint holds)', async () => {
+    for (const line of ['[Pasted text #11]', '[Pasted text #12 +6 lines]']) {
+      const w = hintWorld({ box: [`${PROMPT_CHAR} ${line}`], above: NUDGE_ABOVE });
+      assert.equal(dialogOnScreen(w.rows()), false, `${line}: premise, the hint hides the nudge from dialogOnScreen`);
+      assert.equal(dialogOnScreen([...w.rows().slice(0, -1), ...rowsOf(PHRASE.auto)]), true, `${line}: premise, with the mode line back it is the nudge`);
+      const r = await w.control().submit('%2', {});
+      assert.deepEqual([r.status, r.body.error, w.sent], [409, 'screen-unclear', []], line);
+    }
+  });
+
+  test('(\u2212) a box whose only text is in Claude\'s grey hint colour with the placeholder\'s words (no real paste), the hint last: 409 screen-unclear, no key (the box after the hint reads empty, not pasted)', async () => {
+    const w = hintWorld({ box: [[sp(`${PROMPT_CHAR}${NB}`), sp('[Pasted text #11]', false, { fg: 246 })]] });
+    const r = await w.control().submit('%2', {});
+    assert.deepEqual([r.status, r.body.error, w.sent], [409, 'screen-unclear', []]);
+  });
+
+  test('(+) a stale permission prompt above the `[Pasted text #N]` box, the hint last: still exactly one Enter (the prompt is not the last rows, with the hint or with a mode line)', async () => {
+    const w = hintWorld({ above: STALE_PROMPT });
+    const r = await w.control().submit('%2', {});
+    assert.deepEqual(keysOf(w), ['Enter']);
+    assert.deepEqual([r.status, r.body.taken], [200, true]);
+  });
+
+  test('AFTER_HINT_MODE_LINE, the row the check puts in the hint\'s place, is the `manual` FOOTER entry: a mode line to the nudge anchor (isModeLine), a known mode, not bypass, not the shell footer', () => {
+    assert.deepEqual(FOOTER.filter((f) => f.match.test(AFTER_HINT_MODE_LINE)).map((f) => f.mode), ['manual']);
+    assert.equal(modeFromRows(rowsOf(AFTER_HINT_MODE_LINE)), 'manual');
+    assert.equal(SHELL_FOOTER.test(AFTER_HINT_MODE_LINE), false);
+    const texts = rowsOf(...NUDGE_ABOVE, '', RULE, PROMPT_CHAR, RULE, AFTER_HINT_MODE_LINE).map(rowText);
+    assert.equal(nudgeFooterAt(texts), NUDGE_ABOVE.length - 1, 'nudgeFooterAt reads it as the mode line under the box');
   });
 });
