@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSessionControl, promptSig, boxInput, readDraft, READBACK_TRIES, READBACK_MS } from '../src/session-control.js';
-import { promptFromRows, rowText, modeFromRows } from '../src/mode.js';
+import { promptFromRows, rowText, modeFromRows, bypassWindow, surveyOrFollowUpShown } from '../src/mode.js';
 import { RULE_ROW, parseDraft, boxSquash } from '../src/draft.js';
 import { boxRows, subagentRows } from './helpers.js';
 import { dialogOnScreen } from '../src/dialog.js';
@@ -3297,5 +3297,104 @@ describe('autoCompact (0.5.4, AC): the typed /compact of a waiting session', () 
     again.spinner = null;
     again.box = [PLACEHOLDER_BOX];
     assert.equal((await sc.autoCompact('%2')).keys, 3, 'the count is per attempt, not a running total');
+  });
+});
+
+// ---- 0.6.0 (FU-4, 4d; owner LT3-1 = A): Send's Enter under Claude's paste hint ----------------------------------------------
+// The live shape (LC-FU F3, Claude Code 2.1.330): the upper rule, `\u276f [Pasted text #N]`, the lower rule and, for about 8 s after the
+// paste, `  paste again to expand` in place of the mode line, right under the lower rule. Only `submit` reads the box then; Stop, End,
+// Send's typing and the capture route keep today's answers (src/draft.js pastedHintDraft).
+const PASTE_HINT = '  paste again to expand';
+/**
+ * A world whose screen is that shape: `above` rows, the `top` rule, the `box` rows, the lower rule, the `foot` row and the `below` rows.
+ * An `Enter` takes the message: the box empties and the mode line comes back. Every other key changes nothing.
+ */
+function hintWorld({ box = ['\u276f [Pasted text #11]'], foot = PASTE_HINT, above = [], below = [], top = RULE, ...opts } = {}) {
+  const w = world(opts);
+  w.taken = false;
+  w.rows = () => (w.taken
+    ? rowsOf('earlier output', '', RULE, PLACEHOLDER_BOX, RULE, PHRASE.auto)
+    : rowsOf('earlier output', ...above, '', ...(top === null ? [] : [top]), ...box.map(toRow), RULE, foot, ...below));
+  w.onKeys = (body) => { if (body.keys?.[0] === 'Enter') w.taken = true; };
+  return w;
+}
+const PROMPT_BELOW = ['', 'Do you want to proceed?', `${PROMPT_CHAR} 1. Yes`, '  2. No', 'Esc to cancel \u00b7 Tab to amend'];
+
+describe('submit under Claude\'s paste hint (0.6.0, FU-4, 4d)', () => {
+  test('(+) a `[Pasted text #N]` and a `[Pasted text #N +K lines]` box under the hint: exactly one Enter, and the emptied box is taken', async () => {
+    for (const line of ['[Pasted text #11]', '[Pasted text #12 +6 lines]']) {
+      const w = hintWorld({ box: [`${PROMPT_CHAR} ${line}`] });
+      assert.equal(modeFromRows(w.rows()), 'unknown', 'the mode line is hidden: no mode is read');
+      const r = await w.control().submit('%2', {});
+      assert.deepEqual(keysOf(w), ['Enter'], line);
+      assert.deepEqual([r.status, r.body.taken, r.body.draft?.state], [200, true, 'empty'], line);
+    }
+  });
+
+  test('(\u2212) a screen the check refuses stays 409 screen-unclear with no key: text, `[Image #N]`, two rows, numbered rows, a row below, a rule missing, other words, no hint, the survey, a History label, the cursor outside', async () => {
+    const cases = {
+      text: { box: [`${PROMPT_CHAR} tidy the build script`] },
+      image: { box: [`${PROMPT_CHAR} [Image #2]`] },
+      twoRows: { box: [`${PROMPT_CHAR} [Pasted text #11]`, '  and the rest'] },
+      numbered: { box: [`${PROMPT_CHAR} 1. Yes`, '  2. No'] },
+      rowBelow: { below: ['  something else'] },
+      noUpperRule: { top: null },
+      otherWords: { foot: `${PASTE_HINT} (ctrl+o)` },
+      noHint: { foot: PHRASE.unknown },
+      survey: { above: ['', SURVEY_Q, SURVEY_O] },
+      history: { top: labelled('History 2/9') },
+    };
+    for (const [name, opts] of Object.entries(cases)) {
+      const w = hintWorld(opts);
+      const r = await w.control().submit('%2', {});
+      assert.deepEqual([r.status, r.body.error], [409, 'screen-unclear'], name);
+      assert.deepEqual(w.sent, [], name);
+    }
+    const w = hintWorld();
+    w.cursorIn = () => ({ x: 2, y: 0, visible: true });
+    const r = await w.control().submit('%2', {});
+    assert.deepEqual([r.status, r.body.error, w.sent], [409, 'screen-unclear', []], 'the cursor outside the box');
+  });
+
+  test('(\u2212) a permission prompt under the hint is 409 prompt-open first, and a window that mentions bypass is 409 bypass-prompt first; no key', async () => {
+    const p = hintWorld({ below: PROMPT_BELOW });
+    const r = await p.control().submit('%2', {});
+    assert.deepEqual([r.status, r.body.error, p.sent], [409, 'prompt-open', []]);
+    const b = hintWorld({ above: ['bypass permissions on'] });
+    const s = await b.control().submit('%2', {});
+    assert.deepEqual([s.status, s.body.error, b.sent], [409, 'bypass-prompt', []]);
+  });
+
+  test('(\u2212) with a `base` under the hint: still 409 screen-unclear, no key (a pasted box has no sig, so no `base` could match it; no refusal code changes)', async () => {
+    const w = hintWorld();
+    const r = await w.control().submit('%2', { base: '0123456789abcdef' });
+    assert.deepEqual([r.status, r.body.error, w.sent], [409, 'screen-unclear', []]);
+  });
+
+  test('(\u2212) nothing else changed: Stop under the hint, Claude busy, stays 409 screen-unclear and sends no Escape', async () => {
+    const w = hintWorld({ state: 'busy' });
+    const r = await w.control().stop('%2');
+    assert.deepEqual([r.status, r.body.error, w.sent], [409, 'screen-unclear', []]);
+  });
+
+  test('(\u2212) nothing else changed: End under the hint stays 409 mode-unknown and sends no key', async () => {
+    const w = hintWorld();
+    const r = await w.control().endSession('%2');
+    assert.deepEqual([r.status, r.body.error, w.sent], [409, 'mode-unknown', []]);
+  });
+
+  test('(\u2212) nothing else changed: Send\'s typing (keysLook with send, src/api-app.js) still reads the hint screen as an unreadable footer with no box: 409 screen-unclear', async () => {
+    const w = hintWorld();
+    const { body } = await w.mirror.capture('%2', undefined, { fresh: true });
+    // keysLook's reads, in its order: no bypass window, no prompt, dialog or survey (else prompt-open), then the footer and the box
+    assert.equal(bypassWindow(body.rows), false);
+    assert.deepEqual([promptFromRows(body.rows), dialogOnScreen(body.rows), surveyOrFollowUpShown(body.rows)], [null, false, false]);
+    assert.deepEqual([modeFromRows(body.rows), readDraft(body)], ['unknown', null], 'the screen-unclear line of keysLook');
+  });
+
+  test('(\u2212) nothing else changed: the capture route\'s `draft` (readDraft of the capture, src/api-app.js) is still null under the hint', async () => {
+    const w = hintWorld({ box: [`${PROMPT_CHAR} [Pasted text #12 +6 lines]`] });
+    const { body } = await w.mirror.capture('%2');
+    assert.equal(readDraft(body), null);
   });
 });

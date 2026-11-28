@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { CLAUDE_COMMAND } from './ids.js';
 import { clean } from './text.js';
 import { MODE_TARGETS, OPTION, PROMPT_ROWS, bypassWindow, lastNonBlank, mentionsBypass, modeFromRows, promptFromRows, rowText, surveyOrFollowUpShown } from './mode.js';
-import { RULE_ROW, SIG, parseDraft, boxSquash, boxInput, normDraft, sameDraft, inEnvelope, chunks, CHUNK_GAP_MS } from './draft.js';
+import { RULE_ROW, SIG, parseDraft, boxSquash, boxInput, normDraft, sameDraft, inEnvelope, chunks, CHUNK_GAP_MS, pastedHintDraft } from './draft.js';
 import { TEXT_MAX, STEPS_MAX, PLAIN_TEXT, PLAN_PICK, dialogOnScreen, readDialogScreen, identityOf, sigOf, viewOf, notesOpen, otherAllowed, stripOf } from './dialog.js';
 import { surveyOf, SURVEY_UNDO_MS } from './survey.js';
 import { turnRunning } from './turn.js';
@@ -95,6 +95,11 @@ export function readDraft(seen) {
   return input === null ? null : parseDraft(input.rows, input.cursor, input.cols);
 }
 const draftOf = readDraft;
+/** The box under Claude's paste hint (src/draft.js pastedHintDraft), read from a capture as readDraft reads one; null without one. Only `submit` asks (0.6.0, FU-4, 4d). */
+function hintBox(seen) {
+  const input = boxInput(seen);
+  return input === null ? null : pastedHintDraft(input.rows, input.cursor);
+}
 /** The box of a capture with its whitespace-blind text (src/draft.js boxSquash, the attachment send's reader): { draft, squash, ghost } or null. */
 function boxOf(seen) {
   const input = boxInput(seen);
@@ -1242,7 +1247,9 @@ export function createSessionControl({
    * `base` is the draft sig the page last synced on. Under the per-pane lock (409 busy-switching), in this order and with nothing sent before the
    * last check: no Stop/End interrupt and no Escape of one < 40 ms ago (409 not-idle); one fresh capture (its own failure passes through); a
    * bypass window with a permission prompt or an unreadable footer (409 bypass-prompt, as the keys route, T26); a permission prompt or a dialog
-   * (409 prompt-open: an Enter would confirm its highlighted option); an unreadable footer and no input box (409 screen-unclear); with a `base`,
+   * (409 prompt-open: an Enter would confirm its highlighted option); an unreadable footer and no input box (409 screen-unclear), except, with
+   * no `base`, Claude's paste hint over a box that holds only a `[Pasted text #N]` placeholder (0.6.0, FU-4, 4d: src/draft.js pastedHintDraft,
+   * which goes on to the Enter); with a `base`,
    * a plain box with the cursor in it (409 input-unreadable) whose `sig` is `base` (409 draft-changed { draft }; an unreadable box has no sig,
    * and `''` matches nothing); with no `base`, no box that reads, the box's two rule rows on screen and the cursor below the bottom one (409
    * input-unreadable: Claude's focus is on the shells pill or an agent list; a cursor above the top rule, a status line under the box, goes on); an
@@ -1264,7 +1271,10 @@ export function createSessionControl({
       if (seen.res) return seen.res;
       if (bypassWindow(seen.rows) && (promptFromRows(seen.rows) !== null || modeFromRows(seen.rows) === 'unknown')) return conflict('bypass-prompt');
       if (promptOpen(seen.rows)) return conflict('prompt-open');
-      if (unknownScreen(seen)) return conflict('screen-unclear');
+      // 0.6.0 (FU-4, 4d; owner LT3-1 = A): Claude's paste hint over a box that holds only a `[Pasted text #N]` placeholder (src/draft.js
+      // pastedHintDraft) is plain input for a Send with no `base`: it goes on to the one Enter. With a `base` it stays screen-unclear (a pasted
+      // box has no sig to match), so no refusal code changes. Only here: every other reader keeps the hint screen as no box.
+      if (unknownScreen(seen) && (base !== undefined || hintBox(seen) === null)) return conflict('screen-unclear');
       const box = readDraft(seen);
       if (base !== undefined) {
         if (box === null || !cursorInBox(seen, box)) return conflict('input-unreadable');
