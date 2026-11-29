@@ -15,7 +15,8 @@ import { h, icon } from '../public/dom.js';
 import * as ui from '../public/ui.js';
 import { orchState, roleTag, savedPick, otherRunning, spawnLimits, effectiveAgents } from '../public/dash-model.js';
 import { parseModes, modesAfter, settingModeEl, MODE_META } from '../public/modes.js';
-import { pluginView, pluginSave, sortIds, countText, filterNote } from '../public/plugin-view.js';
+import { sortIds, countText, filterNote } from '../public/plugin-view.js';
+import { summaryText } from '../public/ps-view.js';
 import {
   CUSTOM, MODEL_ID, MODEL_HINT, ROLES, ROLE_LABEL, modelLabel, fillModelSelect, fillRoleOverride, effectiveRoleModels,
 } from '../public/models-ui.js';
@@ -190,7 +191,7 @@ function rig({ narrow = false, matchMedia = true, rules = 'nika', sub = true } =
   const swap = vm.runInNewContext(`${SWAP_SRC}\nswap`, { document: globalThis.document, $: ui.$, CSS: globalThis.CSS });
   const ctx = {
     h, icon, $: ui.$, state, hooks: {}, appFetch, applyTheme: () => {}, menuEl: ui.menuEl, sessionHref: ui.sessionHref, RX: ui.RX, roleTag, orchState, savedPick, otherRunning, spawnLimits, effectiveAgents,
-    syncRadioCards: () => {}, parseModes, modesAfter, settingModeEl, MODE_META, pluginView, pluginSave, sortIds, countText, filterNote,
+    syncRadioCards: () => {}, parseModes, modesAfter, settingModeEl, MODE_META, sortIds, countText, filterNote, summaryText,
     CUSTOM, MODEL_ID, MODEL_HINT, ROLES, ROLE_LABEL, modelLabel, fillModelSelect, fillRoleOverride, effectiveRoleModels,
     location: { set href(v) {}, get href() { return ''; }, hash: '' }, document: { title: '', getElementById: () => null, get activeElement() { return focus.el; } }, CSS: globalThis.CSS,
     toast: () => ({ remove() {} }), announce: () => {}, errText: (r) => r?.body?.message ?? `The server answered ${r?.status}.`, copyText: () => {},
@@ -230,19 +231,19 @@ function rig({ narrow = false, matchMedia = true, rules = 'nika', sub = true } =
 // ---- heading elements -------------------------------------------------------------------------------------------------------------
 
 const CARDS = ['Rules', 'Project setup', 'New agents'];
-const INNER = ['Plugins', 'Models'];
+const INNER = ['Plugins and skills', 'Models']; // 0.6.0 (PS, P2a): the card's plugin heading is "Plugins and skills"
 const HEADING = /^h[1-6]$/;
 const level = (n) => Number(n.tag.slice(1));
-/** Every heading under `host` in document order, as [text, tag]; the little "2 on" / "1 set here" note inside a heading is kept in the text. */
+/** Every heading under `host` in document order, as [text, tag]; the little "1 set here" note inside a heading is kept in the text. */
 const outline = (host) => host.all((n) => HEADING.test(n.tag)).map((n) => [n.textContent, n.tag]);
 /** The card titles: the first child of each card. */
 const titlesOf = (host) => host.all((n) => n.className === 'card').map((c) => c.kids[0]);
 const titleTags = (host) => titlesOf(host).map((n) => [n.textContent, n.tag]);
 const innerTags = (host) => outline(host).filter(([text]) => INNER.some((w) => text.startsWith(w)));
 const plain = (host) => host.all((n) => HEADING.test(n.tag) && 'aria-level' in n.attrs).length === 0;
-/** What a card sets for this project, so the Plugins and Models headings carry their "2 on" / "1 set here" notes. */
+/** What a card sets for this project, so the Models heading carries its "1 set here" note (0.6.0 (PS, P2a): the plugin heading has none). */
 const withChoices = (r) => {
-  r.state.settings.perProject[r.proj.key] = { plugins: ['alpha@market', 'beta@market'], models: { builder: 'claude-sonnet-5-5' } };
+  r.state.settings.perProject[r.proj.key] = { models: { builder: 'claude-sonnet-5-5' } };
   return r;
 };
 
@@ -297,17 +298,17 @@ describe('the cards inside the Settings drawer are one heading level below its t
     assert.equal(r.body.kids.length, 0);
   });
 
-  test('(+) the same words in both homes: titles and the "2 on" / "1 set here" notes are identical, only the element changes', () => {
+  test('(+) the same words in both homes: titles and the "1 set here" note are identical, only the element changes', () => {
     const wide = withChoices(rig({ narrow: false }));
     wide.api.renderProject(true);
     const narrow = withChoices(rig({ narrow: true }));
     narrow.api.renderProject(true);
     const texts = (host) => outline(host).map(([text]) => text);
     assert.deepEqual(texts(narrow.body), texts(wide.column));
-    assert.deepEqual(texts(wide.column), ['Rules', 'Project setup', 'Plugins 2 on', 'Models 1 set here', 'New agents']);
+    assert.deepEqual(texts(wide.column), ['Rules', 'Project setup', 'Plugins and skills', 'Models 1 set here', 'New agents']);
     const note = (host, tag) => host.all((n) => n.tag === tag).map((n) => n.all((k) => k.className === 'help').map((k) => k.textContent)).filter((l) => l.length);
-    assert.deepEqual(note(narrow.body, 'h4'), [['2 on'], ['1 set here']], 'the note span survives inside the h4');
-    assert.deepEqual(note(wide.column, 'h3'), [['2 on'], ['1 set here']]);
+    assert.deepEqual(note(narrow.body, 'h4'), [['1 set here']], 'the note span survives inside the h4');
+    assert.deepEqual(note(wide.column, 'h3'), [['1 set here']]);
   });
 });
 
@@ -366,7 +367,7 @@ describe('the heading elements follow the cards when the window crosses the swit
 });
 
 describe('a focused control or an open drawer stays usable after the elements change', () => {
-  const KEEP = 'choose-plugins';
+  const KEEP = 'choose-models';
 
   test('(+) growing with the drawer open and a card control focused: the drawer closes, the same control in the column has the focus and works', () => {
     const r = rig({ narrow: true });
@@ -381,7 +382,7 @@ describe('a focused control or an open drawer stays usable after the elements ch
     assert.deepEqual(titleTags(r.column), CARDS.map((c) => [c, 'h2']));
     const before = r.calls.length;
     r.press(focus.el);
-    assert.ok(r.calls.length > before, 'its click handler runs: Choose plugins asks the server for the list');
+    assert.ok(r.calls.length > before, 'its click handler runs: Choose models asks the server for its data');
   });
 
   test('(+) shrinking with a column control focused: the Settings button has the focus, the drawer stays closed, and the button opens it on h3 / h4', () => {

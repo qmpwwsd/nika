@@ -1,7 +1,9 @@
 // App tier only: the Settings screen, the defaults for every project. One form, one Save: PUT /api/app/settings with the whole
 // editable shape (formValue). Values come from GET /api/app/settings, local rules templates from /api/app/templates (names only).
-// Per-project choices (plugins) are saved on the project page, never here. The Save bar shows only while the form differs from the
-// saved state. Every server string is rendered through h() (textContent).
+// The Save bar shows only while the form differs from the saved state. Every server string is rendered through h() (textContent).
+// 0.6.0 (PS, P2a): the Plugins and Skills sections sit after the form, in the same grid beside the section index. A pick there is
+// saved at once (PUT /api/app/settings/item, ps.js) and never counts as an unsaved change; a project's own choices are saved on
+// its page.
 import { appFetch, applyTheme } from './api.js';
 import { h, icon } from './dom.js';
 import { $, $$, state, hooks, RX, toast, announce, errText, fieldError, setBusy, syncRadioCards } from './ui.js';
@@ -9,10 +11,12 @@ import { CUSTOM, MODEL_ID, MODEL_HINT, fillModelSelect } from './models-ui.js';
 import { loadSettings, loadModels } from './project.js';
 import { compactPreview } from './ctx.js';
 import { render } from './app.js';
+import { createPanel, loadPanel } from './ps.js';
 
 let templates = [];
 let snapshot = ''; // JSON of formValue() as last populated or saved: the form has unsaved changes when it differs
 let wired = false;
+let psPanel = null; // 0.6.0 (PS, P2a): the Plugins and Skills sections, made on the first visit
 
 const ROLES = ['orchestrator', 'reasoner', 'builder', 'scout'];
 const roleSel = (r) => $(`#set-model-${r}`);
@@ -269,7 +273,7 @@ function wire() {
       i.dispatchEvent(new Event('input', { bubbles: true }));
     });
   }
-  for (const a of $$('[data-jump]', f)) {
+  for (const a of $$('[data-jump]', $('.set-index'))) { // 0.6.0 (PS, P2a): the index sits beside the form in one grid, not inside it
     a.addEventListener('click', (e) => {
       e.preventDefault(); // the link only scrolls; it must not change the route
       const sec = document.getElementById(a.dataset.jump);
@@ -293,4 +297,9 @@ hooks.enterSettings = async () => {
   templates = tp?.status === 200 ? tp.body.templates ?? [] : [];
   if ($('#set-bar').hidden) populate();
   else renderTemplates($('#set-tpl').value || null); // unsaved edits stay; only the list of templates is refreshed
+  psPanel ??= createPanel({
+    level: 'settings', hosts: { plugins: $('#ps-set-plugins'), skills: $('#ps-set-skills') }, sub: 'h3',
+    onSaved: (body) => { if (state.settings) state.settings.defaults = { plugins: body.plugins, skills: body.skills }; },
+  });
+  loadPanel(psPanel, { states: state.settings.defaults }); // not awaited: the form is ready first
 };

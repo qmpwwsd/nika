@@ -13,7 +13,8 @@ import { h, icon, roleTagEl, ctxEl, labelEl } from '../public/dom.js';
 import { menuEl, sessionHref } from '../public/ui.js';
 import { orchState, roleTag, savedPick, otherRunning, parentOf, spawnLimits, effectiveAgents, agentLabelView } from '../public/dash-model.js';
 import { parseModes, modesAfter, settingModeEl, MODE_META } from '../public/modes.js';
-import { pluginView, pluginSave, sortIds, countText, filterNote } from '../public/plugin-view.js';
+import { sortIds, countText, filterNote } from '../public/plugin-view.js';
+import { summaryText } from '../public/ps-view.js';
 import { ROLES, ROLE_LABEL, modelLabel, fillRoleOverride, effectiveRoleModels } from '../public/models-ui.js';
 import { makeFixture, cleanup, NOW, fakeExec } from './helpers.js';
 import { collect } from '../src/model.js';
@@ -296,7 +297,7 @@ function flowRig({ project = {}, agents = [], answers = {}, me = { tmux: true, c
   };
   const ctx = {
     h, icon, $: node, state, hooks: {}, appFetch, menuEl, sessionHref, roleTag, orchState, savedPick, otherRunning, spawnLimits, effectiveAgents, parseModes, modesAfter, settingModeEl, MODE_META,
-    pluginView, pluginSave, sortIds, countText, filterNote, ROLES, ROLE_LABEL, modelLabel, fillRoleOverride, effectiveRoleModels,
+    sortIds, countText, filterNote, summaryText, ROLES, ROLE_LABEL, modelLabel, fillRoleOverride, effectiveRoleModels,
     location: { set href(v) { navs.push(v); }, get href() { return ''; }, hash: '' },
     document: { title: '' },
     toast: (msg, o) => {

@@ -4871,9 +4871,11 @@ describe('0.5.4 P2: the chip looks fill, term-set and off-set have their own tok
     assert.match(rule('terminal'), /(^|[\s;])color:\s*var\(--fit-term\)/);
   });
 
-  test('(\u2212) the new tokens are used by their chip rule only, defined once per theme block in tokens.css, which stays ASCII with no color-mix() or :has()', () => {
+  test('(\u2212) the new tokens are used only by their chip rules in session.css and, for fill and set, by the Name only and Slash only state chips in app.css (0.6.0), defined once per theme block in tokens.css, which stays ASCII with no color-mix() or :has()', () => {
     const users = ['session.css', 'app.css', 'tokens.css'].flatMap((f) => (read(f).match(/var\(--fit-(?:fill|set|off)[a-z-]*\)/g) ?? []).map((u) => `${f} ${u}`));
-    assert.deepEqual(users, NAMES.map((n) => `session.css var(${n})`), 'only session.css, in the order of the rules');
+    // 0.6.0 (PS, P2a): design 6.6 gives the Name only and Slash only state chips (app.css .ps-st) the fill and set tokens
+    const PS = ['--fit-fill', '--fit-fill-soft', '--fit-fill-line', '--fit-set', '--fit-set-soft', '--fit-set-line'].map((n) => `app.css var(${n})`);
+    assert.deepEqual(users, [...NAMES.map((n) => `session.css var(${n})`), ...PS], 'session.css, in the order of the rules, then the two .ps-st state chips');
     const rules = read('session.css').split('\n').filter((l) => /var\(--fit-(?:fill|set|off)/.test(l)).map((l) => l.slice(0, l.indexOf(' {')));
     assert.deepEqual(rules, ['.fit[data-k="fill"]', '.fit[data-k="term-set"]', '.fit[data-k="off-set"]']);
     for (const n of NAMES) assert.equal([...TOKENS.matchAll(new RegExp(`${n}:`, 'g'))].length, 3, `${n}: the light block and the two dark blocks`);

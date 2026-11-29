@@ -114,6 +114,7 @@ function rig({ compaction = DEFAULT, attachments, put = { status: 200 }, hold = 
     fieldError: (input, msg) => { input.setAttribute('aria-invalid', msg ? 'true' : 'false'); input.errMsg = msg; }, syncRadioCards: () => {}, applyTheme: () => {}, render: () => {},
     setBusy: (b, on, label) => { b.disabled = on; b.busy = on ? label : null; },
     loadSettings: async () => ({ status: 200 }), loadModels: async () => ({ status: 200 }),
+    createPanel: () => ({}), loadPanel: async () => null, // 0.6.0 (PS, P2a): the Plugins and Skills sections are not under test here
     appFetch: async (url, opts = {}) => {
       const method = opts.method ?? 'GET';
       calls.push({ method, url, json: opts.json === undefined ? undefined : plain(opts.json) });

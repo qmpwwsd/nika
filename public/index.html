@@ -116,14 +116,14 @@
     </section>
 
     <section class="screen" data-screen="settings" aria-labelledby="set-h" hidden data-app-only>
-      <header class="bar"><h1 id="set-h" tabindex="-1">Settings</h1><p class="sub">Defaults for every project, saved to <code>config.json</code> in nika's config folder. Plugins are chosen on each project's page.</p></header>
+      <header class="bar"><h1 id="set-h" tabindex="-1">Settings</h1><p class="sub">Defaults for every project, saved to <code>config.json</code> in nika's config folder. Each project can change its plugins and skills on its page.</p></header>
       <div class="scroll">
-        <form id="set-form" novalidate>
-          <div class="set-grid">
-            <nav class="set-index" aria-label="Settings sections">
-              <a href="#settings" data-jump="s-appearance">Appearance</a><a href="#settings" data-jump="s-models">Models</a><a href="#settings" data-jump="s-compact">Auto-compact</a><a href="#settings" data-jump="s-rc">Remote Control</a><a href="#settings" data-jump="s-perm">Permission mode</a><a href="#settings" data-jump="s-panes">Panes and limits</a><a href="#settings" data-jump="s-fit">Session window</a><a href="#settings" data-jump="s-attach">Attachments</a><a href="#settings" data-jump="s-tpl">Rules template</a>
-            </nav>
-            <div>
+        <div class="set-grid">
+          <nav class="set-index" aria-label="Settings sections">
+            <a href="#settings" data-jump="s-appearance">Appearance</a><a href="#settings" data-jump="s-models">Models</a><a href="#settings" data-jump="s-compact">Auto-compact</a><a href="#settings" data-jump="s-rc">Remote Control</a><a href="#settings" data-jump="s-perm">Permission mode</a><a href="#settings" data-jump="s-panes">Panes and limits</a><a href="#settings" data-jump="s-fit">Session window</a><a href="#settings" data-jump="s-attach">Attachments</a><a href="#settings" data-jump="s-tpl">Rules template</a><a href="#settings" data-jump="s-plugins">Plugins</a><a href="#settings" data-jump="s-skills">Skills</a>
+          </nav>
+          <div>
+            <form id="set-form" novalidate>
               <div class="alert err-sum" data-kind="danger" role="alert" id="set-sum" hidden tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg><p id="set-sum-text"></p></div>
 
               <section class="set-sec" id="s-appearance" aria-labelledby="s-appearance-h">
@@ -226,14 +226,30 @@
                 <h2 id="s-tpl-h">Rules template</h2>
                 <div class="field wide"><label for="set-tpl">Template for rules/orchestration.md</label><select id="set-tpl" aria-describedby="set-tpl-help"></select><p class="help" id="set-tpl-help">Local templates are Markdown files in the <code>templates</code> folder next to config.json. Projects whose rules came from another template show “Rules outdated”.</p></div>
               </section>
-            </div>
+              <div class="savebar" id="set-bar" hidden><span>Unsaved changes</span><span class="sp"></span><button type="button" class="btn" id="set-discard">Discard</button><button type="submit" class="btn primary" id="set-save">Save changes</button></div>
+            </form>
+            <section class="set-sec" id="s-plugins" aria-labelledby="s-plugins-h">
+              <h2 id="s-plugins-h">Plugins</h2>
+              <p>Saved as soon as you pick. Not set: nika leaves this item alone in each project's file.</p>
+              <div id="ps-set-plugins"></div>
+            </section>
+            <section class="set-sec" id="s-skills" aria-labelledby="s-skills-h">
+              <h2 id="s-skills-h">Skills</h2>
+              <p>Saved as soon as you pick. Not set: nika leaves this item alone in each project's file.</p>
+              <div id="ps-set-skills"></div>
+            </section>
           </div>
-          <div class="savebar" id="set-bar" hidden><span>Unsaved changes</span><span class="sp"></span><button type="button" class="btn" id="set-discard">Discard</button><button type="submit" class="btn primary" id="set-save">Save changes</button></div>
-        </form>
+        </div>
       </div>
     </section>
   </main>
 </div>
+
+<dialog id="dlg-ps-item" class="dlg-ps-item" aria-labelledby="psi-h" aria-describedby="psi-d" data-own-focus data-app-only>
+  <div class="dlg-head"><div><h2 id="psi-h" class="mono" tabindex="-1"></h2><p id="psi-d"></p></div><button type="button" class="btn icon ghost" data-close id="psi-x" aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div class="dlg-body" id="psi-body"></div>
+  <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn lg" data-close id="psi-close">Close</button></div>
+</dialog>
 
 <dialog id="dlg-setup" class="sheet" aria-labelledby="su-h" aria-describedby="su-d" data-app-only>
   <div class="dlg-head"><div><h2 id="su-h" tabindex="-1">Settings</h2><p id="su-d"></p></div><button type="button" class="btn icon ghost" data-close aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
@@ -271,15 +287,12 @@
 </dialog>
 
 <dialog id="dlg-plugins" class="dlg-plugins" aria-labelledby="pl-h" aria-describedby="pl-d" data-app-only>
-  <div class="dlg-head"><div><h2 id="pl-h" tabindex="-1"></h2><p id="pl-d">Ticked plugins are turned on in <code>.claude/settings.local.json</code> the next time you apply rules.</p></div><button type="button" class="btn icon ghost" data-close id="pl-x" data-fk="pl-x" aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-  <div class="pl-main">
-    <div class="alert" data-kind="danger" role="alert" id="pl-alert" tabindex="-1" hidden><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg><p id="pl-alert-text"></p></div>
-    <label class="search" id="pl-search"><span class="sr-only">Filter plugins</span><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="pl-filter" data-fk="pl-filter" placeholder="Filter plugins" autocomplete="off" spellcheck="false"></label>
-    <p class="help" id="pl-count"></p>
-    <fieldset class="plug-box" id="pl-box"><legend class="sr-only">Installed plugins</legend><div class="plug-list" id="pl-list"></div></fieldset>
-    <p class="help" id="pl-help">Ticked plugins are turned on and other plugins that are on in that file are removed when you apply rules. Leave all unticked to leave the file's plugins as they are.</p>
+  <div class="dlg-head"><div><h2 id="pl-h" tabindex="-1"></h2><p id="pl-d">Each pick is saved at once. Apply rules writes them into <code>.claude/settings.local.json</code>.</p></div><button type="button" class="btn icon ghost" data-close id="pl-x" data-fk="pl-x" aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div class="dlg-body">
+    <section class="ps-sec" aria-labelledby="pl-plugins-h"><h3 id="pl-plugins-h">Plugins</h3><div id="pl-plugins"></div></section>
+    <section class="ps-sec" aria-labelledby="pl-skills-h"><h3 id="pl-skills-h">Skills</h3><div id="pl-skills"></div></section>
   </div>
-  <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn lg" data-close id="pl-cancel" data-fk="pl-cancel">Cancel</button><button type="button" class="btn primary lg" id="pl-retry" data-fk="pl-retry" hidden disabled>Retry</button><button type="button" class="btn primary lg" id="pl-save" data-fk="pl-save">Save plugins</button></div>
+  <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn lg" data-close id="pl-close" data-fk="pl-close">Close</button></div>
 </dialog>
 
 <dialog id="dlg-models" class="dlg-models" aria-labelledby="md-h" aria-describedby="md-d" data-app-only>
