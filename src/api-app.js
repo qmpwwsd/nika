@@ -6,11 +6,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { send, json, readBody } from './server.js';
-import { loadConfig, removeProject, updateSettings, getProjectConfig, updateProjectConfig, getOrchestrator, setOrchestrator, TEMPLATE_NAME } from './store.js';
+import { loadConfig, removeProject, updateSettings, getProjectConfig, updateProjectConfig, getOrchestrator, setOrchestrator, TEMPLATE_NAME, setItemState, effectivePlugins, effectiveSkills } from './store.js';
 import { openRegular, isRealDir } from './fsafe.js';
 import { configDir, stateDir } from './paths.js';
 import { clean } from './text.js';
-import { UUID, SUBAGENT_ID, PANE_ID, PROJECT_KEY, CLAUDE_COMMAND, COMMAND_NAME, IMAGE_REF, segment } from './ids.js';
+import { UUID, SUBAGENT_ID, PANE_ID, PROJECT_KEY, CLAUDE_COMMAND, COMMAND_NAME, IMAGE_REF, segment, PLUGIN_NAME, SKILL_NAME, PLUGIN_STATES, SKILL_STATES } from './ids.js';
+import { listInstalled } from './collect/plugins.js';
+import { listSkills, skillDetails, parseFrontmatter } from './collect/commands.js';
+import { pluginInfo } from './plugin-info.js';
+import { pluginsOn } from './rules.js';
+import { fail, toResult, checkProject, readTarget, checkEditText, eolOf, withEol, EDIT_REFUSED, planSave, publicFiles, withProjectLock, applySave } from './project-save.js';
 import { hiddenRoutes } from './hidden-routes.js';
 import { readImage } from './collect/history.js';
 import { IMAGE_MEDIA } from './image.js';
@@ -72,6 +77,39 @@ function trayAnswer(given) {
   return out;
 }
 const err = (status, error, message) => ({ status, body: { error, message } });
+/** An error answer with a `code` (0.6.0, PS, P2a): { error, code, message }. */
+const errc = (status, error, message, code) => ({ status, body: { error, code, message } });
+// 0.6.0 (PS, P2a): plugin and skill states, their listings, plugin.json, and the SKILL.md editor (edit only in P2a)
+const ITEM_KEYS = ['kind', 'name', 'state'];
+const ITEM_NAMES = { plugin: PLUGIN_NAME, skill: SKILL_NAME };
+const ITEM_STATES = { plugin: PLUGIN_STATES, skill: SKILL_STATES };
+const SKILL_EDIT_KEYS = ['op', 'name', 'text'];
+const SKILL_MAX = 65536; // bytes of a SKILL.md the editor reads and saves
+const SKILL_CAP = 2 * 64 * 1024 + 4 * 1024; // body of a SKILL.md preview or apply: JSON's escapes at most double the 64 KB text
+const HASH = /^[0-9a-f]{64}$/;
+const sameKeys = (body, keys) => Object.keys(body).length === keys.length && keys.every((k) => Object.hasOwn(body, k));
+const skillPath = (folder) => `.claude/skills/${folder}/SKILL.md`; // the folder comes from nika's own listing, never from a request
+/** The folder of a project skill row when its name is a plain SKILL_NAME, else null: no other folder is read or written (0.6.0, PS, P2a). */
+const plainFolder = (row) => {
+  const folder = skillDetails(row)?.folder;
+  return typeof folder === 'string' && SKILL_NAME.test(folder) ? folder : null;
+};
+const FOLDER_REFUSED = "nika edits a skill only when its folder name is plain letters, digits, dots, underscores and dashes. This folder's name has a space, a non-ASCII or another character, so edit its SKILL.md in a text editor.";
+/** A path the skill routes send: the relative file path, from a plain folder (0.6.0, PS, P2a). */
+const sentPath = (p) => clean(p, 300) ?? '';
+const effectiveOf = (config, key) => ({ plugins: effectivePlugins(config, key), skills: effectiveSkills(config, key) });
+/** Why nika cannot keep a SKILL.md as it is (mixed line ends, a character cleanBlock() would remove), else null. */
+const skillTextReason = (text) => (eolOf(text) === 'mixed' ? 'EEOL' : EDIT_REFUSED.test(text) ? 'ECONTROL' : null);
+/**
+ * A skill route's error answer: a file refusal says what, never where (fwrite's and fsafe's own messages name the path; `own`: the
+ * refusal is nika's own fixed text; a text with no path in it, such as SF's own, is kept), and no backup folder.
+ */
+function skillAnswer(r, own) {
+  if (r.body.error === 'refused' && !own && (typeof r.body.message !== 'string' || /[\\/]/.test(r.body.message))) r.body.message = `nika cannot safely use this file (${r.body.code})`;
+  delete r.body.backupDir;
+  return r;
+}
+const skillResult = (e) => skillAnswer(toResult(e), Boolean(e.status));
 // App copy (ADR 0011): fixed codes and texts only, never a path or OS error text (the module's errors carry just a code)
 const COPY_ERRORS = {
   unsupported: [409, 'the app copy is for macOS'],
@@ -547,11 +585,14 @@ export function createAppApi({ secret, ctx, deps }) {
   });
 
   // Per-project config (0.3.4): saved on the project page, one project at a time, so the Settings page cannot overwrite it.
-  // The body is exactly one field, so the dialogs and menus never overwrite each other: { plugins }, { models } (0.4),
-  // { permissionMode }, { panePlacement } or { maxAgents } (0.4.0; a value, or null for "use Settings").
+  // The body is exactly one field, so the dialogs and menus never overwrite each other: { models } (0.4), { permissionMode },
+  // { panePlacement } or { maxAgents } (0.4.0; a value, or null for "use Settings"). Plugins and skills (0.6.0, PS, P2a) go
+  // through PUT .../item; GET adds their effective states.
   route('GET', /^\/api\/app\/projects\/([^/]+)\/config$/, 0, async ({ params }) => {
     const { project, failure } = await projectOf({ project: segment(params[0], PROJECT_KEY) });
-    return failure ?? { status: 200, body: await getProjectConfig(project.key, ctx.env) };
+    if (failure) return failure;
+    const body = await getProjectConfig(project.key, ctx.env);
+    return { status: 200, body: { ...body, effective: effectiveOf((await loadConfig(ctx.env)).config, project.key) } }; // 0.6.0 (PS, P2a)
   });
 
   const ONE_FIELD = new Set(['models', 'permissionMode', 'panePlacement', 'maxAgents']);
@@ -562,12 +603,9 @@ export function createAppApi({ secret, ctx, deps }) {
     const only = Object.keys(body).length === 1 ? Object.keys(body)[0] : null;
     let patch = body; // for the four below: exactly that one key, its value checked by the store
     if (!ONE_FIELD.has(only)) {
-      if (only !== 'plugins' || !Array.isArray(body.plugins) || !body.plugins.every((n) => typeof n === 'string')) return err(400, 'invalid', 'body must be one of { plugins: [plugin names] }, { models: {...} }, { permissionMode }, { panePlacement } or { maxAgents }');
-      // a name is allowed when it is installed now or already saved for this project (so a plugin removed since can still be unticked)
-      const known = new Set([...(await deps.listPlugins(ctx.claudeDir)), ...(await getProjectConfig(project.key, ctx.env)).plugins]);
-      const unknown = body.plugins.find((n) => !known.has(n));
-      if (unknown !== undefined) return err(400, 'invalid', `${clean(unknown, 80) ?? '?'} is not installed`);
-      patch = { plugins: body.plugins };
+      // 0.6.0 (PS, P2a): plugins and skills are saved item by item (PUT .../item)
+      if (only === 'plugins' || only === 'skills') return err(400, 'invalid', 'plugins and skills are saved one at a time');
+      return err(400, 'invalid', 'body must be one of { models: {...} }, { permissionMode }, { panePlacement } or { maxAgents }');
     }
     try {
       return { status: 200, body: await updateProjectConfig(project.key, patch, ctx.env) };
@@ -579,6 +617,164 @@ export function createAppApi({ secret, ctx, deps }) {
   });
 
   route('GET', /^\/api\/app\/plugins$/, 0, async () => ({ status: 200, body: { plugins: await deps.listPlugins(ctx.claudeDir) } }));
+
+  // --- plugin and skill states at two levels (0.6.0, PS, P2a) ---
+
+  /** 409 when nika cannot find the item a new state is for: a plugin in installed_plugins.json (any scope), a user skill (Settings) or a user or project skill (a project); else null. */
+  async function unknownItem(kind, name, project) {
+    if (kind === 'plugin') return (await listInstalled(ctx.claudeDir)).some((p) => p.id === name) ? null : err(409, 'not-installed', 'this plugin is not installed');
+    const rows = (await listSkills({ claudeDir: ctx.claudeDir, projectDir: project?.dir })).filter((r) => r.name === name);
+    if (rows.some((r) => r.sources.length)) return null;
+    return rows.length ? err(409, 'plugin-skill', "a plugin's skill has no state of its own") : err(409, 'skill-missing', 'nika cannot find this skill');
+  }
+
+  /** PUT .../item: exact keys, then kind, name and state, then the project, then (for a new state) the item must be one nika finds. */
+  async function putItem(params, body) {
+    if (!sameKeys(body, ITEM_KEYS)) return err(400, 'invalid', 'body must be { kind, name, state }');
+    const { kind, name, state } = body;
+    if (typeof kind !== 'string' || !Object.hasOwn(ITEM_NAMES, kind)) return errc(400, 'invalid', 'kind must be plugin or skill', 'EKIND');
+    if (typeof name !== 'string' || !ITEM_NAMES[kind].test(name)) return errc(400, 'invalid', kind === 'plugin' ? 'name must be a plugin like name@marketplace' : 'name must be a skill name', 'ENAME');
+    if (state !== null && !ITEM_STATES[kind].includes(state)) return errc(400, 'invalid', `state must be one of ${ITEM_STATES[kind].join(', ')} or null`, 'ESTATE');
+    let project = null;
+    if (params) {
+      const found = await projectOf({ project: segment(params[0], PROJECT_KEY) });
+      if (found.failure) return found.failure;
+      project = found.project;
+    }
+    if (state !== null) {
+      const { config } = await loadConfig(ctx.env);
+      const own = project ? config.perProject[project.key]?.[`${kind}s`] : config.defaults?.[`${kind}s`];
+      if (!(isPlain(own) && Object.hasOwn(own, name))) { // an item that already has a state here may change though nika no longer finds it
+        const unknown = await unknownItem(kind, name, project);
+        if (unknown) return unknown;
+      }
+    }
+    try {
+      const maps = await setItemState(project ? 'project' : 'settings', project?.key ?? null, kind, name, state, ctx.env);
+      if (!project) return { status: 200, body: maps };
+      return { status: 200, body: { ...maps, effective: effectiveOf((await loadConfig(ctx.env)).config, project.key) } };
+    } catch (e) {
+      if (e?.code === 'EINVAL' || e?.code === 'ECOUNT') return errc(400, 'invalid', clean(e.message, 200) ?? 'invalid item', e.detail ?? e.code);
+      if (e?.code === 'ENOENT') return err(404, 'not_found', 'project is not registered'); // removed while this request was in flight
+      throw e; // config-full: the dispatcher answers 409
+    }
+  }
+
+  route('PUT', /^\/api\/app\/settings\/item$/, CAP.small, async ({ body }) => putItem(null, body));
+  route('PUT', /^\/api\/app\/projects\/([^/]+)\/item$/, CAP.small, async ({ params, body }) => putItem(params, body));
+
+  /** The registered project of an optional `?project=` (none: { project: null }). */
+  const optionalProject = (query) => (query.has('project') ? projectOf({ project: query.get('project') }) : { project: null });
+
+  route('GET', /^\/api\/app\/plugins\/installed$/, 0, async ({ query }) => {
+    const { project, failure } = await optionalProject(query);
+    if (failure) return failure;
+    const plugins = (await listInstalled(ctx.claudeDir, project?.dir)).map(({ id, version, user, here, other }) => ({ id, version, user, here, other }));
+    return { status: 200, body: { plugins } };
+  });
+
+  /** A skill row as the page gets it: never the folder (rule 5). */
+  const skillRow = (r) => ({ name: clean(r.name, 200) ?? '', sources: [...r.sources], ...(r.plugin ? { plugin: r.plugin } : {}), description: r.description, userInvocable: r.userInvocable, modelInvocable: r.modelInvocable });
+
+  route('GET', /^\/api\/app\/skills$/, 0, async ({ query }) => {
+    const { project, failure } = await optionalProject(query);
+    if (failure) return failure;
+    return { status: 200, body: { skills: (await listSkills({ claudeDir: ctx.claudeDir, projectDir: project?.dir })).map(skillRow) } };
+  });
+
+  // 0.6.0 (PS, P2a): an optional ?project= gives installed.here for that project, as /plugins/installed does
+  route('GET', /^\/api\/app\/plugins\/info$/, 0, async ({ query }) => {
+    const { project, failure } = await optionalProject(query);
+    if (failure) return failure;
+    return pluginInfo(ctx.claudeDir, query.get('name'), project?.dir);
+  });
+
+  /** A project skill's SKILL.md for the editor: { body, editable: true }, or { editable: false, reason } when nika cannot keep it as it is. */
+  async function skillText(project, folder) {
+    try {
+      await checkProject(project);
+      const text = await readTarget(project.dir, skillPath(folder), SKILL_MAX);
+      if (text === null) return { editable: false, reason: 'ENOENT' };
+      const reason = skillTextReason(text);
+      return reason ? { editable: false, reason } : { body: text, editable: true };
+    } catch (e) {
+      const r = toResult(e);
+      return { editable: false, reason: r.body.code ?? (r.status === 400 ? 'EENCODING' : 'ENOENT') };
+    }
+  }
+
+  route('GET', /^\/api\/app\/skills\/info$/, 0, async ({ query }) => {
+    const name = query.get('name');
+    const plugin = query.get('plugin');
+    if (plugin !== null && !PLUGIN_NAME.test(plugin)) return errc(400, 'invalid', 'plugin must be a plugin like name@marketplace', 'ENAME');
+    if (name === null || !(plugin === null ? SKILL_NAME : COMMAND_NAME).test(name)) return errc(400, 'invalid', 'name must be a skill name', 'ENAME');
+    const { project, failure } = await optionalProject(query);
+    if (failure) return failure;
+    const row = (await listSkills({ claudeDir: ctx.claudeDir, projectDir: project?.dir }))
+      .find((r) => r.name === name && (plugin === null ? r.sources.length > 0 : r.plugin === plugin));
+    if (!row) return err(404, 'not_found', 'nika cannot find this skill');
+    const { headers } = skillDetails(row);
+    const body = { name: clean(row.name, 200) ?? '', sources: [...row.sources], ...(row.plugin ? { plugin: row.plugin } : {}), headers };
+    if (row.sources.includes('project')) { // user and plugin skills never get a body
+      const folder = plainFolder(row);
+      Object.assign(body, folder ? await skillText(project, folder) : { editable: false, reason: 'ENAME', message: FOLDER_REFUSED });
+    }
+    return { status: 200, body };
+  });
+
+  /**
+   * The plan of a SKILL.md edit: the text (SF checks, a closed header with a description), the project skill from nika's own
+   * listing, its file read as it is. The text keeps the file's line ends; a file nika cannot keep as it is is refused.
+   */
+  async function skillPlan(project, body) {
+    if (body.op !== 'edit') throw fail(400, 'invalid', 'op must be edit');
+    if (typeof body.name !== 'string' || !SKILL_NAME.test(body.name)) throw fail(400, 'invalid', 'name must be a skill name', 'ENAME');
+    const text = checkEditText(body.text, { max: SKILL_MAX });
+    const head = parseFrontmatter(text);
+    if (!isPlain(head) || typeof head.description !== 'string' || !head.description.trim()) throw fail(400, 'invalid', 'SKILL.md must start with a closed --- header that has a description', 'EFRONT');
+    await checkProject(project);
+    const row = (await listSkills({ claudeDir: ctx.claudeDir, projectDir: project.dir })).find((r) => r.name === body.name && r.sources.includes('project'));
+    if (!row) throw fail(409, 'conflict', 'this is not a skill of this project', 'ENOENT');
+    const folder = plainFolder(row);
+    if (!folder) throw fail(409, 'refused', FOLDER_REFUSED, 'ENAME');
+    const rel = skillPath(folder);
+    const current = await readTarget(project.dir, rel, SKILL_MAX);
+    if (current === null) throw fail(409, 'conflict', 'this skill is gone; reload the list', 'ENOENT');
+    const reason = skillTextReason(current);
+    if (reason === 'EEOL') throw fail(409, 'refused', 'SKILL.md mixes line endings; edit it in a text editor', reason);
+    if (reason) throw fail(409, 'refused', 'SKILL.md holds a control, bidi or zero-width character; edit it in a text editor', reason);
+    const next = withEol(text, eolOf(current));
+    if (Buffer.byteLength(next) > SKILL_MAX) throw fail(400, 'invalid', "with this file's line ends (CRLF), SKILL.md would pass 64 KB", 'EFBIG'); // the bound holds after the conversion
+    return planSave(project, [{ path: rel, current, next }], ctx);
+  }
+
+  route('POST', /^\/api\/app\/projects\/([^/]+)\/skills\/preview$/, SKILL_CAP, async ({ params, body }) => {
+    const { project, failure } = await projectOf({ project: segment(params[0], PROJECT_KEY) });
+    if (failure) return failure;
+    if (!sameKeys(body, SKILL_EDIT_KEYS)) return err(400, 'invalid', 'body must be { op: "edit", name, text }');
+    try {
+      const plan = await skillPlan(project, body);
+      return { status: 200, body: { files: publicFiles(plan).map((f) => ({ ...f, path: sentPath(f.path) })), hash: plan.hash } };
+    } catch (e) {
+      return skillResult(e);
+    }
+  });
+
+  route('POST', /^\/api\/app\/projects\/([^/]+)\/skills\/apply$/, SKILL_CAP, async ({ params, body }) => {
+    const { project, failure } = await projectOf({ project: segment(params[0], PROJECT_KEY) });
+    if (failure) return failure;
+    if (!sameKeys(body, [...SKILL_EDIT_KEYS, 'hash']) || typeof body.hash !== 'string' || !HASH.test(body.hash)) return err(400, 'invalid', 'body must be { op: "edit", name, text, hash } with the hash from the preview');
+    try {
+      return await withProjectLock(project.key, async () => {
+        const plan = await skillPlan(project, body);
+        if (plan.hash !== body.hash) throw fail(409, 'conflict', 'the skill changed since the preview; preview again', 'EHASH');
+        const r = await applySave(project, plan, {}, ctx);
+        return r.status === 200 ? { status: 200, body: { written: r.body.written.map(sentPath) } } : skillAnswer(r, false);
+      });
+    } catch (e) {
+      return skillResult(e);
+    }
+  });
 
   route('GET', /^\/api\/app\/templates$/, 0, async () => ({
     status: 200,
@@ -998,12 +1194,12 @@ export function createAppApi({ secret, ctx, deps }) {
 
   route('GET', /^\/api\/app\/commands$/, 0, async ({ query }) => {
     let projectDir;
-    let applied = []; // the plugins applied to the project (nika's own saved list, never anything from the request): they come before the built-ins
+    let applied = []; // the plugins applied to the project (0.6.0, PS, P2a: effective On and installed for it, from nika's own config, never the request): they come before the built-ins
     if (query.has('project')) {
       const { project, failure } = await projectOf({ project: query.get('project') });
       if (failure) return failure;
       projectDir = project.dir;
-      applied = (await getProjectConfig(project.key, ctx.env)).plugins;
+      applied = await pluginsOn((await loadConfig(ctx.env)).config, project, ctx.claudeDir);
     }
     return { status: 200, body: { commands: await deps.listCommands({ claudeDir: ctx.claudeDir, projectDir, applied, now: ctx.now() }) } };
   });
@@ -1098,6 +1294,10 @@ export function createAppApi({ secret, ctx, deps }) {
       }
       reply(res, await hit.r.handler({ params: hit.m.slice(1), query: url.searchParams, body, req }));
     } catch (e) {
+      if (e?.configFull && !res.headersSent) { // 0.6.0 (PS, P2a): any store write that would pass 256 KB; nothing was written
+        reply(res, errc(409, 'config-full', e.message, 'EFBIG'));
+        return true;
+      }
       console.error(`nika: ${req.method} ${p.slice(0, 200)} failed:`, e);
       if (!res.headersSent) reply(res, err(500, 'internal', 'internal error'));
       else res.destroy(e);

@@ -9,7 +9,12 @@ import { fileURLToPath } from 'node:url';
 import { isRealDir } from './fsafe.js';
 import { checkComponents } from './fwrite.js';
 import { configDir } from './paths.js';
-import { loadConfig, effectiveModels, effectiveAgents } from './store.js';
+import { loadConfig, effectiveModels, effectiveAgents, effectivePlugins, effectiveSkills } from './store.js';
+import { defaultConfig } from './config.js';
+import { listInstalled } from './collect/plugins.js';
+import { listSkills } from './collect/commands.js';
+import { SKILL_STATES } from './ids.js';
+import { clean } from './text.js';
 import { fail, toResult, sha, checkProject, readText, readTarget, planSave, publicFiles, withProjectLock, applySave } from './project-save.js';
 
 /** Bump when the built-in template or its placeholder set changes: files written with an older value become `outdated`. */
@@ -31,6 +36,11 @@ const BUILTIN = fileURLToPath(new URL('../templates/orchestration.md', import.me
 const MARKER = /^<!-- nika:orchestration v(\d{1,6}) sha256:([0-9a-f]{64}) -->\n/;
 const PLACEHOLDER = /\{\{\s*([A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)*)\s*\}\}/g;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+// 0.6.0 (PS, P2a): the preview's warnings for the plugin and skill merge into settings.local.json
+const NOT_INSTALLED = (id) => `\`${id}\` is On but not installed for this project. Install it here first.`;
+const SKILL_MISSING = (name) => `\`${name}\` is set but nika cannot find this skill.`;
+const PART_UNREADABLE = (part) => `\`${part}\` in this file is not an object, so nika leaves that part alone.`;
+const OVERRIDE_INVALID = (name, value) => `Claude skips this whole file while \`${name}\` has the invalid value \`${value}\`. Fix it in the file, or set this skill here.`;
 // shortcut: a line match, not gitignore semantics (no negation, no nested .gitignore files, no global excludes)
 const IGNORING_LINES = new Set([
   '.claude/settings.local.json', '/.claude/settings.local.json', '**/.claude/settings.local.json',
@@ -39,6 +49,7 @@ const IGNORING_LINES = new Set([
 ]);
 
 const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 /**
  * AGENTS.md is never followed and a FIFO is never opened: its type comes from lstat first. `absent`, `file`, `link` (a symlink)
@@ -69,7 +80,7 @@ export function render(template, values) {
   return out;
 }
 
-function valuesFor(config, project) {
+function valuesFor(config, project, on) {
   const rc = config.remoteControl;
   const agents = effectiveAgents(config, project.key); // the project's own values, else Settings'
   return {
@@ -78,7 +89,7 @@ function valuesFor(config, project) {
     limits: { maxAgents: agents.maxAgents },
     permissionMode: agents.permissionMode,
     remoteControl: !rc.enabled ? 'off' : `on (name prefix: ${rc.prefix || 'the project name'})`,
-    plugins: (config.perProject[project.key]?.plugins ?? []).map((p) => `\`${p}\``).join(', ') || 'none',
+    plugins: on.map((p) => `\`${p}\``).join(', ') || 'none', // 0.6.0 (PS, P2a): the effective On plugins installed for the project
   };
 }
 
@@ -93,10 +104,10 @@ async function loadTemplate(config, env) {
 }
 
 /** The file content nika writes: marker line, then the rendered body (marker carries the body's hash). */
-async function renderRules(config, project, env) {
+async function renderRules(config, project, env, on) {
   let body;
   try {
-    body = render(await loadTemplate(config, env), valuesFor(config, project));
+    body = render(await loadTemplate(config, env), valuesFor(config, project, on));
   } catch (err) {
     if (err.code === 'EPLACEHOLDER') throw fail(400, 'invalid', `template: ${err.message}`);
     throw err;
@@ -218,13 +229,50 @@ function hasForbiddenKey(root) {
   return false;
 }
 
+/** A JSON object from a file's text, else {} (invalid JSON, another type, no file). Never throws. */
+function parseLoose(text) {
+  try {
+    const v = text === null ? null : JSON.parse(text);
+    return isPlain(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
+
 /**
- * T5: parses the current settings.local.json, replaces only `enabledPlugins` (selected → true, other `true` entries
- * removed, `false` entries untouched) and copies every other key verbatim. Returns the new text, or `current` when nothing
- * changes, or null when there is no file and nothing to write. Never interprets hooks, permissions, env, apiKeyHelper,
- * mcpServers or model.
+ * 0.6.0 (PS, P2a): what Apply writes for the effective states (`effectivePlugins` / `effectiveSkills`, A to Z). A plugin On is
+ * `true` only when it is installed for the project (`installed`: user scope, or this project's project or local scope), else a
+ * warning; Off is `false` when it is installed or already in the file (`cur`, the parsed file). A skill state is written only
+ * for a skill nika found as a user or project skill (`found`), and only with one of Claude's four values. Pure.
  */
-function settingsWith(current, selected) {
+export function wantFor({ plugins, skills, installed, found }, cur) {
+  const want = { plugins: {}, skills: {} };
+  const warnings = [];
+  const inFile = isPlain(cur?.enabledPlugins) ? cur.enabledPlugins : {};
+  for (const [id, { state }] of Object.entries(plugins)) {
+    if (state === 'on' && installed.has(id)) want.plugins[id] = true;
+    else if (state === 'on') warnings.push(NOT_INSTALLED(id));
+    else if (state === 'off' && (installed.has(id) || hasOwn(inFile, id))) want.plugins[id] = false;
+  }
+  for (const [name, { state }] of Object.entries(skills)) {
+    if (!SKILL_STATES.includes(state)) continue;
+    if (found.has(name)) want.skills[name] = state;
+    else warnings.push(SKILL_MISSING(name));
+  }
+  return { want, warnings };
+}
+
+/**
+ * T5, 0.6.0 (PS, P2a): merges `want` (`{ plugins: { id: true|false }, skills: { name: state } }`) into the current
+ * settings.local.json. Nothing wanted: `current` as it is, not even parsed (an absent file stays absent). Else each wanted entry
+ * is set in place in `enabledPlugins` / `skillOverrides` or appended; every other entry (other `true` plugins included) and every
+ * other key are copied verbatim and asserted deep-equal. A part that is not an object is left alone with a warning; a foreign
+ * `skillOverrides` value that is not one of Claude's four values is kept and named. Returns `{ next, warnings }`: `next` is the
+ * new text, `current` when nothing changes, or null when there is no file and nothing to write. Never interprets hooks,
+ * permissions, env, apiKeyHelper, mcpServers or model.
+ */
+export function settingsWith(current, want) {
+  if (!Object.keys(want.plugins).length && !Object.keys(want.skills).length) return { next: current, warnings: [] };
   const invalid = (m) => fail(400, 'invalid', `${SETTINGS}: ${m}`);
   let obj = {};
   if (current !== null) {
@@ -236,48 +284,73 @@ function settingsWith(current, selected) {
     if (!isPlain(obj)) throw invalid('not a JSON object');
     if (hasForbiddenKey(obj)) throw invalid('contains a __proto__, constructor or prototype key');
   }
-  const prev = obj.enabledPlugins;
-  if (prev !== undefined && !isPlain(prev)) throw invalid('enabledPlugins is not an object');
-  const plugins = {};
-  for (const [k, v] of Object.entries(prev ?? {})) if (v !== true || selected.includes(k)) plugins[k] = v;
-  for (const p of selected) plugins[p] = true;
-
-  const next = {};
-  for (const k of Object.keys(obj)) next[k] = k === 'enabledPlugins' ? plugins : obj[k];
-  if (prev === undefined && Object.keys(plugins).length) next.enabledPlugins = plugins;
-  if (isDeepStrictEqual(next, obj)) return current; // keep the file's own formatting when nothing changes
+  const warnings = [];
+  const parts = { enabledPlugins: want.plugins, skillOverrides: want.skills };
+  const next = { ...obj }; // keeps the key order; a new part is appended
+  for (const [key, part] of Object.entries(parts)) {
+    if (!Object.keys(part).length) continue;
+    if (hasOwn(obj, key) && !isPlain(obj[key])) warnings.push(PART_UNREADABLE(key));
+    else next[key] = { ...obj[key], ...part }; // set in place, or appended when new
+  }
+  if (isPlain(obj.skillOverrides)) {
+    for (const [name, v] of Object.entries(obj.skillOverrides)) if (!hasOwn(want.skills, name) && !SKILL_STATES.includes(v)) warnings.push(OVERRIDE_INVALID(clean(name, 100) ?? '?', clean(String(v), 40) ?? ''));
+  }
+  if (hasForbiddenKey(next)) throw invalid('contains a __proto__, constructor or prototype key');
+  if (isDeepStrictEqual(next, obj)) return { next: current, warnings }; // keep the file's own formatting when nothing changes
   const text = `${JSON.stringify(next, null, 2)}\n`;
 
-  // deep-equal assertion: every other key must survive the rewrite
-  const again = JSON.parse(text);
-  const kept = Object.keys(again).filter((k) => k !== 'enabledPlugins');
-  const same = kept.length === Object.keys(obj).filter((k) => k !== 'enabledPlugins').length
-    && kept.every((k) => Object.prototype.hasOwnProperty.call(obj, k) && isDeepStrictEqual(again[k], obj[k]));
-  if (!same) throw invalid('a value does not survive a rewrite');
-  return text;
+  // deep-equal assertion: every value outside the wanted entries must survive the rewrite
+  const outside = (o) => {
+    const r = { ...o };
+    for (const [key, part] of Object.entries(parts)) {
+      if (!isPlain(o[key])) continue;
+      const m = { ...o[key] };
+      for (const name of Object.keys(part)) delete m[name];
+      if (Object.keys(m).length || hasOwn(obj, key)) r[key] = m;
+      else delete r[key];
+    }
+    return r;
+  };
+  if (!isDeepStrictEqual(outside(JSON.parse(text)), outside(obj))) throw invalid('a value does not survive a rewrite');
+  return { next: text, warnings };
 }
 
 /**
- * What the preview may show of settings.local.json: `{"enabledPlugins": …}` before and after (pretty JSON), and how many
- * other top-level keys the file has. The values of those keys (env, permissions, hooks, …) never leave this module. A
- * missing file shows an empty "before". Never throws: an unreadable file is only ever `unchanged` (no selection).
+ * What the preview may show of settings.local.json: `{"enabledPlugins": ..., "skillOverrides": ...}` before and after (pretty JSON;
+ * an absent part is left out; skillOverrides since 0.6.0, PS, P2a), and how many other top-level keys the file has. The values
+ * of those keys (env, permissions, hooks, ...) never leave this module. A missing file shows an empty "before". Never throws: an
+ * unreadable file is only ever `unchanged` (nothing wanted).
  */
 function settingsView(current, next) {
-  const parse = (text) => {
-    try {
-      const v = text === null ? null : JSON.parse(text);
-      return isPlain(v) ? v : {};
-    } catch {
-      return {};
-    }
-  };
-  const block = (obj) => `${JSON.stringify({ enabledPlugins: obj.enabledPlugins }, null, 2)}\n`;
-  const after = parse(next);
+  const block = (obj) => `${JSON.stringify({ enabledPlugins: obj.enabledPlugins, skillOverrides: obj.skillOverrides }, null, 2)}\n`;
+  const after = parseLoose(next);
   return {
-    from: current === null ? '' : block(parse(current)),
+    from: current === null ? '' : block(parseLoose(current)),
     to: block(after),
-    keptKeys: Object.keys(after).filter((k) => k !== 'enabledPlugins').length,
+    keptKeys: Object.keys(after).filter((k) => k !== 'enabledPlugins' && k !== 'skillOverrides').length,
   };
+}
+
+/** 0.6.0 (PS, P2a): the ids of the plugins installed for the project folder `dir` (user scope, or its project or local scope). */
+async function installedHere(claudeDir, dir) {
+  return new Set((await listInstalled(claudeDir, dir)).filter((p) => p.user || p.here).map((p) => p.id));
+}
+
+/** 0.6.0 (PS, P2a): the names of the user and project skills nika lists for the project folder `dir` (plugin skills left out). */
+async function foundSkills(claudeDir, dir) {
+  return new Set((await listSkills({ claudeDir, projectDir: dir })).filter((s) => s.sources.length).map((s) => s.name));
+}
+
+/** 0.6.0 (PS, P2a): the effective On plugin ids that are installed, in the order of `plugins` (A to Z). */
+const onList = (plugins, installed) => Object.keys(plugins).filter((id) => plugins[id].state === 'on' && installed.has(id));
+
+/**
+ * 0.6.0 (PS, P2a): the plugins Apply turns on for `project` (effective On and installed for it, A to Z): the template's
+ * {{plugins}} and the palette's `applied` list. Reads Claude's folder only when a plugin has a state.
+ */
+export async function pluginsOn(config, project, claudeDir) {
+  const plugins = effectivePlugins(config, project.key);
+  return Object.keys(plugins).length ? onList(plugins, await installedHere(claudeDir, project.dir)) : [];
 }
 
 // ------------------------------------------------------------------------------------------------------------------ plan
@@ -295,18 +368,28 @@ async function plan(project, ctx = {}) {
   const entries = [];
   const add = (rel, current, next, extra = {}, skip = false, more = {}) => entries.push({ path: rel, current, next, extra, skip, ...more });
 
-  const rulesNext = await renderRules(config, project, env);
+  // 0.6.0 (PS, P2a): the effective plugin and skill states; Claude's folder is read only for the kinds that have one
+  const states = { plugins: effectivePlugins(config, project.key), skills: effectiveSkills(config, project.key) };
+  const claudeDir = ctx.claudeDir ?? defaultConfig(env).claudeDir;
+  const installed = Object.keys(states.plugins).length ? await installedHere(claudeDir, dir) : new Set();
+  const rulesNext = await renderRules(config, project, env, onList(states.plugins, installed));
   const rulesCurrent = await readTarget(dir, RULES);
   add(RULES, rulesCurrent, rulesNext, { foreign: rulesCurrent !== null && classify(rulesCurrent) === 'foreign' });
 
   const instructions = await planInstructions(dir, ctx);
   for (const f of instructions.files) add(f.path, f.current, f.next, f.extra, f.skip);
 
-  // plugins are managed only for projects the user configured; no entry means enabledPlugins stays as it is
-  const selected = config.perProject[project.key]?.plugins;
+  // only items with an effective state change; with none, the file stays as it is (0.6.0, PS, P2a)
   const settingsCurrent = await readTarget(dir, SETTINGS);
-  const settingsNext = selected === undefined ? settingsCurrent : settingsWith(settingsCurrent, selected);
-  // a new settings.local.json is 0600 (user-local settings); the diff shows only the enabledPlugins block, the hash still covers the whole file
+  let settingsNext = settingsCurrent;
+  if (Object.keys(states.plugins).length || Object.keys(states.skills).length) {
+    const found = Object.keys(states.skills).length ? await foundSkills(claudeDir, dir) : new Set();
+    const wanted = wantFor({ ...states, installed, found }, parseLoose(settingsCurrent));
+    const merged = settingsWith(settingsCurrent, wanted.want);
+    settingsNext = merged.next;
+    warnings.push(...wanted.warnings, ...merged.warnings);
+  }
+  // a new settings.local.json is 0600 (user-local settings); the diff shows only the enabledPlugins and skillOverrides blocks, the hash still covers the whole file
   add(SETTINGS, settingsCurrent, settingsNext, { keysPreserved: true }, false, { newMode: 0o600, view: settingsView });
 
   if (!(await exists(path.join(dir, '.git')))) warnings.push('no .git in the project folder: not a git repository (or a subfolder of one)');

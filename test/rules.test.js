@@ -1,13 +1,15 @@
 // Apply orchestration rules (ADR 0006; T5 settings merge, T8 symlinks and hard links); temp dirs and synthetic data only.
-import { test, describe, after } from 'node:test';
+import { test, describe, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { render, rulesState, preview, apply, TEMPLATE_VERSION } from '../src/rules.js';
-import { addProject, loadConfig, saveConfig, updateSettings, updateProjectConfig } from '../src/store.js';
+import * as rulesMod from '../src/rules.js';
+import { addProject, loadConfig, saveConfig, updateSettings, updateProjectConfig, setItemState } from '../src/store.js';
 import { configDir, backupsDir } from '../src/paths.js';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nika-rules-')));
@@ -19,16 +21,27 @@ const mode = (p) => fs.lstatSync(p).mode & 0o777;
 const IMPORT = '@rules/orchestration.md';
 
 let counter = 0;
-/** A fresh fake machine: config and state dirs, one registered project folder, optional plugin selection. */
-async function world({ git = false, plugins } = {}) {
+/**
+ * A fresh fake machine: config, state and Claude dirs, one registered project folder, optional plugin selection. Since 0.6.0
+ * (PS, P2a) Apply writes `true` only for a plugin installed for the project, so the selected plugins (or `installed`) get a user
+ * install record in the fake Claude dir (`CLAUDE_CONFIG_DIR`, never the real one).
+ */
+async function world({ git = false, plugins, installed = plugins } = {}) {
   const base = path.join(root, `w${counter++}`);
-  const env = { NIKA_CONFIG_DIR: path.join(base, 'cfg'), XDG_STATE_HOME: path.join(base, 'state') };
+  const env = { NIKA_CONFIG_DIR: path.join(base, 'cfg'), XDG_STATE_HOME: path.join(base, 'state'), CLAUDE_CONFIG_DIR: path.join(base, 'claude') };
   const dir = path.join(base, 'repo');
   fs.mkdirSync(dir, { recursive: true });
   if (git) fs.mkdirSync(path.join(dir, '.git'));
   const project = await addProject(dir, env);
+  if (installed?.length) install({ env }, Object.fromEntries(installed.map((id) => [id, [{ scope: 'user', version: '1.0.0' }]])));
   if (plugins) await setPlugins({ env, project }, plugins);
   return { base, env, dir, project, ctx: { env, now: () => NOW } };
+}
+/** 0.6.0 (PS, P2a): writes the fake Claude dir's installed_plugins.json: `{ id: [records] }`. */
+function install(w, records) {
+  const file = path.join(w.env.CLAUDE_CONFIG_DIR, 'plugins', 'installed_plugins.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ version: 2, plugins: records }));
 }
 async function setPlugins(w, list) {
   const { config } = await loadConfig(w.env);
@@ -1056,7 +1069,7 @@ describe('settings.local.json merge (T5)', () => {
     extra: { n: 1.5, big: 1e21, nested: [1, [2, { a: null }]], s: 'café', t: true },
   };
 
-  test('(+) other keys survive deep-equal and in order; enabledPlugins: selected true, stale true removed, false kept', async () => {
+  test('(+) other keys survive deep-equal and in order; enabledPlugins: selected true, other true entries kept (0.6.0), false kept', async () => {
     const w = await world({ plugins: ['keep@demo-market', 'new-one@demo-market'] });
     put(w, '.claude/settings.local.json', JSON.stringify(ORIGINAL));
     const body = await prev(w);
@@ -1066,7 +1079,7 @@ describe('settings.local.json merge (T5)', () => {
     assert.equal(result.status, 200, JSON.stringify(result.body));
     const text = get(w, '.claude/settings.local.json');
     const out = JSON.parse(text);
-    assert.deepEqual(out.enabledPlugins, { 'off-one@demo-market': false, 'keep@demo-market': true, 'new-one@demo-market': true });
+    assert.deepEqual(out.enabledPlugins, { 'old-one@demo-market': true, 'off-one@demo-market': false, 'keep@demo-market': true, 'new-one@demo-market': true });
     assert.deepEqual(Object.keys(out), Object.keys(ORIGINAL));
     const { enabledPlugins: _a, ...restOut } = out;
     const { enabledPlugins: _b, ...restIn } = ORIGINAL;
@@ -1083,11 +1096,11 @@ describe('settings.local.json merge (T5)', () => {
     assert.deepEqual(Object.keys(JSON.parse(get(w, '.claude/settings.local.json'))), ['model', 'env', 'enabledPlugins']);
   });
 
-  test('(+) a selection of other plugins removes every true entry that is not selected, keeps false ones', async () => {
+  test('(+) a selection of other plugins keeps every other entry, true and false (0.6.0: only items with an effective state change)', async () => {
     const w = await world({ plugins: ['alpha@demo-market'] });
     put(w, '.claude/settings.local.json', '{"enabledPlugins":{"a@b-c":true,"d@b-c":false}}');
     await go(w, await prev(w));
-    assert.deepEqual(JSON.parse(get(w, '.claude/settings.local.json')), { enabledPlugins: { 'd@b-c': false, 'alpha@demo-market': true } });
+    assert.deepEqual(Object.entries(JSON.parse(get(w, '.claude/settings.local.json')).enabledPlugins), [['a@b-c', true], ['d@b-c', false], ['alpha@demo-market', true]]);
   });
 
   test('(+) nothing to change keeps the file byte for byte (formatting included); no file and no plugins stays absent', async () => {
@@ -1114,21 +1127,22 @@ describe('settings.local.json merge (T5)', () => {
     assert.equal(get(w, '.claude/settings.local.json'), 'not json');
   });
 
-  test('(+) the selected plugins come from perProject[key].plugins, as the project page saves them', async () => {
-    const w = await world();
-    await updateProjectConfig(w.project.key, { plugins: ['zed@demo-market', 'alpha@demo-market'] }, w.env);
+  test('(+) the plugins come from the effective states and the installed plugins (0.6.0), saved item by item as the project page does', async () => {
+    const w = await world({ installed: ['zed@demo-market', 'alpha@demo-market'] });
+    await setItemState('project', w.project.key, 'plugin', 'zed@demo-market', 'on', w.env);
+    await setItemState('project', w.project.key, 'plugin', 'alpha@demo-market', 'on', w.env);
     put(w, '.claude/settings.local.json', '{"model":"x","enabledPlugins":{"old@demo-market":true,"off@demo-market":false}}');
     const body = await prev(w);
     await go(w, body);
-    assert.deepEqual(JSON.parse(get(w, '.claude/settings.local.json')), { model: 'x', enabledPlugins: { 'off@demo-market': false, 'zed@demo-market': true, 'alpha@demo-market': true } });
-    assert.match(get(w, 'rules/orchestration.md'), /`zed@demo-market`, `alpha@demo-market`/, 'the rules text lists them too');
+    assert.deepEqual(JSON.parse(get(w, '.claude/settings.local.json')), { model: 'x', enabledPlugins: { 'old@demo-market': true, 'off@demo-market': false, 'alpha@demo-market': true, 'zed@demo-market': true } });
+    assert.match(get(w, 'rules/orchestration.md'), /`alpha@demo-market`, `zed@demo-market`/, 'the rules text lists them too, A to Z');
   });
 
-  test('(−) removing the list on the project page (or an entry without plugins) leaves enabledPlugins as it is', async () => {
-    const w = await world();
+  test('(\u2212) a state set and then cleared on the project page (or an entry without plugins) leaves the file as it is (0.6.0: no effective state)', async () => {
+    const w = await world({ installed: ['alpha@demo-market'] });
     const file = '{"enabledPlugins":{"keep@demo-market":true}}';
-    await updateProjectConfig(w.project.key, { plugins: ['alpha@demo-market'] }, w.env);
-    await updateProjectConfig(w.project.key, { plugins: [] }, w.env);
+    await setItemState('project', w.project.key, 'plugin', 'alpha@demo-market', 'on', w.env);
+    await setItemState('project', w.project.key, 'plugin', 'alpha@demo-market', null, w.env);
     put(w, '.claude/settings.local.json', file);
     assert.equal(entry(await prev(w), '.claude/settings.local.json').action, 'unchanged');
     const v = await world();
@@ -1166,17 +1180,26 @@ describe('settings.local.json merge (T5)', () => {
     delete raw.perProject;
     raw.plugins = { perProject: { [w.project.key]: ['legacy@demo-market'] } };
     fs.writeFileSync(file, JSON.stringify(raw));
+    install(w, { 'legacy@demo-market': [{ scope: 'user', version: '1.0.0' }] }); // 0.6.0 (PS, P2a): On is written only when installed
     put(w, '.claude/settings.local.json', '{}');
     await go(w, await prev(w));
     assert.deepEqual(JSON.parse(get(w, '.claude/settings.local.json')), { enabledPlugins: { 'legacy@demo-market': true } });
   });
 
-  test('(−) invalid JSON, non-objects, empty file, bad enabledPlugins and __proto__ / constructor / prototype keys are 400 invalid, nothing written', async () => {
+  test('(\u2212) invalid JSON, non-objects, empty file and __proto__ / constructor / prototype keys are 400 invalid, nothing written; a bad enabledPlugins is left alone with a warning (0.6.0)', async () => {
     const bad = [
       '{ nope', '', '[]', 'null', '"s"', '3', '{"a":1,}',
       '{"__proto__":{"x":1}}', '{"a":{"b":[{"__proto__":{}}]}}', '{"constructor":{}}', '{"deep":{"prototype":1}}', '{"enabledPlugins":{"__proto__":true}}',
-      '{"enabledPlugins":[]}', '{"enabledPlugins":"x"}', '{"enabledPlugins":null}',
     ];
+    for (const text of ['{"enabledPlugins":[]}', '{"enabledPlugins":"x"}', '{"enabledPlugins":null}']) {
+      const w = await world({ plugins: ['alpha@demo-market'] });
+      put(w, '.claude/settings.local.json', text);
+      const p = await preview(w.project, w.ctx);
+      assert.deepEqual([p.status, entry(p.body, '.claude/settings.local.json').action], [200, 'unchanged'], text);
+      assert.ok(p.body.warnings.includes('`enabledPlugins` in this file is not an object, so nika leaves that part alone.'), text);
+      assert.equal((await go(w, p.body)).status, 200, text);
+      assert.equal(get(w, '.claude/settings.local.json'), text, text);
+    }
     for (const text of bad) {
       const w = await world({ plugins: ['alpha@demo-market'] });
       put(w, '.claude/settings.local.json', text);
@@ -1212,15 +1235,15 @@ describe('settings.local.json preview: enabledPlugins block only (contract §3)'
   };
   const leaks = (body) => SECRETS.filter((x) => JSON.stringify(body).includes(x));
 
-  test('(+) update: the diff is the enabledPlugins block before and after, keptKeys counts the other keys', async () => {
+  test('(+) update: the diff is the enabledPlugins block before and after (other true entries kept, 0.6.0), keptKeys counts the other keys', async () => {
     const w = await world({ plugins: ['keep@demo-market', 'new-one@demo-market'] });
     put(w, settings, JSON.stringify({ ...WITH_SECRETS }));
     const s = entry(await prev(w), settings);
     assert.deepEqual(Object.keys(s), ['path', 'action', 'diff', 'keysPreserved', 'keptKeys']);
     assert.deepEqual([s.action, s.keysPreserved, s.keptKeys], ['update', true, 6]);
     assert.equal(s.diff, [
-      '--- a/.claude/settings.local.json', '+++ b/.claude/settings.local.json', '@@ -1,7 +1,7 @@',
-      ' {', '   "enabledPlugins": {', '-    "old-one@demo-market": true,', '     "off-one@demo-market": false,',
+      '--- a/.claude/settings.local.json', '+++ b/.claude/settings.local.json', '@@ -2,6 +2,7 @@',
+      '   "enabledPlugins": {', '     "old-one@demo-market": true,', '     "off-one@demo-market": false,',
       '-    "keep@demo-market": true', '+    "keep@demo-market": true,', '+    "new-one@demo-market": true', '   }', ' }', '',
     ].join('\n'));
   });
@@ -1260,7 +1283,7 @@ describe('settings.local.json preview: enabledPlugins block only (contract §3)'
 
   test('(−) the secrets stay out of an error response too, and a settings file that is not valid JSON never has its text echoed', async () => {
     const w = await world({ plugins: ['alpha@demo-market'] });
-    put(w, settings, `{"env":{"TOKEN":"${SECRETS[0]}"},"enabledPlugins":[]}`);
+    put(w, settings, `{"env":{"TOKEN":"${SECRETS[0]}"},"constructor":{}}`); // 0.6.0: a bad enabledPlugins is no longer an error
     const r = await preview(w.project, w.ctx);
     assert.equal(r.status, 400);
     assert.deepEqual(leaks(r.body), []);
@@ -1272,9 +1295,10 @@ describe('settings.local.json preview: enabledPlugins block only (contract §3)'
   });
 
   test('(+) the plan hash still covers the full file: a change to a hidden value is a different hash and apply refuses the stale one', async () => {
-    const w = await world({ plugins: ['keep@demo-market'] });
+    const w = await world({ plugins: ['keep@demo-market', 'new-one@demo-market'] }); // 0.6.0: new-one keeps the file an update
     put(w, settings, JSON.stringify(WITH_SECRETS));
     const a = await prev(w);
+    assert.notEqual(entry(a, settings).diff, '');
     put(w, settings, JSON.stringify({ ...WITH_SECRETS, env: { TOKEN: 'SYNTH-OTHER-VALUE' } }));
     const b = await prev(w);
     assert.equal(entry(a, settings).diff, entry(b, settings).diff, 'the page cannot tell the two files apart');
@@ -1288,7 +1312,7 @@ describe('settings.local.json preview: enabledPlugins block only (contract §3)'
     const out = JSON.parse(get(w, settings));
     assert.deepEqual(out.env, { TOKEN: 'SYNTH-OTHER-VALUE' });
     assert.deepEqual(out.hooks, WITH_SECRETS.hooks);
-    assert.deepEqual(out.enabledPlugins, { 'off-one@demo-market': false, 'keep@demo-market': true });
+    assert.deepEqual(out.enabledPlugins, { 'old-one@demo-market': true, 'off-one@demo-market': false, 'keep@demo-market': true, 'new-one@demo-market': true });
   });
 });
 
@@ -1771,5 +1795,289 @@ describe('local template', () => {
     await saveConfig(config, dirLink.env);
     assert.deepEqual((await preview(dirLink.project, dirLink.ctx)).body.code, 'ENOENT');
     for (const x of [w, big, sym, bin, dirLink]) assert.deepEqual(fs.readdirSync(x.dir), []);
+  });
+});
+
+// 0.6.0 (PS, P2a): Apply merges the effective plugin and skill states (Settings, then the project) into settings.local.json: a
+// plugin `true` only when it is installed for the project, a skill only when nika found it as a user or project skill, every
+// other entry kept, the file left alone when nothing has a state.
+describe('settings.local.json merge at two levels (0.6.0, PS, P2a)', () => {
+  const settings = '.claude/settings.local.json';
+  const A = 'alpha@demo-market';
+  const B = 'beta@demo-market';
+  const C = 'gamma@demo-market';
+  const D = 'delta@demo-market';
+  const E = 'epsilon@demo-market';
+  const at = (w, level, kind, name, st) => setItemState(level, level === 'settings' ? null : w.project.key, kind, name, st, w.env);
+  const userSkill = (w, name, fields = 'description: d') => {
+    const f = path.join(w.env.CLAUDE_CONFIG_DIR, 'skills', name, 'SKILL.md');
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, `---\n${fields}\n---\nbody\n`);
+  };
+  const projectSkill = (w, name) => put(w, `.claude/skills/${name}/SKILL.md`, '---\ndescription: d\n---\nbody\n');
+  const NOT_INSTALLED = (id) => `\`${id}\` is On but not installed for this project. Install it here first.`;
+  const MISSING = (name) => `\`${name}\` is set but nika cannot find this skill.`;
+  const UNREADABLE = (part) => `\`${part}\` in this file is not an object, so nika leaves that part alone.`; // 0.6.0 (PS, P2a): names its part
+  const INVALID = (name, value) => `Claude skips this whole file while \`${name}\` has the invalid value \`${value}\`. Fix it in the file, or set this skill here.`; // 0.6.0 (PS, P2a): and the value
+  const stateWarnings = (body) => body.warnings.filter((x) => !/gitignored|git repository/.test(x));
+
+  test('(+) want true and false are written; other entries are kept, true included; the key order is kept and new keys are appended', async () => {
+    const w = await world({ installed: [A, B, C] });
+    await at(w, 'project', 'plugin', A, 'on');
+    await at(w, 'settings', 'plugin', B, 'off');
+    await at(w, 'settings', 'plugin', C, 'on');
+    await at(w, 'project', 'plugin', C, 'off');
+    await at(w, 'project', 'plugin', D, 'off');
+    await at(w, 'settings', 'plugin', E, 'off');
+    put(w, settings, JSON.stringify({ model: 'x', enabledPlugins: { 'old@demo-market': true, [B]: true, [E]: true, 'keep@demo-market': false }, after: 1 }));
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), []);
+    assert.equal((await go(w, body)).status, 200);
+    const out = JSON.parse(get(w, settings));
+    assert.deepEqual(Object.keys(out), ['model', 'enabledPlugins', 'after']);
+    assert.deepEqual(Object.entries(out.enabledPlugins), [['old@demo-market', true], [B, false], [E, false], ['keep@demo-market', false], [A, true], [C, false]],
+      'B and E are set in place (E is Off and in the file though not installed), A and C are appended, D (Off, not installed, not in the file) is not written');
+  });
+
+  test('(+) skillOverrides gets each of the four values for user and project skills; a project state wins over Settings; other entries are kept', async () => {
+    const w = await world();
+    for (const n of ['s-on', 's-name', 's-slash']) userSkill(w, n);
+    projectSkill(w, 'p-off');
+    await at(w, 'settings', 'skill', 's-on', 'on');
+    await at(w, 'settings', 'skill', 's-name', 'off');
+    await at(w, 'project', 'skill', 's-name', 'name-only');
+    await at(w, 'settings', 'skill', 's-slash', 'user-invocable-only');
+    await at(w, 'project', 'skill', 'p-off', 'off');
+    put(w, settings, '{"skillOverrides":{"other-skill":"off","s-on":"off"}}');
+    await go(w, await prev(w));
+    assert.deepEqual(Object.entries(JSON.parse(get(w, settings)).skillOverrides), [
+      ['other-skill', 'off'], ['s-on', 'on'], ['p-off', 'off'], ['s-name', 'name-only'], ['s-slash', 'user-invocable-only'],
+    ]);
+    assert.equal(mode(path.join(w.dir, settings)), 0o644 & ~0o022, 'an existing file keeps its mode (minus group and other write)');
+    const v = await world();
+    userSkill(v, 's-on');
+    await at(v, 'settings', 'skill', 's-on', 'name-only');
+    await go(v, await prev(v));
+    assert.deepEqual([JSON.parse(get(v, settings)), mode(path.join(v.dir, settings))], [{ skillOverrides: { 's-on': 'name-only' } }, 0o600], 'a new file is 0600');
+  });
+
+  test('(+) no effective state: the file stays byte for byte even when it is not JSON, an absent file is not created, Claude\'s folder is not read', async () => {
+    const w = await world({ installed: [A] });
+    userSkill(w, 's-on');
+    await at(w, 'project', 'plugin', A, 'on');
+    await at(w, 'project', 'plugin', A, null);
+    put(w, settings, 'not json');
+    const opened = [];
+    const realOpen = fsp.open;
+    const realOpendir = fsp.opendir;
+    const realReaddir = fsp.readdir;
+    const spies = [
+      mock.method(fsp, 'open', function (f, ...r) { opened.push(String(f)); return realOpen.call(this, f, ...r); }),
+      mock.method(fsp, 'opendir', function (f, ...r) { opened.push(String(f)); return realOpendir.call(this, f, ...r); }),
+      mock.method(fsp, 'readdir', function (f, ...r) { opened.push(String(f)); return realReaddir.call(this, f, ...r); }),
+    ];
+    let body;
+    try {
+      body = await prev(w);
+    } finally {
+      for (const s of spies) s.mock.restore();
+    }
+    assert.equal(entry(body, settings).action, 'unchanged');
+    assert.ok(opened.some((f) => f.startsWith(w.project.dir)), 'the spies saw the preview read the project, so they are live');
+    assert.deepEqual(opened.filter((f) => f.startsWith(w.env.CLAUDE_CONFIG_DIR)), [], 'nothing under the Claude dir was opened or listed');
+    await go(w, body);
+    assert.equal(get(w, settings), 'not json');
+    const v = await world();
+    await go(v, await prev(v));
+    assert.equal(has(v, '.claude'), false);
+  });
+
+  test('(+) plugin states only: no skill folder is listed (Claude\'s, the project\'s or a plugin\'s); installed_plugins.json is read', async () => {
+    const w = await world({ installed: [A] });
+    userSkill(w, 's-on');
+    projectSkill(w, 'p-on');
+    await at(w, 'project', 'plugin', A, 'on');
+    const opened = [];
+    const realOpen = fsp.open;
+    const realOpendir = fsp.opendir;
+    const realReaddir = fsp.readdir;
+    const spies = [
+      mock.method(fsp, 'open', function (f, ...r) { opened.push(String(f)); return realOpen.call(this, f, ...r); }),
+      mock.method(fsp, 'opendir', function (f, ...r) { opened.push(String(f)); return realOpendir.call(this, f, ...r); }),
+      mock.method(fsp, 'readdir', function (f, ...r) { opened.push(String(f)); return realReaddir.call(this, f, ...r); }),
+    ];
+    let body;
+    try {
+      body = await prev(w);
+    } finally {
+      for (const s of spies) s.mock.restore();
+    }
+    assert.ok(opened.includes(path.join(w.env.CLAUDE_CONFIG_DIR, 'plugins', 'installed_plugins.json')), 'the install records were read');
+    const skillDirs = [path.join(w.env.CLAUDE_CONFIG_DIR, 'skills'), path.join(w.env.CLAUDE_CONFIG_DIR, 'plugins', 'cache'), path.join(w.project.dir, '.claude', 'skills')];
+    assert.deepEqual(opened.filter((f) => skillDirs.some((d) => f.startsWith(d))), [], 'no skill folder was opened or listed');
+    assert.equal((await go(w, body)).status, 200);
+    assert.deepEqual(JSON.parse(get(w, settings)), { enabledPlugins: { [A]: true } });
+  });
+
+  // 0.6.0 (PS, P2a): a skill state named like an Object.prototype key never reaches the merge
+  test('(+) a project whose config.json holds a skill state named constructor (written by hand, a skill folder of that name exists) still applies; the state is dropped on load', async () => {
+    const w = await world({ installed: [A] });
+    projectSkill(w, 'constructor');
+    userSkill(w, 'prototype');
+    await at(w, 'project', 'plugin', A, 'on');
+    const file = path.join(configDir(w.env), 'config.json');
+    const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    cfg.perProject[w.project.key].skills = { constructor: 'off' };
+    cfg.defaults = { plugins: {}, skills: { prototype: 'name-only' } };
+    fs.writeFileSync(file, JSON.stringify(cfg));
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), ['config: defaults.skills.prototype invalid, dropped', `config: perProject.${w.project.key}.skills.constructor invalid, dropped`]);
+    assert.equal((await go(w, body)).status, 200);
+    assert.deepEqual(JSON.parse(get(w, settings)), { enabledPlugins: { [A]: true } });
+  });
+
+  test('(\u2212) a plugin that is On but not installed for this project is not written and gets the warning; a local install here is', async () => {
+    const w = await world();
+    install(w, {
+      [B]: [{ scope: 'project', projectPath: path.join(w.base, 'elsewhere') }],
+      [C]: [{ scope: 'local', projectPath: w.dir }],
+      [D]: [{ scope: 'project', projectPath: w.dir }],
+    });
+    for (const id of [A, B, C, D]) await at(w, 'settings', 'plugin', id, 'on');
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), [NOT_INSTALLED(A), NOT_INSTALLED(B)]);
+    await go(w, body);
+    assert.deepEqual(JSON.parse(get(w, settings)), { enabledPlugins: { [D]: true, [C]: true } });
+    const v = await world();
+    await at(v, 'project', 'plugin', A, 'on');
+    const only = await prev(v);
+    assert.deepEqual([stateWarnings(only), entry(only, settings).action], [[NOT_INSTALLED(A)], 'unchanged']);
+    await go(v, only);
+    assert.equal(has(v, '.claude'), false, 'nothing to write: no file is created');
+  });
+
+  test('(\u2212) a skill state for a skill nika cannot find, or for a plugin skill, is not written and gets the warning', async () => {
+    const w = await world();
+    const cache = path.join(w.env.CLAUDE_CONFIG_DIR, 'plugins', 'cache', 'demo-market', 'demo-tools', '1.0.0');
+    fs.mkdirSync(path.join(cache, 'skills', 'fmt'), { recursive: true });
+    fs.writeFileSync(path.join(cache, 'skills', 'fmt', 'SKILL.md'), '---\ndescription: d\n---\n');
+    install(w, { 'demo-tools@demo-market': [{ scope: 'user', installPath: cache }] });
+    userSkill(w, 'real');
+    await at(w, 'project', 'skill', 'ghost', 'off');
+    await at(w, 'settings', 'skill', 'fmt', 'off');
+    await at(w, 'project', 'skill', 'real', 'name-only');
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), [MISSING('fmt'), MISSING('ghost')]);
+    await go(w, body);
+    assert.deepEqual(JSON.parse(get(w, settings)), { skillOverrides: { real: 'name-only' } });
+  });
+
+  test('(\u2212) a foreign skillOverrides value that is not one of the four is kept as it is and named; one nika sets gives no warning', async () => {
+    const w = await world();
+    userSkill(w, 'fixed');
+    await at(w, 'project', 'skill', 'fixed', 'off');
+    const file = { skillOverrides: { 'bad-one': 'hidden', fixed: 'wrong', ok: 'on', num: 5, 'x\u001b[2Jy': null, long: `${'v'.repeat(50)}\u202e` } };
+    put(w, settings, JSON.stringify(file));
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), [INVALID('bad-one', 'hidden'), INVALID('num', '5'), INVALID('xy', 'null'), INVALID('long', 'v'.repeat(40))]);
+    await go(w, body);
+    assert.deepEqual(JSON.parse(get(w, settings)).skillOverrides, { ...file.skillOverrides, fixed: 'off' });
+    const v = await world();
+    put(v, settings, JSON.stringify(file));
+    assert.deepEqual([stateWarnings(await prev(v)), entry(await prev(v), settings).action], [[], 'unchanged'], 'nothing set: the file is not read, so no warning');
+  });
+
+  test('(\u2212) an enabledPlugins or skillOverrides that is not an object: that part is skipped with a warning, the other part is written', async () => {
+    for (const bad of [['x'], 'x', null, 5, true]) {
+      const w = await world({ installed: [A] });
+      userSkill(w, 's-on');
+      await at(w, 'project', 'plugin', A, 'on');
+      await at(w, 'project', 'skill', 's-on', 'on');
+      put(w, settings, JSON.stringify({ enabledPlugins: bad, skillOverrides: {} }));
+      let body = await prev(w);
+      assert.deepEqual(stateWarnings(body), [UNREADABLE('enabledPlugins')], JSON.stringify(bad));
+      await go(w, body);
+      assert.deepEqual(JSON.parse(get(w, settings)), { enabledPlugins: bad, skillOverrides: { 's-on': 'on' } }, JSON.stringify(bad));
+      put(w, settings, JSON.stringify({ enabledPlugins: {}, skillOverrides: bad }));
+      body = await prev(w);
+      assert.deepEqual(stateWarnings(body), [UNREADABLE('skillOverrides')], JSON.stringify(bad));
+      await go(w, body);
+      assert.deepEqual(JSON.parse(get(w, settings)), { enabledPlugins: { [A]: true }, skillOverrides: bad }, JSON.stringify(bad));
+    }
+  });
+
+  test('(+) every other key is deep-equal, pluginConfigs included; (\u2212) pluginConfigs is never added or changed', async () => {
+    const original = { pluginConfigs: { [A]: { options: { level: 'high' } } }, permissions: { allow: ['Read(x)'] }, enabledPlugins: {}, z: [1, { a: null }] };
+    const w = await world({ installed: [A] });
+    await at(w, 'project', 'plugin', A, 'on');
+    put(w, settings, JSON.stringify(original));
+    await go(w, await prev(w));
+    const out = JSON.parse(get(w, settings));
+    assert.deepEqual(out, { ...original, enabledPlugins: { [A]: true } });
+    assert.deepEqual(Object.keys(out), Object.keys(original));
+    const v = await world({ installed: [A] });
+    await at(v, 'project', 'plugin', A, 'on');
+    put(v, settings, '{"model":"x"}');
+    await go(v, await prev(v));
+    assert.deepEqual(JSON.parse(get(v, settings)), { model: 'x', enabledPlugins: { [A]: true } }, 'no pluginConfigs is added');
+  });
+
+  test('(+) the template\'s {{plugins}} and pluginsOn are the effective On and installed ids, sorted; Off and not installed are left out', async () => {
+    const w = await world({ installed: [A, B, D, 'Zeta@demo-market'] });
+    await at(w, 'settings', 'plugin', D, 'on');
+    await at(w, 'settings', 'plugin', A, 'on');
+    await at(w, 'settings', 'plugin', 'Zeta@demo-market', 'on');
+    await at(w, 'settings', 'plugin', C, 'on');
+    await at(w, 'project', 'plugin', B, 'off');
+    await at(w, 'project', 'plugin', A, 'off');
+    await at(w, 'project', 'plugin', E, 'on');
+    await go(w, await prev(w));
+    assert.match(get(w, 'rules/orchestration.md'), /Plugins enabled for this project: `delta@demo-market`, `Zeta@demo-market`\./);
+    const { config } = await loadConfig(w.env);
+    assert.deepEqual(await rulesMod.pluginsOn(config, w.project, w.env.CLAUDE_CONFIG_DIR), [D, 'Zeta@demo-market']);
+  });
+
+  test('(+) the preview shows the enabledPlugins and skillOverrides blocks and counts the other keys; no other value appears', async () => {
+    const w = await world({ installed: [A] });
+    userSkill(w, 's-on');
+    await at(w, 'project', 'plugin', A, 'on');
+    await at(w, 'project', 'skill', 's-on', 'name-only');
+    put(w, settings, JSON.stringify({ env: { TOKEN: 'SYNTH-SECRET-VIEW' }, enabledPlugins: {}, skillOverrides: { 'other-skill': 'off' } }));
+    const s = entry(await prev(w), settings);
+    assert.deepEqual([s.action, s.keysPreserved, s.keptKeys], ['update', true, 1]);
+    assert.equal(s.diff, [
+      '--- a/.claude/settings.local.json', '+++ b/.claude/settings.local.json', '@@ -1,6 +1,9 @@',
+      ' {', '-  "enabledPlugins": {},', '+  "enabledPlugins": {', '+    "alpha@demo-market": true', '+  },', '   "skillOverrides": {',
+      '-    "other-skill": "off"', '+    "other-skill": "off",', '+    "s-on": "name-only"', '   }', ' }', '',
+    ].join('\n'));
+    assert.equal(JSON.stringify(s).includes('SYNTH-SECRET-VIEW'), false);
+  });
+
+  test('(+) the hash formula is unchanged: a fresh project with the built-in template has the hash nika 0.5 (780fc5f) gave it', async () => {
+    const w = await world({ git: true });
+    const body = await prev(w);
+    assert.deepEqual(body.files.map((f) => f.action), ['create', 'create', 'unchanged']);
+    assert.equal(body.hash, 'e062b17833c0779d13ed659e877adffd90263c1d51665be17db801a752821e55', 'computed with the 780fc5f tree on the same synthetic world');
+  });
+
+  test('(\u2212) settingsWith: nothing wanted returns the text as it is (not parsed); a forbidden name is refused, never written', () => {
+    const none = { plugins: {}, skills: {} };
+    assert.deepEqual(rulesMod.settingsWith(null, none), { next: null, warnings: [] });
+    assert.deepEqual(rulesMod.settingsWith('not json', none), { next: 'not json', warnings: [] });
+    for (const name of ['constructor', 'prototype']) {
+      assert.throws(() => rulesMod.settingsWith('{}', { plugins: {}, skills: { [name]: 'on' } }), (e) => e.status === 400 && e.error === 'invalid', name);
+    }
+    assert.deepEqual(rulesMod.settingsWith(null, { plugins: { [A]: true }, skills: {} }), { next: `${JSON.stringify({ enabledPlugins: { [A]: true } }, null, 2)}\n`, warnings: [] });
+  });
+
+  test('(\u2212) wantFor writes only Claude\'s values: a state outside the four (or a plugin state other than on and off) is never written', () => {
+    const found = new Set(['s-a', 's-b']);
+    const installed = new Set([A, B]);
+    const r = rulesMod.wantFor({
+      plugins: { [A]: { state: 'on', from: 'project' }, [B]: { state: 'name-only', from: 'project' } },
+      skills: { 's-a': { state: 'hidden', from: 'project' }, 's-b': { state: 'user-invocable-only', from: 'settings' } },
+      installed, found,
+    }, {});
+    assert.deepEqual(r.want, { plugins: { [A]: true }, skills: { 's-b': 'user-invocable-only' } });
   });
 });

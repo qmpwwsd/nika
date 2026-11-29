@@ -5,6 +5,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { listCommands, orderCommands, parseFrontmatter } from '../src/collect/commands.js';
+import * as collect from '../src/collect/commands.js';
 import { BUILTIN_COMMANDS } from '../src/commands-builtin.js';
 
 // Synthetic fixtures only (rules/project-rules.md section 7).
@@ -759,5 +760,131 @@ describe('order of the answer: yours first, all of them (0.5)', () => {
     assert.deepEqual(names(orderCommands(scan)), ['p1', 'u1', 'b1', 'b2', 'x:a', 'y:a']);
     assert.deepEqual(names(entries), before);
     assert.ok(Object.isFrozen(orderCommands(scan, [])));
+  });
+});
+
+// 0.6.0 (PS, P2a): listSkills, the skills of Settings and the project page. Unlike the palette it keeps hidden skills and reads
+// `disable-model-invocation`; the project folder and the per-source headers stay inside the server (skillDetails), never in a row.
+describe('listSkills (0.6.0, PS, P2a)', () => {
+  const yes = { userInvocable: true, modelInvocable: true };
+  const P = 'demo-tools@demo-market';
+  const skills = (m, project = true) => collect.listSkills({ claudeDir: m.claudeDir, projectDir: project ? m.projectDir : undefined });
+  const projectBase = (m) => path.join(m.projectDir, '.claude');
+  function withPlugin(m) {
+    const plug = cacheDir(m.claudeDir, 'demo-market', 'demo-tools', '1.0.0');
+    registerPlugins(m.claudeDir, { [P]: plug });
+    return plug;
+  }
+
+  test('(+) user, project and plugin skills: one row per name for user and project (project header), one per plugin skill; commands are never listed', async () => {
+    const m = machine();
+    skill(m.claudeDir, 'lint-fix', { description: 'User lint' });
+    skill(m.claudeDir, 'shared', { description: 'User shared' });
+    command(m.claudeDir, 'only-command', { description: 'A command' });
+    skill(projectBase(m), 'shared-folder', { name: 'shared', description: 'Project shared', 'user-invocable': 'false' });
+    skill(projectBase(m), 'write-docs', { description: 'Project docs' });
+    command(projectBase(m), 'project-command', {});
+    const plug = withPlugin(m);
+    skill(plug, 'format', { description: 'Plugin format' });
+    skill(plug, 'lint-fix', { description: 'Plugin lint' });
+    command(plug, 'plugin-command', {});
+    assert.deepEqual(await skills(m), [
+      { name: 'lint-fix', sources: ['user'], description: 'User lint', ...yes },
+      { name: 'shared', sources: ['user', 'project'], description: 'Project shared', userInvocable: false, modelInvocable: true },
+      { name: 'write-docs', sources: ['project'], description: 'Project docs', ...yes },
+      { name: 'format', sources: [], plugin: P, description: 'Plugin format', ...yes },
+      { name: 'lint-fix', sources: [], plugin: P, description: 'Plugin lint', ...yes },
+    ]);
+    assert.deepEqual((await skills(m, false)).map((r) => [r.name, r.sources, r.plugin]), [
+      ['lint-fix', ['user'], undefined], ['shared', ['user'], undefined], ['format', [], P], ['lint-fix', [], P],
+    ], 'without a project: user and plugin skills only');
+  });
+
+  test('(+) user-invocable: false is kept and flagged; disable-model-invocation: true gives modelInvocable false; other values change nothing', async () => {
+    const m = machine();
+    skill(m.claudeDir, 'hidden', { 'user-invocable': 'false' });
+    skill(m.claudeDir, 'hidden-caps', { 'user-invocable': 'FALSE' });
+    skill(m.claudeDir, 'no-model', { 'disable-model-invocation': 'true' });
+    skill(m.claudeDir, 'no-model-quoted', { 'disable-model-invocation': '"True"' });
+    skill(m.claudeDir, 'neither', { 'user-invocable': 'no', 'disable-model-invocation': 'yes' });
+    skill(withPlugin(m), 'plugin-hidden', { 'user-invocable': 'false', 'disable-model-invocation': 'true' });
+    const rows = Object.fromEntries((await skills(m)).map((r) => [r.name, [r.userInvocable, r.modelInvocable]]));
+    assert.deepEqual(rows, {
+      hidden: [false, true], 'hidden-caps': [false, true], 'no-model': [true, false], 'no-model-quoted': [true, false], neither: [true, true], 'plugin-hidden': [false, false],
+    });
+  });
+
+  test('(+) skillDetails gives what stays in the server: the project folder (from nika\'s own walk) and one header per source', async () => {
+    const m = machine();
+    skill(m.claudeDir, 'shared', { description: 'User shared', 'argument-hint': '[file]' });
+    skill(projectBase(m), 'shared-folder', { name: 'shared', description: 'Project shared', 'disable-model-invocation': 'true' });
+    skill(m.claudeDir, 'mine', {});
+    skill(withPlugin(m), 'format', { description: 'Plugin format', 'argument-hint': '<x>' });
+    const rows = await skills(m);
+    const by = (name, plugin) => rows.find((r) => r.name === name && r.plugin === plugin);
+    assert.deepEqual(collect.skillDetails(by('shared')), { folder: 'shared-folder', headers: [
+      { source: 'user', name: 'shared', description: 'User shared', argumentHint: '[file]', ...yes },
+      { source: 'project', name: 'shared', description: 'Project shared', argumentHint: '', userInvocable: true, modelInvocable: false },
+    ] });
+    assert.deepEqual(collect.skillDetails(by('mine')), { folder: null, headers: [{ source: 'user', name: 'mine', description: '', argumentHint: '', ...yes }] });
+    assert.deepEqual(collect.skillDetails(by('format', P)), { folder: null, headers: [{ source: 'plugin', name: 'format', description: 'Plugin format', argumentHint: '<x>', ...yes }] });
+    for (const other of [{ ...by('shared') }, {}, null, undefined, 'shared']) assert.equal(collect.skillDetails(other), null, 'only a row of a listing has details');
+  });
+
+  test('(\u2212) a project skill folder linked outside the project is dropped, one linked inside is kept, a linked SKILL.md or .claude/skills is dropped', async () => {
+    const m = machine();
+    write(path.join(m.base, 'outside', 'evil', 'SKILL.md'), doc({ description: 'outside' }));
+    write(path.join(m.projectDir, 'kept', 'good', 'SKILL.md'), doc({ description: 'inside' }));
+    write(path.join(m.base, 'outside', 'real.md'), doc({ description: 'linked file' }));
+    fs.mkdirSync(path.join(projectBase(m), 'skills', 'file-link'), { recursive: true });
+    fs.symlinkSync(path.join(m.base, 'outside', 'evil'), path.join(projectBase(m), 'skills', 'evil'));
+    fs.symlinkSync(path.join(m.projectDir, 'kept', 'good'), path.join(projectBase(m), 'skills', 'good-link'));
+    fs.symlinkSync(path.join(m.base, 'outside', 'real.md'), path.join(projectBase(m), 'skills', 'file-link', 'SKILL.md'));
+    const rows = await skills(m);
+    assert.deepEqual(rows.map((r) => [r.name, r.description]), [['good-link', 'inside']]);
+    assert.equal(collect.skillDetails(rows[0]).folder, 'good-link');
+    const m2 = machine();
+    write(path.join(m2.base, 'elsewhere', 'skills', 'any', 'SKILL.md'), doc({ description: 'via linked skills dir' }));
+    fs.mkdirSync(path.join(m2.projectDir, '.claude'), { recursive: true });
+    fs.symlinkSync(path.join(m2.base, 'elsewhere', 'skills'), path.join(m2.projectDir, '.claude', 'skills'));
+    assert.deepEqual(await skills(m2), [], 'a linked .claude/skills is not read');
+  });
+
+  test('(\u2212) a user or project name that fails SKILL_NAME is dropped; a plugin skill keeps the palette name check', async () => {
+    const m = machine();
+    skill(m.claudeDir, 'ok-folder', { name: 'bad:name' });
+    skill(m.claudeDir, '_lead', {});
+    skill(m.claudeDir, 'fine', {});
+    skill(projectBase(m), 'p-folder', { name: 'x'.repeat(101) });
+    skill(projectBase(m), 'also fine', { name: 'also-fine' });
+    const plug = withPlugin(m);
+    skill(plug, 'ns-folder', { name: 'ns:thing' });
+    skill(plug, '_plugin-lead', {});
+    assert.deepEqual((await skills(m)).map((r) => [r.name, r.sources]), [['also-fine', ['project']], ['fine', ['user']], ['ns:thing', []]]);
+  });
+
+  test('(\u2212) the folder and every path stay out of the rows: each row has only its five or six keys', async () => {
+    const m = machine();
+    skill(projectBase(m), 'FOLDER-MARKER', { name: 'visible', description: 'd' });
+    skill(m.claudeDir, 'mine', {});
+    skill(withPlugin(m), 'format', {});
+    const rows = await skills(m);
+    const text = JSON.stringify(rows);
+    for (const marker of ['FOLDER-MARKER', root, 'SKILL.md', 'demo-market/demo-tools']) assert.ok(!text.includes(marker), marker);
+    for (const r of rows) assert.deepEqual(Object.keys(r).sort(), (r.plugin ? ['description', 'modelInvocable', 'name', 'plugin', 'sources', 'userInvocable'] : ['description', 'modelInvocable', 'name', 'sources', 'userInvocable']));
+  });
+
+  test('(\u2212) at most 500 rows: user and project rows first, then plugin rows', async () => {
+    const m = machine();
+    const plug = withPlugin(m);
+    for (let i = 0; i < 200; i++) {
+      skill(m.claudeDir, `u${String(i).padStart(3, '0')}`, {});
+      skill(projectBase(m), `p${String(i).padStart(3, '0')}`, {});
+      skill(plug, `g${String(i).padStart(3, '0')}`, {});
+    }
+    const rows = await skills(m);
+    assert.equal(rows.length, 500);
+    assert.equal(rows.filter((r) => r.plugin).length, 100);
+    assert.deepEqual([rows[0].name, rows[399].name, rows[400].name, rows[499].name], ['p000', 'u199', 'g000', 'g099']);
   });
 });

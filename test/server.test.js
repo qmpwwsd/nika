@@ -178,6 +178,22 @@ describe('browser tier: /api/app is not mounted', () => {
     }
   });
 
+  // 0.6.0 (PS, P2a): the plugin and skill routes exist on the app tier only
+  test('(\u2212) the plugin and skill routes of 0.6.0 are 404 here for GET, POST and PUT, with or without an X-Nika-App header', async () => {
+    const key = '0123456789abcdef';
+    const paths = ['/api/app/settings/item', `/api/app/projects/${key}/item`, '/api/app/plugins/installed', '/api/app/plugins/info?name=alpha%40market',
+      '/api/app/skills', `/api/app/skills?project=${key}`, '/api/app/skills/info?name=p-skill', `/api/app/projects/${key}/skills/preview`, `/api/app/projects/${key}/skills/apply`];
+    for (const p of paths) {
+      for (const method of ['GET', 'POST', 'PUT']) {
+        for (const headers of [{}, { 'x-nika-app': 'anything', 'content-type': 'application/json' }]) {
+          const r = await req(method, p, method === 'GET' ? { headers } : { headers: { ...headers, 'content-length': '2' }, body: '{}' });
+          assert.equal(r.status, 404, `${method} ${p}`);
+          assert.equal(r.body, 'not found');
+        }
+      }
+    }
+  });
+
   test('(+) the 0.1 routes are unchanged next to it', async () => {
     assert.equal((await req('GET', '/api/health')).status, 200);
     assert.equal((await req('GET', '/api/agents?since=7d')).status, 200);

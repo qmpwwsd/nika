@@ -165,6 +165,13 @@ describe('checkEditText', () => {
       assert.throws(() => checkEditText('a'.repeat(TEXT_MAX + 1), { max }), TypeError, `${max}, over the default cap`);
     }
   });
+  test('(\u2212) a max above TEXT_MAX is a code error (TypeError): a caller may lower the cap, never raise it (0.6.0, PS, P2a)', () => {
+    for (const max of [TEXT_MAX + 1, 2 ** 40, Number.MAX_SAFE_INTEGER]) {
+      assert.throws(() => checkEditText('a', { max }), TypeError, String(max));
+      assert.throws(() => checkEditText('a'.repeat(TEXT_MAX + 1), { max }), TypeError, `${max}, a text over the default cap`);
+    }
+    assert.equal(checkEditText('a'.repeat(TEXT_MAX), { max: TEXT_MAX }).length, TEXT_MAX, 'TEXT_MAX itself is allowed');
+  });
   test('(+) the default cap (no options, no max, max undefined) and a smaller integer cap still work', () => {
     for (const opts of [undefined, {}, { max: undefined }]) assert.equal(checkEditText('a', opts), 'a');
     assert.equal(checkEditText('a', { max: 1 }), 'a');
@@ -257,6 +264,17 @@ describe('planSave', () => {
     }
     assert.deepEqual(fs.readdirSync(w.dir), [], 'not even the entry before it');
     assert.deepEqual(backups(w), []);
+  });
+
+  test('(\u2212) a plan whose newMode was changed after planSave is refused by applySave too (TypeError): nothing written, no backup (0.6.0, PS, P2a)', async () => {
+    for (const bad of [0o777, 0o666, 0o4755, null, '0644']) {
+      const w = world();
+      const p = await plan(w, [{ path: 'ok.md', current: null, next: 'x' }, { path: 'late.md', current: null, next: 'x' }]);
+      p.files[1].newMode = bad;
+      await assert.rejects(applySave(w.project, p, {}, w.ctx), TypeError, String(bad));
+      assert.deepEqual(fs.readdirSync(w.dir), [], `${String(bad)}: not even the entry before it`);
+      assert.deepEqual(backups(w), []);
+    }
   });
 
   test('(+) newMode 0600, 0644 and absent (left out or undefined) are accepted and written as asked', async () => {

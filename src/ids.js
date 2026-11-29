@@ -30,6 +30,16 @@ export const TMUX_SESSION = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,47}$/;
 export const PLUGIN_NAME = /^[A-Za-z0-9._-]{1,100}@[A-Za-z0-9._-]{1,100}$/;
 /** Bare name of a listed slash command or skill: no leading `/`, before any `<plugin>:` prefix. Names that miss it are skipped, not cleaned. */
 export const COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
+/** 0.6.0 (PS, P2a): a user or project skill that can have a state: COMMAND_NAME without the `:` (a colon is a plugin namespace, and plugin skills take no state). */
+export const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+/** 0.6.0 (PS, P2a): the states nika stores, Claude's own values (`skillOverrides`, `enabledPlugins`); an absent name is Not set (Settings) or Use Settings (a project). */
+export const SKILL_STATES = ['on', 'name-only', 'user-invocable-only', 'off'];
+export const PLUGIN_STATES = ['on', 'off'];
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+/** 0.6.0 (PS, P2a): a copy of `list` A to Z without regard to case, then by code unit: the order of sortIds in public/plugin-view.js (a test compares them). */
+export function sortIds(list) {
+  return [...list].sort((a, b) => cmp(a.toLowerCase(), b.toLowerCase()) || cmp(a, b));
+}
 /** Remote Control session-name prefix. */
 export const RC_PREFIX = /^[a-z0-9][a-z0-9-]{0,19}$/;
 /** Full Remote Control session name: `<prefix>-<agent name>` or the orchestrator's session name, lower-cased. */

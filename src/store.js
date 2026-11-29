@@ -7,10 +7,12 @@ import { configDir } from './paths.js';
 import { ensureDir, writeAtomic } from './fwrite.js';
 import { readHead } from './fsafe.js';
 import { clean } from './text.js';
-import { PROJECT_KEY, UUID, MODEL_ID, RC_PREFIX, PLUGIN_NAME, PERMISSION_MODES, PANE_PLACEMENTS, FIT_MODES } from './ids.js';
+import { PROJECT_KEY, UUID, MODEL_ID, RC_PREFIX, PLUGIN_NAME, SKILL_NAME, PLUGIN_STATES, SKILL_STATES, PERMISSION_MODES, PANE_PLACEMENTS, FIT_MODES, sortIds } from './ids.js';
 
 const CONFIG_MAX = 256 * 1024;
 const PLUGINS_MAX = 200;
+const SKILLS_MAX = 200; // 0.6.0 (PS, P2a)
+const CONFIG_FULL = "nika's settings file is full (256 KB). Remove some plugin or skill choices."; // 0.6.0 (PS, P2a)
 const PROJECTS_MAX = 100;
 const ROLES = ['orchestrator', 'reasoner', 'builder', 'scout']; // the keys of `models`, in the order the page lists them
 export const TEMPLATE_NAME = /^[A-Za-z0-9_-]{1,64}\.md$/;
@@ -27,6 +29,7 @@ export function defaults() {
     permissionMode: 'default',
     panePlacement: 'beside',
     limits: { maxAgents: 3 },
+    defaults: { plugins: {}, skills: {} }, // 0.6.0 (PS, P2a): the Settings states of plugins and skills; an absent name is Not set
     perProject: {},
     projects: [],
     rules: { localTemplate: null },
@@ -58,12 +61,48 @@ function pluginList(v) {
   return ok ? [...new Set(v)] : undefined;
 }
 
+// 0.6.0 (PS, P2a): the two kinds of item that have a state at Settings and at a project. A Map, so no kind can come from the prototype.
+const ITEM_KINDS = new Map([
+  ['plugin', { field: 'plugins', name: PLUGIN_NAME, states: PLUGIN_STATES, max: PLUGINS_MAX }],
+  ['skill', { field: 'skills', name: SKILL_NAME, states: SKILL_STATES, max: SKILLS_MAX }],
+]);
+
+// 0.6.0 (PS, P2a): an Object.prototype key never names an item; Apply would refuse the whole settings.local.json for it
+const RESERVED_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+const itemName = (spec, name) => typeof name === 'string' && spec.name.test(name) && !RESERVED_NAMES.has(name);
+
 /**
- * perProject: { <PROJECT_KEY>: { plugins?: string[], orchestratorSessionId?: UUID, models?: { <role>: MODEL_ID }, permissionMode?,
- * panePlacement?, maxAgents? } }. A bad key or an entry that is not an object drops that entry; a bad plugin list drops just the
- * list, a bad id just the id, a `models` that is not an object just `models`, an unknown role or a bad model id just that role, a
- * bad permissionMode (also bypassPermissions), panePlacement or maxAgents just that key (each with a warning); other inner keys are
- * dropped. An entry that holds no non-empty plugin list, no id, no model and none of the three agent items is "none" and is not kept.
+ * 0.6.0 (PS, P2a): a `{ name: state }` map of one kind, or undefined (the whole map is dropped) when v is not a plain object or holds
+ * more than the kind's maximum. A bad name or state drops that entry, with a warning `<at>.<name> invalid, dropped`. A name is only
+ * ever a regex-checked own key that is not reserved, so `__proto__`, `constructor` and `prototype` cannot pass.
+ */
+function itemMap(spec, v, warn, at) {
+  if (!isPlainObject(v)) return undefined;
+  const names = Object.keys(v);
+  if (names.length > spec.max) return undefined;
+  const out = {};
+  for (const name of names) {
+    if (itemName(spec, name) && spec.states.includes(v[name])) out[name] = v[name];
+    else warn(`${at}.${clean(name, 40) ?? '?'} invalid, dropped`);
+  }
+  return out;
+}
+
+/** 0.6.0 (PS, P2a): a project's plugins: a 0.3.4 list becomes `{ id: 'on' }` (undefined when the list fails pluginList), a map goes through itemMap. */
+function projectPlugins(v, warn, at) {
+  if (!Array.isArray(v)) return itemMap(ITEM_KINDS.get('plugin'), v, warn, at);
+  const list = pluginList(v);
+  return list && Object.fromEntries(list.map((id) => [id, 'on']));
+}
+
+/**
+ * perProject: { <PROJECT_KEY>: { plugins?: { id: state }, skills?: { name: state }, orchestratorSessionId?: UUID, models?: { <role>:
+ * MODEL_ID }, permissionMode?, panePlacement?, maxAgents? } }. A bad key or an entry that is not an object drops that entry; a
+ * plugins or skills map that is not an object or too long drops just that map, a bad entry in it just that entry (0.6.0, PS, P2a; a
+ * 0.3.4 plugins list becomes `{ id: 'on' }`, a bad list is dropped), a bad id just the id, a `models` that is not an object just
+ * `models`, an unknown role or a bad model id just that role, a bad permissionMode (also bypassPermissions), panePlacement or
+ * maxAgents just that key (each with a warning); other inner keys are dropped. An entry that holds no non-empty map, no id, no model
+ * and none of the three agent items is "none" and is not kept; neither is an empty map.
  */
 function perProject(v, warn) {
   if (!isPlainObject(v)) return undefined;
@@ -71,13 +110,18 @@ function perProject(v, warn) {
   for (const key of Object.keys(v)) {
     const at = `perProject.${clean(key, 40) ?? '?'}`;
     const entry = v[key];
-    const plugins = isPlainObject(entry) && hasOwn(entry, 'plugins') ? pluginList(entry.plugins) : undefined;
     if (!isProjectKey(key) || !isPlainObject(entry)) {
       warn(`${at} dropped`);
       continue;
     }
-    if (hasOwn(entry, 'plugins') && plugins === undefined) warn(`${at}.plugins invalid, dropped`);
-    for (const k of Object.keys(entry)) if (k !== 'plugins' && k !== 'orchestratorSessionId' && k !== 'models' && !hasOwn(AGENT_ITEMS, k)) warn(`unknown key ${at}.${clean(k, 40) ?? '?'} dropped`);
+    const maps = {};
+    for (const field of ['plugins', 'skills']) {
+      if (!hasOwn(entry, field)) continue;
+      const map = field === 'plugins' ? projectPlugins(entry.plugins, warn, `${at}.plugins`) : itemMap(ITEM_KINDS.get('skill'), entry.skills, warn, `${at}.skills`);
+      if (map === undefined) warn(`${at}.${field} invalid, dropped`);
+      else if (Object.keys(map).length) maps[field] = map;
+    }
+    for (const k of Object.keys(entry)) if (k !== 'plugins' && k !== 'skills' && k !== 'orchestratorSessionId' && k !== 'models' && !hasOwn(AGENT_ITEMS, k)) warn(`unknown key ${at}.${clean(k, 40) ?? '?'} dropped`);
     const id = hasOwn(entry, 'orchestratorSessionId') ? entry.orchestratorSessionId : undefined;
     const idOk = typeof id === 'string' && UUID.test(id);
     if (hasOwn(entry, 'orchestratorSessionId') && !idOk) warn(`${at}.orchestratorSessionId invalid, dropped`);
@@ -100,8 +144,8 @@ function perProject(v, warn) {
       if (value === undefined) warn(`${at}.${item} invalid, dropped`);
       else items[item] = value;
     }
-    if (plugins?.length || idOk || hasModels || Object.keys(items).length) {
-      out[key] = { ...(plugins?.length ? { plugins } : {}), ...(idOk ? { orchestratorSessionId: id } : {}), ...(hasModels ? { models } : {}), ...items };
+    if (Object.keys(maps).length || idOk || hasModels || Object.keys(items).length) {
+      out[key] = { ...maps, ...(idOk ? { orchestratorSessionId: id } : {}), ...(hasModels ? { models } : {}), ...items };
     }
   }
   return out;
@@ -144,6 +188,10 @@ const SCHEMA = {
   permissionMode: AGENT_ITEMS.permissionMode,
   panePlacement: AGENT_ITEMS.panePlacement,
   limits: { maxAgents: AGENT_ITEMS.maxAgents },
+  defaults: { // 0.6.0 (PS, P2a)
+    plugins: (v, warn) => itemMap(ITEM_KINDS.get('plugin'), v, warn, 'defaults.plugins'),
+    skills: (v, warn) => itemMap(ITEM_KINDS.get('skill'), v, warn, 'defaults.skills'),
+  },
   perProject,
   projects,
   rules: { localTemplate: (v) => (v === null ? v : str(TEMPLATE_NAME)(v)) },
@@ -219,8 +267,12 @@ async function writeConfig(config, env) {
   const warnings = [];
   const valid = validate(config, SCHEMA, defaults(), warnings);
   if (warnings.length) throw Object.assign(new Error(warnings.join('; ')), { code: 'EINVAL', warnings });
+  const text = `${JSON.stringify(valid, null, 2)}\n`;
+  // 0.6.0 (PS, P2a): loadConfig reads at most CONFIG_MAX bytes, so a larger file would load as garbage and reset every setting.
+  // `configFull` tells this refusal apart from any other EFBIG.
+  if (Buffer.byteLength(text) > CONFIG_MAX) throw Object.assign(new Error(CONFIG_FULL), { code: 'EFBIG', configFull: true });
   const dir = await ensureDir(configDir(env));
-  return writeAtomic(dir, 'config.json', `${JSON.stringify(valid, null, 2)}\n`);
+  return writeAtomic(dir, 'config.json', text);
 }
 
 /** Re-validates and writes config.json (0600) through fwrite; returns the file path. */
@@ -273,6 +325,7 @@ export function updateSettings(patch, env = process.env) {
     if (!isPlainObject(patch)) throw bad('settings must be an object');
     if (hasOwn(patch, 'projects')) throw bad('projects are managed with nika projects add|remove');
     if (hasOwn(patch, 'perProject')) throw bad('per-project settings are saved on the project page');
+    if (hasOwn(patch, 'defaults')) throw bad('plugin and skill defaults are saved one at a time'); // 0.6.0 (PS, P2a): setItemState
     if (patch.permissionMode === 'bypassPermissions') throw bad('bypassPermissions is never allowed');
     // own keys only: `__proto__` from JSON.parse must never reach the `next[k] =` assignment below
     for (const k of Object.keys(patch)) if (!hasOwn(SCHEMA, k)) throw bad(`unknown key ${clean(k, 40) ?? '?'}`);
@@ -302,12 +355,28 @@ export function effectiveAgents(config, key) {
   };
 }
 
+/** 0.6.0 (PS, P2a): one field's states for one project: the project's own state wins per item, else the Settings state, else absent. Pure. */
+function effective(config, key, field) {
+  const own = isProjectKey(key) && isPlainObject(config.perProject) && hasOwn(config.perProject, key) ? config.perProject[key] : undefined;
+  const out = new Map();
+  for (const [name, state] of Object.entries(config.defaults?.[field] ?? {})) out.set(name, { state, from: 'settings' });
+  for (const [name, state] of Object.entries(own?.[field] ?? {})) out.set(name, { state, from: 'project' });
+  return Object.fromEntries(sortIds([...out.keys()]).map((name) => [name, out.get(name)]));
+}
+
+/** 0.6.0 (PS, P2a): `{ [id]: { state: 'on'|'off', from: 'settings'|'project' } }` of one project, in sortIds order. Pure. */
+export const effectivePlugins = (config, key) => effective(config, key, 'plugins');
+/** 0.6.0 (PS, P2a): as effectivePlugins, over the skill states (the four SKILL_STATES). Pure. */
+export const effectiveSkills = (config, key) => effective(config, key, 'skills');
+
 /**
- * `{ plugins, models, permissionMode, panePlacement, maxAgents }` of one project: [] when no plugin is on; `models` always has the
- * four roles, each an id or null; each of the last three is the project's own value or null ("use Settings").
+ * `{ plugins, skills, models, permissionMode, panePlacement, maxAgents }` of one project: `plugins` and `skills` are the project's own
+ * state maps, {} when it has none (0.6.0, PS, P2a; a list before); `models` always has the four roles, each an id or null; each of the
+ * last three is the project's own value or null ("use Settings").
  */
 const projectConfig = (config, key) => ({
-  plugins: config.perProject[key]?.plugins ?? [],
+  plugins: { ...config.perProject[key]?.plugins },
+  skills: { ...config.perProject[key]?.skills },
   models: Object.fromEntries(ROLES.map((role) => [role, config.perProject[key]?.models?.[role] ?? null])),
   ...Object.fromEntries(Object.keys(AGENT_ITEMS).map((item) => [item, config.perProject[key]?.[item] ?? null])),
 });
@@ -325,12 +394,13 @@ function modelPatch(v) {
 }
 
 /**
- * Sets one project's config. The patch is exactly one of `{ plugins: string[] }`, `{ models: { orchestrator, reasoner, builder,
- * scout } }` (each a MODEL_ID, or null for "use the Settings default"), `{ permissionMode }`, `{ panePlacement }` or `{ maxAgents }`
- * (a value, or null for "use Settings"), so the dialogs never overwrite each other. `plugins: []`, four model nulls and a null item
- * remove their key; the entry goes when nothing is left in it. bypassPermissions is refused. Runs in the serial queue, so two pages
- * saving different projects cannot overwrite each other. Throws EINVAL (bad key or patch) or ENOENT (not a registered project);
- * returns the project's new `{ plugins, models, permissionMode, panePlacement, maxAgents }`.
+ * Sets one project's config. The patch is exactly one of `{ models: { orchestrator, reasoner, builder, scout } }` (each a MODEL_ID,
+ * or null for "use the Settings default"), `{ permissionMode }`, `{ panePlacement }` or `{ maxAgents }` (a value, or null for "use
+ * Settings"), so the dialogs never overwrite each other. `{ plugins }` and `{ skills }` are refused: since 0.6.0 (PS, P2a) each item
+ * is saved alone with setItemState. Four model nulls and a null item remove their key; the entry goes when nothing is left in it.
+ * bypassPermissions is refused. Runs in the serial queue, so two pages saving different projects cannot overwrite each other. Throws
+ * EINVAL (bad key or patch) or ENOENT (not a registered project); returns the project's new `{ plugins, skills, models,
+ * permissionMode, panePlacement, maxAgents }`.
  */
 export function updateProjectConfig(key, patch, env = process.env) {
   return serial(async () => {
@@ -338,15 +408,11 @@ export function updateProjectConfig(key, patch, env = process.env) {
     // own keys only: an inherited or `__proto__` key never counts as a field
     const field = isPlainObject(patch) && Object.keys(patch).length === 1 ? Object.keys(patch)[0] : null;
     const isItem = field !== null && hasOwn(AGENT_ITEMS, field);
-    if (field !== 'plugins' && field !== 'models' && !isItem) throw bad('patch must be one of { plugins }, { models }, { permissionMode }, { panePlacement } or { maxAgents }');
+    if (field === 'plugins' || field === 'skills') throw bad('plugins and skills are saved one at a time'); // 0.6.0 (PS, P2a): setItemState
+    if (field !== 'models' && !isItem) throw bad('patch must be one of { models }, { permissionMode }, { panePlacement } or { maxAgents }');
     if (field === 'permissionMode' && patch.permissionMode === 'bypassPermissions') throw bad('bypassPermissions is never allowed');
-    let value;
-    if (field === 'plugins') value = pluginList(patch.plugins);
-    else if (field === 'models') value = modelPatch(patch.models);
-    else value = patch[field] === null ? null : AGENT_ITEMS[field](patch[field]); // null = "use Settings"
-    if (value === undefined) {
-      throw bad(isItem ? AGENT_ITEM_HINT[field] : field === 'plugins' ? `plugins must be a list of at most ${PLUGINS_MAX} plugin names like name@marketplace` : 'models must have orchestrator, reasoner, builder and scout, each a model id or null');
-    }
+    const value = field === 'models' ? modelPatch(patch.models) : patch[field] === null ? null : AGENT_ITEMS[field](patch[field]); // null = "use Settings"
+    if (value === undefined) throw bad(isItem ? AGENT_ITEM_HINT[field] : 'models must have orchestrator, reasoner, builder and scout, each a model id or null');
     const { config } = await loadConfig(env);
     if (!config.projects.some((p) => p.key === key)) throw Object.assign(new Error('project is not registered'), { code: 'ENOENT' });
     const entry = { ...config.perProject[key] };
@@ -383,5 +449,47 @@ export function setOrchestrator(key, id, env = process.env) {
     else delete config.perProject[key];
     await writeConfig(config, env);
     return id;
+  });
+}
+
+/** 0.6.0 (PS, P2a): an EINVAL whose `detail` (EKIND, ENAME or ESTATE) names the field that is wrong. */
+const invalid = (detail, m) => Object.assign(new Error(m), { code: 'EINVAL', detail });
+
+/**
+ * 0.6.0 (PS, P2a): sets (a state) or removes (null: Not set at Settings, Use Settings at a project) the state of one plugin or skill.
+ * `level` is 'settings' (with `key` null) or 'project' (with a registered PROJECT_KEY); `kind` is 'plugin' or 'skill'. Runs in the
+ * serial queue. Throws EINVAL (a bad level or key; `detail` EKIND, ENAME or ESTATE for a bad kind, name or state), ENOENT (not a
+ * registered project), ECOUNT (a new item while that map already holds 200) or EFBIG (the file would pass 256 KB); nothing is
+ * written then. A project entry is created on its first item; an empty map or entry is not kept. Returns that level's
+ * `{ plugins, skills }` after the write. Whether the item is installed or found is the route's check: the store never reads
+ * Claude's folder.
+ */
+export function setItemState(level, key, kind, name, state, env = process.env) {
+  return serial(async () => {
+    if (level !== 'settings' && level !== 'project') throw bad('level must be settings or project');
+    if (level === 'settings' ? key !== null : !isProjectKey(key)) throw bad(level === 'settings' ? 'Settings take no project key' : 'invalid project key');
+    const spec = ITEM_KINDS.get(kind);
+    if (!spec) throw invalid('EKIND', 'kind must be plugin or skill');
+    if (!itemName(spec, name)) throw invalid('ENAME', kind === 'plugin' ? 'name must be a plugin like name@marketplace' : 'name must be a skill name');
+    if (state !== null && !spec.states.includes(state)) throw invalid('ESTATE', `state must be one of ${spec.states.join(', ')}, or null`);
+    const { config } = await loadConfig(env);
+    if (level === 'project' && !config.projects.some((p) => p.key === key)) throw Object.assign(new Error('project is not registered'), { code: 'ENOENT' });
+    const holder = level === 'settings' ? { ...config.defaults } : { ...config.perProject[key] };
+    const map = { ...holder[spec.field] };
+    if (state === null) delete map[name];
+    else {
+      if (!hasOwn(map, name) && Object.keys(map).length >= spec.max) throw Object.assign(new Error(`at most ${spec.max} ${spec.field} can have a state here`), { code: 'ECOUNT' });
+      map[name] = state;
+    }
+    if (level === 'settings') config.defaults = { ...holder, [spec.field]: map };
+    else {
+      if (Object.keys(map).length) holder[spec.field] = map;
+      else delete holder[spec.field];
+      if (Object.keys(holder).length) config.perProject[key] = holder;
+      else delete config.perProject[key];
+    }
+    await writeConfig(config, env);
+    const now = level === 'settings' ? config.defaults : config.perProject[key];
+    return { plugins: { ...now?.plugins }, skills: { ...now?.skills } };
   });
 }

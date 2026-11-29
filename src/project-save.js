@@ -100,11 +100,12 @@ export async function checkProject(project) {
 /**
  * An editor text as the page sends it (LF line ends): a string that is well-formed Unicode, holds no CR and no EDIT_REFUSED
  * character (400 invalid `ETEXT`), and is at most `max` UTF-8 bytes (400 invalid `EFBIG`). Returns the text unchanged. `max` is a
- * positive integer (default TEXT_MAX) set by code, never by a request; anything else is a TypeError, so a bad cap never turns into
- * no cap.
+ * positive integer up to TEXT_MAX (default TEXT_MAX) set by code, never by a request; anything else is a TypeError, so a bad cap
+ * never turns into no cap or a larger one.
  */
 export function checkEditText(text, { max = TEXT_MAX } = {}) {
-  if (!Number.isSafeInteger(max) || max <= 0) throw new TypeError('max must be a positive integer');
+  // 0.6.0 (PS, P2a): a caller may lower the cap (SKILL.md: 64 KB), never raise it above TEXT_MAX
+  if (!Number.isSafeInteger(max) || max <= 0 || max > TEXT_MAX) throw new TypeError(`max must be a positive integer up to ${TEXT_MAX}`);
   const bad = (why) => fail(400, 'invalid', `the text ${why}`, 'ETEXT');
   if (typeof text !== 'string') throw bad('is not a string');
   if (!text.isWellFormed()) throw bad('is not well-formed Unicode');
@@ -141,6 +142,10 @@ const stamp = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\
 
 /** The modes a new in-project file may get (rule 11): 0644, or 0600 for a user-local file such as settings.local.json. */
 const NEW_MODES = new Set([0o600, 0o644]);
+/** A TypeError (a code error) unless every entry's newMode is left out or one of NEW_MODES. planSave and applySave both run it. */
+function checkModes(list) {
+  if (!list.every((e) => e.newMode === undefined || NEW_MODES.has(e.newMode))) throw new TypeError('newMode must be 0o600 or 0o644');
+}
 
 /**
  * The plan for `entries`, in write order. The caller has run checkProject(project) first; planSave does not. An entry is
@@ -153,7 +158,7 @@ const NEW_MODES = new Set([0o600, 0o644]);
  * has no content: its note names its state), so a plan whose inputs changed has another hash.
  */
 export async function planSave(project, entries, ctx = {}) {
-  if (!entries.every((e) => e.newMode === undefined || NEW_MODES.has(e.newMode))) throw new TypeError('newMode must be 0o600 or 0o644');
+  checkModes(entries);
   const env = ctx.env ?? process.env;
   const files = entries.map((e) => ({
     path: e.path, current: e.current, next: e.next, extra: { ...e.extra }, skip: e.skip === true, newMode: e.newMode ?? 0o644,
@@ -246,6 +251,7 @@ async function checkChain(root, rel, proj, create) {
  * caller recomputes the plan inside withProjectLock, compares, and then calls this.
  */
 export async function applySave(project, plan, { include = () => true, guard } = {}, ctx = {}) {
+  checkModes(plan.files); // 0.6.0 (PS, P2a): checked again where the mode is used, so a plan changed after planSave cannot widen it
   const written = [];
   let backupDir;
   try {
