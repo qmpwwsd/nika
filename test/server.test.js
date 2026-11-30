@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { makeFixture, cleanup, fakeExec, SID, NOW } from './helpers.js';
+import { makeFixture, cleanup, fakeExec, SID, NOW, PROC_START } from './helpers.js';
 import { makeWorld } from './tmux-fake.js';
 import { createServer } from '../src/server.js';
 import { ensureDir, writeAtomic } from '../src/fwrite.js';
 import { reportsDir } from '../src/paths.js';
+import { collect } from '../src/model.js';
+import { readHidden } from '../src/hidden.js';
+import { parseSince } from '../src/config.js';
 
 const fx = makeFixture();
 const TOKEN = 'test-token-123';
@@ -456,5 +459,79 @@ describe('labels on the browser tier (0.5, W9)', () => {
     assert.equal(list.find((x) => x.id === SID.ended).label, null);
     assert.equal(JSON.stringify(list).includes('nika-kind'), false);
     for (const a of list) assert.equal(Object.hasOwn(a, 'kind'), false);
+  });
+});
+
+// 0.6.0 (FU-5): the app tier's /api/agents adds `folder` to each session (its cleaned cwd, the home folder shown as ~) so the session page
+// can say where a session outside tmux runs; the browser tier's answer stays exactly what collect() gives (rule 10). The fixture root
+// stands in for the home folder, so no real home path is used.
+describe('folder on the app tier only (0.6.0, FU-5)', () => {
+  const fx6 = makeFixture();
+  const NOCWD = 'abababab-abab-4bab-8bab-abababababab';
+  const ODD = 'cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd';
+  const servers = [];
+  const ports = {};
+  let exec6;
+  before(async () => {
+    const reg = (pid, o) => fs.writeFileSync(path.join(fx6.claudeDir, 'sessions', `${pid}.json`), JSON.stringify({ pid, kind: 'interactive', procStart: PROC_START, startedAt: NOW - 60_000, updatedAt: NOW, status: 'idle', ...o }));
+    reg(121, { sessionId: NOCWD }); // a live session whose registry entry has no cwd (and no transcript)
+    reg(122, { sessionId: ODD, cwd: `${fx6.root}/plain\u001b[31m<b>x</b>\u0007` }); // escapes and controls are cleaned, markup stays text
+    exec6 = () => fakeExec({ psLines: [101, 102, 104, 121, 122].map((p) => `  ${p} ${PROC_START}`) });
+    const make = [['app', async () => false, fx6.root], ['sibling', async () => false, `${fx6.root.slice(0, -1)}`], ['browser', null, fx6.root]];
+    for (const [name, app, home] of make) {
+      const srv = createServer({ config: fx6.config, exec: exec6(), token: TOKEN, now: () => NOW, version: '0.6.0', app, home });
+      await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+      servers.push(srv);
+      ports[name] = srv.address().port;
+    }
+  });
+  after(async () => {
+    await Promise.all(servers.map((srv) => new Promise((r) => srv.close(r))));
+    cleanup(fx6);
+  });
+  const raw = async (name) => (await fetch(`http://127.0.0.1:${ports[name]}/api/agents?since=7d`)).text();
+  const rows = async (name) => JSON.parse(await raw(name)).groups.flatMap((g) => g.agents);
+  const byId = (list, id) => list.find((x) => x.id === id);
+
+  test('(+) the app tier adds folder to every session: the cwd with the home folder shown as ~', async () => {
+    const list = await rows('app');
+    assert.ok(list.length >= 5);
+    for (const a of list) assert.equal(Object.hasOwn(a, 'folder'), true, a.id);
+    assert.equal(byId(list, SID.idle).folder, '~/repo');
+    assert.equal(byId(list, SID.busy).folder, '~/repo-wt');
+    assert.equal(byId(list, SID.idle).cwd, fx6.repo, 'the cwd itself is unchanged');
+  });
+
+  test('(+) the folder is cleaned like every display string: escapes and controls go, markup stays plain text', async () => {
+    assert.equal(byId(await rows('app'), ODD).folder, '~/plain<b>x</b>');
+  });
+
+  test('(\u2212) a session with no cwd has folder null', async () => {
+    const a = byId(await rows('app'), NOCWD);
+    assert.ok(a, 'the session is listed');
+    assert.equal(a.cwd, null);
+    assert.equal(a.folder, null);
+  });
+
+  test('(\u2212) a home that is only a prefix of the folder name shortens nothing (<home>x/y stays)', async () => {
+    const list = await rows('sibling');
+    assert.equal(byId(list, SID.idle).folder, fx6.repo);
+    assert.equal(byId(list, SID.busy).folder, fx6.wt);
+  });
+
+  test('(\u2212) the browser tier answer is byte-identical to collect()\'s snapshot, as before 0.6.0: no folder key anywhere', async () => {
+    const body = await raw('browser');
+    const want = (await collect({ config: fx6.config, exec: exec6(), now: NOW, sinceMs: parseSince('7d'), since: '7d', cache: {}, hidden: await readHidden(fx6.config.env, NOW), typed: false })).snapshot;
+    assert.equal(body, JSON.stringify(want));
+    assert.equal(body.includes('"folder"'), false);
+    for (const a of await rows('browser')) assert.equal(Object.hasOwn(a, 'folder'), false, a.id);
+  });
+
+  test('(\u2212) review nit 3: server.js has no home default of its own; home goes through to displayPath, whose default is the only one', () => {
+    const src = fs.readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
+    assert.doesNotMatch(src, /homedir/);
+    assert.doesNotMatch(src, /from 'node:os'/);
+    assert.match(src, /\bhome,? \}\) \{|\bhome \}\) \{/, 'createServer takes home with no default');
+    assert.match(src, /displayPath\(a\.cwd, home\)/);
   });
 });

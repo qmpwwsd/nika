@@ -14,7 +14,7 @@ import { collect, findSession } from './model.js';
 import { readRegistry } from './collect/registry.js';
 import { createServer } from './server.js';
 import { clean, cleanBlock } from './text.js';
-import { configDir, stateDir, backupsRoot } from './paths.js';
+import { configDir, stateDir, backupsRoot, displayPath } from './paths.js';
 import { openRegular, readAt } from './fsafe.js';
 import { PROJECT_KEY, PANE_ID, TMUX_SESSION, KINDS, WINDOW_INDEX } from './ids.js';
 import { isKind } from './labels.js';
@@ -127,10 +127,7 @@ function ago(ms, now) {
 
 const home = os.homedir();
 // Everything printed goes through clean(): no terminal escapes from agent-controlled text (review F4).
-const tilde = (p) => {
-  const v = clean(p ?? '', 1000) ?? '';
-  return v.startsWith(`${home}/`) ? `~${v.slice(home.length)}` : v;
-};
+const tilde = (p) => displayPath(p, home) ?? ''; // the shared helper since 0.6.0 (FU-5); the output is as before
 const fit = (s, n) => {
   const v = clean(String(s ?? ''), 1000) ?? '';
   return v.length > n ? `${v.slice(0, n - 1)}…` : v.padEnd(n);

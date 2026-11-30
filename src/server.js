@@ -8,6 +8,7 @@ import { collect } from './model.js';
 import { readHidden, hiddenGeneration } from './hidden.js';
 import { parseSince, DEFAULT_SINCE } from './config.js';
 import { focusPane, readReport } from './actions.js';
+import { displayPath } from './paths.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const STATIC = new Map([
@@ -107,6 +108,11 @@ export function readBody(req, limit) {
   });
 }
 
+// 0.6.0 (FU-5): the app tier's /api/agents gives each session `folder`, its cleaned cwd with the home folder shown as ~ (null without a cwd),
+// so the session page can say where a session outside tmux runs without learning the home folder. The browser tier never gets it (rule 10).
+// New objects: the snapshot collect() returned is left as it is. `home` undefined: displayPath's own default.
+const withFolders = (snap, home) => ({ ...snap, groups: snap.groups.map((g) => ({ ...g, agents: g.agents.map((a) => ({ ...a, folder: displayPath(a.cwd, home) })) })) });
+
 /**
  * @param {object} o
  * @param {object} o.config   defaultConfig() shape
@@ -115,8 +121,9 @@ export function readBody(req, limit) {
  * @param {Function} [o.now]  clock
  * @param {string} o.version
  * @param {Function|null} [o.app]  app tier only: (req, res, url, port) => Promise<boolean>, mounted on /api/app/*
+ * @param {string} [o.home]  the home folder that `folder` shows as ~ (app tier only); unset means the one default in src/paths.js; tests pass a fixture folder
  */
-export function createServer({ config, exec, token, now = Date.now, version, app = null }) {
+export function createServer({ config, exec, token, now = Date.now, version, app = null, home }) {
   const collectorCache = {};
   const snapshots = new Map();
   const staticCache = new Map();
@@ -131,7 +138,8 @@ export function createServer({ config, exec, token, now = Date.now, version, app
     // what the user removed from the lists in the app (0.5.4; both tiers); a config without env reads no file (readHidden)
     const promise = (async () => {
       const hidden = await readHidden(config.env, t);
-      return (await collect({ config, exec, now: t, sinceMs: parseSince(since), since, cache: collectorCache, hidden, typed: app !== null })).snapshot; // typed: the app tier only (0.5.4, AC)
+      const snap = (await collect({ config, exec, now: t, sinceMs: parseSince(since), since, cache: collectorCache, hidden, typed: app !== null })).snapshot; // typed: the app tier only (0.5.4, AC)
+      return app === null ? snap : withFolders(snap, home);
     })();
     snapshots.set(since, { at: t, gen, promise });
     promise.catch(() => snapshots.delete(since));

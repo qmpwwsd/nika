@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { configDir, stateDir, reportsDir, backupsDir } from '../src/paths.js';
+import * as pathsMod from '../src/paths.js';
 import { defaults, loadConfig, saveConfig, addProject, removeProject, listProjects, updateSettings, getProjectConfig, updateProjectConfig, getOrchestrator, setOrchestrator, effectiveModels, effectiveAgents, keyFor } from '../src/store.js';
 import * as store from '../src/store.js';
 import * as ids from '../src/ids.js';
@@ -42,6 +43,60 @@ describe('paths', () => {
   test('(−) project dirs refuse a malformed key', () => {
     assert.throws(() => reportsDir('../etc', {}), { code: 'EINVAL' });
     assert.throws(() => backupsDir('0123456789ABCDEF', {}), { code: 'EINVAL' });
+  });
+});
+
+// 0.6.0 (FU-5): the one helper that shows the home folder as `~` (the CLI's `nika status` lines and the app tier's `folder`); synthetic homes only
+describe('paths: homeTilde', () => {
+  const HOME = '/srv/u';
+
+  test('(+) a path inside the home folder shows it as ~ (one level or deeper, spaces kept)', () => {
+    assert.equal(pathsMod.homeTilde(`${HOME}/x`, HOME), '~/x');
+    assert.equal(pathsMod.homeTilde(`${HOME}/a/b c`, HOME), '~/a/b c');
+    assert.equal(pathsMod.homeTilde(`${HOME}/`, HOME), '~/');
+  });
+
+  test('(+) without a home argument it uses os.homedir()', () => {
+    assert.equal(pathsMod.homeTilde(path.join(os.homedir(), 'x')), '~/x');
+  });
+
+  test('(\u2212) the home folder alone, a sibling that only starts with its name and any other path stay as they are', () => {
+    assert.equal(pathsMod.homeTilde(HOME, HOME), HOME);
+    assert.equal(pathsMod.homeTilde(`${HOME}x/y`, HOME), `${HOME}x/y`);
+    assert.equal(pathsMod.homeTilde('/opt/x', HOME), '/opt/x');
+    assert.equal(pathsMod.homeTilde(`/a${HOME}/x`, HOME), `/a${HOME}/x`, 'only a leading home counts');
+    assert.equal(pathsMod.homeTilde('', HOME), '');
+  });
+
+  test('(\u2212) an empty home shortens nothing (it would turn every absolute path into ~)', () => {
+    assert.equal(pathsMod.homeTilde('/opt/x', ''), '/opt/x');
+  });
+});
+
+// 0.6.0 (FU-5, review nit 2): the one display helper the CLI's `nika status` and the app tier's `folder` both call: clean(), then homeTilde
+describe('paths: displayPath', () => {
+  const HOME = '/srv/u';
+
+  test('(+) a path is cleaned (escapes and controls go, runs of space fold) and then shows the home folder as ~', () => {
+    assert.equal(pathsMod.displayPath(`${HOME}/x`, HOME), '~/x');
+    assert.equal(pathsMod.displayPath(`${HOME}/a\u001b[31mb\u0007`, HOME), '~/ab');
+    assert.equal(pathsMod.displayPath(`  ${HOME}/a   b  `, HOME), '~/a b');
+    assert.equal(pathsMod.displayPath('/opt/x\u0007y\u009b', HOME), '/opt/x y', 'a lone control is a space, as clean() does everywhere');
+    assert.equal(pathsMod.displayPath(`${HOME}/${'y'.repeat(1200)}`, HOME), `~/${'y'.repeat(1000 - HOME.length - 1)}`, 'cut at 1000 characters before the ~');
+  });
+
+  test('(+) without a home argument it uses os.homedir()', () => {
+    assert.equal(pathsMod.displayPath(path.join(os.homedir(), 'x')), '~/x');
+  });
+
+  test('(\u2212) nothing to show gives null (the CLI prints it as an empty string, the server sends null)', () => {
+    for (const p of [null, undefined, '', '   ', '\u0007', 5, {}, ['x']]) assert.equal(pathsMod.displayPath(p, HOME), null, String(p));
+  });
+
+  test('(\u2212) the home alone, a sibling that only starts with its name and any other path are cleaned but not shortened', () => {
+    assert.equal(pathsMod.displayPath(HOME, HOME), HOME);
+    assert.equal(pathsMod.displayPath(`${HOME}x/y`, HOME), `${HOME}x/y`);
+    assert.equal(pathsMod.displayPath('/opt/x', HOME), '/opt/x');
   });
 });
 

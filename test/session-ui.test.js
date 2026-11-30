@@ -12089,10 +12089,10 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
     assert.deepEqual(said.notes, ['tmux is busy']);
   });
 
-  test('(−) 4.6: the session window keeps its own 404 note', async () => {
+  test('(\u2212) 4.6: the session window keeps its own 404 note (0.6.0 FU-5: it says why there is no transcript yet)', async () => {
     const missing = noteRig({ sub: false, status: 404 });
     await missing.run();
-    assert.deepEqual(missing.notes, ['No transcript found for this session yet. nika keeps looking.']);
+    assert.deepEqual(missing.notes, ['No messages yet. Claude writes the transcript after the first message; nika keeps looking.']);
   });
 
   const startRig = ({ sub }) => {
@@ -14556,5 +14556,245 @@ describe('0.5.4 final: the problem line keeps its owner (S3) and Send\'s size li
     await lost.api.sendComposer();
     assert.deepEqual(lost.log.posts, [], 'no Enter without the push');
     assert.equal(lost.line(), 'Claude\'s input changed while nika was copying your text.');
+  });
+});
+
+// ======================================================================================================================================
+// 0.6.0 (FU-5): a session outside tmux says where it runs (the app tier's `folder` and the start time under the not-in-tmux notice), a
+// missing transcript says why, and the model chip with no model has a label, an icon and its own look. Synthetic folders and times only.
+// ======================================================================================================================================
+describe('FU-5 (0.6.0): where a session outside tmux runs, the no-transcript line and the no-model chip', () => {
+  const SRC = code(JS['session.js']);
+  const css = strip(CSS);
+  const fnOf = (head) => {
+    const at = SRC.indexOf(head);
+    assert.ok(at >= 0, head);
+    return SRC.slice(at, SRC.indexOf('\n}\n', at) + 2);
+  };
+  const lineOf = (re) => {
+    const m = re.exec(SRC);
+    assert.ok(m, String(re));
+    return m[0];
+  };
+  const tagOf = (id) => new RegExp(`<[a-z]+\\b[^>]*\\bid="${id}"[^>]*>`).exec(HTML)?.[0] ?? '';
+  let restoreDom;
+  before(() => { restoreDom = installDom(); });
+  after(() => restoreDom());
+
+  /** A fake element whose `title` reflects the attribute, as in a browser (review nit 1: a chip with a model has no title attribute at all). */
+  const node = (id) => {
+    const n = new El(id === 'sess-where' ? 'dl' : 'span');
+    n.id = id;
+    Object.defineProperty(n, 'title', { get() { return this.attrs.title ?? ''; }, set(v) { this.attrs.title = String(v); } });
+    n.hidden = true;
+    return n;
+  };
+  const page = () => {
+    const els = new Map();
+    return { els, $: (id) => { if (!els.has(id)) els.set(id, node(id)); return els.get(id); } };
+  };
+  const NOW = new Date(2026, 10, 29, 18, 30).getTime(); // local time: "today" is the 29th
+  const TODAY = new Date(2026, 10, 29, 16, 13).getTime();
+  const EARLIER = new Date(2026, 10, 28, 9, 5).getTime();
+  const hhmm = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const dayTime = (ms) => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+  const whereRig = ({ pane = null } = {}) => {
+    const p = page();
+    const ctx = { $: p.$, h: hReal, paneId: pane, Date };
+    const pre = lineOf(/^const WHERE = [^\n]*$/m);
+    const api = vm.runInNewContext(`${pre}\n${fnOf('function whereStarted(')}\n${fnOf('function renderWhere(')}\n({ whereStarted, renderWhere })`, ctx);
+    return { ...api, p, dl: () => p.$('sess-where') };
+  };
+  /** The dl as [term, text, title, class] rows (dt and dd alike); the dd's text is read through its time element when it has one. */
+  const rowsOf = (dl) => dl.kids.map((k) => [k.tag, k.textContent, k.kids[0]?.attrs?.title ?? k.attrs.title ?? null, k.className || null]);
+
+  // -- decision 1: the folder and the start time
+
+  test('(+) the page has a hidden dl slot right after the notice, outside it (showNotice writes the notice with textContent)', () => {
+    assert.match(HTML, /<div class="notice" id="notice" role="status" hidden><\/div>\s*<dl class="where" id="sess-where" hidden><\/dl>/);
+    assert.match(tagOf('sess-where'), /\bhidden\b/);
+  });
+
+  test('(+) a session outside tmux started today: Folder in mono with its title, Started as HH:MM with the full date and time as title', () => {
+    const r = whereRig();
+    r.renderWhere({ folder: '~/work/app', startedAt: TODAY }, NOW);
+    const dl = r.dl();
+    assert.equal(dl.hidden, false);
+    assert.deepEqual(rowsOf(dl), [
+      ['dt', 'Folder', null, null], ['dd', '~/work/app', '~/work/app', 'mono'],
+      ['dt', 'Started', null, null], ['dd', hhmm(TODAY), new Date(TODAY).toLocaleString(), null],
+    ]);
+    const time = dl.kids[3].kids[0];
+    assert.equal(time.tag, 'time');
+    assert.equal(time.attrs.datetime, new Date(TODAY).toISOString());
+  });
+
+  test('(+) a session that started on another day shows the month, day and time', () => {
+    const r = whereRig();
+    r.renderWhere({ folder: '~/work/app', startedAt: EARLIER }, NOW);
+    assert.deepEqual(rowsOf(r.dl())[3], ['dd', dayTime(EARLIER), new Date(EARLIER).toLocaleString(), null]);
+    assert.notEqual(dayTime(EARLIER), hhmm(EARLIER));
+  });
+
+  test('(\u2212) no folder reads "not known" in the muted look; no start time leaves the Started line out', () => {
+    for (const folder of [null, undefined, '', 5, {}]) {
+      const r = whereRig();
+      r.renderWhere({ folder, startedAt: null }, NOW);
+      assert.equal(r.dl().hidden, false, String(folder));
+      assert.deepEqual(rowsOf(r.dl()), [['dt', 'Folder', null, null], ['dd', 'not known', null, 'unknown']], String(folder));
+    }
+  });
+
+  test('(\u2212) a start time that is not a finite number or not a real date leaves the Started line out', () => {
+    for (const startedAt of [undefined, null, NaN, Infinity, '2026-11-29T16:13:00Z', String(TODAY), 9e15, {}]) {
+      const r = whereRig();
+      r.renderWhere({ folder: '~/w', startedAt }, NOW);
+      assert.deepEqual(r.dl().kids.map((k) => k.textContent), ['Folder', '~/w'], String(startedAt));
+      assert.equal(r.whereStarted(startedAt, NOW), null, String(startedAt));
+    }
+  });
+
+  test('(\u2212) markup in a folder stays literal text: no element is made from it', () => {
+    const evil = '~/x<img src=x onerror=alert(1)><b>y</b>';
+    const r = whereRig();
+    r.renderWhere({ folder: evil, startedAt: null }, NOW);
+    const dd = r.dl().kids[1];
+    assert.equal(dd.textContent, evil);
+    assert.equal(dd.attrs.title, evil);
+    assert.deepEqual(dd.kids.map((k) => k.tag), [], 'set through textContent: no child nodes at all');
+  });
+
+  test('(\u2212) a session in tmux (a pane) shows no folder line: the slot stays hidden and empty', () => {
+    const r = whereRig({ pane: '%12' });
+    r.renderWhere({ folder: '~/work/app', startedAt: TODAY }, NOW);
+    assert.equal(r.dl().hidden, true);
+    assert.equal(r.dl().kids.length, 0);
+  });
+
+  test('(+) it follows each poll: a moved folder or a newly known start shows; the same values keep the same nodes (a selection survives)', () => {
+    const r = whereRig();
+    r.renderWhere({ folder: null, startedAt: null }, NOW);
+    r.renderWhere({ folder: '~/work/app', startedAt: TODAY }, NOW);
+    assert.deepEqual(r.dl().kids.map((k) => k.textContent), ['Folder', '~/work/app', 'Started', hhmm(TODAY)]);
+    const kept = r.dl().kids[1];
+    r.renderWhere({ folder: '~/work/app', startedAt: TODAY }, NOW);
+    assert.equal(r.dl().kids[1], kept, 'nothing redrawn');
+    r.renderWhere({ folder: '~/work/other', startedAt: TODAY }, NOW);
+    assert.equal(r.dl().kids[1].textContent, '~/work/other');
+  });
+
+  test('(\u2212) a subagent page shows no folder line: applyAgent hands over to applySubagent before renderWhere', () => {
+    const fn = fnOf('function applyAgent(');
+    const seen = [];
+    const run = vm.runInNewContext(`${fn}; applyAgent`, { SUB: true, applySubagent: () => seen.push('sub'), renderWhere: () => seen.push('where'), renderModelChip: () => seen.push('chip') });
+    run({ id: 'x', folder: '~/work/app' }, { label: 'x' });
+    assert.deepEqual(seen, ['sub']);
+    assert.ok(fn.indexOf('applySubagent(agent)') < fn.indexOf('renderWhere(agent)'));
+  });
+
+  test('(+) wiring: applyAgent draws the slot from the polled agent; renderWhere reads folder only, never the raw cwd', () => {
+    assert.match(fnOf('function applyAgent('), /renderWhere\(agent\);/);
+    const fn = fnOf('function renderWhere(');
+    assert.match(fn, /agent\.folder/);
+    assert.doesNotMatch(fn, /\.cwd\b/);
+    assert.doesNotMatch(SRC, /homedir|\$\{home\}/, 'the page never learns the home folder');
+  });
+
+  test('(+) the slot\'s style: two columns of terms and values under the notice, the folder wraps anywhere, "not known" muted; tokens only', () => {
+    assert.match(css, /\.where\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*max-content minmax\(0, 1fr\)/);
+    assert.match(css, /\.where dd\s*\{[^}]*margin:\s*0[^}]*overflow-wrap:\s*anywhere/);
+    assert.match(css, /\.where dd\.unknown\s*\{[^}]*color:\s*var\(--text-muted\)/);
+    assert.match(css, /^\[hidden\] \{ display: none !important; \}$/m, 'the page-wide rule hides the slot (display: grid does not win over it)');
+    assert.ok(CSS.indexOf('.where {') > CSS.indexOf(NEW_CSS_MARK), 'inside the block the 0.5.1 tokens-only scan covers');
+  });
+
+  // -- decision 3: no transcript
+
+  test('(+) a session with no transcript yet says why: Claude writes it after the first message', async () => {
+    const notes = [];
+    const ctx = { SUB: false, historyNote: (m) => notes.push(m), resetHistory() {}, cleanEntries: (l) => l, nextBefore: () => null, serverMessage: (r, f) => f, fetchHistory: async () => ({ status: 404, body: null }) };
+    await vm.runInNewContext(`${fnOf('async function loadNewest()')}; loadNewest`, ctx)();
+    assert.deepEqual(notes, ['No messages yet. Claude writes the transcript after the first message; nika keeps looking.']);
+    assert.doesNotMatch(SRC, /No transcript found for this session yet/);
+  });
+
+  // -- decision 4: the model chip with no model
+
+  const chipRig = () => {
+    const p = page();
+    const ctx = { $: p.$, h: hReal, icon: iconReal };
+    const pre = lineOf(/^const NO_MODEL = [^\n]*$/m);
+    const { renderModelChip } = vm.runInNewContext(`${pre}\n${fnOf('function renderModelChip(')}\n({ renderModelChip })`, ctx);
+    return { renderModelChip, chip: () => p.$('sess-model') };
+  };
+  const NO_MODEL_TITLE = 'Claude names its model in the transcript after the first message.';
+
+  test('(+) no model yet: the icon i-m-unknown, the words "No model yet", the title and its own look (data-st unknown); the chip shows', () => {
+    for (const agent of [{}, { model: null, modelLabel: null }, { model: '', modelLabel: '' }]) {
+      const r = chipRig();
+      r.renderModelChip(agent);
+      const c = r.chip();
+      assert.equal(c.hidden, false);
+      assert.equal(c.attrs['data-st'], 'unknown');
+      assert.equal(c.title, NO_MODEL_TITLE);
+      assert.equal(c.textContent, 'No model yet');
+      assert.equal(c.kids.length, 2);
+      assert.equal(c.kids[0].tag, 'svg');
+      assert.equal(c.kids[0].attrs['aria-hidden'], 'true');
+      assert.equal(c.kids[0].kids[0].attrs.href, '#i-m-unknown');
+      assert.equal(c.kids[1].textContent, 'No model yet');
+    }
+  });
+
+  test('(\u2212) a chip with a model keeps today\'s look: its label (or the id), no data-st, no title, no icon', () => {
+    for (const [agent, want] of [[{ model: 'claude-opus-5-5', modelLabel: 'Opus 5.5' }, 'Opus 5.5'], [{ model: 'claude-x-1' }, 'claude-x-1']]) {
+      const r = chipRig();
+      r.renderModelChip(agent);
+      const c = r.chip();
+      assert.equal(c.textContent, want);
+      assert.equal(c.attrs['data-st'], undefined);
+      assert.equal(c.title, '');
+      assert.equal(c.kids.length, 0);
+      assert.equal(c.hidden, false);
+    }
+  });
+
+  test('(+) a later poll moves the chip both ways: unknown -> known clears the look, the title and the icon; known -> unknown sets them again', () => {
+    const r = chipRig();
+    r.renderModelChip({});
+    r.renderModelChip({ model: 'claude-opus-5-5', modelLabel: 'Opus 5.5' });
+    assert.equal(r.chip().textContent, 'Opus 5.5');
+    assert.equal(r.chip().attrs['data-st'], undefined);
+    assert.equal(r.chip().title, '');
+    assert.equal(r.chip().kids.length, 0);
+    r.renderModelChip({ model: null });
+    assert.equal(r.chip().textContent, 'No model yet');
+    assert.equal(r.chip().attrs['data-st'], 'unknown');
+    assert.equal(r.chip().title, NO_MODEL_TITLE);
+  });
+
+  test('(\u2212) review nit 1: a chip that goes from "No model yet" to a model has no title attribute at all (the DOM is as before 0.6.0)', () => {
+    const r = chipRig();
+    r.renderModelChip({});
+    assert.equal(r.chip().getAttribute('title'), NO_MODEL_TITLE);
+    r.renderModelChip({ model: 'claude-opus-5-5', modelLabel: 'Opus 5.5' });
+    assert.equal(r.chip().hasAttribute('title'), false);
+    const fresh = chipRig();
+    fresh.renderModelChip({ modelLabel: 'Opus 5.5' });
+    assert.equal(fresh.chip().hasAttribute('title'), false, 'a first draw with a model sets none either');
+  });
+
+  test('(\u2212) the bare "-" is gone: applyAgent draws the chip through renderModelChip only', () => {
+    const fn = fnOf('function applyAgent(');
+    assert.match(fn, /renderModelChip\(agent\);/);
+    assert.doesNotMatch(fn, /\|\| '-'/);
+    assert.doesNotMatch(fn, /\$\('sess-model'\)/);
+  });
+
+  test('(+) the unknown chip\'s look: muted text, a dashed strong edge, no fill, the icon beside the words; the chip with a model keeps .model as it was', () => {
+    assert.match(css, /\.model\[data-st="unknown"\]\s*\{[^}]*display:\s*inline-flex[^}]*background:\s*none[^}]*color:\s*var\(--text-muted\)[^}]*border:\s*1px dashed var\(--line-strong\)/);
+    assert.match(css, /\.model \{ padding: 1px 8px; border-radius: var\(--r-sm\); background: var\(--surface-2\); color: var\(--text\); font-weight: 600; \}/);
+    assert.match(HTML, /<symbol id="i-m-unknown" /);
   });
 });

@@ -559,6 +559,13 @@ dialog.dlg-img::backdrop { background: var(--scrim); }
 .img-stage > * { grid-area: 1 / 1; }
 .img-state { display: flex; align-items: center; gap: var(--sp-2); color: var(--text-muted); }
 @media (max-width: 600px) { dialog.dlg-img { width: calc(100vw - 16px); max-height: calc(100vh - 16px); } }
+/* 0.6.0 (FU-5): where a session outside tmux runs, under the notice (Folder, Started); the folder wraps anywhere, an unknown one is muted. */
+.where { flex: none; margin: 0; padding: 6px 16px 8px; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; background: var(--accent-soft); color: var(--text); border-bottom: 1px solid var(--line); font-size: var(--fs-small); }
+.where dt { color: var(--text-muted); }
+.where dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.where dd.unknown { color: var(--text-muted); }
+/* 0.6.0 (FU-5): the model chip with no model yet: its own look (muted words, a dashed strong edge, no fill) beside its icon and words. */
+.model[data-st="unknown"] { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; background: none; color: var(--text-muted); border: 1px dashed var(--line-strong); font-weight: 400; }
 /* 0.5.2 R2: while nika's panel or note is up, the terminal box holds only what the mirror draws and the panel takes the rest; the space left over sits
    between the panel and the message box. The Fit never measures this box (session.js fitCommit, fit-ui.js panelFrame). */
 .termcol[data-lay] > .termbox { flex: 0 1000 auto; min-height: 120px; }

@@ -359,6 +359,59 @@ function wireSubs() {
   });
 }
 
+// 0.6.0 (FU-5): a session outside tmux says where it runs, so its terminal can be found: the app tier's `folder` (its cwd, the home folder
+// shown as ~, made on the server) and the start time, under the not-in-tmux notice. Drawn again only when a value changed (a selection stays).
+const WHERE = { key: null };
+
+/** The start time for the slot: HH:MM today, else the month, day and time; the full date and time as title. null when it is not a real time. */
+function whereStarted(ms, now) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  if (!Number.isFinite(d.getTime())) return null;
+  const n = new Date(now);
+  const today = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+  const text = today ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return { iso: d.toISOString(), text, title: d.toLocaleString() };
+}
+
+function renderWhere(agent, now = Date.now()) {
+  const el = $('sess-where');
+  if (paneId) { // a session in tmux has its pane: nothing to find
+    el.hidden = true;
+    return;
+  }
+  const folder = typeof agent.folder === 'string' && agent.folder !== '' ? agent.folder : null;
+  const started = whereStarted(agent.startedAt, now);
+  const key = JSON.stringify([folder, started]);
+  if (key === WHERE.key) return;
+  WHERE.key = key;
+  el.replaceChildren(
+    h('dt', { text: 'Folder' }),
+    folder === null ? h('dd', { class: 'unknown', text: 'not known' }) : h('dd', { class: 'mono', title: folder, text: folder }),
+    ...(started ? [h('dt', { text: 'Started' }), h('dd', {}, h('time', { datetime: started.iso, title: started.title, text: started.text }))] : []),
+  );
+  el.hidden = false;
+}
+
+// 0.6.0 (FU-5): no model yet (Claude names it in the transcript after the first message) is said in words, with its own icon and look
+const NO_MODEL = { text: 'No model yet', title: 'Claude names its model in the transcript after the first message.' };
+
+function renderModelChip(agent) {
+  const el = $('sess-model');
+  const name = agent.modelLabel || agent.model || '';
+  el.hidden = false;
+  if (name) {
+    delete el.dataset.st;
+    el.removeAttribute('title'); // no title attribute at all, as before 0.6.0
+    el.textContent = String(name);
+    return;
+  }
+  el.dataset.st = 'unknown';
+  el.title = NO_MODEL.title;
+  el.textContent = '';
+  el.append(icon('m-unknown'), h('span', { text: NO_MODEL.text }));
+}
+
 function applyAgent(agent, group) {
   if (SUB) {
     applySubagent(agent); // the polled session is the parent of the subagent this window shows (it has no pane: nothing to follow after /clear)
@@ -372,12 +425,11 @@ function applyAgent(agent, group) {
   h1.title = A.name;
   document.title = `${A.name}${MID}nika`;
   applyBackLabel(group);
-  const model = $('sess-model');
-  model.textContent = agent.modelLabel || agent.model || '-';
-  model.hidden = false;
+  renderModelChip(agent);
   A.modelId = typeof agent.model === 'string' ? agent.model : '';
   renderModelName(agent.modelLabel || agent.model || '');
   renderContext(agent);
+  renderWhere(agent);
   const pane = paneId ?? agent.pane?.id;
   $('meta-pane').hidden = !(typeof pane === 'string' && PANE_ID.test(pane));
   $('sess-pane').textContent = typeof pane === 'string' && PANE_ID.test(pane) ? pane : '';
@@ -1447,7 +1499,7 @@ async function loadNewest() {
     historyNote(r.body?.entries?.length ? '' : 'No messages in this transcript yet.');
     resetHistory(cleanEntries(r.body?.entries, r.body?.cut), nextBefore(r.body?.nextBefore));
   } else if (r.status === 404) {
-    historyNote(SUB ? 'No transcript for this subagent yet. nika keeps looking.' : 'No transcript found for this session yet. nika keeps looking.');
+    historyNote(SUB ? 'No transcript for this subagent yet. nika keeps looking.' : 'No messages yet. Claude writes the transcript after the first message; nika keeps looking.'); // the session line: 0.6.0 (FU-5)
   } else {
     historyNote(serverMessage(r, 'The transcript could not be read. nika keeps trying.'));
   }

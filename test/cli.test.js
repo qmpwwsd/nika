@@ -77,6 +77,23 @@ describe('cli', () => {
     assert.match(r.stdout, /^plain\s/m);
   });
 
+  // 0.6.0 (FU-5, review should-fix 1): the group line shows the project's root with the home folder as ~ (the shared helper in src/paths.js)
+  const reEsc = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  test('(+) status with HOME holding the fixture prints the project root as ~/... on its group line', async () => {
+    const r = await run(['status', '--since', 'all', '--ended'], { HOME: fx.root });
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /^repo  ~\/repo   busy /m);
+    assert.match(r.stdout, /^plain  ~\/plain   busy /m);
+    assert.equal(r.stdout.includes(fx.root), false, 'the home folder itself is never printed');
+  });
+
+  test('(\u2212) status with a HOME that only starts like the fixture folder prints the root as it is', async () => {
+    const r = await run(['status', '--since', 'all', '--ended'], { HOME: fx.root.slice(0, -1) });
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, new RegExp(`^repo  ${reEsc(fx.repo)}   busy `, 'm'));
+    assert.doesNotMatch(r.stdout, /~\//);
+  });
+
   // F1b: a registry file nika cannot use would hide a live session without a word, so the count is printed (and is in the --json snapshot)
   test('(+) status prints one line when registry files were skipped (the fixture has one corrupt file), and --json carries the count', async () => {
     const r = await run(['status', '--since', 'all']);
