@@ -227,9 +227,15 @@ function stateMenuEl(p, kind, name, row, eff) {
   return wrap;
 }
 
-// A row is the name and then one tail (the chips, the state and Configure). When the row has no room for both, the tail wraps under
-// the name as one block, in Settings and the dialog alike (app.css .ps-row; design 6.7). 0.6.0 (PS, P2a).
+// A row is the name block and then one tail (the chips, the state and Configure). The name block always takes the whole first line and
+// the tail sits under it, in every row, in Settings and the dialog alike (app.css .ps-row). 0.6.0 (PS, P2a; always stacked since P2AF,
+// owner answer 2026-11-30).
 const tailEl = (...parts) => h('span', { class: 'ps-tail' }, ...parts);
+
+// 0.6.0 (PS, P2AF): a user or project skill is named by its folder (the key Claude's skillOverrides matches); `menuName` is the
+// frontmatter name when it differs and the / menu lists it, so a row (and the Configure title) says it on a muted line of its own.
+const menuLine = (row) => (row.menuName ? h('span', { class: 'muted ps-also', text: `In the / menu as /${row.menuName}` }) : null);
+const READ_ONLY = 'nika can set a skill only when its folder name is plain letters, digits, dots, underscores and dashes, with no space or hidden character.';
 
 function pluginRowEl(p, r) {
   return h('li', { class: 'ps-row', 'data-fk': `ps-row:plugin:${r.id}` },
@@ -241,8 +247,13 @@ function pluginRowEl(p, r) {
 }
 
 function skillRowEl(p, r) {
+  const name = h('span', { class: 'ps-name mono' }, r.name, menuLine(r));
+  if (r.settable === false) { // a folder nika cannot name: no state and no Configure (0.6.0, PS, P2AF)
+    return h('li', { class: 'ps-row', 'data-fk': `ps-row:skill:${r.name}` }, name,
+      tailEl(h('span', { class: 'ps-chips' }, r.source.map(placeEl)), h('span', { class: 'ps-ctl muted', text: READ_ONLY })));
+  }
   return h('li', { class: 'ps-row', 'data-fk': `ps-row:skill:${r.name}` },
-    h('span', { class: 'ps-name mono', text: r.name }),
+    name,
     tailEl(
       h('span', { class: 'ps-chips' }, r.source.map(placeEl)),
       h('span', { class: 'ps-ctl' }, stateMenuEl(p, 'skill', r.name, r, ownOf(p.effective?.skills, r.name)), noteEl(p, r.state)),
@@ -333,6 +344,8 @@ export function openItem(p, kind, row) {
   Object.assign(item, { panel: p, kind, row, edit: null, opener: kind === 'plugin-skill' ? `ps-cfg:plugin-skill:${row.plugin}:${row.name}` : `ps-cfg:${kind}:${name}` });
   $('#psi-h').textContent = name;
   $('#psi-d').textContent = kind === 'plugin' ? 'Plugin' : kind === 'plugin-skill' ? `Skill from ${row.plugin}` : 'Skill';
+  // 0.6.0 (PS, P2AF): a text node ' ' between the two, so the dialog's description is read apart
+  if (kind === 'skill' && row.menuName) $('#psi-d').replaceChildren(h('span', { text: 'Skill' }), ' ', menuLine(row));
   if (!dlg.open) dlg.showModal();
   $('#psi-h').focus();
   return loadItem();
@@ -398,7 +411,7 @@ function stateGroup(kind, { disabled = false } = {}) {
       if (!picked) return;
       if (p.saving.has(`${stKind}:${name}`)) { // a pick of this item in its row is still on the way: pickState would send nothing
         alert.replaceChildren();
-        status.replaceChildren(h('span', { text: 'Still saving\u2026' }));
+        status.replaceChildren(h('span', { text: 'Still saving\u2026 Press Save again when it is done.' }));
         return;
       }
       const dlg = $('#dlg-ps-item');

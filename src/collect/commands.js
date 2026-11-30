@@ -260,55 +260,81 @@ const headerOf = (fm, name, source) => ({
   modelInvocable: fm['disable-model-invocation']?.toLowerCase() !== 'true',
 });
 
-/** `[{ name, folder, header }]` of one source's skills whose name passes `shape`, the first of a name winning, at most `limit`. */
-async function skillsOf(src, scan, source, shape, limit) {
+/** `[{ name, folder, header }]` of one plugin's skills whose name (frontmatter `name`, else the folder) passes COMMAND_NAME, the first of a name winning, at most `limit`. */
+async function pluginSkillsOf(src, scan, limit) {
   const found = new Map();
   await eachSkill(src, scan, () => found.size < limit && scan.opens < MAX_OPENS, (fm, folder) => {
     const name = fm.name || folder;
-    if (shape.test(name) && !found.has(name)) found.set(name, { name, folder, header: headerOf(fm, name, source) });
+    if (COMMAND_NAME.test(name) && !found.has(name)) found.set(name, { name, folder, header: headerOf(fm, name, 'plugin') });
   });
   return [...found.values()];
 }
 
 /**
- * 0.6.0 (PS, P2a): the skills of Settings (no `projectDir`: user and plugin skills) or of one project, at most 500 rows:
- * `{ name, sources, description, userInvocable, modelInvocable }` per user or project skill name (sources 'user' and/or
- * 'project'; when both, the project's header gives the rest), in sortIds order, then `{ name, sources: [], plugin, ... }` per
- * plugin skill (`plugin` is its `name@marketplace`), in scan order. The same walk and boundaries as the palette (scanAll), but
- * only skills/ folders, hidden skills kept, and a user or project name must pass SKILL_NAME (a plugin skill's, COMMAND_NAME).
- * `claudeDir` and `projectDir` come from nika's own config, never from a request. The project folder and the per-source
+ * 0.6.0 (PS, P2AF): `[{ folder, name, settable, menuName, header }]` of one user or project source, one per folder (the key Claude's
+ * `skillOverrides` matches, LC-P2A L2), at most `limit`. `name` is the folder when it passes SKILL_NAME (`settable`), else the folder
+ * clean()ed to 200 (a read-only row; a folder that cleans to nothing is left out). `menuName` is the frontmatter `name` only when it
+ * differs from the folder and the palette's own rule (`entryOf`: COMMAND_NAME, not `user-invocable: false`) lists it, so the page's
+ * "In the / menu" line is true (0.6.0, PS, P2AF); COMMAND_NAME admits no control, bidi character or space and at most 100
+ * characters, so it needs no clean(). It is never a key and never checked against SKILL_NAME.
+ */
+async function folderSkillsOf(src, scan, source, limit) {
+  const found = [];
+  await eachSkill(src, scan, () => found.length < limit && scan.opens < MAX_OPENS, (fm, folder) => {
+    const settable = SKILL_NAME.test(folder);
+    const name = settable ? folder : clean(folder, TEXT_MAX);
+    if (!name) return;
+    const menuName = typeof fm.name === 'string' && fm.name !== folder && entryOf(fm, fm.name) ? fm.name : null;
+    found.push({ folder, name, settable, menuName, header: headerOf(fm, name, source) });
+  });
+  return found;
+}
+
+/**
+ * 0.6.0 (PS, P2a; keyed by folder since P2AF): the skills of Settings (no `projectDir`: user and plugin skills) or of one project, at
+ * most 500 rows: `{ name, menuName?, settable?, sources, description, userInvocable, modelInvocable }` per user or project skill
+ * folder (sources 'user' and/or 'project' for a folder of that name in each; when both, the project's header gives the rest), in
+ * sortIds order of `name` (rows of one shown name: the settable one first, then the walk's order), then `{ name, sources: [], plugin,
+ * ... }` per plugin skill (`plugin` is its `name@marketplace`), in scan order. `name` is the folder, the key of every skill route and of
+ * Apply; a folder that fails SKILL_NAME gives a read-only row (`settable: false`, its name clean()ed) that no route can name; a
+ * settable row has no `settable` field. `menuName` (see folderSkillsOf) is shown only. The same walk and boundaries as the palette
+ * (scanAll), but only skills/ folders and hidden skills kept; a plugin skill's name still passes COMMAND_NAME. `claudeDir` and
+ * `projectDir` come from nika's own config, never from a request. The project folder (none for a read-only row) and the per-source
  * headers stay in the server: skillDetails(row).
  */
 export async function listSkills({ claudeDir, projectDir }) {
   const scan = { opens: 0 };
-  const byName = new Map();
+  const byFolder = new Map();
   const add = (list, source) => {
     for (const s of list) {
-      const row = byName.get(s.name) ?? { sources: [], headers: [], folder: null };
+      const row = byFolder.get(s.folder) ?? { name: s.name, settable: s.settable, menuName: null, sources: [], headers: [], folder: null };
       row.sources.push(source);
       row.headers.push(s.header);
-      if (source === 'project') row.folder = s.folder;
-      byName.set(s.name, row);
+      row.menuName = s.menuName; // the last source's (the project's when both), as the rest of the row
+      if (source === 'project' && s.settable) row.folder = s.folder;
+      byFolder.set(s.folder, row);
     }
   };
-  add(await skillsOf({ base: claudeDir }, scan, 'user', SKILL_NAME, MAX_FILES), 'user');
+  add(await folderSkillsOf({ base: claudeDir }, scan, 'user', MAX_FILES), 'user');
   const projectReal = projectDir ? await realOrNull(projectDir) : null;
-  if (projectReal) add(await skillsOf({ base: path.join(projectDir, '.claude'), boundary: projectReal, realDirs: true }, scan, 'project', SKILL_NAME, MAX_FILES), 'project');
+  if (projectReal) add(await folderSkillsOf({ base: path.join(projectDir, '.claude'), boundary: projectReal, realDirs: true }, scan, 'project', MAX_FILES), 'project');
   const out = [];
   const push = (row, headers, folder) => {
     out.push(row);
     details.set(row, { folder, headers });
   };
   const flags = (h) => ({ description: h.description, userInvocable: h.userInvocable, modelInvocable: h.modelInvocable });
-  for (const name of sortIds([...byName.keys()]).slice(0, SKILL_ROWS_MAX)) {
-    const { sources, headers, folder } = byName.get(name);
-    push({ name, sources, ...flags(headers.at(-1)) }, headers, folder);
+  const byName = new Map();
+  for (const row of byFolder.values()) byName.set(row.name, [...(byName.get(row.name) ?? []), row]);
+  const ordered = sortIds([...byName.keys()]).flatMap((name) => byName.get(name).sort((a, b) => b.settable - a.settable));
+  for (const r of ordered.slice(0, SKILL_ROWS_MAX)) {
+    push({ name: r.name, ...(r.menuName ? { menuName: r.menuName } : {}), ...(r.settable ? {} : { settable: false }), sources: r.sources, ...flags(r.headers.at(-1)) }, r.headers, r.folder);
   }
   const cacheReal = await realOrNull(path.join(claudeDir, 'plugins', 'cache'));
   if (cacheReal) {
     for (const { name: id, installPath } of await listPluginDirs(claudeDir)) {
       if (out.length >= SKILL_ROWS_MAX || scan.opens >= MAX_OPENS) break;
-      for (const s of await skillsOf({ base: installPath, boundary: cacheReal }, scan, 'plugin', COMMAND_NAME, SKILL_ROWS_MAX - out.length)) {
+      for (const s of await pluginSkillsOf({ base: installPath, boundary: cacheReal }, scan, SKILL_ROWS_MAX - out.length)) {
         push({ name: s.name, sources: [], plugin: id, ...flags(s.header) }, [s.header], null);
       }
     }
@@ -316,7 +342,10 @@ export async function listSkills({ claudeDir, projectDir }) {
   return out;
 }
 
-/** 0.6.0 (PS, P2a): `{ folder, headers }` of a row listSkills returned (folder: the project skill's folder name, else null), else null. */
+/**
+ * 0.6.0 (PS, P2a): `{ folder, headers }` of a row listSkills returned, else null. `folder` is the project skill's folder name (its
+ * key, P2AF) and the only folder a path may use; null for a user-only, a plugin or a read-only row.
+ */
 export function skillDetails(row) {
   const d = details.get(row);
   return d ? { folder: d.folder, headers: d.headers.map((h) => ({ ...h })) } : null;

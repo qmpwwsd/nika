@@ -88,13 +88,12 @@ const SKILL_MAX = 65536; // bytes of a SKILL.md the editor reads and saves
 const SKILL_CAP = 2 * 64 * 1024 + 4 * 1024; // body of a SKILL.md preview or apply: JSON's escapes at most double the 64 KB text
 const HASH = /^[0-9a-f]{64}$/;
 const sameKeys = (body, keys) => Object.keys(body).length === keys.length && keys.every((k) => Object.hasOwn(body, k));
-const skillPath = (folder) => `.claude/skills/${folder}/SKILL.md`; // the folder comes from nika's own listing, never from a request
-/** The folder of a project skill row when its name is a plain SKILL_NAME, else null: no other folder is read or written (0.6.0, PS, P2a). */
-const plainFolder = (row) => {
-  const folder = skillDetails(row)?.folder;
-  return typeof folder === 'string' && SKILL_NAME.test(folder) ? folder : null;
-};
-const FOLDER_REFUSED = "nika edits a skill only when its folder name is plain letters, digits, dots, underscores and dashes. This folder's name has a space, a non-ASCII or another character, so edit its SKILL.md in a text editor.";
+const skillPath = (folder) => `.claude/skills/${folder}/SKILL.md`; // the folder comes from nika's own listing (skillDetails), never from a request
+/**
+ * 0.6.0 (PS, P2AF): a user or project row a request may name: its `name` is its folder, the key. A read-only row (a folder that fails
+ * SKILL_NAME, its name clean()ed) never answers for a name, even when clean() made that name plain; a plugin skill row has no sources.
+ */
+const keyRow = (r) => r.sources.length > 0 && r.settable !== false;
 /** A path the skill routes send: the relative file path, from a plain folder (0.6.0, PS, P2a). */
 const sentPath = (p) => clean(p, 300) ?? '';
 const effectiveOf = (config, key) => ({ plugins: effectivePlugins(config, key), skills: effectiveSkills(config, key) });
@@ -624,8 +623,8 @@ export function createAppApi({ secret, ctx, deps }) {
   async function unknownItem(kind, name, project) {
     if (kind === 'plugin') return (await listInstalled(ctx.claudeDir)).some((p) => p.id === name) ? null : err(409, 'not-installed', 'this plugin is not installed');
     const rows = (await listSkills({ claudeDir: ctx.claudeDir, projectDir: project?.dir })).filter((r) => r.name === name);
-    if (rows.some((r) => r.sources.length)) return null;
-    return rows.length ? err(409, 'plugin-skill', "a plugin's skill has no state of its own") : err(409, 'skill-missing', 'nika cannot find this skill');
+    if (rows.some(keyRow)) return null;
+    return rows.some((r) => r.plugin) ? err(409, 'plugin-skill', "a plugin's skill has no state of its own") : err(409, 'skill-missing', 'nika cannot find this skill');
   }
 
   /** PUT .../item: exact keys, then kind, name and state, then the project, then (for a new state) the item must be one nika finds. */
@@ -673,8 +672,14 @@ export function createAppApi({ secret, ctx, deps }) {
     return { status: 200, body: { plugins } };
   });
 
-  /** A skill row as the page gets it: never the folder (rule 5). */
-  const skillRow = (r) => ({ name: clean(r.name, 200) ?? '', sources: [...r.sources], ...(r.plugin ? { plugin: r.plugin } : {}), description: r.description, userInvocable: r.userInvocable, modelInvocable: r.modelInvocable });
+  /**
+   * A skill row as the page gets it (rule 5): for a user or project skill the folder's name is the row's `name` (the key, 0.6.0, PS,
+   * P2AF), with `menuName` and `settable: false` when listSkills set them; no path, never the project folder.
+   */
+  const skillRow = (r) => ({
+    name: clean(r.name, 200) ?? '', ...(r.menuName ? { menuName: r.menuName } : {}), ...(r.settable === false ? { settable: false } : {}),
+    sources: [...r.sources], ...(r.plugin ? { plugin: r.plugin } : {}), description: r.description, userInvocable: r.userInvocable, modelInvocable: r.modelInvocable,
+  });
 
   route('GET', /^\/api\/app\/skills$/, 0, async ({ query }) => {
     const { project, failure } = await optionalProject(query);
@@ -711,14 +716,11 @@ export function createAppApi({ secret, ctx, deps }) {
     const { project, failure } = await optionalProject(query);
     if (failure) return failure;
     const row = (await listSkills({ claudeDir: ctx.claudeDir, projectDir: project?.dir }))
-      .find((r) => r.name === name && (plugin === null ? r.sources.length > 0 : r.plugin === plugin));
+      .find((r) => r.name === name && (plugin === null ? keyRow(r) : r.plugin === plugin));
     if (!row) return err(404, 'not_found', 'nika cannot find this skill');
-    const { headers } = skillDetails(row);
+    const { headers, folder } = skillDetails(row);
     const body = { name: clean(row.name, 200) ?? '', sources: [...row.sources], ...(row.plugin ? { plugin: row.plugin } : {}), headers };
-    if (row.sources.includes('project')) { // user and plugin skills never get a body
-      const folder = plainFolder(row);
-      Object.assign(body, folder ? await skillText(project, folder) : { editable: false, reason: 'ENAME', message: FOLDER_REFUSED });
-    }
+    if (folder) Object.assign(body, await skillText(project, folder)); // a project skill's folder; user and plugin skills never get a body
     return { status: 200, body };
   });
 
@@ -733,10 +735,9 @@ export function createAppApi({ secret, ctx, deps }) {
     const head = parseFrontmatter(text);
     if (!isPlain(head) || typeof head.description !== 'string' || !head.description.trim()) throw fail(400, 'invalid', 'SKILL.md must start with a closed --- header that has a description', 'EFRONT');
     await checkProject(project);
-    const row = (await listSkills({ claudeDir: ctx.claudeDir, projectDir: project.dir })).find((r) => r.name === body.name && r.sources.includes('project'));
+    const row = (await listSkills({ claudeDir: ctx.claudeDir, projectDir: project.dir })).find((r) => r.name === body.name && keyRow(r) && r.sources.includes('project'));
     if (!row) throw fail(409, 'conflict', 'this is not a skill of this project', 'ENOENT');
-    const folder = plainFolder(row);
-    if (!folder) throw fail(409, 'refused', FOLDER_REFUSED, 'ENAME');
+    const { folder } = skillDetails(row); // a settable project row always has its folder
     const rel = skillPath(folder);
     const current = await readTarget(project.dir, rel, SKILL_MAX);
     if (current === null) throw fail(409, 'conflict', 'this skill is gone; reload the list', 'ENOENT');

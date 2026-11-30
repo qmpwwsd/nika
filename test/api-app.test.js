@@ -1000,13 +1000,13 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
       plugins: { [ID.a]: 'off' }, skills: {},
       effective: { plugins: { [ID.a]: { state: 'off', from: 'project' } }, skills: { 'u-skill': { state: 'off', from: 'settings' } } },
     }]);
-    assert.equal((await item({ kind: 'skill', name: 'p-skill', state: 'user-invocable-only' }, key)).status, 200, 'a project skill');
+    assert.equal((await item({ kind: 'skill', name: 'p-folder', state: 'user-invocable-only' }, key)).status, 200, 'a project skill');
     r = await item({ kind: 'skill', name: 'u-skill', state: 'on' }, key);
-    assert.deepEqual(r.body.effective.skills, { 'p-skill': { state: 'user-invocable-only', from: 'project' }, 'u-skill': { state: 'on', from: 'project' } });
+    assert.deepEqual(r.body.effective.skills, { 'p-folder': { state: 'user-invocable-only', from: 'project' }, 'u-skill': { state: 'on', from: 'project' } });
     assert.deepEqual((await a.call('GET', `/api/app/projects/${key}/config`)).body.effective, r.body.effective);
     r = await item({ kind: 'plugin', name: ID.a, state: null }, key);
     assert.deepEqual([r.body.plugins, r.body.effective.plugins], [{}, { [ID.a]: { state: 'on', from: 'settings' } }]);
-    assert.deepEqual((await loadConfig(pw.env)).config.perProject[key], { skills: { 'p-skill': 'user-invocable-only', 'u-skill': 'on' } });
+    assert.deepEqual((await loadConfig(pw.env)).config.perProject[key], { skills: { 'p-folder': 'user-invocable-only', 'u-skill': 'on' } });
   });
 
   test('(\u2212) a bad kind, name or state is 400 invalid with EKIND, ENAME or ESTATE, in that order; a missing, extra or __proto__ key is 400; nothing is written', async () => {
@@ -1038,7 +1038,8 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
       [null, { kind: 'plugin', name: 'zeta@demo-market', state: 'on' }, 'not-installed'],
       [key, { kind: 'plugin', name: 'zeta@demo-market', state: 'off' }, 'not-installed'],
       [null, { kind: 'skill', name: 'ghost', state: 'off' }, 'skill-missing'],
-      [null, { kind: 'skill', name: 'p-skill', state: 'off' }, 'skill-missing'], // a project skill is no Settings skill
+      [null, { kind: 'skill', name: 'p-folder', state: 'off' }, 'skill-missing'], // a project skill is no Settings skill
+      [key, { kind: 'skill', name: 'p-skill', state: 'off' }, 'skill-missing'], // 0.6.0 (PS, P2AF): a frontmatter name that is not a folder is no key
       [key, { kind: 'skill', name: 'ghost', state: 'off' }, 'skill-missing'],
       [null, { kind: 'skill', name: 'fmt', state: 'off' }, 'plugin-skill'],
       [key, { kind: 'skill', name: 'fmt', state: 'on' }, 'plugin-skill'],
@@ -1178,9 +1179,11 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
     const r = await a.call('GET', `/api/app/skills?project=${key}`);
     assert.equal(r.status, 200);
     assert.deepEqual(r.body.skills.map((s) => [s.name, s.sources]), [
-      ['crlf', ['project']], ['ctl', ['project']], ['mixed', ['project']], ['p-skill', ['project']], ['shared', ['user', 'project']], ['u-skill', ['user']], [LONG, ['user']], ['fmt', []],
+      ['crlf', ['project']], ['ctl', ['project']], ['mixed', ['project']], ['p-folder', ['project']], ['shared', ['user', 'project']], ['u-skill', ['user']], [LONG, ['user']], ['fmt', []],
     ]);
-    assert.deepEqual(r.body.skills.find((s) => s.name === 'p-skill'), { name: 'p-skill', sources: ['project'], description: 'Project skill', userInvocable: true, modelInvocable: true });
+    // 0.6.0 (PS, P2AF): the row is named by its folder (the key); the frontmatter name is menuName, shown only
+    assert.deepEqual(r.body.skills.find((s) => s.name === 'p-folder'), { name: 'p-folder', menuName: 'p-skill', sources: ['project'], description: 'Project skill', userInvocable: true, modelInvocable: true });
+    assert.equal(r.body.skills.some((s) => s.name === 'p-skill'), false, 'the frontmatter name is no row');
     assert.deepEqual(r.body.skills.find((s) => s.name === 'fmt'), { name: 'fmt', sources: [], plugin: ID.a, description: 'Format', userInvocable: true, modelInvocable: true });
     assert.deepEqual([(await a.call('GET', '/api/app/skills?project=0123456789abcdef')).status, (await a.call('GET', '/api/app/skills?project=x')).status], [404, 400]);
   });
@@ -1227,10 +1230,10 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
   const info = (q) => a.call('GET', `/api/app/skills/info?${q}`);
 
   test('(+) GET /skills/info: a project skill has its headers, its whole SKILL.md as `body` and editable true; a CRLF file comes back with its CRs', async () => {
-    const r = await info(`project=${key}&name=p-skill`);
+    const r = await info(`project=${key}&name=p-folder`);
     assert.deepEqual([r.status, r.body], [200, {
-      name: 'p-skill', sources: ['project'],
-      headers: [{ source: 'project', name: 'p-skill', description: 'Project skill', argumentHint: '', userInvocable: true, modelInvocable: true }],
+      name: 'p-folder', sources: ['project'],
+      headers: [{ source: 'project', name: 'p-folder', description: 'Project skill', argumentHint: '', userInvocable: true, modelInvocable: true }],
       body: P_TEXT, editable: true,
     }]);
     const shared = await info(`project=${key}&name=shared`);
@@ -1252,7 +1255,7 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
     const target = path.join(pw.project.dir, 'elsewhere');
     fs.renameSync(path.dirname(P_FILE()), target);
     fs.symlinkSync(target, path.dirname(P_FILE()));
-    const link = await info(`project=${key}&name=p-skill`);
+    const link = await info(`project=${key}&name=p-folder`);
     assert.deepEqual([link.status, link.body.editable, link.body.reason, 'body' in link.body], [200, false, 'ESYMLINK', false]);
     fs.rmSync(target, { recursive: true, force: true });
   });
@@ -1262,7 +1265,7 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
       const r = await info(q);
       assert.deepEqual([r.status, r.body.error, r.body.code], [400, 'invalid', 'ENAME'], q);
     }
-    for (const q of [`project=${key}&name=ghost`, 'name=p-skill', `name=u-skill&plugin=${encodeURIComponent(ID.a)}`, `project=0123456789abcdef&name=u-skill`]) {
+    for (const q of [`project=${key}&name=ghost`, 'name=p-folder', `project=${key}&name=p-skill`, `name=u-skill&plugin=${encodeURIComponent(ID.a)}`, `project=0123456789abcdef&name=u-skill`]) {
       assert.equal((await info(q)).status, 404, q);
     }
     assert.equal((await info('project=short&name=u-skill')).status, 400);
@@ -1275,19 +1278,43 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
 
   test('(+) edit: the preview answers files and hash; apply with that hash writes the text, keeps the mode minus group and other write, and backs up the old file', async () => {
     fs.chmodSync(P_FILE(), 0o664);
-    const p = await save('preview', { op: 'edit', name: 'p-skill', text: TEXT });
+    const p = await save('preview', { op: 'edit', name: 'p-folder', text: TEXT });
     assert.equal(p.status, 200, JSON.stringify(p.body));
     assert.deepEqual(Object.keys(p.body), ['files', 'hash']);
     assert.deepEqual(p.body.files.map((f) => [f.path, f.action]), [['.claude/skills/p-folder/SKILL.md', 'update']]);
     assert.match(p.body.files[0].diff, /^-description: Project skill$/m);
     assert.equal(fs.readFileSync(P_FILE(), 'utf8'), P_TEXT, 'the preview writes nothing');
-    const r = await save('apply', { op: 'edit', name: 'p-skill', text: TEXT, hash: p.body.hash });
+    const r = await save('apply', { op: 'edit', name: 'p-folder', text: TEXT, hash: p.body.hash });
     assert.deepEqual([r.status, r.body], [200, { written: ['.claude/skills/p-folder/SKILL.md'] }]);
     assert.equal(fs.readFileSync(P_FILE(), 'utf8'), TEXT);
     assert.equal(fs.statSync(P_FILE()).mode & 0o777, 0o644);
     const backups = backupsDir(key, pw.env);
     const copies = fs.readdirSync(backups).map((d) => path.join(backups, d, '.claude/skills/p-folder/SKILL.md')).filter((f) => fs.existsSync(f));
     assert.deepEqual(copies.map((f) => fs.readFileSync(f, 'utf8')), [P_TEXT]);
+  });
+
+  // 0.6.0 (PS, P2AF): identity case (a): an edit that changes `name:` keeps the folder, so the key, the saved state and Apply's key stay
+  test('(+) after nika\'s own edit changes a skill\'s frontmatter name, the key is still its folder: GET /skills shows menuName p-renamed, config keeps p-folder, a PUT by the new name is skill-missing, Apply writes p-folder', async () => {
+    assert.equal((await item({ kind: 'skill', name: 'p-folder', state: 'off' }, key)).status, 200);
+    const text = '---\nname: p-renamed\ndescription: Project skill\n---\nbody\n';
+    const p = await save('preview', { op: 'edit', name: 'p-folder', text });
+    assert.equal(p.status, 200, JSON.stringify(p.body));
+    const w = await save('apply', { op: 'edit', name: 'p-folder', text, hash: p.body.hash });
+    assert.deepEqual([w.status, w.body], [200, { written: ['.claude/skills/p-folder/SKILL.md'] }]);
+    const rows = (await a.call('GET', `/api/app/skills?project=${key}`)).body.skills;
+    assert.deepEqual(rows.filter((s) => ['p-folder', 'p-renamed', 'p-skill'].includes(s.name)).map((s) => [s.name, s.menuName ?? null]), [['p-folder', 'p-renamed']]);
+    assert.deepEqual((await loadConfig(pw.env)).config.perProject[key].skills, { 'p-folder': 'off' });
+    const before = configText();
+    const miss = await item({ kind: 'skill', name: 'p-renamed', state: 'on' }, key);
+    assert.deepEqual([miss.status, miss.body.error], [409, 'skill-missing']);
+    assert.equal(configText(), before, 'the refused PUT writes nothing');
+    const b = await boot({ world: pw, deps: makeDeps({ preview: realPreview }), ctxOver: { claudeDir: claude } });
+    const rp = await b.call('POST', '/api/app/rules/preview', { json: { project: key } });
+    assert.equal(rp.status, 200, JSON.stringify(rp.body));
+    const file = rp.body.files.find((f) => f.path === '.claude/settings.local.json');
+    const shown = JSON.stringify(file);
+    assert.ok(shown.includes('\\"p-folder\\": \\"off\\"'), shown.slice(0, 400));
+    assert.equal(shown.includes('p-renamed'), false, 'the frontmatter name is never a skillOverrides key');
   });
 
   test('(+) edit of a CRLF SKILL.md: the LF text from the page is written with CRLF line ends, as the file had them', async () => {
@@ -1302,11 +1329,12 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
     const before = fs.readFileSync(P_FILE(), 'utf8');
     const cases = [
       [{ op: 'edit', name: 'a b', text: TEXT }, 400, 'ENAME'], [{ op: 'edit', name: 5, text: TEXT }, 400, 'ENAME'],
-      [{ op: 'edit', name: 'p-skill', text: TEXT.replace('\n', '\r\n') }, 400, 'ETEXT'], [{ op: 'edit', name: 'p-skill', text: `${TEXT}\u0007` }, 400, 'ETEXT'], [{ op: 'edit', name: 'p-skill', text: 5 }, 400, 'ETEXT'],
-      [{ op: 'edit', name: 'p-skill', text: `${TEXT}${'a'.repeat(65536)}` }, 400, 'EFBIG'],
-      [{ op: 'edit', name: 'p-skill', text: 'no header\n' }, 400, 'EFRONT'], [{ op: 'edit', name: 'p-skill', text: '---\ndescription: open\n' }, 400, 'EFRONT'],
-      [{ op: 'edit', name: 'p-skill', text: '---\nname: p-skill\n---\n' }, 400, 'EFRONT'], [{ op: 'edit', name: 'p-skill', text: '---\ndescription:\n---\n' }, 400, 'EFRONT'],
+      [{ op: 'edit', name: 'p-folder', text: TEXT.replace('\n', '\r\n') }, 400, 'ETEXT'], [{ op: 'edit', name: 'p-folder', text: `${TEXT}\u0007` }, 400, 'ETEXT'], [{ op: 'edit', name: 'p-folder', text: 5 }, 400, 'ETEXT'],
+      [{ op: 'edit', name: 'p-folder', text: `${TEXT}${'a'.repeat(65536)}` }, 400, 'EFBIG'],
+      [{ op: 'edit', name: 'p-folder', text: 'no header\n' }, 400, 'EFRONT'], [{ op: 'edit', name: 'p-folder', text: '---\ndescription: open\n' }, 400, 'EFRONT'],
+      [{ op: 'edit', name: 'p-folder', text: '---\nname: p-skill\n---\n' }, 400, 'EFRONT'], [{ op: 'edit', name: 'p-folder', text: '---\ndescription:\n---\n' }, 400, 'EFRONT'],
       [{ op: 'edit', name: 'u-skill', text: TEXT }, 409, 'ENOENT'], [{ op: 'edit', name: 'ghost', text: TEXT }, 409, 'ENOENT'], [{ op: 'edit', name: 'fmt', text: TEXT }, 409, 'ENOENT'],
+      [{ op: 'edit', name: 'p-skill', text: TEXT }, 409, 'ENOENT'], // 0.6.0 (PS, P2AF): the frontmatter name of p-folder is no key
     ];
     for (const op of ['preview', 'apply']) {
       for (const [json, status, code] of cases) {
@@ -1316,18 +1344,18 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
     }
     // a user or a plugin skill is never looked for in the project (it has no folder there)
     for (const name of ['u-skill', 'fmt']) assert.equal((await save('preview', { op: 'edit', name, text: TEXT })).body.message, 'this is not a skill of this project', name);
-    const stale = await save('apply', { op: 'edit', name: 'p-skill', text: TEXT, hash: '0'.repeat(64) });
+    const stale = await save('apply', { op: 'edit', name: 'p-folder', text: TEXT, hash: '0'.repeat(64) });
     assert.deepEqual([stale.status, stale.body.error, stale.body.code], [409, 'conflict', 'EHASH']);
     assert.equal(fs.readFileSync(P_FILE(), 'utf8'), before);
   });
 
   test('(\u2212) edit: a body that is not exactly the edit fields (create comes later, an extra key, a bad hash) is 400; a file nika cannot keep is 409; an unknown project 404', async () => {
     const before = fs.readFileSync(P_FILE(), 'utf8');
-    for (const json of [{ op: 'create', name: 'new-one', description: 'd', body: 'b' }, { op: 'edit', name: 'p-skill' }, { op: 'edit', name: 'p-skill', text: TEXT, path: '/etc/passwd' }, { name: 'p-skill', text: TEXT }, {}]) {
+    for (const json of [{ op: 'create', name: 'new-one', description: 'd', body: 'b' }, { op: 'edit', name: 'p-folder' }, { op: 'edit', name: 'p-folder', text: TEXT, path: '/etc/passwd' }, { name: 'p-folder', text: TEXT }, {}]) {
       assert.deepEqual([(await save('preview', json)).status, (await save('preview', json)).body.error], [400, 'invalid'], JSON.stringify(json));
     }
     for (const hash of [undefined, 'h', 5, 'A'.repeat(64)]) {
-      assert.equal((await save('apply', { op: 'edit', name: 'p-skill', text: TEXT, ...(hash === undefined ? {} : { hash }) })).status, 400, String(hash));
+      assert.equal((await save('apply', { op: 'edit', name: 'p-folder', text: TEXT, ...(hash === undefined ? {} : { hash }) })).status, 400, String(hash));
     }
     for (const [name, code] of [['mixed', 'EEOL'], ['ctl', 'ECONTROL']]) {
       const r = await save('preview', { op: 'edit', name, text: '---\ndescription: d\n---\n' });
@@ -1336,12 +1364,12 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
     const target = path.join(pw.project.dir, 'elsewhere');
     fs.renameSync(path.dirname(P_FILE()), target);
     fs.symlinkSync(target, path.dirname(P_FILE()));
-    const link = await save('preview', { op: 'edit', name: 'p-skill', text: TEXT });
+    const link = await save('preview', { op: 'edit', name: 'p-folder', text: TEXT });
     assert.deepEqual([link.status, link.body.error, link.body.code], [409, 'refused', 'ESYMLINK']);
     for (const root of [pw.root, fs.realpathSync(pw.root)]) assert.equal(link.raw.includes(root), false, 'a refusal says what, never where');
     assert.equal(fs.readFileSync(path.join(target, 'SKILL.md'), 'utf8'), before);
     fs.rmSync(target, { recursive: true, force: true });
-    const gone = await a.call('POST', '/api/app/projects/0123456789abcdef/skills/preview', { json: { op: 'edit', name: 'p-skill', text: TEXT } });
+    const gone = await a.call('POST', '/api/app/projects/0123456789abcdef/skills/preview', { json: { op: 'edit', name: 'p-folder', text: TEXT } });
     assert.deepEqual([gone.status, gone.body.error], [404, 'not_found']);
     assert.equal((await a.call('GET', `/api/app/projects/${key}/skills/preview`)).status, 405);
   });
@@ -1383,39 +1411,101 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
   });
 
   // 0.6.0 (PS, P2a): a project skill is read and edited only through a folder whose name is a plain SKILL_NAME
-  test('(\u2212) a project skill whose folder holds ESC and U+202E (its name: line passes) is never editable: info has no body, reason ENAME and a text; preview and apply are 409 refused ENAME; no ESC or U+202E in any answer', async () => {
+  // 0.6.0 (PS, P2AF): the key is the folder, so such a folder is a read-only row that no route can name (the FOLDER_REFUSED answer is gone)
+  test('(\u2212) a project skill whose folder holds ESC and U+202E is a read-only row (name cleaned, menuName its frontmatter name): no state, no info, no edit by either name; no ESC or U+202E in any answer', async () => {
     const file = path.join(pw.project.dir, '.claude', 'skills', 'odd\u001b[31m\u202eX', 'SKILL.md');
     write(file, '---\nname: odd-skill\ndescription: Odd\n---\nbody\n');
     const before = fs.readFileSync(file);
+    const config = configText();
     const list = await a.call('GET', `/api/app/skills?project=${key}`);
     assert.equal(list.status, 200);
-    const i = await info(`project=${key}&name=odd-skill`);
-    assert.equal(i.status, 200, JSON.stringify(i.body));
-    assert.deepEqual([i.body.name, i.body.editable, i.body.reason, Object.hasOwn(i.body, 'body')], ['odd-skill', false, 'ENAME', false]);
-    assert.match(i.body.message, /folder name/);
-    assert.match(i.body.message, /space/);
-    assert.match(i.body.message, /non-ASCII/);
+    assert.deepEqual(list.body.skills.filter((s) => s.settable === false), [{ name: 'odd X', menuName: 'odd-skill', settable: false, sources: ['project'], description: 'Odd', userInvocable: true, modelInvocable: true }]);
+    const answers = [list];
+    const expect = async (r, status, error, code) => {
+      const got = await r;
+      answers.push(got);
+      assert.deepEqual([got.status, got.body.error, ...(code ? [got.body.code] : [])], [status, error, ...(code ? [code] : [])], got.raw.slice(0, 160));
+    };
+    await expect(info(`project=${key}&name=odd-skill`), 404, 'not_found');
+    await expect(info(`project=${key}&name=oddX`), 404, 'not_found');
+    await expect(info(`project=${key}&name=${encodeURIComponent('odd X')}`), 400, 'invalid', 'ENAME');
+    await expect(item({ kind: 'skill', name: 'odd-skill', state: 'off' }, key), 409, 'skill-missing');
+    await expect(item({ kind: 'skill', name: 'odd X', state: 'off' }, key), 400, 'invalid', 'ENAME');
     const text = '---\nname: odd-skill\ndescription: Better\n---\n';
-    const p = await save('preview', { op: 'edit', name: 'odd-skill', text });
-    const ap = await save('apply', { op: 'edit', name: 'odd-skill', text, hash: '0'.repeat(64) });
-    for (const r of [p, ap]) assert.deepEqual([r.status, r.body.error, r.body.code], [409, 'refused', 'ENAME'], JSON.stringify(r.body).slice(0, 200));
-    for (const r of [list, i, p, ap]) {
-      for (const bad of ['\u001b', '\\u001b', '\u202e', '\\u202e', '[31m']) assert.equal(r.raw.includes(bad), false, `${JSON.stringify(bad)} in ${r.raw.slice(0, 120)}`);
+    await expect(save('preview', { op: 'edit', name: 'odd-skill', text }), 409, 'conflict', 'ENOENT');
+    await expect(save('apply', { op: 'edit', name: 'odd-skill', text, hash: '0'.repeat(64) }), 409, 'conflict', 'ENOENT');
+    await expect(save('preview', { op: 'edit', name: 'odd X', text }), 400, 'invalid', 'ENAME');
+    for (const r of answers) {
+      for (const bad of ['\u001b', '\\u001b', '\u202e', '\\u202e', '[31m', pw.root]) assert.equal(r.raw.includes(bad), false, `${JSON.stringify(bad)} in ${r.raw.slice(0, 120)}`);
     }
     assert.deepEqual(fs.readFileSync(file), before);
+    assert.equal(configText(), config, 'no state was saved');
+  });
+
+  // 0.6.0 (PS, P2AF): clean() turns `odd ` (and ESC sequences) into a plain name; such a read-only row must never answer for that name
+  test('(\u2212) a folder whose cleaned name is a plain name is never acted on by that name: item 409 skill-missing, info 404, preview and apply 409 ENOENT, also for a user skill', async () => {
+    const odd = path.join(pw.project.dir, '.claude', 'skills', 'odd ', 'SKILL.md');
+    write(odd, '---\ndescription: Trailing space\n---\nbody\n');
+    write(path.join(pw.project.dir, '.claude', 'skills', 'zed\u001b[31m', 'SKILL.md'), '---\ndescription: Escape\n---\n');
+    const userOdd = path.join(claude, 'skills', 'u-odd\u0007');
+    write(path.join(userOdd, 'SKILL.md'), '---\ndescription: Bell\n---\n');
+    const config = configText();
+    try {
+      const rows = (await a.call('GET', `/api/app/skills?project=${key}`)).body.skills.filter((s) => ['odd', 'zed', 'u-odd'].includes(s.name));
+      assert.deepEqual(rows.map((s) => [s.name, s.settable]), [['odd', false], ['u-odd', false], ['zed', false]]);
+      const text = '---\ndescription: d\n---\n';
+      for (const name of ['odd', 'zed']) {
+        assert.deepEqual([(await item({ kind: 'skill', name, state: 'off' }, key)).body.error, (await info(`project=${key}&name=${name}`)).status], ['skill-missing', 404], name);
+        for (const op of ['preview', 'apply']) assert.deepEqual((await save(op, { op: 'edit', name, text, ...(op === 'apply' ? { hash: '0'.repeat(64) } : {}) })).body.code, 'ENOENT', `${op} ${name}`);
+      }
+      assert.deepEqual([(await item({ kind: 'skill', name: 'u-odd', state: 'on' })).body.error, (await info('name=u-odd')).status], ['skill-missing', 404]);
+      assert.equal(configText(), config, 'no state was saved');
+      assert.equal(fs.readFileSync(odd, 'utf8'), '---\ndescription: Trailing space\n---\nbody\n');
+    } finally {
+      fs.rmSync(userOdd, { recursive: true, force: true });
+    }
+  });
+
+  test('(+) beside a folder that cleans to its name, a plain folder `odd` is the one every route acts on', async () => {
+    const odd = path.join(pw.project.dir, '.claude', 'skills', 'odd ', 'SKILL.md');
+    const plainFile = path.join(pw.project.dir, '.claude', 'skills', 'odd', 'SKILL.md');
+    write(odd, '---\ndescription: Trailing space\n---\nbody\n');
+    write(plainFile, '---\ndescription: Plain odd\n---\nbody\n');
+    const rows = (await a.call('GET', `/api/app/skills?project=${key}`)).body.skills.filter((s) => s.name === 'odd');
+    assert.deepEqual(rows.map((s) => [s.description, s.settable ?? null]), [['Plain odd', null], ['Trailing space', false]]);
+    assert.equal((await item({ kind: 'skill', name: 'odd', state: 'off' }, key)).status, 200);
+    const i = await info(`project=${key}&name=odd`);
+    assert.deepEqual([i.status, i.body.headers.map((h) => h.description), i.body.body], [200, ['Plain odd'], '---\ndescription: Plain odd\n---\nbody\n']);
+    const text = '---\ndescription: Plain two\n---\nbody\n';
+    const p = await save('preview', { op: 'edit', name: 'odd', text });
+    assert.deepEqual(p.body.files.map((f) => f.path), ['.claude/skills/odd/SKILL.md']);
+    assert.equal((await save('apply', { op: 'edit', name: 'odd', text, hash: p.body.hash })).status, 200);
+    assert.deepEqual([fs.readFileSync(plainFile, 'utf8'), fs.readFileSync(odd, 'utf8')], [text, '---\ndescription: Trailing space\n---\nbody\n']);
+  });
+
+  // 0.6.0 (PS, P2AF): a skill's folder now equals the name in the request, so only the source shows that a path never takes the request's string
+  test('(\u2212) a skill route builds a file path only from nika\'s own listing: skillPath and skillText take `folder`, and every `folder` comes from skillDetails(row)', () => {
+    const src = fs.readFileSync(new URL('../src/api-app.js', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1');
+    const calls = [...src.matchAll(/(?<!function )\bskill(?:Path|Text)\(([^)]*)\)/g)].map((m) => m[1].split(',').at(-1).trim());
+    assert.ok(calls.length >= 3, `found ${calls.length} calls`);
+    assert.deepEqual([...new Set(calls)], ['folder'], 'every call passes `folder`');
+    const binds = [...src.matchAll(/\b(?:const|let|var)\s+(\{[^}]*\bfolder\b[^}]*\}|folder)\s*=\s*([^;\n]+)/g)].map((m) => m[2].trim());
+    assert.ok(binds.length >= 2, `found ${binds.length} bindings`);
+    for (const b of binds) assert.match(b, /^skillDetails\(row\)/, b);
+    assert.doesNotMatch(src, /skillPath\((?:body|name|query|params)/);
   });
 
   // 0.6.0 (PS, P2a): the request body may hold the 64 KB text with JSON's escapes (at most twice its size)
   test('(+) a 60 KB SKILL.md of short lines (a 90 KB request body) reaches the text checks and is saved; (\u2212) a body above 2 x 64 KB + 4 KB is 413 and nothing is written', async () => {
     const text = `---\nname: p-skill\ndescription: d\n---\n${'a\n'.repeat(30000)}`;
-    const json = { op: 'edit', name: 'p-skill', text };
+    const json = { op: 'edit', name: 'p-folder', text };
     assert.ok(Buffer.byteLength(JSON.stringify(json)) > 90000);
     const p = await save('preview', json);
     assert.equal(p.status, 200, JSON.stringify(p.body).slice(0, 200));
     const r = await save('apply', { ...json, hash: p.body.hash });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(fs.readFileSync(P_FILE(), 'utf8'), text);
-    const big = { op: 'edit', name: 'p-skill', text: '\n'.repeat(70000) };
+    const big = { op: 'edit', name: 'p-folder', text: '\n'.repeat(70000) };
     assert.ok(Buffer.byteLength(JSON.stringify(big)) > 2 * 64 * 1024 + 4 * 1024);
     for (const op of ['preview', 'apply']) assert.equal((await save(op, op === 'apply' ? { ...big, hash: '0'.repeat(64) } : big)).status, 413, op);
     assert.equal(fs.readFileSync(P_FILE(), 'utf8'), text);
@@ -1423,7 +1513,7 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
 
   // 0.6.0 (PS, P2a): SF's own fixed refusal texts name no path, so the skill routes keep them
   test('(\u2212) apply while every backup folder name of this second is taken: 409 refused EEXIST with SF\'s own text, no backupDir; nothing is written', async () => {
-    const p = await save('preview', { op: 'edit', name: 'p-skill', text: TEXT });
+    const p = await save('preview', { op: 'edit', name: 'p-folder', text: TEXT });
     const base = path.join(backupsDir(key, pw.env), new Date(1_000_000).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, ''));
     const made = [];
     for (let n = 0; n < 100; n++) {
@@ -1434,7 +1524,7 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
       }
     }
     try {
-      const r = await save('apply', { op: 'edit', name: 'p-skill', text: TEXT, hash: p.body.hash });
+      const r = await save('apply', { op: 'edit', name: 'p-folder', text: TEXT, hash: p.body.hash });
       assert.deepEqual([r.status, r.body], [409, { error: 'refused', code: 'EEXIST', message: 'too many backups in the same second' }]);
       assert.equal(fs.readFileSync(P_FILE(), 'utf8'), P_TEXT);
     } finally {
@@ -1447,14 +1537,14 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
   test('(\u2212) no answer of the new routes holds the Claude dir, the project folder, a cache folder, installPath, projectPath or a sensitive option; the skill apply and error answers neither (0.6.0, PS, P2a)', async () => {
     await item({ kind: 'plugin', name: ID.a, state: 'on' });
     const raws = [
-      (await item({ kind: 'skill', name: 'p-skill', state: 'off' }, key)).raw,
+      (await item({ kind: 'skill', name: 'p-folder', state: 'off' }, key)).raw,
       (await a.call('GET', '/api/app/settings')).raw,
       (await a.call('GET', `/api/app/projects/${key}/config`)).raw,
       (await a.call('GET', `/api/app/plugins/installed?project=${key}`)).raw,
       (await a.call('GET', `/api/app/skills?project=${key}`)).raw,
       (await a.call('GET', `/api/app/plugins/info?name=${encodeURIComponent(ID.a)}`)).raw,
       (await a.call('GET', `/api/app/plugins/info?name=${encodeURIComponent(ID.g)}&project=${key}`)).raw,
-      (await info(`project=${key}&name=p-skill`)).raw,
+      (await info(`project=${key}&name=p-folder`)).raw,
       (await info(`name=fmt&plugin=${encodeURIComponent(ID.a)}`)).raw,
     ];
     // the error answers of the skill editor: conflict, refused, invalid
@@ -1464,19 +1554,19 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
       assert.deepEqual([r.status, r.body.error], [status, error], `${op} ${JSON.stringify(json).slice(0, 60)}`);
       errors.push(r.raw);
     };
-    await answer('apply', { op: 'edit', name: 'p-skill', text: TEXT, hash: '0'.repeat(64) }, 409, 'conflict');
+    await answer('apply', { op: 'edit', name: 'p-folder', text: TEXT, hash: '0'.repeat(64) }, 409, 'conflict');
     await answer('preview', { op: 'edit', name: 'u-skill', text: TEXT }, 409, 'conflict');
     await answer('preview', { op: 'edit', name: 'mixed', text: TEXT }, 409, 'refused');
-    await answer('preview', { op: 'edit', name: 'p-skill', text: `${TEXT}${'a'.repeat(65536)}` }, 400, 'invalid');
+    await answer('preview', { op: 'edit', name: 'p-folder', text: `${TEXT}${'a'.repeat(65536)}` }, 400, 'invalid');
     const target = path.join(pw.project.dir, 'elsewhere');
     fs.renameSync(path.dirname(P_FILE()), target);
     fs.symlinkSync(target, path.dirname(P_FILE()));
-    await answer('preview', { op: 'edit', name: 'p-skill', text: TEXT }, 409, 'refused');
+    await answer('preview', { op: 'edit', name: 'p-folder', text: TEXT }, 409, 'refused');
     fs.rmSync(path.dirname(P_FILE()));
     fs.renameSync(target, path.dirname(P_FILE()));
     // the preview and the apply answer carry the file's relative path, the one place a project skill's folder appears
-    const preview = await save('preview', { op: 'edit', name: 'p-skill', text: TEXT });
-    const applied = await save('apply', { op: 'edit', name: 'p-skill', text: TEXT, hash: preview.body.hash });
+    const preview = await save('preview', { op: 'edit', name: 'p-folder', text: TEXT });
+    const applied = await save('apply', { op: 'edit', name: 'p-folder', text: TEXT, hash: preview.body.hash });
     assert.equal(applied.status, 200, applied.raw);
     const withPath = [preview.raw, applied.raw];
     const roots = [pw.root, fs.realpathSync(pw.root), claude, pw.project.dir, path.dirname(P_FILE()), backupsDir(key, pw.env)];
@@ -1485,7 +1575,9 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
         assert.equal(raw.includes(bad), false, `${bad} in ${raw.slice(0, 120)}`);
       }
     }
-    for (const raw of [...raws, ...errors]) assert.equal(raw.includes('p-folder'), false, 'the folder of a project skill is never sent, except as the relative file path of a preview or an apply');
+    // 0.6.0 (PS, P2AF): the folder name is now a row's name (the key), so it is sent; a skill file's path is sent only by a preview or an apply
+    for (const raw of [...raws, ...errors]) assert.equal(raw.includes('.claude/skills'), false, 'no path of a project skill is sent, except as the relative file path of a preview or an apply');
+    assert.ok(raws[4].includes('"name":"p-folder"'), 'the listing names the row by its folder');
   });
 });
 

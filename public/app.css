@@ -521,11 +521,12 @@ dialog.dlg-removed[open] { display: flex; flex-direction: column; }
 
 /* ---------- plugins and skills (0.6.0 (PS, P2a); design-060-ps.md 6): rows, state chips, the project dialog and the Configure modal ---------- */
 .ps-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-/* one rule set for Settings and the dialog (design 6.7): the name grows from 12em and never gets less than min(12em, the row); when
-   the row has no room for the tail (chips, state, Configure) the tail wraps under the name, and wraps inside itself when it must */
+/* one rule set for Settings and the dialog, always stacked (0.6.0 (PS, P2AF), owner answer 2026-11-30): the name block takes the whole
+   first line at every width and the tail (chips, state, Configure) sits on the line under it, wrapping inside itself when it must */
 .ps-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 6px 8px; border-radius: var(--r-md); }
-.ps-name { flex: 1 1 12em; min-width: min(12em, 100%); font-family: var(--mono); font-size: var(--fs-small); overflow-wrap: anywhere; }
-.ps-tail { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
+.ps-name { flex: 1 1 100%; min-width: 0; font-family: var(--mono); font-size: var(--fs-small); overflow-wrap: anywhere; }
+.ps-also { display: block; font-family: var(--font); }
+.ps-tail { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; max-width: 100%; }
 .ps-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .ps-chips .chip { gap: 4px; }
 .ps-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }

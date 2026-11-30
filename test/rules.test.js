@@ -1972,6 +1972,37 @@ describe('settings.local.json merge at two levels (0.6.0, PS, P2a)', () => {
     assert.deepEqual(JSON.parse(get(w, settings)), { skillOverrides: { real: 'name-only' } });
   });
 
+  // 0.6.0 (PS, P2AF): Claude matches skillOverrides against a skill's folder (LC-P2A L2), so Apply writes the folder, never the frontmatter name
+  test('(+) a skill whose frontmatter name differs from its folder is written under its folder; the skillOverrides keys are exactly the folders', async () => {
+    const w = await world();
+    userSkill(w, 'u-folder', 'name: u-menu\ndescription: d');
+    put(w, '.claude/skills/p-folder/SKILL.md', '---\nname: p-menu\ndescription: d\n---\nbody\n');
+    userSkill(w, 'plain');
+    await at(w, 'settings', 'skill', 'u-folder', 'name-only');
+    await at(w, 'project', 'skill', 'p-folder', 'off');
+    await at(w, 'project', 'skill', 'plain', 'user-invocable-only');
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), []);
+    await go(w, body);
+    assert.deepEqual(JSON.parse(get(w, settings)).skillOverrides, { 'p-folder': 'off', plain: 'user-invocable-only', 'u-folder': 'name-only' });
+    assert.deepEqual(Object.keys(JSON.parse(get(w, settings)).skillOverrides).sort(), ['p-folder', 'plain', 'u-folder'], 'no frontmatter name is a key');
+  });
+
+  test('(\u2212) a state saved under a frontmatter name that is no folder (an old entry) warns skill-missing and is not written; so is one under the cleaned name of a folder that fails SKILL_NAME', async () => {
+    const w = await world();
+    put(w, '.claude/skills/p-folder/SKILL.md', '---\nname: p-menu\ndescription: d\n---\nbody\n');
+    put(w, '.claude/skills/odd /SKILL.md', '---\ndescription: trailing space\n---\nbody\n');
+    userSkill(w, 'u-folder', 'name: u-menu\ndescription: d');
+    await at(w, 'project', 'skill', 'p-menu', 'off');
+    await at(w, 'settings', 'skill', 'u-menu', 'name-only');
+    await at(w, 'project', 'skill', 'odd', 'on');
+    await at(w, 'project', 'skill', 'p-folder', 'name-only');
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), [MISSING('odd'), MISSING('p-menu'), MISSING('u-menu')]);
+    await go(w, body);
+    assert.deepEqual(JSON.parse(get(w, settings)), { skillOverrides: { 'p-folder': 'name-only' } });
+  });
+
   test('(\u2212) a foreign skillOverrides value that is not one of the four is kept as it is and named; one nika sets gives no warning', async () => {
     const w = await world();
     userSkill(w, 'fixed');

@@ -9,6 +9,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import os from 'node:os';
+import { listSkills } from '../src/collect/commands.js';
 import { h, icon } from '../public/dom.js';
 import { menuEl, errText } from '../public/ui.js';
 import { spawnLimits, effectiveAgents } from '../public/dash-model.js';
@@ -386,6 +388,73 @@ describe('the rows (ps.js)', () => {
     }
   });
 
+  // 0.6.0 (PS, P2AF): a user or project row is keyed by its folder; the frontmatter name is a muted line; a folder nika cannot name is read only
+  const KEYED = [
+    { name: 'odd-folder', menuName: 'odd-name', sources: ['project'], description: 'Odd', userInvocable: true, modelInvocable: true },
+    { name: 'odd X', menuName: 'odd-skill', settable: false, sources: ['project'], description: 'Escaped', userInvocable: true, modelInvocable: true },
+    ...SKILLS,
+  ];
+  const READ_ONLY = 'nika can set a skill only when its folder name is plain letters, digits, dots, underscores and dashes, with no space or hidden character.';
+
+  test('(+) a skill row\'s first line is its folder in mono; with a menuName a muted line under it reads "In the / menu as /<menuName>"; the menu, Configure and the PUT use the folder', async () => {
+    const r = psRig({ skills: KEYED });
+    await r.load();
+    const row = r.fk('ps-row:skill:odd-folder');
+    const [name, tail] = row.kids;
+    assert.deepEqual([withClass('ps-name')(name), withClass('mono')(name), withClass('ps-tail')(tail)], [true, true, true]);
+    assert.equal(name.kids[0].textContent, 'odd-folder', 'the folder is the first line');
+    assert.deepEqual(name.all(withClass('ps-also')).map((n) => [n.className, n.textContent]), [['muted ps-also', 'In the / menu as /odd-name']]);
+    assert.equal(r.fk('ps-st:skill:odd-folder').attrs['aria-label'], 'odd-folder: Use Settings \u00b7 Not set, from Settings');
+    assert.equal(r.fk('ps-cfg:skill:odd-folder').attrs['aria-label'], 'Configure odd-folder');
+    await r.pick('skill', 'odd-folder', 'off');
+    assert.deepEqual(r.calls.at(-1), { method: 'PUT', url: ITEM_URL, json: { kind: 'skill', name: 'odd-folder', state: 'off' } });
+  });
+
+  // 0.6.0 (PS, P2AF): the rows come from nika's own listing of synthetic folders, so the page shows what the server would send
+  test('(\u2212) a skill hidden from the / menu (user-invocable: false) whose frontmatter name differs from its folder shows no "In the / menu" line', async () => {
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nika-ps-menu-')));
+    try {
+      const claudeDir = path.join(tmp, 'claude');
+      const projectDir = path.join(tmp, 'Proj');
+      const put = (folder, head) => {
+        fs.mkdirSync(path.join(projectDir, '.claude', 'skills', folder), { recursive: true });
+        fs.writeFileSync(path.join(projectDir, '.claude', 'skills', folder, 'SKILL.md'), `---\n${head}description: d\n---\n`);
+      };
+      fs.mkdirSync(claudeDir, { recursive: true });
+      put('quiet-folder', 'name: quiet\nuser-invocable: false\n');
+      put('loud-folder', 'name: loud\n');
+      const rows = await listSkills({ claudeDir, projectDir });
+      const r = psRig({ skills: rows });
+      await r.load();
+      assert.equal(r.fk('ps-row:skill:quiet-folder').all(withClass('ps-also')).length, 0, 'no menu line for a skill the / menu does not list');
+      assert.equal(r.fk('ps-row:skill:quiet-folder').kids[0].textContent, 'quiet-folder');
+      assert.deepEqual(r.fk('ps-row:skill:loud-folder').all(withClass('ps-also')).map(txt), ['In the / menu as /loud']);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('(\u2212) a skill row with no menuName has the folder alone: no second line', async () => {
+    const r = psRig({ skills: KEYED });
+    await r.load();
+    for (const n of ['tidy', 'notes']) assert.equal(r.fk(`ps-row:skill:${n}`).all(withClass('ps-also')).length, 0, n);
+    assert.equal(r.fk('ps-row:skill:tidy').kids[0].textContent, 'tidy');
+  });
+
+  test('(\u2212) a read-only row (settable false): its name and menu line, its chips and the muted sentence; no state menu, no Configure; its focus key is the cleaned name', async () => {
+    const r = psRig({ skills: KEYED });
+    await r.load();
+    const row = r.fk('ps-row:skill:odd X');
+    assert.ok(row, 'focus key ps-row:skill:<cleaned name>');
+    assert.deepEqual(row.kids.map((k) => k.className), ['ps-name mono', 'ps-tail']);
+    assert.equal(row.kids[0].textContent, 'odd XIn the / menu as /odd-skill');
+    assert.deepEqual(row.kids[1].kids.map((k) => [k.className, k.textContent]), [['ps-chips', 'This project'], ['ps-ctl muted', READ_ONLY]]);
+    assert.equal(row.all((n) => n.tag === 'button').length, 0, 'no menu button and no Configure');
+    assert.equal(r.items('skill', 'odd X').length, 0);
+    assert.equal(r.fk('ps-cfg:skill:odd X'), null);
+    assert.deepEqual(r.rows('skills').map((n) => n.attrs['data-fk']), ['ps-row:skill:notes', 'ps-row:skill:odd X', 'ps-row:skill:odd-folder', 'ps-row:skill:tidy', `ps-row:plugin-skill:${B}:fmt`]);
+  });
+
   test('(+) Settings: Not set, On, Off; the button says "default"; no "from Settings" note', async () => {
     const r = psRig({ level: 'settings' });
     await r.load();
@@ -722,7 +791,7 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     r.body.byFk('psi-save').click();
     await settle();
     assert.equal(r.calls.filter((c) => c.method === 'PUT').length, 1, 'nothing more is sent');
-    assert.equal(txt(r.body.all(withClass('ps-status'))[0]), `Still saving${ELL}`);
+    assert.equal(txt(r.body.all(withClass('ps-status'))[0]), `Still saving${ELL} Press Save again when it is done.`); // 0.6.0 (PS, P2AF): says what to do
     assert.equal(txt(r.body.all(withClass('ps-alert'))[0]), '');
     assert.equal(r.body.byFk('psi-save').disabled, false);
     release();
@@ -755,6 +824,34 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     await r.pick('plugin', B, 'off'); // the rows are drawn anew while the modal is open
     r.dlg.close();
     assert.equal(focused, r.fk(`ps-cfg:plugin:${A}`));
+  });
+
+  // 0.6.0 (PS, P2AF): the title is the folder (the key); the frontmatter name is the muted line under it, in #psi-d (index.html unchanged)
+  test('(+) Configure on a skill with a menuName: the title is the folder, #psi-d says "Skill" and the muted line "In the / menu as /<menuName>"; info asks by the folder', async () => {
+    const odd = { name: 'odd-folder', sources: ['project'], headers: [{ source: 'project', name: 'odd-folder', description: 'Odd', userInvocable: true, modelInvocable: true }], body: '---\nname: odd-name\ndescription: Odd\n---\n', editable: true };
+    const r = psRig({
+      skills: [{ name: 'odd-folder', menuName: 'odd-name', sources: ['project'], description: 'Odd', userInvocable: true, modelInvocable: true }, ...SKILLS],
+      routes: { [`GET /api/app/skills/info?name=odd-folder&project=${KEY}`]: () => ({ status: 200, body: odd }), [`GET /api/app/skills/info?name=tidy&project=${KEY}`]: () => ({ status: 200, body: TIDY }) },
+    });
+    await r.load();
+    await r.configure('ps-cfg:skill:odd-folder');
+    assert.equal(r.nodes['#psi-h'].textContent, 'odd-folder');
+    const d = r.nodes['#psi-d'];
+    assert.deepEqual(d.kids.map((k) => [k.tag, k.className, k.textContent]), [['span', '', 'Skill'], ['#text', '', ' '], ['span', 'muted ps-also', 'In the / menu as /odd-name']]);
+    assert.equal(d.kids.map((k) => k.textContent).join(''), 'Skill In the / menu as /odd-name', 'the description is read apart (0.6.0, PS, P2AF)');
+    assert.equal(r.calls.at(-1).url, `/api/app/skills/info?name=odd-folder&project=${KEY}`);
+    assert.equal(r.body.byFk('psi-text').attrs['aria-label'], 'SKILL.md of odd-folder');
+    r.dlg.close();
+    await r.configure('ps-cfg:skill:tidy');
+    assert.deepEqual([d.kids.length, d.textContent], [0, 'Skill'], 'without a menuName the line is gone');
+  });
+
+  test('(\u2212) Configure on a skill without a menuName: #psi-d is "Skill" alone, with no space node after it', async () => {
+    const r = psRig({ routes: { [`GET /api/app/skills/info?name=tidy&project=${KEY}`]: () => ({ status: 200, body: TIDY }) } });
+    await r.load();
+    await r.configure('ps-cfg:skill:tidy');
+    const d = r.nodes['#psi-d'];
+    assert.deepEqual([d.kids.length, d.textContent], [0, 'Skill']);
   });
 
   test('(+) a skill: the header fields per source, the state, and SKILL.md as the textarea value', async () => {
@@ -1147,15 +1244,24 @@ describe('row width (app.css): one rule set for Settings and the dialog (design 
     return APP_CSS.slice(start, i - 1);
   });
 
-  test('(+) a row is a wrapping flex row: the name grows from 12em and never gets less than min(12em, the row); the tail wraps under it', () => {
+  // 0.6.0 (PS, P2AF): owner answer 2026-11-30, "Always stack" (LC-P2A P2), replaces fix round 2's wrapping row (name from 12em, tail beside it)
+  test('(+) every row stacks: the name block takes the whole first line (flex 1 1 100%, min-width 0) and the tail starts on the line under it', () => {
     assert.match(rule('.ps-row'), /display: flex;/);
     assert.match(rule('.ps-row'), /flex-wrap: wrap;/);
     assert.doesNotMatch(rule('.ps-row'), /grid-template-columns/);
-    assert.match(rule('.ps-name'), /flex: 1 1 12em;/);
-    assert.match(rule('.ps-name'), /min-width: min\(12em, 100%\);/);
+    assert.match(rule('.ps-name'), /flex: 1 1 100%;/);
+    assert.match(rule('.ps-name'), /min-width: 0;/);
     assert.match(rule('.ps-tail'), /display: flex;/);
     assert.match(rule('.ps-tail'), /flex-wrap: wrap;/);
     assert.match(rule('.ps-tail'), /min-width: 0;/);
+    assert.match(rule('.ps-tail'), /max-width: 100%;/);
+  });
+
+  test('(\u2212) the name never shares its line: no 12em floor or other flex basis for .ps-name; the menu line is a block in the page font', () => {
+    assert.doesNotMatch(rule('.ps-name'), /12em/);
+    assert.equal([...rule('.ps-name').matchAll(/\bflex(?:-basis)?:/g)].length, 1, 'one flex declaration');
+    assert.match(rule('.ps-also'), /display: block;/);
+    assert.match(rule('.ps-also'), /font-family: var\(--font\);/);
   });
 
   test('(\u2212) no width query changes a row: no @media block names .ps-row, .ps-name, .ps-tail or .ps-chips', () => {

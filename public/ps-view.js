@@ -97,8 +97,11 @@ const NOT_FOUND = () => ({ kind: 'missing', icon: 'warn', label: 'Not found', mi
 
 /**
  * The rows of both sections. Plugins: every installed plugin plus every plugin with a saved choice that is no longer installed, A to
- * Z; `query` (a case-insensitive substring of the id) sets `shown`. Skills: the user and project skills plus every saved name nika no
- * longer finds, A to Z. Plugin skills: apart, in the server's order, with no state (they follow their plugin).
+ * Z; `query` (a case-insensitive substring of the id) sets `shown`. Skills: the user and project skills plus every saved key (a skill's
+ * folder) nika no longer finds, A to Z. Plugin skills: apart, in the server's order, with no state (they follow their plugin).
+ * 0.6.0 (PS, P2AF): a skill row's `name` is its folder (the key); `menuName` (the frontmatter name the / menu lists, or null) is
+ * shown only; a read-only row (`settable: false`, a folder nika cannot name) has no state and no chip and never takes a saved state: a
+ * saved key with the same name is its own row, after which the read-only rows of that name follow.
  * @param {{ level?: 'settings'|'project', installed?: object[], skills?: object[], states?: { plugins?: object, skills?: object },
  *   effective?: { plugins?: object, skills?: object }, query?: string }} o
  */
@@ -126,26 +129,34 @@ export function rowsView({ level = 'settings', installed, skills, states, effect
   const isOn = (r) => r.chip.st === 'on' || r.chip.result?.st === 'on';
 
   const found = new Map();
+  const readOnly = new Map(); // shown name -> read-only rows, in the server's order
   const pluginSkillRows = [];
   for (const s of Array.isArray(skills) ? skills : []) {
     if (!isObj(s) || typeof s.name !== 'string' || !Array.isArray(s.sources)) continue;
     const description = typeof s.description === 'string' ? s.description : '';
+    const menuName = typeof s.menuName === 'string' && s.menuName ? s.menuName : null;
     if (typeof s.plugin === 'string') {
       pluginSkillRows.push({ name: s.name, plugin: s.plugin, description, source: [{ kind: 'plugin', icon: 'grid', label: s.plugin, missing: false }] });
-    } else if (!found.has(s.name)) found.set(s.name, { sources: s.sources, description });
+    } else if (s.settable === false) {
+      readOnly.set(s.name, [...(readOnly.get(s.name) ?? []), { name: s.name, menuName, settable: false, state: null, source: sourceChips(s.sources), found: true, description }]);
+    } else if (!found.has(s.name)) found.set(s.name, { sources: s.sources, description, menuName });
   }
-  const skillRows = sortIds([...new Set([...found.keys(), ...Object.keys(savedSkills)])]).map((name) => {
+  const keyRow = (name) => {
     const state = valid('skill', savedSkills[name]) && Object.hasOwn(savedSkills, name) ? savedSkills[name] : null;
     const f = found.get(name);
     return {
       name,
+      menuName: f ? f.menuName : null,
+      settable: true,
       state,
       chip: stateChip(level, 'skill', state, own(effective?.skills, name)),
       source: f ? sourceChips(f.sources) : [NOT_FOUND()],
       found: Boolean(f),
       description: f ? f.description : '',
     };
-  });
+  };
+  const keys = new Set([...found.keys(), ...Object.keys(savedSkills)]);
+  const skillRows = sortIds([...new Set([...keys, ...readOnly.keys()])]).flatMap((name) => [...(keys.has(name) ? [keyRow(name)] : []), ...(readOnly.get(name) ?? [])]);
 
   return {
     plugins: {

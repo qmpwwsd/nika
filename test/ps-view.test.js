@@ -150,6 +150,37 @@ describe('rows, filter and counts', () => {
     assert.equal(rowsView({ installed, query: '.*' }).plugins.counts.shown, 0, 'a regular expression character is plain text');
   });
 
+  // 0.6.0 (PS, P2AF): a user or project row's name is its folder (the key); the frontmatter name comes as menuName; a folder nika cannot
+  // name comes as a read-only row (settable false)
+  const keyed = [
+    { name: 'odd-folder', menuName: 'odd-name', sources: ['project'], description: 'Odd', userInvocable: true, modelInvocable: true },
+    { name: 'odd X', menuName: 'odd-skill', settable: false, sources: ['project'], description: 'Escaped', userInvocable: true, modelInvocable: true },
+    { name: 'plain', sources: ['user'], description: '', userInvocable: true, modelInvocable: true },
+  ];
+
+  test('(+) skill rows carry menuName and settable; a read-only row sits in the A to Z order with its source chips, no state and no chip', () => {
+    const v = rowsView({ level: 'project', skills: keyed, states: { skills: { 'odd-folder': 'off' } }, effective: { skills: { 'odd-folder': { state: 'off', from: 'project' } } } });
+    assert.deepEqual(v.skills.rows.map((r) => [r.name, r.menuName, r.settable, r.state, r.found]), [
+      ['odd X', 'odd-skill', false, null, true], ['odd-folder', 'odd-name', true, 'off', true], ['plain', null, true, null, true],
+    ]);
+    const [ro, odd] = v.skills.rows;
+    assert.equal('chip' in ro, false, 'a read-only row has no state chip');
+    assert.deepEqual([ro.source.map((x) => x.label), ro.description], [['This project'], 'Escaped']);
+    assert.deepEqual([odd.chip.st, odd.source.map((x) => x.label)], ['off', ['This project']]);
+  });
+
+  test('(\u2212) a read-only row never takes a saved state: a saved key that equals its shown name is its own "Not found" row; menuName that is not text is none', () => {
+    const v = rowsView({
+      level: 'settings',
+      skills: [{ name: 'odd', settable: false, sources: ['project'], description: 'Trailing space' }, { name: 'p', menuName: '', sources: ['user'] }, { name: 'q', menuName: 5, sources: ['user'] }],
+      states: { skills: { odd: 'on' } },
+    });
+    assert.deepEqual(v.skills.rows.map((r) => [r.name, r.settable, r.state, r.found, r.menuName]), [
+      ['odd', true, 'on', false, null], ['odd', false, null, true, null], ['p', true, null, true, null], ['q', true, null, true, null],
+    ]);
+    assert.deepEqual(v.skills.rows[0].source.map((x) => x.label), ['Not found']);
+  });
+
   test('(\u2212) no data at all gives empty rows; entries that are not records, bad ids and states of the wrong kind are left out', () => {
     const empty = rowsView({});
     assert.deepEqual([empty.plugins.rows, empty.skills.rows, empty.pluginSkills.rows], [[], [], []]);

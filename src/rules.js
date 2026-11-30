@@ -243,7 +243,8 @@ function parseLoose(text) {
  * 0.6.0 (PS, P2a): what Apply writes for the effective states (`effectivePlugins` / `effectiveSkills`, A to Z). A plugin On is
  * `true` only when it is installed for the project (`installed`: user scope, or this project's project or local scope), else a
  * warning; Off is `false` when it is installed or already in the file (`cur`, the parsed file). A skill state is written only
- * for a skill nika found as a user or project skill (`found`), and only with one of Claude's four values. Pure.
+ * for a skill nika found as a user or project skill (`found`: their folders, the key, since 0.6.0 PS P2AF), and only with one of
+ * Claude's four values; a key nika does not find warns SKILL_MISSING, which names that key. Pure.
  */
 export function wantFor({ plugins, skills, installed, found }, cur) {
   const want = { plugins: {}, skills: {} };
@@ -336,9 +337,13 @@ async function installedHere(claudeDir, dir) {
   return new Set((await listInstalled(claudeDir, dir)).filter((p) => p.user || p.here).map((p) => p.id));
 }
 
-/** 0.6.0 (PS, P2a): the names of the user and project skills nika lists for the project folder `dir` (plugin skills left out). */
+/**
+ * 0.6.0 (PS, P2a): the keys of the user and project skills nika lists for the project folder `dir`: since P2AF their folders (a row's
+ * `name`), the key Claude's skillOverrides matches (LC-P2A L2), never a frontmatter name. Plugin skills and read-only rows (a folder that
+ * fails SKILL_NAME, whose name clean() may have made plain) are left out.
+ */
 async function foundSkills(claudeDir, dir) {
-  return new Set((await listSkills({ claudeDir, projectDir: dir })).filter((s) => s.sources.length).map((s) => s.name));
+  return new Set((await listSkills({ claudeDir, projectDir: dir })).filter((s) => s.sources.length && s.settable !== false).map((s) => s.name));
 }
 
 /** 0.6.0 (PS, P2a): the effective On plugin ids that are installed, in the order of `plugins` (A to Z). */
