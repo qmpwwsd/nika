@@ -46,6 +46,7 @@ const STATIC = new Map([
   ['/ps-view.js', ['ps-view.js', 'text/javascript; charset=utf-8']],
   ['/ps.js', ['ps.js', 'text/javascript; charset=utf-8']],
   ['/save-view.js', ['save-view.js', 'text/javascript; charset=utf-8']],
+  ['/nav.js', ['nav.js', 'text/javascript; charset=utf-8']],
   ['/ctx.js', ['ctx.js', 'text/javascript; charset=utf-8']],
   ['/removed.js', ['removed.js', 'text/javascript; charset=utf-8']],
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml']],

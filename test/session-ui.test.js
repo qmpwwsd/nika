@@ -184,7 +184,7 @@ describe('session.html under the strict CSP', () => {
 describe('contracts with the other UI modules', () => {
   test('(+) session.js imports only names the shared modules export, from sibling files', () => {
     const imports = [...JS['session.js'].matchAll(/import \{([^}]+)\} from '([^']+)'/g)];
-    assert.deepEqual(imports.map((m) => m[2]), ['./dom.js', './ctx.js', './api.js', './dash-model.js', './mirror-render.js', './draft-sync.js', './modes.js', './quick-actions.js', './models-ui.js', './end-dialog.js', './palette.js', './shortcuts.js', './fit-ui.js', './scroll.js', './glide.js', './crop.js', './attach.js', './image-viewer.js', './dialog-form.js', './survey-panel.js']);
+    assert.deepEqual(imports.map((m) => m[2]), ['./dom.js', './ctx.js', './api.js', './dash-model.js', './mirror-render.js', './draft-sync.js', './modes.js', './quick-actions.js', './models-ui.js', './end-dialog.js', './palette.js', './shortcuts.js', './fit-ui.js', './scroll.js', './glide.js', './crop.js', './attach.js', './image-viewer.js', './dialog-form.js', './survey-panel.js', './nav.js']);
     for (const [, names, from] of imports) {
       const exported = read(from.slice(2));
       for (const n of names.split(',').map((x) => x.trim())) assert.match(exported, new RegExp(`export (async )?(function|const|let) ${n}\\b`), `${from} exports ${n}`);
@@ -1108,7 +1108,7 @@ describe('Back button and Keyboard shortcuts window in the session window (spec 
   };
 
   test('(+) the back link is a .back button: icon, then the project name (or Dashboard) in #proj', () => {
-    assert.match(HTML, /<a class="back" id="back" href="\/#dashboard"><svg class="ic" aria-hidden="true"><use href="#i-back"\/><\/svg><span id="proj">Dashboard<\/span><\/a>/);
+    assert.match(HTML, /<a class="back" id="back" href="\/#dashboard" data-nav-up><svg class="ic" aria-hidden="true"><use href="#i-back"\/><\/svg><span id="proj">Dashboard<\/span><\/a>/);
   });
 
   test('(−) no .crumb is left in the page or the stylesheet', () => {
@@ -1984,7 +1984,7 @@ describe('Task 14b: wiring of the page rules', () => {
   const backRig = (projectKey, group) => {
     const log = { proj: null, back: [] };
     const proj = { set textContent(v) { log.proj = v; } };
-    mk(['function applyBackLabel(group)'], { projectKey, $: () => proj, setBack: (l) => log.back.push(l) }).applyBackLabel(group);
+    mk(['function applyBackLabel(group)'], { projectKey, BACK: { ref: null }, $: () => proj, setBack: (l) => log.back.push(l) }).applyBackLabel(group);
     return log;
   };
 
@@ -2010,7 +2010,7 @@ describe('Task 14b: wiring of the page rules', () => {
     const ctx = {
       sessionId, paneId, projectKey, H: { loaded: true }, A: { projectLooked: true }, followSession: followSessionReal,
       getJSON: async () => ({ groups: [{ label: 'demo', agents }] }), call: async () => ({ status: 200, body: {} }), $: () => ({}),
-      history: { replaceState: (...a) => log.replaced.push(a) }, resetHistory: () => { log.resets += 1; }, historyNote: (m) => log.notes.push(m), refreshHistory: () => { log.refreshed += 1; },
+      history: { state: null, replaceState: (...a) => log.replaced.push(a) }, resetHistory: () => { log.resets += 1; }, historyNote: (m) => log.notes.push(m), refreshHistory: () => { log.refreshed += 1; },
       applyAgent: (a) => log.applied.push(a.id), announce: (m) => log.announced.push(m),
     };
     const api = mk(['function followPane(id)', 'async function refreshAgent()'], ctx);
@@ -2070,7 +2070,7 @@ describe('Task 14b: wiring of the page rules', () => {
 
   test('(+) B8: sessionId is a let, and the follow only ever puts a validated id into the address', () => {
     assert.match(SRC, /let sessionId = param\('session', SESSION_ID\)/);
-    assert.match(fnOf('function followPane(id)'), /history\.replaceState\(null, '', `\?\$\{q\.join\('&'\)\}`\)/);
+    assert.match(fnOf('function followPane(id)'), /history\.replaceState\(history\.state, '', `\?\$\{q\.join\('&'\)\}`\)/);
     assert.match(fnOf('async function refreshAgent()'), /followSession\(\{ sessionId, paneId, agents:/);
   });
 
@@ -11533,7 +11533,7 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
 
   // -- boot (4.4: 2 to 6)
 
-  const BOOT_SPIES = ['setBackHref', 'setBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes', 'showUrlNotice', 'wireTabs', 'wireHistory', 'wireHist', 'wireTerminal', 'wireComposer', 'wireTyping', 'wireSubs', 'wireSwitcher', 'wireQuick', 'wireFit', 'loadSettings', 'startAgentPoll', 'startHistoryPoll', 'kickMirror', 'refreshHistory', 'refreshAgent', 'wireWindowKeys', 'createDialogForm', 'createSurveyPanel', 'watchPanels', 'wireSubsDlg'];
+  const BOOT_SPIES = ['setBackHref', 'setBack', 'wireBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes', 'showUrlNotice', 'wireTabs', 'wireHistory', 'wireHist', 'wireTerminal', 'wireComposer', 'wireTyping', 'wireSubs', 'wireSwitcher', 'wireQuick', 'wireFit', 'loadSettings', 'startAgentPoll', 'startHistoryPoll', 'kickMirror', 'refreshHistory', 'refreshAgent', 'wireWindowKeys', 'createDialogForm', 'createSurveyPanel', 'watchPanels', 'wireSubsDlg'];
   const bootRig = ({ sub = false, bad = false, session = S, pane = null, project = KEY, app = true, search = '' } = {}) => {
     const p = page();
     const log = { calls: [], doc: [], win: [] };
@@ -11598,7 +11598,7 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
     assert.equal(r.p.$('empty-text').textContent, 'This link has no valid subagent id. Open the subagent again from its session.');
     assert.equal(r.p.$('empty').hidden, false);
     assert.equal(r.p.$('split').hidden, true);
-    assert.deepEqual(r.log.calls.filter((n) => !['setBackHref', 'setBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes'].includes(n)), []);
+    assert.deepEqual(r.log.calls.filter((n) => !['setBackHref', 'setBack', 'wireBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes'].includes(n)), []);
   });
 
   test('(−) 4.4: a subagent link with no valid session id shows the empty state with its words and wires nothing (a pane id does not stand in for it)', () => {
@@ -11606,7 +11606,7 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
     r.boot();
     assert.equal(r.p.$('empty-text').textContent, 'This link has no valid session id. Open the subagent again from its session.');
     assert.equal(r.p.$('split').hidden, true);
-    assert.deepEqual(r.log.calls.filter((n) => !['setBackHref', 'setBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes'].includes(n)), []);
+    assert.deepEqual(r.log.calls.filter((n) => !['setBackHref', 'setBack', 'wireBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes'].includes(n)), []);
   });
 
   test('(−) the browser tier keeps its message for a subagent link too, and the shortcuts button is hidden there', () => {
@@ -11753,7 +11753,7 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
     for (const id of ['sess-ctx', 'meta-pane', 'sess-branch', 'claude-link', 'sess-model', 'sess-kind', 'sess-role', 'sess-st']) p.$(id).hidden = true; // as the markup has them
     const log = { said: [], history: 0, back: [], hrefs: [] };
     const ctx = {
-      $: p.$, A: { name: 'the agent', kind, subs: [] }, agentId: agent, sessionId: session, projectKey: project, MID: ' · ', document: { title: '' },
+      $: p.$, BACK: { ref: null }, A: { name: 'the agent', kind, subs: [] }, agentId: agent, sessionId: session, projectKey: project, MID: ' \u00b7 ', document: { title: '' },
       roleTagEl: roleTagElReal, subStateEl: subStateElReal, labelEl: labelElReal, subLabelView: subLabelViewReal, PANE_ID: PANE_ID_REAL,
       announce: (m) => log.said.push(m), refreshHistory: () => { log.history += 1; }, setBack: (l) => log.back.push(l), setBackHref: (u) => log.hrefs.push(u),
     };
@@ -14796,5 +14796,274 @@ describe('FU-5 (0.6.0): where a session outside tmux runs, the no-transcript lin
     assert.match(css, /\.model\[data-st="unknown"\]\s*\{[^}]*display:\s*inline-flex[^}]*background:\s*none[^}]*color:\s*var\(--text-muted\)[^}]*border:\s*1px dashed var\(--line-strong\)/);
     assert.match(css, /\.model \{ padding: 1px 8px; border-radius: var\(--r-sm\); background: var\(--surface-2\); color: var\(--text\); font-weight: 600; \}/);
     assert.match(HTML, /<symbol id="i-m-unknown" /);
+  });
+});
+
+describe('0.6.0 (NAV): Back through history on the session page (design-060-nav 4.4, 4.6, 4.7, 4.9)', () => {
+  const SRC = code(JS['session.js']);
+  const fnOf = (head) => {
+    const at = SRC.indexOf(head);
+    assert.ok(at >= 0, head);
+    return SRC.slice(at, SRC.indexOf('\n}\n', at) + 2);
+  };
+  const mk = (names, ctx) => vm.runInNewContext(`${names.map(fnOf).join('\n')}; ({ ${names.map((n) => n.replace(/^(async )?function /, '').replace(/\(.*$/, '')).join(', ')} })`, ctx);
+  // synthetic ids only: the repeated-digit UUID of the other tests, a 16-character project key, a 17-hex subagent id
+  const S = '11111111-1111-4111-8111-111111111111';
+  const KEY = '0123456789abcdef';
+  const AG = 'a0000000000000001';
+  const WEB = { kind: 'project', name: 'web-shop' };
+  const FIX = { kind: 'session', name: 'fix-login' };
+  let loads = 0;
+  const nav = () => import(`../public/nav.js?session-ui=${++loads}`);
+
+  /** The Back link as the markup draws it: an icon, then the label span. */
+  const backLink = (label = 'Dashboard') => {
+    const a = new El('a');
+    const span = new El('span', label);
+    a.append(new El('svg'), span);
+    a.querySelector = (sel) => (sel === 'span' ? span : null);
+    return { a, span };
+  };
+
+  // -- wireBack with spies for nav.js: what it calls, in which order, with what
+  const spyRig = ({ sub = false, h1 = 'fix-login', refs = [FIX] } = {}) => {
+    const log = { calls: [], win: [] };
+    const back = backLink();
+    const head = { textContent: h1 };
+    let here = null;
+    let n = 0;
+    const ctx = {
+      BACK: { ref: null }, SUB: sub, $: (id) => ({ back: back.a, 'sess-h': head })[id] ?? null, setBack() {},
+      window: { addEventListener: (type, fn) => log.win.push([type, fn]) },
+      document: {},
+      arrive: () => { log.calls.push('arrive'); return refs[Math.min(n++, refs.length - 1)]; },
+      setHere: (fn) => { log.calls.push('setHere'); here = fn; },
+      wireLinks: (w) => log.calls.push(['wireLinks', w === ctx.window]),
+      wireSkipLinks: (d) => log.calls.push(['wireSkipLinks', d === ctx.document]),
+      bindBack: (a, opts) => { log.calls.push(['bindBack', a === back.a, opts.onLabel === ctx.setBack, Object.keys(opts)]); return { paint: () => log.calls.push('paint') }; },
+    };
+    return { ...mk(['function wireBack()'], ctx), ctx, log, head, describe: () => here() };
+  };
+
+  test('(+) wireBack: arrive() first into BACK.ref, then the describer, wireLinks(window), wireSkipLinks(document), bindBack(#back, { onLabel: setBack }) with no fallback label, and one paint', async () => {
+    const { makeRef } = await nav();
+    const r = spyRig();
+    r.ctx.makeRef = makeRef;
+    r.wireBack();
+    assert.deepEqual(r.log.calls, ['arrive', 'setHere', ['wireLinks', true], ['wireSkipLinks', true], ['bindBack', true, true, ['onLabel']], 'paint']);
+    assert.deepEqual(r.ctx.BACK.ref, FIX);
+  });
+
+  test('(+) wireBack: the page describes itself from its heading when it hands off, as a session or a subagent, with a default for an empty heading', async () => {
+    const { makeRef } = await nav();
+    const session = spyRig({ h1: 'fix-login' });
+    session.ctx.makeRef = makeRef;
+    session.wireBack();
+    assert.deepEqual(JSON.parse(JSON.stringify(session.describe())), { kind: 'session', name: 'fix-login' });
+    session.head.textContent = 'renamed later';
+    assert.equal(session.describe().name, 'renamed later', 'read at hand-off time, not at boot');
+    session.head.textContent = '';
+    assert.deepEqual(JSON.parse(JSON.stringify(session.describe())), { kind: 'session', name: 'Session' });
+    const sub = spyRig({ sub: true, h1: '' });
+    sub.ctx.makeRef = makeRef;
+    sub.wireBack();
+    assert.deepEqual(JSON.parse(JSON.stringify(sub.describe())), { kind: 'subagent', name: 'Subagent' });
+    sub.head.textContent = 'List project files';
+    assert.deepEqual(JSON.parse(JSON.stringify(sub.describe())), { kind: 'subagent', name: 'List project files' });
+  });
+
+  test('(+) wireBack adds exactly one pageshow listener and one hashchange listener, and nothing else on the window', () => {
+    const r = spyRig();
+    r.wireBack();
+    assert.deepEqual(r.log.win.map(([type]) => type), ['pageshow', 'hashchange']);
+  });
+
+  test('(+) a hashchange arrives again into BACK.ref and repaints, as a restore from the cache does', () => {
+    const r = spyRig({ refs: [FIX, null, WEB] });
+    r.wireBack();
+    r.log.calls.length = 0;
+    const [, onHash] = r.log.win.find(([type]) => type === 'hashchange');
+    onHash({ type: 'hashchange' });
+    assert.deepEqual(r.log.calls, ['arrive', 'paint']);
+    assert.equal(r.ctx.BACK.ref, null, 'a fragment entry with no stamp');
+    onHash({ type: 'hashchange' });
+    assert.equal(r.ctx.BACK.ref, WEB, 'back on a stamped entry');
+  });
+
+  test('(-) a hashchange or a restore adds no second pageshow or hashchange listener (exactly one each)', () => {
+    const r = spyRig({ refs: [FIX, null, WEB, FIX] });
+    r.wireBack();
+    const fire = (type, e) => { for (const [t, fn] of [...r.log.win]) if (t === type) fn(e); };
+    fire('hashchange', { type: 'hashchange' });
+    fire('pageshow', { type: 'pageshow', persisted: true });
+    fire('hashchange', { type: 'hashchange' });
+    assert.deepEqual(r.log.win.map(([type]) => type), ['pageshow', 'hashchange']);
+  });
+
+  // -- the real wireBack on the real nav.js: a page restored from the back/forward cache (decision 4)
+  const realRig = async ({ url = `/session.html?session=${S}&pane=%2512&project=${KEY}`, state = null, items = [] } = {}) => {
+    const N = await nav();
+    const store = new Map(items);
+    const log = { win: [], back: [] };
+    const win = { sessionStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) }, addEventListener: (type, fn) => log.win.push([type, fn]) };
+    const hist = { state, length: 3, replaceState(s) { this.state = s; }, back() {} };
+    const loc = { href: `http://127.0.0.1:4100${url}`, assign() {} };
+    const saved = { window: globalThis.window, history: globalThis.history, location: globalThis.location };
+    Object.assign(globalThis, { window: win, history: hist, location: loc });
+    const back = backLink();
+    const ctx = {
+      ...N, BACK: { ref: null }, SUB: false, MAC: false, backHint, window: win, document: { querySelectorAll: () => [] },
+      $: (id) => ({ back: back.a, proj: back.span, 'sess-h': { textContent: 'fix-login' } })[id] ?? null,
+    };
+    const api = mk(['function setBack(label)', 'function wireBack()'], ctx);
+    const restore = () => Object.assign(globalThis, saved);
+    const pageshow = (persisted) => { for (const [type, fn] of log.win) if (type === 'pageshow') fn({ type, persisted }); };
+    return { ...api, ctx, store, hist, back, restore, pageshow };
+  };
+
+  test('(+) decision 4: a pageshow with persisted true arrives again: the stored key is read and removed, BACK.ref is the restored entry\'s ref, and the label and its title are repainted', async () => {
+    const r = await realRig();
+    try {
+      r.wireBack();
+      assert.equal(r.ctx.BACK.ref, null);
+      assert.equal(r.back.span.textContent, 'Dashboard', 'no ref, no fallback label: the label is left to the poll');
+      r.hist.state = { nika: 1, back: { ...WEB } }; // the entry the cache gives back
+      r.store.set('nika.backHandOff', JSON.stringify({ nika: 1, to: '/#settings', back: FIX }));
+      r.pageshow(true);
+      assert.equal(r.store.has('nika.backHandOff'), false, 'read and removed');
+      assert.deepEqual(JSON.parse(JSON.stringify(r.ctx.BACK.ref)), WEB);
+      assert.equal(r.back.span.textContent, 'web-shop');
+      assert.equal(r.back.a.title, 'Back to web-shop (Alt+\u2190)');
+    } finally {
+      r.restore();
+    }
+  });
+
+  test('(-) decision 4: a pageshow with persisted false (a first load) does nothing extra: the key stays, BACK.ref and the label are unchanged', async () => {
+    const r = await realRig();
+    try {
+      r.wireBack();
+      r.hist.state = { nika: 1, back: { ...WEB } };
+      r.store.set('nika.backHandOff', 'kept');
+      r.pageshow(false);
+      r.pageshow(undefined);
+      assert.equal(r.store.get('nika.backHandOff'), 'kept');
+      assert.equal(r.ctx.BACK.ref, null);
+      assert.equal(r.back.span.textContent, 'Dashboard');
+      assert.equal(r.back.a.title, undefined, 'setBack was never called');
+    } finally {
+      r.restore();
+    }
+  });
+
+  test('(+) wireBack on the real nav.js: a hand-off for this address labels Back with its name at boot', async () => {
+    const r = await realRig({ items: [['nika.backHandOff', JSON.stringify({ nika: 1, to: `/session.html?session=${S}&pane=%2512&project=${KEY}`, back: WEB })]] });
+    try {
+      r.wireBack();
+      assert.deepEqual(JSON.parse(JSON.stringify(r.ctx.BACK.ref)), WEB);
+      assert.equal(r.back.span.textContent, 'web-shop');
+      assert.equal(r.back.a.title, 'Back to web-shop (Alt+\u2190)');
+      assert.equal(r.store.size, 0);
+      assert.deepEqual(JSON.parse(JSON.stringify(r.hist.state)), { nika: 1, back: WEB });
+    } finally {
+      r.restore();
+    }
+  });
+
+  // -- boot: where wireBack runs
+  test('(+) boot calls wireBack right after setBack(\'Dashboard\'), before the tier check, every early return and showUrlNotice', () => {
+    const boot = fnOf('function boot()');
+    const at = (s) => { const i = boot.indexOf(s); assert.ok(i >= 0, s); return i; };
+    assert.ok(at("setBack('Dashboard');") < at('wireBack();'));
+    assert.ok(at('wireBack();') < at('if (!appMode)'));
+    assert.ok(at('wireBack();') < at('if (BAD_AGENT)'));
+    assert.ok(at('wireBack();') < at('showUrlNotice();'));
+    assert.equal(boot.split('wireBack(').length, 2, 'one call');
+    assert.match(boot, /setBack\('Dashboard'\);\n {2}wireBack\(\);\n/);
+  });
+
+  // -- the three label writers keep a history label (4.7)
+  test('(+) with BACK.ref set, applyBackLabel writes neither #proj nor the hint', () => {
+    const log = { proj: null, back: [] };
+    const proj = { set textContent(v) { log.proj = v; } };
+    mk(['function applyBackLabel(group)'], { projectKey: KEY, BACK: { ref: FIX }, $: () => proj, setBack: (l) => log.back.push(l) }).applyBackLabel({ label: 'web-shop' });
+    assert.deepEqual(log, { proj: null, back: [] });
+  });
+
+  const lazyRig = (ref) => {
+    const log = { proj: [] };
+    const proj = { set textContent(v) { log.proj.push(v); } };
+    const ctx = {
+      sessionId: S, paneId: null, projectKey: KEY, A: { projectLooked: false }, BACK: { ref }, $: (id) => (id === 'proj' ? proj : {}),
+      getJSON: async () => ({ groups: [] }), call: async () => ({ status: 200, body: { projects: [{ key: KEY, name: 'web-shop' }] } }),
+      followSession: () => null, followPane() {}, announce() {}, applyAgent() {},
+    };
+    return { ...mk(['async function refreshAgent()'], ctx), log };
+  };
+
+  test('(+) with BACK.ref set, the lazy project lookup leaves #proj alone', async () => {
+    const r = lazyRig(FIX);
+    await r.refreshAgent();
+    assert.deepEqual(r.log.proj, []);
+  });
+
+  test('(-) without a ref, the lazy project lookup names the project in #proj as today', async () => {
+    const r = lazyRig(null);
+    await r.refreshAgent();
+    assert.deepEqual(r.log.proj, ['web-shop']);
+  });
+
+  const subBackRig = (ref) => {
+    const log = { hrefs: [], back: [], proj: [] };
+    const proj = { set textContent(v) { log.proj.push(v); } };
+    const ctx = {
+      BACK: { ref }, sessionId: S, projectKey: KEY, PANE_ID: PANE_ID_REAL, $: (id) => (id === 'proj' ? proj : {}),
+      setBackHref: (u) => log.hrefs.push(u), setBack: (l) => log.back.push(l),
+    };
+    return { ...mk(['function subBack(parent)'], ctx), log };
+  };
+
+  test('(+) with BACK.ref set, subBack still sets the fallback to the parent window, but writes neither #proj nor the hint', () => {
+    const r = subBackRig({ kind: 'session', name: 'fix-login' });
+    r.subBack({ name: 'renamed-later', live: true, pane: { id: '%12' } });
+    assert.deepEqual(r.log.hrefs, [`session.html?session=${S}&pane=%2512&project=${KEY}`]);
+    assert.deepEqual([r.log.proj, r.log.back], [[], []]);
+  });
+
+  test('(-) without a ref, subBack sets the fallback and names the parent as today', () => {
+    const r = subBackRig(null);
+    r.subBack({ name: 'fix-login', live: false });
+    assert.deepEqual(r.log, { hrefs: [`session.html?session=${S}&project=${KEY}`], back: ['fix-login'], proj: ['fix-login'] });
+  });
+
+  test('(+) the guards: each of the three writers tests BACK.ref, and BACK is module state that only wireBack sets', () => {
+    assert.match(SRC, /^const BACK = \{ ref: null \};/m);
+    assert.match(fnOf('function applyBackLabel('), /if \(!projectKey \|\| !group\?\.label \|\| BACK\.ref\) return;/);
+    assert.match(fnOf('async function refreshAgent()'), /if \(typeof name === 'string' && !BACK\.ref\) \$\('proj'\)\.textContent = name;/);
+    const sub = fnOf('function subBack(parent)');
+    assert.ok(sub.indexOf('setBackHref(') < sub.indexOf('if (BACK.ref) return;'), 'the fallback is set first');
+    assert.ok(sub.indexOf('if (BACK.ref) return;') < sub.indexOf("$('proj').textContent"));
+    assert.deepEqual(SRC.match(/BACK\.ref = /g), ['BACK.ref = ', 'BACK.ref = ', 'BACK.ref = '], 'wireBack at boot, on a restore from the cache and on a hashchange');
+  });
+
+  // -- followPane keeps the entry's stamp (4.4)
+  test('(+) followPane keeps history.state: the stamp survives the address change after /clear', () => {
+    const replaced = [];
+    const state = { nika: 1, back: { ...WEB } };
+    const ctx = {
+      sessionId: S, paneId: '%7', projectKey: KEY, H: { loaded: true }, history: { state, replaceState: (...a) => replaced.push(a) },
+      resetHistory() {}, historyNote() {}, refreshHistory() {},
+    };
+    mk(['function followPane(id)'], ctx).followPane('22222222-2222-4222-8222-222222222222');
+    assert.equal(replaced.length, 1);
+    assert.equal(replaced[0][0], state, 'the same object, not null');
+    assert.equal(replaced[0][2], `?session=22222222-2222-4222-8222-222222222222&pane=%257&project=${KEY}`);
+  });
+
+  // -- imports and markup
+  test('(+) session.js imports the Back pieces from nav.js, and #back carries data-nav-up (its fallback never hands off)', () => {
+    assert.match(SRC, /^import \{ arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef \} from '\.\/nav\.js';$/m);
+    assert.match(HTML, /<a class="back" id="back" href="\/#dashboard" data-nav-up>/);
+    assert.equal(HTML.match(/data-nav-up/g).length, 1);
   });
 });

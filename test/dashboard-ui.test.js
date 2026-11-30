@@ -856,3 +856,42 @@ describe('rowNote and the redraw (0.5.4 AC)', () => {
     assert.match(APP, /import \{[^}]*\browNote\b[^}]*\} from '\.\/modes\.js'/);
   });
 });
+
+describe('0.6.0 (NAV): the row click opens the session through go() (decision 1, design-060-nav 4.5)', () => {
+  /** The row's click listener, run for real against a stub row: what it does with a click on the row and on a control inside it. */
+  const clickRig = ({ collapsed = true } = {}) => {
+    const row = fn(APP, 'function rowEl(');
+    const at = row.indexOf("li.addEventListener('click', (e) => {");
+    assert.ok(at > 0, 'the row has its click listener');
+    const listener = row.slice(at, row.indexOf('\n    });\n', at) + 8);
+    const log = { go: [], href: [] };
+    let onClick;
+    const li = { addEventListener: (type, f) => { if (type === 'click') onClick = f; } };
+    const ctx = {
+      li, href: 'session.html?session=11111111-1111-4111-8111-111111111111&pane=%2512', go: (h) => log.go.push(h),
+      location: { set href(v) { log.href.push(v); } }, document: { getSelection: () => ({ isCollapsed: collapsed }) },
+    };
+    vm.runInNewContext(listener, ctx);
+    const click = (inControl = false) => onClick({ target: { closest: () => (inControl ? {} : null) } });
+    return { log, click };
+  };
+
+  test('(+) a click on the row calls go(href), so the session page gets the dashboard as its Back', () => {
+    const r = clickRig();
+    r.click();
+    assert.deepEqual(r.log.go, ['session.html?session=11111111-1111-4111-8111-111111111111&pane=%2512']);
+    assert.deepEqual(r.log.href, [], 'never a plain location.href');
+  });
+
+  test('(-) a click on a link, button or menu in the row, or one that ends a text selection, opens nothing', () => {
+    const control = clickRig();
+    control.click(true);
+    const selecting = clickRig({ collapsed: false });
+    selecting.click();
+    assert.deepEqual([control.log.go, selecting.log.go, control.log.href, selecting.log.href], [[], [], [], []]);
+  });
+
+  test('(+) the source: rowEl sets no location.href any more', () => {
+    assert.doesNotMatch(fn(APP, 'function rowEl('), /location\.href/);
+  });
+});

@@ -7,6 +7,7 @@ import { modeEl, rowMode, rowNote, canEndRow } from './modes.js';
 import { wantsHelp, wantsBack, isTextEntry, openShortcuts, helpHint, backHint, wireWindowKeys } from './shortcuts.js';
 import { copyBanner } from './app-copy.js';
 import { removeRow, removedLineEl } from './removed.js';
+import { arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef, go, currentRef, backAction } from './nav.js';
 import {
   endedPlan, noMatchText, resetEndedState, roleTag, skippedText, statusOf, parentOf, treeRows, hasTree, subagentView, subagentHref, agentLabelView,
 } from './dash-model.js';
@@ -252,7 +253,7 @@ function rowEl(a, g, { scope, showProject = false, tree = null, showEnded = stat
   if (href) {
     li.addEventListener('click', (e) => {
       if (e.target.closest('a, button, summary, details, .menu-wrap') || !document.getSelection().isCollapsed) return;
-      location.href = href;
+      go(href); // 0.6.0 (NAV): the session page's Back returns to this page
     });
   }
   return li;
@@ -564,9 +565,10 @@ function parseRoute() {
 }
 
 function route(initial = false) {
+  arrive(); // 0.6.0 (NAV): this entry's Back ref, on every arrival (boot, each hashchange), before the address changes below
   // the tray's "Add project…" navigates here: act once, then leave no trace in the URL (browser tier: ignored)
   if (isApp && location.hash === '#add-project') {
-    history.replaceState(null, '', '#dashboard');
+    history.replaceState(history.state, '', '#dashboard'); // 0.6.0 (NAV): the entry keeps its Back stamp
     hooks.addProject?.();
   }
   state.route = parseRoute();
@@ -576,12 +578,47 @@ function route(initial = false) {
     if (a.dataset.nav === name) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
+  if (name === 'project') projBack?.paint(); // 0.6.0 (NAV): the ref's label, else "Dashboard"
   if (name === 'dashboard') document.title = 'nika · Claude agents';
   if (name === 'settings') document.title = 'Settings · nika';
   if (name === 'project') hooks.enterProject?.(state.route.key);
   if (name === 'settings') hooks.enterSettings?.();
   render(true);
   if (!initial) $(`[data-screen="${name}"] h1`)?.focus();
+}
+
+/* ---------- Back through history (0.6.0 (NAV), design-060-nav 4.4 to 4.8; the mechanism is nav.js) ---------- */
+let projBack = null; // the project view's Back link, bound in the app tier only (the browser tier has no project screen)
+
+/** What this page hands to the next one: the route the user is on, a project by the name they saw. */
+function hereIndex() {
+  const r = state.route;
+  if (r?.name === 'settings') return makeRef('settings', 'Settings');
+  if (r?.name === 'project') return makeRef('project', state.projects?.find((p) => p.key === r.key)?.name || $('#proj-h')?.textContent || 'Project');
+  return makeRef('dashboard', 'Dashboard');
+}
+
+/** Boot, both tiers: describe this page, hand off on plain link clicks, bind the project Back link (app tier), and arrive again on a restore from the back/forward cache. */
+function wireNav() {
+  setHere(hereIndex);
+  wireLinks(window);
+  wireSkipLinks(document); // 0.6.0 (NAV): the skip link focuses main and keeps the screen (no hash, no entry)
+  if (isApp) {
+    const link = $('[data-screen="project"] a.back');
+    projBack = bindBack(link, {
+      onLabel: (l) => {
+        const hint = backHint({ label: l, mac: MAC });
+        link.title = hint.title;
+        link.setAttribute('aria-keyshortcuts', hint.keys);
+      },
+      fallbackLabel: 'Dashboard',
+    });
+  }
+  window.addEventListener('pageshow', (e) => {
+    if (e?.persisted !== true) return;
+    arrive();
+    projBack?.paint();
+  });
 }
 
 /* ---------- keyboard shortcuts window (docs/design/spec.md 4.6; the rules and the copy are in shortcuts.js) ---------- */
@@ -656,10 +693,10 @@ function initKeys() {
     const mod = MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
     const modal = $('dialog[open]');
     if (mod && e.key === 'Enter') {
-      const go = modal ? $('.btn.primary:not(:disabled)', modal) : state.route.name === 'settings' && !$('#set-bar').hidden ? $('#set-save') : null; // Settings: only while there is something to save
-      if (go && go.getAttribute('aria-disabled') !== 'true') {
+      const btn = modal ? $('.btn.primary:not(:disabled)', modal) : state.route.name === 'settings' && !$('#set-bar').hidden ? $('#set-save') : null; // Settings: only while there is something to save
+      if (btn && btn.getAttribute('aria-disabled') !== 'true') {
         e.preventDefault();
-        go.click();
+        btn.click();
       }
       return;
     }
@@ -671,10 +708,10 @@ function initKeys() {
     if (!isApp || modal) return;
     if (mod && !e.altKey && !e.shiftKey && e.key === '1') {
       e.preventDefault();
-      location.hash = '#dashboard';
+      go('#dashboard'); // 0.6.0 (NAV): the next page's Back returns here
     } else if (mod && !e.altKey && !e.shiftKey && e.key === ',') {
       e.preventDefault();
-      location.hash = '#settings';
+      go('#settings');
     } else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'o') {
       e.preventDefault();
       hooks.addProject?.();
@@ -683,7 +720,11 @@ function initKeys() {
       $('#dash-filter').focus();
     } else if (wantsBack(e, { mac: MAC }) && state.route.name !== 'dashboard') {
       e.preventDefault();
-      location.hash = '#dashboard';
+      // 0.6.0 (NAV): the project view takes its Back link's path; Settings, which has no Back link, goes back through history
+      // with a ref, else to the dashboard as a plain fallback (a fallback never hands off)
+      if (state.route.name === 'project') $('[data-screen="project"] a.back').click();
+      else if (backAction({ ref: currentRef(), length: history.length }) === 'history') history.back();
+      else location.hash = '#dashboard';
     }
   });
 }
@@ -697,6 +738,7 @@ async function boot() {
   document.body.dataset.tier = isApp ? 'app' : 'browser';
   // the browser tier gets no privileged markup at all (removed, not hidden)
   for (const el of $$(isApp ? '[data-browser-only]' : '[data-app-only]')) el.remove();
+  wireNav(); // 0.6.0 (NAV): before route(true), which arrives
   initDialogs();
   initMenus();
   initControls();

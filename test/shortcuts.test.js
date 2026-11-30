@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { SHORTCUTS, shortcutsFor, isMac, isTextEntry, wantsHelp, wantsBack, wantsHistToggle, backHint, helpHint, histHint, passKeyLabel, windowAction, wireWindowKeys, openShortcuts } from '../public/shortcuts.js';
 import { initDialogs, initMenus, openDialog } from '../public/ui.js';
 import { fakeStyle } from './fake-dom.js';
+import { setHere, makeRef, HAND_KEY } from '../public/nav.js'; // the instance shortcuts.js imports (same URL)
 
 const SRC = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'shortcuts.js'), 'utf8');
 
@@ -139,8 +140,11 @@ function freshPage() {
   page.ids['kbd-dlg'].setAttribute('data-own-focus', ''); // as in the markup: openShortcuts returns the focus itself
   page.dialogs = [page.ids['kbd-dlg']];
   page.h1 = new FNode('h1');
-  page.location = { hash: '', assigned: [], assign(u) { this.assigned.push(u); } };
+  page.location = { hash: '', href: 'http://127.0.0.1:4100/#dashboard', assigned: [], assign(u) { this.assigned.push(u); } }; // 0.6.0 (NAV): go() reads href
   globalThis.location = page.location;
+  page.store = new Map();
+  globalThis.window.sessionStorage = { getItem: (k) => page.store.get(k) ?? null, setItem: (k, v) => page.store.set(k, String(v)), removeItem: (k) => page.store.delete(k) };
+  setHere(null); // no page describes itself unless a test says so
   return page.ids;
 }
 
@@ -152,7 +156,7 @@ describe('shortcutsFor: the dashboard, app tier', () => {
     ['Settings', 'Ctrl+,', 'Open Settings'],
     ['Add project', 'Ctrl+O', 'Choose a folder to add as a project'],
     ['Filter agents', 'Ctrl+F', 'Move to the agent filter (dashboard)'],
-    ['Back', `Alt+${LEFT}`, 'Go back to the dashboard (project view, Settings)'],
+    ['Back', `Alt+${LEFT}`, 'Go back to the previous page (project view, Settings)'],
     ['Keyboard shortcuts', '? or Ctrl+/', 'Show this list'],
   ];
   const DIALOGS = [
@@ -223,7 +227,7 @@ describe('shortcutsFor: the dashboard, browser tier', () => {
 describe('shortcutsFor: the session window', () => {
   const EXPECT = [
     ['Window', [
-      ['Back', `Alt+${LEFT}`, 'Back to the dashboard'],
+      ['Back', `Alt+${LEFT}`, 'Back to the previous page'],
       ['Show or hide transcript', 'Ctrl+Shift+H', 'Give the terminal the full width (wide windows; narrow ones have tabs)'],
       ['Keyboard shortcuts', '? or Ctrl+/', 'Show this list'],
       ['Quit nika', 'Ctrl+Q', 'Quit the app (your agents keep running in tmux), also while typing into the pane'],
@@ -307,7 +311,7 @@ describe('shortcutsFor: the session window', () => {
 describe('shortcutsFor: the read-only subagent view (0.5, W8, design 4.4)', () => {
   const EXPECT = [
     ['Window', [
-      ['Back', `Alt+${LEFT}`, 'Back to the session that runs it'],
+      ['Back', `Alt+${LEFT}`, 'Back to the previous page, else the session that runs it'],
       ['Keyboard shortcuts', '? or Ctrl+/', 'Show this list'],
       ['Quit nika', 'Ctrl+Q', 'Quit the app (your agents keep running in tmux)'],
       ['Close window', 'Ctrl+W', 'Close this window'],
@@ -339,7 +343,7 @@ describe('shortcutsFor: the read-only subagent view (0.5, W8, design 4.4)', () =
     assert.deepEqual(shortcutsFor({ window: 'subagent', tier: 'browser', mac: false }), []);
     for (const win of ['dashboard', 'session']) {
       for (const tier of ['app', 'browser']) {
-        const back = shortcutsFor({ window: win, tier, mac: false }).flatMap((g) => g.rows).filter((r) => r.description === 'Back to the session that runs it');
+        const back = shortcutsFor({ window: win, tier, mac: false }).flatMap((g) => g.rows).filter((r) => r.description === 'Back to the previous page, else the session that runs it');
         assert.deepEqual(back, [], `${win} ${tier}`);
       }
     }
@@ -708,6 +712,7 @@ describe('passKeyLabel (page copy for the passthrough key)', () => {
 describe('openShortcuts', () => {
   const open = (over = {}) => {
     const ids = freshPage();
+    if (over.window === 'session' || over.window === 'subagent') page.location.href = 'http://127.0.0.1:4100/session.html?session=11111111-1111-4111-8111-111111111111'; // 0.6.0 (NAV): the page it is on
     const opener = new FNode('button');
     openShortcuts({ window: 'dashboard', tier: 'app', mac: false, singleKey: true, opener, ...over });
     return { ids, opener, dlg: ids['kbd-dlg'], over };
@@ -806,9 +811,38 @@ describe('openShortcuts', () => {
     page.active = null;
     button(ids['kbd-foot'], 'Change in Settings').fire('click');
     assert.equal(dlg.open, false);
-    assert.equal(page.location.hash, '#settings');
-    assert.deepEqual(page.location.assigned, []);
+    assert.deepEqual(page.location.assigned, ['/#settings'], '0.6.0 (NAV): go() assigns the checked address, a same-document push on index.html');
+    assert.equal(page.location.hash, '');
     assert.notEqual(page.active, opener, 'the route focuses the Settings heading itself');
+  });
+
+  test('(+) 0.6.0 (NAV): Change in Settings hands off, so Settings\' Back returns to the page it was opened on', () => {
+    const { ids } = open();
+    setHere(() => makeRef('dashboard', 'Dashboard'));
+    button(ids['kbd-foot'], 'Change in Settings').fire('click');
+    assert.deepEqual(JSON.parse(page.store.get(HAND_KEY)), { nika: 1, to: '/#settings', back: { kind: 'dashboard', name: 'Dashboard' } });
+    const sess = open({ window: 'session' });
+    setHere(() => makeRef('session', 'fix-login'));
+    button(sess.ids['kbd-foot'], 'Change in Settings').fire('click');
+    assert.deepEqual(JSON.parse(page.store.get(HAND_KEY)), { nika: 1, to: '/#settings', back: { kind: 'session', name: 'fix-login' } });
+    assert.deepEqual(page.location.assigned, ['/#settings']);
+  });
+
+  test('(-) 0.6.0 (NAV): Change in Settings while Settings is the page it is on navigates nowhere and hands off nothing', () => {
+    const { ids, dlg } = open();
+    page.location.href = 'http://127.0.0.1:4100/#settings';
+    setHere(() => makeRef('settings', 'Settings'));
+    button(ids['kbd-foot'], 'Change in Settings').fire('click');
+    assert.equal(dlg.open, false);
+    assert.deepEqual([page.location.assigned, page.store.size], [[], 0]);
+  });
+
+  test('(+) 0.6.0 (NAV): the source: both branches of Change in Settings go through go(), none sets location', () => {
+    const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'shortcuts.js'), 'utf8');
+    const body = src.slice(src.indexOf('const toSettings = () => {'), src.indexOf('};', src.indexOf('const toSettings = () => {')));
+    assert.match(body, /go\(onSessionPage \? '\/#settings' : '#settings'\);/);
+    assert.doesNotMatch(body, /location\./);
+    assert.match(src, /^import \{ go \} from '\.\/nav\.js';$/m);
   });
 
   test('(+) Change in Settings in the session window opens the dashboard\'s Settings in the same window', () => {

@@ -277,6 +277,7 @@ function flowRig({ project = {}, agents = [], answers = {}, me = { tmux: true, c
   const calls = [];
   const toastLog = [];
   const navs = [];
+  const goes = []; // 0.6.0 (NAV): the navigations that went through go() (they are in navs too)
   const renders = [];
   const nodes = new Map();
   const node = (sel) => {
@@ -299,6 +300,7 @@ function flowRig({ project = {}, agents = [], answers = {}, me = { tmux: true, c
     h, icon, $: node, state, hooks: {}, appFetch, menuEl, sessionHref, roleTag, orchState, savedPick, otherRunning, spawnLimits, effectiveAgents, parseModes, modesAfter, settingModeEl, MODE_META,
     sortIds, countText, filterNote, summaryText, ROLES, ROLE_LABEL, modelLabel, fillRoleOverride, effectiveRoleModels,
     location: { set href(v) { navs.push(v); }, get href() { return ''; }, hash: '' },
+    go: (href) => { goes.push(href); navs.push(href); }, // 0.6.0 (NAV) harness
     document: { title: '' },
     toast: (msg, o) => {
       const t = { msg, kind: o?.kind ?? 'info', ms: o?.ms, spin: Boolean(o?.spin), action: o?.action, removed: false, remove() { this.removed = true; } };
@@ -311,7 +313,7 @@ function flowRig({ project = {}, agents = [], answers = {}, me = { tmux: true, c
     removedLineEl: () => null, removeGroup: () => {}, refresh: () => {}, // 0.5.4 RM: project.js uses these from removed.js and app.js
   };
   const api = vm.runInNewContext(`${PROJECT_SRC}\n({ groupActions, rowItems, startOrchestrator, setPick, forgetPick, renderProject })`, ctx);
-  return { api, ctx, g, proj, state, calls, toastLog, navs, renders, node, settle,
+  return { api, ctx, g, proj, state, calls, toastLog, navs, goes, renders, node, settle,
     texts: () => toastLog.map((t) => t.msg),
     last: () => toastLog.at(-1),
     writes: () => calls.filter((c) => c.method !== 'GET' || !c.url.startsWith('/api/app/')).filter((c) => !['/api/app/projects', '/api/app/me', '/api/app/modes'].includes(c.url)) };
@@ -416,6 +418,15 @@ describe('start and resume from the header', () => {
     assert.deepEqual(r.writes(), [{ method: 'POST', url: '/api/app/orchestrator/start', json: { project: KEY } }]);
     assert.equal(r.last().removed, true);
     assert.deepEqual(r.navs, [`session.html?session=${ID}&pane=%253&project=${KEY}`]);
+  });
+
+  test('(+) 0.6.0 (NAV): Start and Resume open the session window through go(), so its Back returns to the project page', async () => {
+    for (const opts of [undefined, { resume: { name: 'planner' } }]) {
+      const r = flowRig({ answers: { [START]: ok } });
+      await r.api.startOrchestrator(r.proj, opts);
+      assert.deepEqual(r.goes, [`session.html?session=${ID}&pane=%253&project=${KEY}`]);
+      assert.deepEqual(r.navs, r.goes, 'no plain location.href besides');
+    }
   });
 
   test('(+) Resume posts the same request, with its own spinner toast naming the session and the project', async () => {
@@ -679,6 +690,7 @@ describe('Set as orchestrator (PUT) and its toasts (design 1.5)', () => {
     assert.equal(t.action.label, 'Open');
     t.action.run();
     assert.deepEqual(r.navs, [`session.html?session=${ID}&pane=%254&project=${KEY}`]);
+    assert.deepEqual(r.goes, [], '0.6.0 (NAV): a toast action stays a plain navigation (no hand-off)');
     assert.deepEqual(r.renders, [true]);
     assert.ok(r.calls.some((c) => c.url === '/api/app/projects'), 'the project list is read again');
   });

@@ -31,6 +31,7 @@ import { createAttachTray } from './attach.js';
 import { createImageViewer, dataUrlOf, sizeLabel, MAX_THUMBS, MAX_THUMB_BYTES, IMAGE_MIME } from './image-viewer.js';
 import { createDialogForm, cleanDialog } from './dialog-form.js';
 import { createSurveyPanel, cleanSurvey } from './survey-panel.js';
+import { arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef } from './nav.js';
 
 const PROJECT_KEY = /^[a-z0-9]{16}$/;
 const CLAUDE_SESSION = /^session_[A-Za-z0-9]{1,64}$/;
@@ -239,7 +240,7 @@ async function loadPick(agent) {
 
 /** The Back link names the project only when this window came from one (its href is then /#project/<key>); otherwise it stays "Dashboard". */
 function applyBackLabel(group) {
-  if (!projectKey || !group?.label) return;
+  if (!projectKey || !group?.label || BACK.ref) return; // 0.6.0 (NAV): a history label stays
   $('proj').textContent = String(group.label);
   setBack(String(group.label));
 }
@@ -464,7 +465,7 @@ function applyAgent(agent, group) {
 function followPane(id) {
   sessionId = id;
   const q = [`session=${id}`, `pane=${encodeURIComponent(paneId)}`, projectKey && `project=${projectKey}`].filter(Boolean);
-  history.replaceState(null, '', `?${q.join('&')}`);
+  history.replaceState(history.state, '', `?${q.join('&')}`); // 0.6.0 (NAV): the entry keeps its Back stamp
   resetHistory([], null);
   H.loaded = false;
   historyNote('');
@@ -496,7 +497,7 @@ async function refreshAgent() {
     A.projectLooked = true;
     const p = await call('/api/app/projects');
     const name = p.body?.projects?.find((x) => x.key === projectKey)?.name;
-    if (typeof name === 'string') $('proj').textContent = name;
+    if (typeof name === 'string' && !BACK.ref) $('proj').textContent = name; // 0.6.0 (NAV): a history label stays
   }
 }
 
@@ -505,6 +506,34 @@ async function refreshAgent() {
 /** The one place the Back address is set: boot sets the dashboard or the project, the subagent view then sets the parent's window. */
 function setBackHref(target) {
   $('back').href = target;
+}
+
+/** 0.6.0 (NAV): this entry's Back ref (design-060-nav 4.4), set only by wireBack; with one, the three label writers leave the label alone. */
+const BACK = { ref: null };
+
+/**
+ * 0.6.0 (NAV): Back through history, in both tiers and on every link, bad ones included. Arrive (read the hand-off into this
+ * entry), describe this page to the next one, hand off on plain link clicks, and wire #back: history.back() with a ref, else
+ * the fallback href. A page restored from the back/forward cache runs no script, so it arrives again on that pageshow.
+ * The skip links move focus without a history entry, and a fragment entry (typed by hand) or a traversal between
+ * this document's entries arrives again on hashchange, so Back always follows this entry's own stamp.
+ */
+function wireBack() {
+  BACK.ref = arrive();
+  setHere(() => makeRef(SUB ? 'subagent' : 'session', $('sess-h').textContent || (SUB ? 'Subagent' : 'Session')));
+  wireLinks(window);
+  wireSkipLinks(document);
+  const back = bindBack($('back'), { onLabel: setBack });
+  back.paint();
+  window.addEventListener('pageshow', (e) => {
+    if (e?.persisted !== true) return;
+    BACK.ref = arrive();
+    back.paint();
+  });
+  window.addEventListener('hashchange', () => {
+    BACK.ref = arrive();
+    back.paint();
+  });
 }
 
 /** Subagent mode, at boot: the header says "Subagent" until a poll names it, and the parts that belong to a message box and a pane are out. */
@@ -529,6 +558,7 @@ function subBack(parent) {
   const pane = parent.live === true && typeof parent.pane?.id === 'string' && PANE_ID.test(parent.pane.id) ? parent.pane.id : null;
   const q = [`session=${sessionId}`, pane && `pane=${encodeURIComponent(pane)}`, projectKey && `project=${projectKey}`].filter(Boolean);
   setBackHref(`session.html?${q.join('&')}`);
+  if (BACK.ref) return; // 0.6.0 (NAV): the fallback follows the parent, the history label stays
   const name = typeof parent.name === 'string' && parent.name && parent.name !== sessionId.slice(0, 8) ? parent.name : 'untitled session';
   $('proj').textContent = name;
   setBack(name);
@@ -3428,6 +3458,7 @@ function boot() {
   const appMode = typeof isApp === 'function' ? isApp() : Boolean(isApp);
   setBackHref(projectKey ? `/#project/${projectKey}` : '/#dashboard');
   setBack('Dashboard');
+  wireBack();
   syncKbdHint();
   syncHistHint();
   syncPassKeys();

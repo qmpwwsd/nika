@@ -19,6 +19,7 @@ import {
 import { createPanel, loadPanel, dropPanel } from './ps.js';
 import { summaryText } from './ps-view.js';
 import { diffEl } from './save-view.js';
+import { go } from './nav.js';
 
 const PERM_LABEL = {
   default: 'Claude Code default (no flag)',
@@ -163,7 +164,7 @@ function showGroup(key) {
     return;
   }
   window.addEventListener('hashchange', focus, { once: true }); // after the router has drawn the dashboard
-  location.hash = '#dashboard';
+  go('#dashboard'); // 0.6.0 (NAV): the dashboard's Back stamp names this page
 }
 
 let sideSig = '';
@@ -327,7 +328,7 @@ async function startOrchestrator(project, { resume = null, save = null } = {}) {
     const href = link && gone ? `${link}&notice=${created ? 'pick-gone' : 'pick-gone-open'}` : link;
     if (gone && !href) toast(created ? 'Started a new orchestrator. The saved one was gone.' : 'The saved orchestrator was gone. Opened the one that is running.');
     if (href) {
-      location.href = href;
+      go(href); // 0.6.0 (NAV): the session window's Back returns to the project page
       return;
     }
     if (!gone) toast(resume ? `Resumed ${who} as the orchestrator for ${project.name}.` : `Started the orchestrator for ${project.name}.`);

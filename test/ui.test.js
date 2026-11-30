@@ -13,6 +13,7 @@ import { createServer } from '../src/server.js';
 import { CUSTOM as CUSTOM_VALUE } from '../public/models-ui.js';
 import { wantsHelp, wantsBack, isTextEntry, helpHint, backHint } from '../public/shortcuts.js';
 import { copyBanner, copyErrorText, copyToast } from '../public/app-copy.js';
+import { backAction as backActionReal, makeRef as makeRefReal } from '../public/nav.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const read = (f) => fs.readFileSync(path.join(PUBLIC, f), 'utf8');
@@ -374,7 +375,7 @@ describe('Back button and the Keyboard shortcuts window on the dashboard (spec 3
   };
 
   test('(+) the project view back link is a .back button: icon, then the label in a span, to #dashboard', () => {
-    assert.match(html, /<a class="back" href="#dashboard"><svg class="ic" aria-hidden="true"><use href="#i-back"\/><\/svg><span>Dashboard<\/span><\/a>/);
+    assert.match(html, /<a class="back" href="#dashboard" data-nav-up><svg class="ic" aria-hidden="true"><use href="#i-back"\/><\/svg><span>Dashboard<\/span><\/a>/);
   });
 
   test('(−) no .crumb is left: not in a page, not in a stylesheet', () => {
@@ -460,16 +461,17 @@ describe('Back button and the Keyboard shortcuts window on the dashboard (spec 3
   });
 
   // The keydown handler of app.js, run for real: the shortcut rules (shortcuts.js) are the real ones, the page is a stub.
-  const keyRig = ({ isApp = true, settings = { ui: { singleKeyShortcuts: true } }, route = 'dashboard', dialog = false, mac = false } = {}) => {
+  const keyRig = ({ isApp = true, settings = { ui: { singleKeyShortcuts: true } }, route = 'dashboard', dialog = false, mac = false, ref = null, length = 2 } = {}) => {
     const app = read('app.js');
-    const log = { kbd: [], hash: [], prevented: 0 };
+    const log = { kbd: [], hash: [], prevented: 0, go: [], back: 0, clicks: 0 };
     let handler;
     const state = { settings, route: { name: route } };
     const ctx = {
       isApp, state, MAC: mac, hooks: {}, wantsHelp, wantsBack, isTextEntry,
       openKbd: (opener) => log.kbd.push(opener),
       location: { set hash(v) { log.hash.push(v); } },
-      $: (sel) => (sel === 'dialog[open]' && dialog ? { id: 'open-dialog' } : null),
+      go: (href) => log.go.push(href), currentRef: () => ref, backAction: backActionReal, history: { length, back: () => { log.back += 1; } }, // 0.6.0 (NAV)
+      $: (sel) => (sel === 'dialog[open]' && dialog ? { id: 'open-dialog' } : sel === '[data-screen="project"] a.back' ? { click: () => { log.clicks += 1; } } : null),
       document: { activeElement: { id: 'active' }, addEventListener: (type, fn) => { if (type === 'keydown') handler = fn; } },
     };
     vm.runInNewContext(`${topFn(app, 'singleKey')}\n${topFn(app, 'initKeys')}\ninitKeys()`, ctx);
@@ -528,10 +530,11 @@ describe('Back button and the Keyboard shortcuts window on the dashboard (spec 3
     assert.equal(r.log.kbd.length, 1);
   });
 
-  test('(+) Back: Alt+Left on Linux and Command+[ on macOS go to the dashboard from another screen', () => {
+  test('(+) Back: Alt+Left on Linux and Command+[ on macOS: the project view clicks its Back link, Settings with no ref goes to the dashboard', () => {
     const lin = keyRig({ route: 'project' });
     lin.press('ArrowLeft', { altKey: true });
-    assert.deepEqual(lin.log.hash, ['#dashboard']);
+    assert.equal(lin.log.clicks, 1, '0.6.0 (NAV): the same path as the link (history.back() or its fallback href)');
+    assert.deepEqual(lin.log.hash, []);
     const mac = keyRig({ route: 'settings', mac: true });
     mac.press('[', { metaKey: true });
     assert.deepEqual(mac.log.hash, ['#dashboard']);
@@ -658,7 +661,7 @@ describe('tier separation in the page code', () => {
   test('(+) #add-project (tray) calls the folder picker once, behind isApp, after replacing the hash', () => {
     const app = code(read('app.js'));
     const route = app.slice(app.indexOf('function route('), app.indexOf('function initControls('));
-    assert.match(route, /if \(isApp && location\.hash === '#add-project'\) \{\s*history\.replaceState\(null, '', '#dashboard'\);\s*hooks\.addProject\?\.\(\);\s*\}/);
+    assert.match(route, /^function route\(initial = false\) \{\s*arrive\(\);\s*if \(isApp && location\.hash === '#add-project'\) \{\s*history\.replaceState\(history\.state, '', '#dashboard'\);\s*hooks\.addProject\?\.\(\);\s*\}/);
     assert.equal(route.match(/addProject/g).length, 1, 'one call in route()');
   });
 
@@ -667,7 +670,10 @@ describe('tier separation in the page code', () => {
     const parse = app.slice(app.indexOf('function parseRoute('), app.indexOf('function route('));
     assert.doesNotMatch(parse, /add-project/);
     assert.match(parse, /if \(isApp\) \{/); // the screen routes themselves stay app-only
-    for (const f of JS.filter((x) => x !== 'app.js')) assert.doesNotMatch(code(read(f)), /add-project/, f);
+    for (const f of JS.filter((x) => x !== 'app.js' && x !== 'nav.js')) assert.doesNotMatch(code(read(f)), /add-project/, f);
+    const nav = code(read('nav.js'));
+    assert.equal(nav.match(/add-project/g).length, 1, 'nav.js names it once');
+    assert.match(nav, /^const INDEX_HASHES = \['', '#dashboard', '#settings', '#add-project'\];$/m, 'only as a target nikaTarget accepts');
   });
 
   test('(+) every appFetch call site in project.js and settings.js targets an /api/app/ path', () => {
@@ -1094,6 +1100,17 @@ describe('static files served by the server', () => {
     assert.equal(r.body.toString('utf8'), fs.readFileSync(path.join(PUBLIC, 'shortcuts.js'), 'utf8'));
   });
 
+  test('(+) 0.6.0 (NAV): /nav.js is served (both pages load it) byte for byte, as JavaScript', async () => {
+    const r = await get('/nav.js');
+    assert.equal(r.status, 200);
+    assert.equal(r.headers['content-type'], 'text/javascript; charset=utf-8');
+    assert.equal(r.body.toString('utf8'), fs.readFileSync(path.join(PUBLIC, 'nav.js'), 'utf8'));
+  });
+
+  test('(-) 0.6.0 (NAV): only that one address: /nav.mjs, /nav.js/, /nav.js.map, /public/nav.js and /Nav.js are 404', async () => {
+    for (const p of ['/nav.mjs', '/nav.js/', '/nav.js.map', '/public/nav.js', '/Nav.js']) assert.equal((await get(p)).status, 404, p);
+  });
+
   test('(+) the page gets this process\'s token in its meta tag and no placeholder is left', async () => {
     const r = await get('/');
     const body = r.body.toString('utf8');
@@ -1190,5 +1207,271 @@ describe('ui.js restoreFocus: a dialog opened from a menu item gives focus back 
   test('(+) the source asks for the menu through aria-controls and the id, never through sibling order', () => {
     assert.match(body, /\.closest\('\.menu'\)/);
     assert.match(body, /aria-controls="\$\{CSS\.escape\(/);
+  });
+});
+
+describe('0.6.0 (NAV): Back through history on index.html (design-060-nav 4.4, 4.5, 4.7, 4.8)', () => {
+  const APP_SRC = read('app.js');
+  const topFn = (src, name) => {
+    const m = new RegExp(`\n(?:async )?function ${name}\\([^)]*\\) \\{[^]*?\n\\}\n`).exec(src);
+    assert.ok(m, `app.js defines ${name}()`);
+    return m[0];
+  };
+  const KEY = '0123456789abcdef';
+  const WEB = { kind: 'project', name: 'web-shop' };
+  const plain = (v) => JSON.parse(JSON.stringify(v));
+  let loads = 0;
+  const nav = () => import(`../public/nav.js?ui=${++loads}`);
+
+  /** One tab at an index.html address: location.hash and history.state, with replaceState moving the hash. */
+  const tabOf = (hash, state = null) => {
+    const t = { url: new URL(`http://127.0.0.1:4100/${hash}`), state, replaced: [] };
+    t.location = { get hash() { return t.url.hash; }, get href() { return t.url.href; }, assign() {} };
+    t.history = {
+      get state() { return t.state; }, length: 2, back() {},
+      replaceState(s, _title, u) { t.replaced.push([s, u]); t.state = s; if (u !== undefined) t.url = new URL(u, t.url); },
+    };
+    return t;
+  };
+
+  /** route() and parseRoute() of app.js, run for real; arrive and projBack are spies unless `real` hands the real nav.js in. */
+  const routeRig = ({ hash = '#dashboard', isApp = true, state = null, real = null, projBack = true } = {}) => {
+    const t = tabOf(hash, state);
+    const log = { calls: [] };
+    const screens = ['dashboard', 'project', 'settings'].map((name) => ({ dataset: { screen: name }, hidden: true }));
+    const ctx = {
+      isApp, state: { route: null }, location: t.location, history: t.history, document: { title: '' },
+      hooks: { addProject: () => log.calls.push('addProject'), enterProject: (k) => log.calls.push(['enterProject', k]), enterSettings: () => log.calls.push('enterSettings') },
+      $$: (sel) => (sel === '[data-screen]' ? screens : []), $: () => ({ focus() {} }), render: () => log.calls.push('render'),
+      arrive: real?.arrive ?? (() => log.calls.push(['arrive', t.url.hash])),
+      projBack: projBack ? { paint: () => log.calls.push(['paint', screens.filter((x) => !x.hidden).map((x) => x.dataset.screen)]) } : null,
+    };
+    const api = vm.runInNewContext(`${topFn(APP_SRC, 'parseRoute')}\n${topFn(APP_SRC, 'route')}\n({ route })`, ctx);
+    return { ...api, t, log, ctx };
+  };
+
+  test('(+) route() calls arrive() first, before the #add-project replace and the screen switch', () => {
+    const r = routeRig({ hash: '#add-project' });
+    r.route(true);
+    assert.deepEqual(r.log.calls[0], ['arrive', '#add-project'], 'arrive sees the address it arrived at');
+    assert.equal(r.log.calls.indexOf('addProject'), 1);
+  });
+
+  test('(+) on the project route, route() repaints the project Back label after the screens are switched', () => {
+    const r = routeRig({ hash: `#project/${KEY}` });
+    r.route(true);
+    assert.deepEqual(r.log.calls, [['arrive', `#project/${KEY}`], ['paint', ['project']], ['enterProject', KEY], 'render']);
+  });
+
+  test('(-) on the dashboard and Settings routes, and in the browser tier (no project screen), nothing is painted', () => {
+    for (const hash of ['#dashboard', '#settings', '']) {
+      const r = routeRig({ hash });
+      r.route(true);
+      assert.equal(r.log.calls.filter((c) => c[0] === 'paint').length, 0, hash);
+    }
+    const browser = routeRig({ hash: `#project/${KEY}`, isApp: false, projBack: false });
+    assert.doesNotThrow(() => browser.route(true));
+    assert.equal(browser.ctx.state.route.name, 'dashboard');
+  });
+
+  test('(+) decision 5: an arrival at #add-project with a valid hand-off ends at #dashboard with history.state = { nika: 1, back: <ref> }', async () => {
+    const N = await nav();
+    const store = new Map([['nika.backHandOff', JSON.stringify({ nika: 1, to: '/#add-project', back: WEB })]]);
+    const r = routeRig({ hash: '#add-project', real: N });
+    const saved = { window: globalThis.window, history: globalThis.history, location: globalThis.location };
+    Object.assign(globalThis, { window: { sessionStorage: { getItem: (k) => store.get(k) ?? null, setItem() {}, removeItem: (k) => store.delete(k) } }, history: r.t.history, location: r.t.location });
+    try {
+      r.route(true);
+    } finally {
+      Object.assign(globalThis, saved);
+    }
+    assert.equal(r.t.url.hash, '#dashboard');
+    assert.deepEqual(plain(r.t.state), { nika: 1, back: WEB });
+    assert.equal(store.size, 0);
+    assert.deepEqual(r.log.calls.filter((c) => c === 'addProject'), ['addProject']);
+    assert.equal(r.ctx.state.route.name, 'dashboard');
+  });
+
+  test('(-) decision 5: with no hand-off the replace still keeps the stamp nika just wrote ({ nika: 1, back: null }, not null)', async () => {
+    const N = await nav();
+    const r = routeRig({ hash: '#add-project', real: N });
+    const saved = { window: globalThis.window, history: globalThis.history, location: globalThis.location };
+    Object.assign(globalThis, { window: {}, history: r.t.history, location: r.t.location });
+    try {
+      r.route(true);
+    } finally {
+      Object.assign(globalThis, saved);
+    }
+    assert.deepEqual(plain(r.t.state), { nika: 1, back: null });
+    assert.deepEqual(r.t.replaced.map(([, u]) => u), [undefined, '#dashboard']);
+  });
+
+  // -- wireNav: what boot wires, per tier
+  const wireRig = ({ isApp = true } = {}) => {
+    const log = { calls: [], win: [], here: null, onLabel: null };
+    const link = { attrs: {}, title: '', setAttribute(k, v) { this.attrs[k] = v; } };
+    const ctx = {
+      isApp, MAC: false, backHint, projBack: null, state: { route: { name: 'dashboard' } },
+      $: (sel) => (sel === '[data-screen="project"] a.back' ? link : null),
+      window: { addEventListener: (type, fn) => log.win.push([type, fn]) },
+      document: {},
+      setHere: (fn) => { log.calls.push('setHere'); log.here = fn; },
+      wireLinks: (w) => log.calls.push(['wireLinks', w === ctx.window]),
+      wireSkipLinks: (d) => log.calls.push(['wireSkipLinks', d === ctx.document]),
+      bindBack: (a, opts) => { log.calls.push(['bindBack', a === link, opts.fallbackLabel]); log.onLabel = opts.onLabel; return { paint: () => log.calls.push('paint') }; },
+      arrive: () => log.calls.push('arrive'), makeRef: makeRefReal,
+    };
+    const api = vm.runInNewContext(`${topFn(APP_SRC, 'hereIndex')}\n${topFn(APP_SRC, 'wireNav')}\n({ wireNav, hereIndex })`, ctx);
+    const pageshow = (persisted) => { for (const [type, fn] of log.win) if (type === 'pageshow') fn({ type, persisted }); };
+    return { ...api, ctx, log, link, pageshow };
+  };
+
+  test('(+) app tier: wireNav registers hereIndex, wires the links on the window and the skip links of the document, and binds the project Back link with the Dashboard fallback', () => {
+    const r = wireRig();
+    r.wireNav();
+    assert.deepEqual(r.log.calls, ['setHere', ['wireLinks', true], ['wireSkipLinks', true], ['bindBack', true, 'Dashboard']]);
+    assert.equal(r.log.here, r.hereIndex);
+    assert.ok(r.ctx.projBack, 'projBack is the bound link');
+    r.log.onLabel('web-shop');
+    assert.equal(r.link.title, 'Back to web-shop (Alt+\u2190)');
+    assert.equal(r.link.attrs['aria-keyshortcuts'], 'Alt+ArrowLeft');
+  });
+
+  test('(-) browser tier: the links and the skip links are wired and the page describes itself, but no Back link is bound (the project screen was removed); projBack stays null', () => {
+    const r = wireRig({ isApp: false });
+    r.wireNav();
+    assert.deepEqual(r.log.calls, ['setHere', ['wireLinks', true], ['wireSkipLinks', true]]);
+    assert.equal(r.ctx.projBack, null);
+  });
+
+  test('(+) decision 4: a pageshow with persisted true arrives again and repaints the project Back label; in the browser tier it only arrives', () => {
+    const r = wireRig();
+    r.wireNav();
+    assert.deepEqual(r.log.win.map(([type]) => type), ['pageshow'], 'one listener');
+    r.log.calls.length = 0;
+    r.pageshow(true);
+    assert.deepEqual(r.log.calls, ['arrive', 'paint']);
+    const b = wireRig({ isApp: false });
+    b.wireNav();
+    b.log.calls.length = 0;
+    assert.doesNotThrow(() => b.pageshow(true));
+    assert.deepEqual(b.log.calls, ['arrive']);
+  });
+
+  test('(-) decision 4: a pageshow with persisted false (or none) does nothing extra', () => {
+    const r = wireRig();
+    r.wireNav();
+    r.log.calls.length = 0;
+    r.pageshow(false);
+    r.pageshow(undefined);
+    assert.deepEqual(r.log.calls, []);
+  });
+
+  test('(+) hereIndex: the dashboard, Settings, and a project by its name in state.projects, else its heading, else "Project"', () => {
+    const r = wireRig();
+    const head = { textContent: '' };
+    r.ctx.$ = (sel) => (sel === '#proj-h' ? head : null);
+    const at = (route, projects) => { r.ctx.state = { route, projects }; return plain(r.hereIndex()); };
+    assert.deepEqual(at({ name: 'dashboard' }), { kind: 'dashboard', name: 'Dashboard' });
+    assert.deepEqual(at({ name: 'settings' }), { kind: 'settings', name: 'Settings' });
+    assert.deepEqual(at({ name: 'project', key: KEY }, [{ key: KEY, name: 'web-shop' }]), WEB);
+    head.textContent = 'from-heading';
+    assert.deepEqual(at({ name: 'project', key: KEY }, [{ key: 'ffffffffffffffff', name: 'other' }]), { kind: 'project', name: 'from-heading' });
+    assert.deepEqual(at({ name: 'project', key: KEY }, null), { kind: 'project', name: 'from-heading' }, 'projects not loaded yet');
+    head.textContent = '';
+    assert.deepEqual(at({ name: 'project', key: KEY }, []), { kind: 'project', name: 'Project' });
+  });
+
+  test('(+) boot runs wireNav once, right after the tier removal and before the dialogs, the keys and route(true)', () => {
+    const boot = code(topFn(APP_SRC, 'boot'));
+    const at = (s) => { const i = boot.indexOf(s); assert.ok(i >= 0, s); return i; };
+    assert.ok(at('el.remove();') < at('wireNav();'));
+    assert.ok(at('wireNav();') < at('initDialogs();'));
+    assert.ok(at('wireNav();') < at('route(true);'));
+    assert.equal(boot.split('wireNav(').length, 2);
+  });
+
+  test('(+) app.js imports the Back pieces from nav.js and keeps the project Back link in a module let', () => {
+    assert.match(APP_SRC, /^import \{ arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef, go, currentRef, backAction \} from '\.\/nav\.js';$/m);
+    assert.match(APP_SRC, /^let projBack = null;/m);
+  });
+
+  test('(+) index.html: the project view\'s Back link is the only element with data-nav-up', () => {
+    const html = read('index.html');
+    assert.equal(html.match(/data-nav-up/g).length, 1);
+    assert.match(html, /<a class="back" href="#dashboard" data-nav-up>/);
+  });
+});
+
+describe('0.6.0 (NAV): the dashboard keys hand off through go() (decision 1, design-060-nav 4.5, 4.8)', () => {
+  const app = read('app.js');
+  const topFn = (src, name) => {
+    const m = new RegExp(`\nfunction ${name}\\([^)]*\\) \\{[^]*?\n\\}\n`).exec(src);
+    assert.ok(m, `app.js defines ${name}()`);
+    return m[0];
+  };
+  const rig = ({ isApp = true, route = 'dashboard', dialog = false, mac = false, ref = null, length = 2 } = {}) => {
+    const log = { hash: [], go: [], back: 0, clicks: 0 };
+    let handler;
+    const ctx = {
+      isApp, state: { settings: null, route: { name: route } }, MAC: mac, hooks: {}, wantsHelp, wantsBack, isTextEntry, openKbd() {},
+      location: { set hash(v) { log.hash.push(v); } }, go: (href) => log.go.push(href), currentRef: () => ref, backAction: backActionReal,
+      history: { length, back: () => { log.back += 1; } },
+      $: (sel) => (sel === 'dialog[open]' && dialog ? { id: 'open-dialog' } : sel === '[data-screen="project"] a.back' ? { click: () => { log.clicks += 1; } } : null),
+      document: { activeElement: null, addEventListener: (type, fn) => { if (type === 'keydown') handler = fn; } },
+    };
+    vm.runInNewContext(`${topFn(app, 'singleKey')}\n${topFn(app, 'initKeys')}\ninitKeys()`, ctx);
+    const press = (key, more = {}) => handler({ key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, target: { tagName: 'BODY' }, preventDefault() {}, ...more });
+    return { log, press };
+  };
+  const WEB = { kind: 'project', name: 'web-shop' };
+
+  test('(+) Mod+1 and Mod+, go to the dashboard and Settings through go(), on both platforms, never by setting the hash', () => {
+    for (const [mac, mod] of [[false, 'ctrlKey'], [true, 'metaKey']]) {
+      const r = rig({ mac, route: 'project' });
+      r.press('1', { [mod]: true });
+      r.press(',', { [mod]: true });
+      assert.deepEqual(r.log.go, ['#dashboard', '#settings']);
+      assert.deepEqual(r.log.hash, []);
+    }
+  });
+
+  test('(-) Mod+1 and Mod+, do nothing in the browser tier or over a dialog', () => {
+    for (const r of [rig({ isApp: false }), rig({ dialog: true })]) {
+      r.press('1', { ctrlKey: true });
+      r.press(',', { ctrlKey: true });
+      assert.deepEqual([r.log.go, r.log.hash], [[], []]);
+    }
+  });
+
+  test('(+) Back on Settings with a ref and an earlier entry: history.back(), no hash, no hand-off', () => {
+    for (const [mac, key, more] of [[false, 'ArrowLeft', { altKey: true }], [true, '[', { metaKey: true }]]) {
+      const r = rig({ route: 'settings', mac, ref: WEB });
+      r.press(key, more);
+      assert.equal(r.log.back, 1);
+      assert.deepEqual([r.log.hash, r.log.go, r.log.clicks], [[], [], 0]);
+    }
+  });
+
+  test('(-) Back on Settings without a ref, with an invalid one, or with no earlier entry: the plain #dashboard fallback, no hand-off', () => {
+    for (const over of [{ ref: null }, { ref: { kind: 'project', name: '' } }, { ref: WEB, length: 1 }]) {
+      const r = rig({ route: 'settings', ...over });
+      r.press('ArrowLeft', { altKey: true });
+      assert.deepEqual([r.log.hash, r.log.go, r.log.back], [['#dashboard'], [], 0], JSON.stringify(over));
+    }
+  });
+
+  test('(-) Back never clicks the project Back link on the dashboard, over a dialog or with the other platform\'s key', () => {
+    for (const r of [rig({ route: 'dashboard' }), rig({ route: 'project', dialog: true }), rig({ route: 'project', mac: true })]) {
+      r.press('ArrowLeft', { altKey: true });
+      assert.deepEqual([r.log.clicks, r.log.back, r.log.hash], [0, 0, []]);
+    }
+  });
+
+  test('(+) the source: the Mod+1 / Mod+, branches call go(), and the Back branch keeps one plain location.hash for the Settings fallback', () => {
+    const keys = code(topFn(app, 'initKeys'));
+    assert.match(keys, /e\.key === '1'\) \{\s*e\.preventDefault\(\);\s*go\('#dashboard'\);/);
+    assert.match(keys, /e\.key === ','\) \{\s*e\.preventDefault\(\);\s*go\('#settings'\);/);
+    assert.equal(keys.match(/location\.hash = /g).length, 1);
   });
 });

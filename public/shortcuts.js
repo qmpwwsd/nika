@@ -3,6 +3,7 @@
 // kept here; nothing in the window comes from the server. ASCII only: key glyphs are escapes, because the session window's
 // files are scanned for invisible characters.
 import { h, clearMenuPlacement } from './dom.js';
+import { go } from './nav.js';
 
 const CMD = '\u2318';
 const SHIFT = '\u21e7';
@@ -42,7 +43,7 @@ export const SHORTCUTS = [
   row('dashboard', 'app', 'Navigation', 'Settings', mod(','), 'Open Settings'),
   row('dashboard', 'app', 'Navigation', 'Add project', mod('O'), 'Choose a folder to add as a project'),
   row('dashboard', 'app', 'Navigation', 'Filter agents', mod('F'), 'Move to the agent filter (dashboard)'),
-  row('dashboard', 'app', 'Navigation', 'Back', BACK, 'Go back to the dashboard (project view, Settings)'),
+  row('dashboard', 'app', 'Navigation', 'Back', BACK, 'Go back to the previous page (project view, Settings)'),
   row('dashboard', 'app', 'Navigation', 'Keyboard shortcuts', HELP, 'Show this list'),
   row('dashboard', 'app', 'Dialogs and menus', 'Run the main action', mod('Enter'), 'Spawn, save or apply in the open dialog or in Settings'),
   row('dashboard', 'app', 'Dialogs and menus', 'Close', one('Esc'), 'Close the open menu or dialog'),
@@ -51,7 +52,7 @@ export const SHORTCUTS = [
   row('dashboard', 'browser', 'Navigation', 'Keyboard shortcuts', mod('/'), 'Show this list'),
   row('dashboard', 'browser', 'Dialogs and menus', 'Close', one('Esc'), 'Close the open menu'),
 
-  row('session', 'app', 'Window', 'Back', BACK, 'Back to the dashboard'),
+  row('session', 'app', 'Window', 'Back', BACK, 'Back to the previous page'),
   row('session', 'app', 'Window', 'Show or hide transcript', { mac: [[CMD, SHIFT, 'H']], other: [['Ctrl', 'Shift', 'H']] }, 'Give the terminal the full width (wide windows; narrow ones have tabs)'),
   row('session', 'app', 'Window', 'Keyboard shortcuts', HELP, 'Show this list'),
   ...windowRows('session', { quit: `${QUIT}, also while typing into the pane`, close: 'Close this window (while typing into the pane, Ctrl+W goes to Claude)' }),
@@ -76,7 +77,7 @@ export const SHORTCUTS = [
   row('session', 'app', 'Command list', 'Close', one('Esc'), 'Close the list and keep the text'),
 
   // the read-only subagent view (0.5, W8): the session window's page with no pane and no input, so only the window keys apply
-  row('subagent', 'app', 'Window', 'Back', BACK, 'Back to the session that runs it'),
+  row('subagent', 'app', 'Window', 'Back', BACK, 'Back to the previous page, else the session that runs it'),
   row('subagent', 'app', 'Window', 'Keyboard shortcuts', HELP, 'Show this list'),
   ...windowRows('subagent', { quit: QUIT, close: 'Close this window' }),
 ];
@@ -238,8 +239,7 @@ export function openShortcuts({ window: win, tier, mac, singleKey, opener }) {
   const toSettings = () => {
     leaving = true;
     dlg.close();
-    if (onSessionPage) location.assign('/#settings');
-    else location.hash = '#settings';
+    go(onSessionPage ? '/#settings' : '#settings'); // 0.6.0 (NAV): hands off, so Settings' Back returns here
   };
   $('kbd-sub').textContent = win === 'session' ? 'Session window' : win === 'subagent' ? 'Subagent window' : 'Dashboard';
   $('kbd-body').replaceChildren(...shortcutsFor({ window: win, tier, mac }).map(section));

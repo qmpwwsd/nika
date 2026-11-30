@@ -864,16 +864,32 @@ describe('sidebar wiring', () => {
 describe('showGroup (a Detected row goes to the dashboard and puts focus on that repo\'s heading)', () => {
   const rig = (route) => {
     const events = [];
+    const goes = [];
     let onHash = null;
     const ctx = {
+      go: (href) => { goes.push(href); ctx.location.hash = href; }, // 0.6.0 (NAV) harness: go() hands off, then moves the hash
       state: { route: { name: route } },
       document: { getElementById: (id) => (id === 'g-d1' ? { focus: () => events.push('focus:g-d1') } : null) },
       window: { addEventListener: (type, f, opts) => { events.push(`listen:${type}:${opts?.once === true}`); onHash = f; } },
       location: { hash: '#settings' },
     };
     const { showGroup } = vm.runInNewContext(`${fn(PROJECT, 'function showGroup(')}\n({ showGroup })`, ctx);
-    return { showGroup, events, ctx, fire: () => onHash?.() };
+    return { showGroup, events, ctx, goes, fire: () => onHash?.() };
   };
+
+  test('(+) 0.6.0 (NAV): from another screen the move goes through go(\'#dashboard\'), so the dashboard\'s entry gets a Back stamp', () => {
+    const r = rig('settings');
+    r.showGroup('d1');
+    assert.deepEqual(r.goes, ['#dashboard']);
+    assert.deepEqual(r.events, ['listen:hashchange:true'], 'the focus listener is still added first');
+    assert.doesNotMatch(fn(PROJECT, 'function showGroup('), /location\.hash/);
+  });
+
+  test('(-) 0.6.0 (NAV): already on the dashboard, showGroup navigates nowhere', () => {
+    const r = rig('dashboard');
+    r.showGroup('d1');
+    assert.deepEqual(r.goes, []);
+  });
 
   test('(+) already on the dashboard: focus the group heading now, change nothing else', () => {
     const { showGroup, events } = rig('dashboard');
