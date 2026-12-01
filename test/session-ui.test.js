@@ -35,7 +35,12 @@ import { panelOf as panelOfReal, cropOf as cropOfReal, layoutOf as layoutOfReal,
 import { subagentGroups as subagentGroupsReal } from '../public/dash-model.js';
 import { timeEl as timeElReal } from '../public/dom.js';
 import { acView, cleanNote } from '../public/ctx.js';
+import { joinGroups as joinGroupsReal } from '../public/dash-model.js';
+import { navKey as navKeyReal } from '../public/shortcuts.js';
 import { dataUrlOf as dataUrlOfReal, sizeLabel as sizeLabelReal, MAX_THUMBS as MAX_THUMBS_REAL, MAX_THUMB_BYTES as MAX_THUMB_BYTES_REAL, IMAGE_MIME as IMAGE_MIME_REAL } from '../public/image-viewer.js';
+
+// 0.6.0 (NAV): the sidebar names that refreshAgent and loadSettings read (session.js); a rig that runs them in a vm gets these
+const SIDE_STUBS = () => ({ SIDE: null, SIDE_DATA: { projects: null, me: null, groups: [] }, joinGroups: joinGroupsReal, renderSide() {} });
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const read = (f) => fs.readFileSync(path.join(PUBLIC, f), 'utf8');
@@ -140,9 +145,9 @@ describe('session.html under the strict CSP', () => {
     assert.doesNotMatch(HTML, /<(iframe|object|embed|form|base)\b/i);
   });
 
-  test('(+) it links tokens.css and session.css only, and no external resource', () => {
+  test('(+) it links tokens.css, session.css and the sidebar\'s side.css and side-rail.css only, and no external resource', () => {
     const links = [...HTML.matchAll(/<link\b[^>]*rel="stylesheet"[^>]*>/gi)].map((m) => /href="([^"]+)"/.exec(m[0])[1]);
-    assert.deepEqual(links, ['tokens.css', 'session.css']);
+    assert.deepEqual(links, ['tokens.css', 'session.css', 'side.css', 'side-rail.css'], '0.6.0 (NAV): the sidebar\'s two stylesheets');
     const urls = [...HTML.matchAll(/(?:src|href)="(https?:[^"]*)"/g)].map((m) => m[1]);
     assert.deepEqual(urls, ['https://claude.ai/code/'], 'the only absolute URL is the claude.ai link placeholder (JS validates and sets the real one)');
     assert.match(HTML, /<a\b[^>]*id="claude-link"[^>]*rel="noopener noreferrer"/);
@@ -184,7 +189,7 @@ describe('session.html under the strict CSP', () => {
 describe('contracts with the other UI modules', () => {
   test('(+) session.js imports only names the shared modules export, from sibling files', () => {
     const imports = [...JS['session.js'].matchAll(/import \{([^}]+)\} from '([^']+)'/g)];
-    assert.deepEqual(imports.map((m) => m[2]), ['./dom.js', './ctx.js', './api.js', './dash-model.js', './mirror-render.js', './draft-sync.js', './modes.js', './quick-actions.js', './models-ui.js', './end-dialog.js', './palette.js', './shortcuts.js', './fit-ui.js', './scroll.js', './glide.js', './crop.js', './attach.js', './image-viewer.js', './dialog-form.js', './survey-panel.js', './nav.js']);
+    assert.deepEqual(imports.map((m) => m[2]), ['./dom.js', './ctx.js', './api.js', './dash-model.js', './mirror-render.js', './draft-sync.js', './modes.js', './quick-actions.js', './models-ui.js', './end-dialog.js', './palette.js', './shortcuts.js', './fit-ui.js', './scroll.js', './glide.js', './crop.js', './attach.js', './image-viewer.js', './dialog-form.js', './survey-panel.js', './nav.js', './side.js']); // 0.6.0 (NAV): side.js, the sidebar
     for (const [, names, from] of imports) {
       const exported = read(from.slice(2));
       for (const n of names.split(',').map((x) => x.trim())) assert.match(exported, new RegExp(`export (async )?(function|const|let) ${n}\\b`), `${from} exports ${n}`);
@@ -195,7 +200,7 @@ describe('contracts with the other UI modules', () => {
     const src = code(JS['session.js']);
     const paths = [...src.matchAll(/['"`](\/api\/[^'"`]*)/g)].map((m) => m[1]);
     assert.ok(paths.length > 0);
-    for (const p of paths) assert.match(p, /^\/api\/(app\/(session|pane|settings|projects|models|commands)|agents\?since=all)/, p);
+    for (const p of paths) assert.match(p, /^\/api\/(app\/(session|pane|settings|projects|models|commands|me)|agents\?since=all)/, p); // 0.6.0 (NAV): me, for the sidebar's environment
     assert.match(src, /getJSON\('\/api\/agents\?since=all'\)/);
   });
 
@@ -383,7 +388,7 @@ describe('quick actions, prompt buttons, End dialog and Shell (spec 9.4-9.8)', (
       assert.match(whole(id), /<span class="lbl">/, id);
       assert.match(tag(id), /\baria-label="[A-Z][a-z]+"/, id);
     }
-    assert.match(strip(CSS), /@media \(max-width: 760px\)[\s\S]*\.q-narrow \.lbl\s*\{[^}]*display:\s*none/);
+    assert.match(strip(CSS), /@container sesscol \(max-width: 760px\)[\s\S]*\.q-narrow \.lbl\s*\{[^}]*display:\s*none/);
   });
 
   test('(+) every key name sent, in the script and in the rules module, is on the server allow-list', () => {
@@ -1184,7 +1189,7 @@ describe('Back button and Keyboard shortcuts window in the session window (spec 
   // loadSettings reads GET /api/app/settings once: theme and ui.singleKeyShortcuts
   const loadRig = async (response) => {
     const themes = [];
-    const ctx = { UI: { singleKey: true }, hints: 0, call: async () => response, applyTheme: (t) => themes.push(t), syncKbdHint() { ctx.hints += 1; } };
+    const ctx = { UI: { singleKey: true }, hints: 0, call: async () => response, applyTheme: (t) => themes.push(t), syncKbdHint() { ctx.hints += 1; }, ...SIDE_STUBS() };
     await vm.runInNewContext(`${fn('async function loadSettings()')}; loadSettings`, ctx)();
     return { singleKey: ctx.UI.singleKey, themes, hints: ctx.hints };
   };
@@ -2011,7 +2016,7 @@ describe('Task 14b: wiring of the page rules', () => {
       sessionId, paneId, projectKey, H: { loaded: true }, A: { projectLooked: true }, followSession: followSessionReal,
       getJSON: async () => ({ groups: [{ label: 'demo', agents }] }), call: async () => ({ status: 200, body: {} }), $: () => ({}),
       history: { state: null, replaceState: (...a) => log.replaced.push(a) }, resetHistory: () => { log.resets += 1; }, historyNote: (m) => log.notes.push(m), refreshHistory: () => { log.refreshed += 1; },
-      applyAgent: (a) => log.applied.push(a.id), announce: (m) => log.announced.push(m),
+      applyAgent: (a) => log.applied.push(a.id), announce: (m) => log.announced.push(m), ...SIDE_STUBS(),
     };
     const api = mk(['function followPane(id)', 'async function refreshAgent()'], ctx);
     return { log, ctx, refresh: api.refreshAgent };
@@ -2138,7 +2143,7 @@ describe('Task 14b: the header and the 320 px table (markup and stylesheet)', ()
   test('(−) 320 px: the one grid with a fixed pixel column (.split, 300 px) collapses to a single shrinkable column below 1000 px, so the composer fix is not undone one level up', () => {
     const wide = [...css.matchAll(/([^{}@]+)\{[^{}]*grid-template-columns:\s*([^;}]*\b\d{3,}px\b[^;}]*)[;}]/g)].map((m) => m[1].trim());
     assert.deepEqual(wide, ['.split'], 'a new fixed-width grid column needs its own 320 px check');
-    assert.match(css, /@media \(max-width:\s*1000px\)\s*\{[^@]*?\.split \{ grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+    assert.match(css, /@container sesscol \(max-width:\s*1000px\)\s*\{[^@]*?\.split \{ grid-template-columns:\s*minmax\(0,\s*1fr\);/);
   });
 
   test('(−) B7: the grouping adds no colour and no token', () => {
@@ -2462,7 +2467,7 @@ describe('0.3.3: the hint line, the mode row and the message box name (markup, s
   });
 
   test('(−) the 760 px block no longer hides the tips or the switcher\'s words', () => {
-    const block = /@media \(max-width: 760px\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
+    const block = /@container sesscol \(max-width: 760px\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
     assert.ok(block.length > 50, 'the block was found');
     assert.doesNotMatch(block, /\.hintline/);
     assert.doesNotMatch(block, /\.msw/);
@@ -2529,7 +2534,7 @@ describe('0.3.4: the transcript toggle', () => {
     assert.ok(at >= 0, head);
     return SRC.slice(at, SRC.indexOf('\n}\n', at) + 2);
   };
-  const mk = (names, ctx) => vm.runInNewContext(`${names.map(fnOf).join('\n')}; ({ ${names.map((n) => n.replace(/^(async )?function /, '').replace(/\(.*$/, '')).join(', ')} })`, ctx);
+  const mk = (names, ctx, pre = '') => vm.runInNewContext(`${pre}\n${names.map(fnOf).join('\n')}; ({ ${names.map((n) => n.replace(/^(async )?function /, '').replace(/\(.*$/, '')).join(', ')} })`, ctx);
   const tagOf = (id) => new RegExp(`<[a-z]+\\b[^>]*\\bid="${id}"[^>]*>`).exec(HTML)?.[0] ?? '';
   const head = /<div class="term-head"[^>]*>([\s\S]*?)<div class="pass-banner"/.exec(HTML)?.[1] ?? '';
 
@@ -2555,8 +2560,8 @@ describe('0.3.4: the transcript toggle', () => {
   });
 
   test('(+) wide windows: .hist-off gives the terminal the full width; narrow windows keep their tabs and hide the button', () => {
-    assert.match(css, /@media \(min-width: 1001px\)\s*\{[^@]*\.split\.hist-off:not\(\.no-term\)\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);\s*\}[^@]*\.split\.hist-off:not\(\.no-term\) \.hist\s*\{\s*display:\s*none;\s*\}/);
-    const narrow = /@media \(max-width: 1000px\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
+    assert.match(css, /@container sesscol \(min-width: 1001px\)\s*\{[^@]*\.split\.hist-off:not\(\.no-term\)\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);\s*\}[^@]*\.split\.hist-off:not\(\.no-term\) \.hist\s*\{\s*display:\s*none;\s*\}/);
+    const narrow = /@container sesscol \(max-width: 1000px\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
     assert.match(narrow, /#hist-toggle\s*\{\s*display:\s*none;\s*\}/);
     assert.doesNotMatch(css, /\.hist-off[^{]*\.pane-tabs|\.split\.hist-off[^{]*\.termcol/, 'the narrow tab and the terminal stay');
   });
@@ -2603,10 +2608,12 @@ describe('0.3.4: the transcript toggle', () => {
       getItem(k) { if (broken) throw new Error('blocked'); return store.has(k) ? store.get(k) : null; },
       setItem(k, v) { if (broken) throw new Error('blocked'); log.writes += 1; store.set(k, String(v)); },
     };
+    // 0.6.0 (NAV): the split rule measures the session column (design 2.5); the window says the opposite, so a rule that read it would fail
+    els['sess-col'] = { clientWidth: narrow ? 1000 : 1001 };
     const api = mk(['function storeGet(key)', 'function storeSet(key, value)', 'function histToggleable()', 'function setHist(on, user = false)', 'function toggleHist()', 'function wireHist()'], {
-      $: (id) => els[id], document: doc, localStorage, window: { matchMedia: () => ({ matches: narrow }) }, announce: (m) => log.said.push(m),
+      $: (id) => els[id], document: doc, localStorage, window: {}, innerWidth: narrow ? 1600 : 800, announce: (m) => log.said.push(m),
       HIST: { at: null }, nearBottom: vm.runInNewContext(`${/const nearBottom = [^\n]*/.exec(SRC)[0]}; nearBottom`),
-    });
+    }, /const narrowCol = [^\n]*/.exec(SRC)?.[0] ?? '');
     const state = () => ({ hidden: els.split.classList.has('hist-off'), pressed: els['hist-toggle'].attrs['aria-pressed'], icon: els['hist-use'].attrs.href, word: els['hist-onoff'].textContent });
     return { ...api, els, log, store, state, inside, click: () => els['hist-toggle'].listeners.click() };
   };
@@ -2736,9 +2743,9 @@ describe('0.3.4: the transcript toggle', () => {
       assert.deepEqual(r.state(), HIDDEN, JSON.stringify(opts));
     }
     // ... and it never hides the transcript of a window with no terminal (the column would leave an empty window), nor applies below 1001 px
-    const rules = /@media \(min-width: 1001px\)\s*\{([^@]*)\}\s*\n/.exec(css)?.[1] ?? '';
+    const rules = /@container sesscol \(min-width: 1001px\)\s*\{([^@]*)\}\s*\n/.exec(css)?.[1] ?? '';
     assert.match(rules, /\.hist-off:not\(\.no-term\) \.hist/);
-    assert.doesNotMatch(css.replace(/@media \(min-width: 1001px\)\s*\{[^@]*\}\s*\n/, ''), /hist-off/, 'the class has no effect outside that media query');
+    assert.doesNotMatch(css.replace(/@container sesscol \(min-width: 1001px\)\s*\{[^@]*\}\s*\n/, ''), /hist-off/, 'the class has no effect outside that query');
   });
 
   test('(+) syncHistHint puts the platform\'s key in the title and aria-keyshortcuts', () => {
@@ -7614,7 +7621,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     assert.match(css, /\.sess-ac\[data-st="stopped"\]\s*\{\s*color:\s*var\(--idle\);\s*\}/);
     assert.match(css, /\.sess-ac\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;/);
     assert.match(css, /\.sess-ac \.ac-short\s*\{\s*display:\s*none;\s*\}/, 'wide: only the long text is drawn');
-    const narrow = /@media \(max-width: 1000px\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
+    const narrow = /@container sesscol \(max-width: 1000px\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
     assert.match(narrow, /\.sess-ac \.ac-short\s*\{\s*display:\s*inline;\s*\}/, 'narrow: the short text is drawn');
     const longRule = /\.sess-meta \.sess-ac \.ac-long\s*\{([^}]*)\}/.exec(narrow)?.[1] ?? '';
     assert.match(longRule, /position:\s*absolute/);
@@ -8915,7 +8922,8 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     assert.equal(r.log.observed, r.term, 'the terminal box first, as before');
     const src = code(JS['session.js']);
     assert.match(src, /const ro = new ResizeObserver\(fitResize\);\s*ro\.observe\(\$\('term'\)\);[^\n]*\n\s*ro\.observe\(\$\('sess-term'\)\);/);
-    assert.equal([...src.matchAll(/new ResizeObserver\(/g)].length, 1, 'one observer: one callback per frame for both elements');
+    assert.equal([...src.matchAll(/new ResizeObserver\(fitResize\)/g)].length, 1, 'one fit observer: one callback per frame for both elements');
+    assert.equal([...src.matchAll(/new ResizeObserver\(/g)].length, 2, '0.6.0 (NAV): the other one is wireTabs\', on the session column (design 2.5)');
     assert.equal([...src.matchAll(/addEventListener\('resize'/g)].length, 1, 'the one window resize listener is the Fit popover\'s');
     assert.doesNotMatch(src.slice(src.indexOf("window.addEventListener('resize'"), src.indexOf("window.addEventListener('resize'") + 160), /fitResize|fitCommit|fitMeasure/);
   });
@@ -11533,7 +11541,7 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
 
   // -- boot (4.4: 2 to 6)
 
-  const BOOT_SPIES = ['setBackHref', 'setBack', 'wireBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes', 'showUrlNotice', 'wireTabs', 'wireHistory', 'wireHist', 'wireTerminal', 'wireComposer', 'wireTyping', 'wireSubs', 'wireSwitcher', 'wireQuick', 'wireFit', 'loadSettings', 'startAgentPoll', 'startHistoryPoll', 'kickMirror', 'refreshHistory', 'refreshAgent', 'wireWindowKeys', 'createDialogForm', 'createSurveyPanel', 'watchPanels', 'wireSubsDlg'];
+  const BOOT_SPIES = ['setBackHref', 'setBack', 'wireBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes', 'dropAppOnly', 'startSide', 'showUrlNotice', 'wireTabs', 'wireHistory', 'wireHist', 'wireTerminal', 'wireComposer', 'wireTyping', 'wireSubs', 'wireSwitcher', 'wireQuick', 'wireFit', 'loadSettings', 'startAgentPoll', 'startHistoryPoll', 'kickMirror', 'refreshHistory', 'refreshAgent', 'wireWindowKeys', 'createDialogForm', 'createSurveyPanel', 'watchPanels', 'wireSubsDlg'];
   const bootRig = ({ sub = false, bad = false, session = S, pane = null, project = KEY, app = true, search = '' } = {}) => {
     const p = page();
     const log = { calls: [], doc: [], win: [] };
@@ -11598,7 +11606,7 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
     assert.equal(r.p.$('empty-text').textContent, 'This link has no valid subagent id. Open the subagent again from its session.');
     assert.equal(r.p.$('empty').hidden, false);
     assert.equal(r.p.$('split').hidden, true);
-    assert.deepEqual(r.log.calls.filter((n) => !['setBackHref', 'setBack', 'wireBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes'].includes(n)), []);
+    assert.deepEqual(r.log.calls.filter((n) => !['setBackHref', 'setBack', 'wireBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes', 'startSide'].includes(n)), []);
   });
 
   test('(−) 4.4: a subagent link with no valid session id shows the empty state with its words and wires nothing (a pane id does not stand in for it)', () => {
@@ -11606,7 +11614,7 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
     r.boot();
     assert.equal(r.p.$('empty-text').textContent, 'This link has no valid session id. Open the subagent again from its session.');
     assert.equal(r.p.$('split').hidden, true);
-    assert.deepEqual(r.log.calls.filter((n) => !['setBackHref', 'setBack', 'wireBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes'].includes(n)), []);
+    assert.deepEqual(r.log.calls.filter((n) => !['setBackHref', 'setBack', 'wireBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes', 'startSide'].includes(n)), []);
   });
 
   test('(−) the browser tier keeps its message for a subagent link too, and the shortcuts button is hidden there', () => {
@@ -11615,6 +11623,37 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
     assert.match(r.p.$('empty-text').textContent, /part of the nika app/);
     assert.equal(r.p.$('kbd-open').hidden, true);
     assert.ok(!r.log.calls.includes('startHistoryPoll'));
+  });
+
+  // -- 0.6.0 (NAV): the sidebar in boot (design-060-nav 2.4, 2.7)
+
+  test('(+) 0.6.0 (NAV): the app tier starts the sidebar once, after the Back wiring and before the bad-link returns, so a bad link still has it', () => {
+    const cases = [{ pane: '%12', search: `?session=${S}&pane=%2512` }, { bad: true, search: `?session=${S}&agent=..%2Fx` }, { sub: true, session: null, search: `?agent=${AG}` }, { session: null, search: '' }];
+    for (const over of cases) {
+      const r = bootRig(over);
+      r.boot();
+      assert.deepEqual(r.log.calls.filter((n) => n === 'startSide' || n === 'dropAppOnly'), ['startSide'], JSON.stringify(over));
+      assert.ok(r.log.calls.indexOf('startSide') > r.log.calls.indexOf('watchNotes'), 'after the page-wide wiring');
+    }
+    const ok = bootRig({ pane: '%12', search: `?session=${S}&pane=%2512` });
+    ok.boot();
+    assert.ok(ok.log.calls.indexOf('startSide') < ok.log.calls.indexOf('showUrlNotice'), 'before the rest of the window');
+  });
+
+  test('(\u2212) 0.6.0 (NAV): the browser tier removes the sidebar and never starts it', () => {
+    for (const sub of [false, true]) {
+      const r = bootRig({ app: false, sub, search: `?session=${S}` });
+      r.boot();
+      assert.deepEqual(r.log.calls.filter((n) => n === 'startSide' || n === 'dropAppOnly'), ['dropAppOnly'], `sub: ${sub}`);
+    }
+  });
+
+  test('(+) 0.6.0 (NAV): the source: dropAppOnly() opens the browser-tier branch; startSide() follows it, before if (BAD_AGENT)', () => {
+    const boot = fnOf('function boot()');
+    assert.match(boot, /if \(!appMode\) \{\s*dropAppOnly\(\);\s*\$\('kbd-open'\)\.hidden = true;/);
+    assert.match(boot, /return;\s*\}\s*startSide\(\);\s*if \(BAD_AGENT\) \{/);
+    assert.equal(boot.split('startSide(').length, 2, 'one call');
+    assert.equal(boot.split('dropAppOnly(').length, 2, 'one call');
   });
 
   test('(+) a session window (no agent) boots as before: tabs, toggle, terminal, composer, attachments, the subagent list, the mirror; the notice for a pane-less window is unchanged', () => {
@@ -11979,7 +12018,7 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
       getJSON: async (path) => { log.paths.push(path); if (fail) throw new Error('down'); return { groups }; },
       call: async (path) => { log.paths.push(path); return { status: 200, body: { projects: [] } }; },
       followSession: (arg) => { const next = followSessionReal(arg); log.followed.push(next); return next; }, followPane() {}, announce() {},
-      applyAgent: (a, g) => log.applied.push([a.id, g.label]),
+      applyAgent: (a, g) => log.applied.push([a.id, g.label]), ...SIDE_STUBS(),
     };
     const { refreshAgent } = mk(['async function refreshAgent()'], ctx);
     return { refreshAgent, log };
@@ -12030,7 +12069,7 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
       SUB: true, sessionId: S, agentId: AG, paneId: null, URLSearchParams, DOTS: '...', historyNote() {}, resetHistory() {}, cleanEntries: (l) => l, nextBefore: () => null, serverMessage: () => 'x',
       call: async (path) => { paths.push(path); return { status: 200, body: { entries: [], ui: {} } }; },
       getJSON: async (path) => { paths.push(path); return { groups: GROUPS }; }, applyTheme() {}, syncKbdHint() {}, UI: { singleKey: true },
-      followSession: () => null, applyAgent() {}, A: { projectLooked: true },
+      followSession: () => null, applyAgent() {}, A: { projectLooked: true }, ...SIDE_STUBS(),
     };
     const api = vm.runInNewContext([
       lineOf(/const fetchHistory = [\s\S]*?\n};/), fnOf('async function loadNewest()'), fnOf('async function refreshAgent()'), fnOf('async function loadSettings()'),
@@ -14996,7 +15035,7 @@ describe('0.6.0 (NAV): Back through history on the session page (design-060-nav 
     const ctx = {
       sessionId: S, paneId: null, projectKey: KEY, A: { projectLooked: false }, BACK: { ref }, $: (id) => (id === 'proj' ? proj : {}),
       getJSON: async () => ({ groups: [] }), call: async () => ({ status: 200, body: { projects: [{ key: KEY, name: 'web-shop' }] } }),
-      followSession: () => null, followPane() {}, announce() {}, applyAgent() {},
+      followSession: () => null, followPane() {}, announce() {}, applyAgent() {}, ...SIDE_STUBS(),
     };
     return { ...mk(['async function refreshAgent()'], ctx), log };
   };
@@ -15062,8 +15101,381 @@ describe('0.6.0 (NAV): Back through history on the session page (design-060-nav 
 
   // -- imports and markup
   test('(+) session.js imports the Back pieces from nav.js, and #back carries data-nav-up (its fallback never hands off)', () => {
-    assert.match(SRC, /^import \{ arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef \} from '\.\/nav\.js';$/m);
+    assert.match(SRC, /^import \{ arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef, go \} from '\.\/nav\.js';$/m); // 0.6.0 (NAV): go, for the sidebar's + and keys
     assert.match(HTML, /<a class="back" id="back" href="\/#dashboard" data-nav-up>/);
     assert.equal(HTML.match(/data-nav-up/g).length, 1);
+  });
+});
+
+// ---- 0.6.0 (NAV): the sidebar beside the session column, and the split rule that measures the column (design-060-nav 1.3, 2.4, 2.5, 2.7, 2.8) ----
+
+describe('0.6.0 (NAV): the session sidebar and the column split rule', () => {
+  const SRC = code(JS['session.js']);
+  const css = strip(CSS);
+  const fnOf = (head) => {
+    const at = SRC.indexOf(head);
+    assert.ok(at >= 0, head);
+    return SRC.slice(at, SRC.indexOf('\n}\n', at) + 2);
+  };
+  const lineOf = (re) => {
+    const m = re.exec(SRC);
+    assert.ok(m, String(re));
+    return m[0];
+  };
+  const mk = (names, ctx, pre = '') => vm.runInNewContext(`${pre}\n${names.map(fnOf).join('\n')}; ({ ${names.map((n) => n.replace(/^(async )?function /, '').replace(/\(.*$/, '')).join(', ')} })`, ctx);
+  const settle = () => new Promise((resolve) => { setImmediate(resolve); });
+  const norm = (v) => JSON.parse(JSON.stringify(v)); // objects built inside the vm have another Object.prototype
+  const NARROW_COL = () => lineOf(/const narrowCol = [^\n]*/);
+  const rule = (sel) => new RegExp(`(?:^|[}\\s])${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? null;
+
+  // -- the stylesheet (2.4, 2.5)
+
+  test('(+) .sess-app is the row under the mode frame; .sess-col is the column beside the sidebar and the sesscol inline-size container', () => {
+    assert.match(rule('.sess-app') ?? '', /^\s*flex: 1; min-height: 0; display: flex;\s*$/);
+    const col = rule('.sess-col') ?? '';
+    assert.match(col, /flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column;/);
+    assert.match(col, /container: sesscol \/ inline-size;/);
+  });
+
+  test('(+) the three column blocks are container queries on the session column, once each, in their old order', () => {
+    const at = ['@container sesscol (min-width: 1001px) {', '@container sesscol (max-width: 1000px) {', '@container sesscol (max-width: 760px) {'].map((q) => {
+      assert.equal(css.split(q).length, 2, q);
+      return css.indexOf(q);
+    });
+    assert.deepEqual(at, [...at].sort((a, b) => a - b));
+  });
+
+  test('(\u2212) no window rule is left for those widths; the image dialog keeps its window rule (top layer); nothing in session.css is position: fixed', () => {
+    for (const q of ['@media (min-width: 1001px)', '@media (max-width: 1000px)', '@media (max-width: 760px)']) assert.equal(css.includes(q), false, q);
+    assert.equal(css.split('@media (max-width: 600px)').length, 2, 'the dialog rule stays');
+    assert.doesNotMatch(css, /position:\s*fixed/, 'a fixed element inside the container would be laid out against the column');
+    assert.doesNotMatch(SRC, /matchMedia\('\(max-width: 1000px\)'\)/, 'no window test in the script either');
+  });
+
+  // -- narrowCol and histToggleable (2.5)
+
+  test('(+) narrowCol measures #sess-col: 1000 px is narrow, 1001 px is wide, whatever the window says', () => {
+    for (const [col, win, want] of [[1000, 1600, true], [1001, 800, false], [640, 1920, true], [1400, 900, false]]) {
+      const narrowCol = vm.runInNewContext(`${NARROW_COL()}; narrowCol`, { $: (id) => (id === 'sess-col' ? { clientWidth: col } : null), innerWidth: win });
+      assert.equal(narrowCol(), want, `column ${col}, window ${win}`);
+    }
+  });
+
+  test('(\u2212) narrowCol with no #sess-col falls back to the window width', () => {
+    for (const [win, want] of [[1000, true], [1001, false]]) {
+      const narrowCol = vm.runInNewContext(`${NARROW_COL()}; narrowCol`, { $: () => null, innerWidth: win });
+      assert.equal(narrowCol(), want, String(win));
+    }
+  });
+
+  test('(+) histToggleable follows the column: a wide window with a narrow column has no toggle, a narrow window with a wide column has one', () => {
+    const split = { classList: { contains: () => false } };
+    for (const [col, win, want] of [[1000, 1600, false], [1001, 800, true]]) {
+      const { histToggleable } = mk(['function histToggleable()'], { $: (id) => (id === 'split' ? split : id === 'sess-col' ? { clientWidth: col } : null), innerWidth: win, window: {} }, NARROW_COL());
+      assert.equal(histToggleable(), want, `column ${col}`);
+    }
+  });
+
+  test('(\u2212) histToggleable stays off without a transcript or a terminal, on a wide column too', () => {
+    for (const flag of ['no-hist', 'no-term']) {
+      const split = { classList: { contains: (c) => c === flag } };
+      const { histToggleable } = mk(['function histToggleable()'], { $: (id) => (id === 'split' ? split : id === 'sess-col' ? { clientWidth: 1400 } : null), innerWidth: 1400, window: {} }, NARROW_COL());
+      assert.equal(histToggleable(), false, flag);
+    }
+  });
+
+  // -- wireTabs: the tab roles follow the column (2.5)
+
+  const tabsRig = ({ col = 1200, ro = true } = {}) => {
+    const log = { roles: [], observed: [], cb: null };
+    const els = {};
+    const node = (id) => ({
+      id, attrs: {}, dataset: {}, listeners: {}, tabIndex: 0,
+      setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'role') log.roles.push([id, String(v)]); },
+      removeAttribute(k) { delete this.attrs[k]; if (k === 'role') log.roles.push([id, null]); },
+      addEventListener(t, f) { this.listeners[t] = f; }, focus() {},
+    });
+    for (const id of ['tab-term', 'tab-hist', 'split', 'sess-term', 'sess-hist']) els[id] = node(id);
+    els['sess-col'] = { clientWidth: col };
+    const ctx = { $: (id) => els[id] ?? null, innerWidth: col > 1000 ? 800 : 1600, window: {} }; // no matchMedia: a window test would throw
+    if (ro) ctx.ResizeObserver = class { constructor(cb) { log.cb = cb; } observe(el) { log.observed.push(el); } };
+    const { wireTabs } = mk(['function wireTabs()'], ctx, NARROW_COL());
+    const resize = (w) => { els['sess-col'].clientWidth = w; log.cb?.([]); };
+    return { wireTabs, els, log, resize };
+  };
+  const WIDE = [['sess-term', null], ['sess-hist', null]];
+  const TABS = [['sess-term', 'tabpanel'], ['sess-hist', 'tabpanel']];
+
+  test('(+) wireTabs sets the roles from the column at start and watches #sess-col', () => {
+    const wide = tabsRig({ col: 1001 });
+    wide.wireTabs();
+    assert.deepEqual(wide.log.roles, WIDE);
+    assert.deepEqual(wide.log.observed, [wide.els['sess-col']]);
+    const narrow = tabsRig({ col: 1000 });
+    narrow.wireTabs();
+    assert.deepEqual(narrow.log.roles, TABS);
+  });
+
+  test('(+) a resize that crosses 1000 px sets the roles again; one that does not cross changes nothing', () => {
+    const r = tabsRig({ col: 1200 });
+    r.wireTabs();
+    r.log.roles.length = 0;
+    r.resize(1100);
+    assert.deepEqual(r.log.roles, [], 'still wide');
+    r.resize(1000);
+    assert.deepEqual(r.log.roles, TABS, 'the column became narrow (a sidebar toggle does this without a window resize)');
+    r.log.roles.length = 0;
+    r.resize(700);
+    assert.deepEqual(r.log.roles, [], 'still narrow');
+    r.resize(1001);
+    assert.deepEqual(r.log.roles, WIDE);
+  });
+
+  test('(\u2212) without ResizeObserver wireTabs sets the roles once and does not throw', () => {
+    const r = tabsRig({ col: 900, ro: false });
+    r.wireTabs();
+    assert.deepEqual(r.log.roles, TABS);
+    assert.equal(r.log.cb, null);
+    r.els['sess-col'].clientWidth = 1300;
+    assert.deepEqual(r.log.roles, TABS, 'nothing watches the column');
+  });
+
+  // -- dropAppOnly (2.7)
+
+  test('(+) dropAppOnly removes every element marked data-app-only', () => {
+    const asked = [];
+    const removed = [];
+    const els = ['side', 'other'].map((id) => ({ id, remove: () => removed.push(id) }));
+    const { dropAppOnly } = mk(['function dropAppOnly()'], { document: { querySelectorAll: (sel) => { asked.push(sel); return sel === '[data-app-only]' ? els : []; } } });
+    dropAppOnly();
+    assert.deepEqual([asked, removed], [['[data-app-only]'], ['side', 'other']]);
+  });
+
+  test('(\u2212) dropAppOnly with nothing marked removes nothing and does not throw', () => {
+    const { dropAppOnly } = mk(['function dropAppOnly()'], { document: { querySelectorAll: () => [] } });
+    assert.doesNotThrow(() => dropAppOnly());
+  });
+
+  // -- startSide (2.8, 1.3)
+
+  const P_OK = { status: 200, body: { projects: [{ key: '0123456789abcdef', name: 'web-shop', dir: '/w/web-shop' }] } };
+  const ME_OK = { status: 200, body: { tmux: true, claude: true, version: '0.6.0' } };
+  const sideRig = ({ mac = false, on = false, hidden = false, dialog = false, answers = { '/api/app/projects': P_OK, '/api/app/me': ME_OK } } = {}) => {
+    const log = { created: null, calls: [], renders: [], go: [], problems: [], toasts: [], doc: {}, win: {}, timers: [], prevented: 0 };
+    const ctx = {
+      MAC: mac, P: { on },
+      createSide: (opts) => { log.created = opts; return { render: (a) => log.renders.push(norm(a)), set() {} }; },
+      call: async (path, opts) => { log.calls.push(norm(opts ? [path, opts] : [path])); return answers[path] ?? { status: 0, body: null }; },
+      go: (href) => log.go.push(href), navKey: navKeyReal,
+      showProblem: (...a) => log.problems.push(a), toast: (...a) => log.toasts.push(a),
+      setInterval: (fn, ms) => { log.timers.push([fn, ms]); return 1; },
+      document: { hidden, querySelector: (sel) => (sel === 'dialog[open]' && dialog ? {} : null), addEventListener: (t, f) => { log.doc[t] = f; } },
+      window: { addEventListener: (t, f) => { log.win[t] = f; } },
+    };
+    const pre = [lineOf(/let SIDE = null;/), lineOf(/const SIDE_DATA = [^\n]*/), lineOf(/const SIDE_POLL_MS = [^\n]*/)].join('\n');
+    const api = mk(['function renderSide()', 'async function refreshSide()', 'function startSide()'], ctx, pre);
+    const key = (k, more = {}) => log.doc.keydown({ key: k, code: '', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, repeat: false, preventDefault() { log.prevented += 1; }, ...more });
+    return { ...api, ctx, log, key };
+  };
+  const fetched = (log) => log.calls.map((c) => c[0]);
+
+  test('(+) startSide hands createSide the session page\'s links, add, messages, save and load (design 2.8)', async () => {
+    const r = sideRig();
+    r.startSide();
+    await settle();
+    const o = r.log.created;
+    assert.equal(o.mac, false);
+    assert.equal(o.projectHref('0123456789abcdef'), '/#project/0123456789abcdef');
+    assert.equal(o.detectedHref, '/#dashboard');
+    assert.equal(o.onDetected, null, 'a Detected row is a plain link to the dashboard');
+    assert.equal(o.passthrough(), false);
+    r.ctx.P.on = true;
+    assert.equal(o.passthrough(), true, 'read at each key, not once');
+    o.onAdd();
+    assert.deepEqual(r.log.go, ['/#add-project']);
+    o.notify('bad', 'error');
+    o.notify('narrow', 'info');
+    assert.deepEqual(norm([r.log.problems, r.log.toasts]), [[['bad', 'error', 8000]], [['narrow']]]);
+    r.log.calls.length = 0;
+    await o.save('rail');
+    await o.load();
+    assert.deepEqual(r.log.calls, [['/api/app/settings', { method: 'PUT', json: { ui: { sidebar: 'rail' } } }], ['/api/app/settings']]);
+  });
+
+  test('(+) startSide reads the projects and the environment at start and draws them with no current row', async () => {
+    const r = sideRig();
+    r.startSide();
+    assert.deepEqual(r.log.renders, [], 'nothing before the answers');
+    await settle();
+    assert.deepEqual(fetched(r.log).sort(), ['/api/app/me', '/api/app/projects']);
+    assert.deepEqual(r.log.renders.at(-1), { projects: P_OK.body.projects, me: ME_OK.body, groups: [], current: '' });
+  });
+
+  test('(\u2212) a failed answer keeps the list loading (null) and the environment empty; a later good answer fills them', async () => {
+    for (const bad of [{ status: 0, body: null }, { status: 500, body: { error: 'x' } }, { status: 200, body: { projects: 'no' } }]) {
+      const answers = { '/api/app/projects': bad, '/api/app/me': { status: 0, body: null } };
+      const r = sideRig({ answers });
+      r.startSide();
+      await settle();
+      assert.deepEqual(r.log.renders.at(-1), { projects: null, me: null, groups: [], current: '' }, JSON.stringify(bad));
+      answers['/api/app/projects'] = P_OK;
+      answers['/api/app/me'] = ME_OK;
+      await r.refreshSide();
+      assert.deepEqual(r.log.renders.at(-1).projects, P_OK.body.projects);
+      answers['/api/app/projects'] = bad;
+      await r.refreshSide();
+      assert.deepEqual(r.log.renders.at(-1).projects, P_OK.body.projects, 'a failure keeps the last good list');
+    }
+  });
+
+  test('(+) the list is read again every 30 s while the window is shown, on visibilitychange to shown, and on a pageshow from the cache', async () => {
+    const r = sideRig();
+    r.startSide();
+    await settle();
+    assert.deepEqual(r.log.timers.map(([, ms]) => ms), [30000]);
+    r.log.calls.length = 0;
+    r.log.timers[0][0]();
+    await settle();
+    assert.equal(fetched(r.log).length, 2, 'the timer');
+    r.log.calls.length = 0;
+    r.log.doc.visibilitychange();
+    await settle();
+    assert.equal(fetched(r.log).length, 2, 'shown again');
+    r.log.calls.length = 0;
+    r.log.win.pageshow({ persisted: true });
+    await settle();
+    assert.equal(fetched(r.log).length, 2, 'back from the cache');
+  });
+
+  test('(\u2212) a hidden window, a visibilitychange to hidden and a fresh pageshow read nothing', async () => {
+    const r = sideRig();
+    r.startSide();
+    await settle();
+    r.log.calls.length = 0;
+    r.ctx.document.hidden = true;
+    r.log.timers[0][0]();
+    r.log.doc.visibilitychange();
+    r.ctx.document.hidden = false;
+    r.log.win.pageshow({ persisted: false });
+    r.log.win.pageshow({});
+    await settle();
+    assert.deepEqual(r.log.calls, []);
+  });
+
+  test('(+) Mod+1 and Mod+, go to the dashboard and Settings pages through go(), on both platforms', () => {
+    for (const [mac, mod] of [[false, 'ctrlKey'], [true, 'metaKey']]) {
+      const r = sideRig({ mac });
+      r.startSide();
+      r.key('1', { [mod]: true });
+      r.key(',', { [mod]: true });
+      assert.deepEqual(r.log.go, ['/#dashboard', '/#settings'], `mac: ${mac}`);
+      assert.equal(r.log.prevented, 2);
+    }
+  });
+
+  test('(\u2212) the nav keys do nothing in Type into pane (both platforms), over a dialog, with Alt or Shift, or with the other platform\'s key', () => {
+    const cases = [
+      [{ on: true }, { ctrlKey: true }], [{ on: true, mac: true }, { metaKey: true }], [{ dialog: true }, { ctrlKey: true }],
+      [{}, { ctrlKey: true, altKey: true }], [{}, { ctrlKey: true, shiftKey: true }], [{}, { metaKey: true }], [{ mac: true }, { ctrlKey: true }],
+    ];
+    for (const [opts, more] of cases) {
+      const r = sideRig(opts);
+      r.startSide();
+      r.key('1', more);
+      r.key(',', more);
+      assert.deepEqual([r.log.go, r.log.prevented], [[], 0], JSON.stringify([opts, more]));
+    }
+  });
+
+  test('(\u2212) onPageKey handles none of the sidebar keys: Mod+1, Mod+, and Mod+\\ live in startSide and side.js', () => {
+    const page = fnOf('function onPageKey(e)');
+    assert.doesNotMatch(page, /navKey|wantsSideToggle|SIDE\b|go\(/);
+    assert.equal(SRC.split('navKey(').length, 2, 'one caller: startSide');
+    assert.match(fnOf('function startSide()'), /navKey\(e, \{ mac: MAC, passthrough: P\.on, dialogOpen: Boolean\(document\.querySelector\('dialog\[open\]'\)\) \}\)/);
+  });
+
+  // -- refreshAgent and loadSettings hand the sidebar its counts and its state (2.8)
+
+  const S1 = '11111111-1111-4111-8111-111111111111';
+  const agentRig = (snapshot) => {
+    const log = { renders: [], applied: 0 };
+    const ctx = {
+      sessionId: S1, paneId: null, projectKey: null, A: { projectLooked: true }, getJSON: async () => { if (snapshot instanceof Error) throw snapshot; return snapshot; },
+      followSession: () => null, followPane() {}, announce() {}, applyAgent: () => { log.applied += 1; }, call: async () => ({ status: 0, body: null }),
+      joinGroups: joinGroupsReal, SIDE: { render: (a) => log.renders.push(norm(a)) },
+    };
+    const pre = [lineOf(/const SIDE_DATA = [^\n]*/)].join('\n');
+    const api = mk(['function renderSide()', 'async function refreshAgent()'], ctx, `${pre}\nSIDE_DATA.projects = [{ key: '0123456789abcdef', name: 'web-shop', dir: '/w/web-shop' }];`);
+    return { ...api, log };
+  };
+
+  test('(+) each agent snapshot gives the sidebar its groups, joined with the projects, before the window uses the hit', async () => {
+    const r = agentRig({ groups: [{ key: '0123456789abcdef', root: '/w/web-shop', label: 'web-shop', agents: [{ id: S1, live: true, status: 'busy' }] }] });
+    await r.refreshAgent();
+    assert.equal(r.log.applied, 1, 'the window still gets its agent');
+    assert.equal(r.log.renders.length, 1);
+    const [g] = r.log.renders[0].groups;
+    assert.equal(g.project.key, '0123456789abcdef');
+    assert.equal(g.counts.live, 1);
+    assert.equal(r.log.renders[0].current, '');
+  });
+
+  test('(\u2212) a snapshot group with no agents (missing or null) neither stops the header update nor the poll: applyAgent runs and the next run is scheduled', async () => {
+    const snapshot = { groups: [
+      { key: 'ffff6666ffff6666', label: 'odd' },
+      { key: 'eeee5555eeee5555', label: 'odd-null', agents: null },
+      { key: '0123456789abcdef', root: '/w/web-shop', label: 'web-shop', agents: [{ id: S1, live: true, status: 'busy' }] },
+    ] };
+    const r = agentRig(snapshot);
+    await assert.doesNotReject(r.refreshAgent());
+    assert.equal(r.log.applied, 1, 'the header still gets its agent');
+    const groups = r.log.renders[0].groups;
+    assert.deepEqual(groups.filter((g) => g.key !== '0123456789abcdef').map((g) => [g.key, g.counts.live, g.agents.length]), [['ffff6666ffff6666', 0, 0], ['eeee5555eeee5555', 0, 0]]);
+    // the poll loop of the session window, with the real refreshAgent: it reaches its setTimeout
+    const timers = [];
+    const applied = [];
+    const ctx = {
+      sessionId: S1, paneId: null, projectKey: null, A: { projectLooked: true }, getJSON: async () => snapshot, document: { hidden: false },
+      followSession: () => null, followPane() {}, announce() {}, applyAgent: (a) => applied.push(a.id), call: async () => ({ status: 0, body: null }),
+      setTimeout: (fn, ms) => { timers.push(ms); }, ...SIDE_STUBS(),
+    };
+    const poll = mk(['async function refreshAgent()', 'function startAgentPoll()'], ctx);
+    poll.startAgentPoll();
+    await settle();
+    await settle();
+    assert.deepEqual(timers, [3000], 'the next run is scheduled');
+    assert.deepEqual(applied, [S1]);
+  });
+
+  test('(\u2212) a failed poll or a snapshot without groups leaves the sidebar alone', async () => {
+    for (const snap of [new Error('down'), {}, { groups: 'x' }, null]) {
+      const r = agentRig(snap);
+      await r.refreshAgent();
+      assert.deepEqual(r.log.renders, [], String(snap));
+    }
+  });
+
+  test('(+) loadSettings hands the stored sidebar state to the sidebar', async () => {
+    const seen = [];
+    const ctx = { call: async () => ({ status: 200, body: { ui: { theme: 'dark', sidebar: 'rail' } } }), applyTheme() {}, UI: {}, syncKbdHint() {}, SIDE: { set: (v) => seen.push(v) } };
+    await mk(['async function loadSettings()'], ctx).loadSettings();
+    assert.deepEqual(seen, ['rail']);
+  });
+
+  test('(\u2212) loadSettings before the sidebar exists, or with no answer, does not throw (side.js ignores anything but full or rail)', async () => {
+    const none = { call: async () => ({ status: 0, body: null }), applyTheme() {}, UI: {}, syncKbdHint() {}, SIDE: null };
+    await assert.doesNotReject(mk(['async function loadSettings()'], none).loadSettings());
+    const seen = [];
+    const failed = { ...none, SIDE: { set: (v) => seen.push(v) } };
+    await mk(['async function loadSettings()'], failed).loadSettings();
+    assert.deepEqual(seen, [undefined]);
+  });
+
+  test('(+) session.js imports createSide, navKey, go and joinGroups from their modules', () => {
+    const src = JS['session.js'];
+    assert.match(src, /^import \{ createSide \} from '\.\/side\.js';$/m);
+    assert.match(src, /import \{[^}]*\bnavKey\b[^}]*\} from '\.\/shortcuts\.js';/);
+    assert.match(src, /import \{[^}]*\bgo\b[^}]*\} from '\.\/nav\.js';/);
+    assert.match(src, /import \{[^}]*\bjoinGroups\b[^}]*\} from '\.\/dash-model\.js';/);
   });
 });

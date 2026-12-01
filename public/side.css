@@ -1,0 +1,48 @@
+/* 0.6.0 (NAV): the sidebar of the app tier, the same on index.html and session.html (design-060-nav 1.4, 2.4, 2.8). Moved from
+   app.css; tokens only. The rail (60 px) is side-rail.css, which the page links with media="(max-width: 900px)" in the Full
+   state and media="all" in the Rail state. */
+.side { display: flex; flex-direction: column; min-height: 0; background: var(--bg-alt); border-right: 1px solid var(--line); flex: none; width: var(--side-w); }
+.brand { display: flex; align-items: center; gap: 8px; padding: 14px 14px 10px; }
+.brand .logo { width: 20px; height: 20px; fill: none; stroke: var(--text); stroke-width: 2; }
+.brand .logo circle:first-child { fill: var(--text); }
+.brand b { font-size: var(--fs-h2); letter-spacing: -0.01em; }
+.brand > span { color: var(--text-muted); font-size: var(--fs-small); } /* was .brand span: the words inside the toggle are spans too */
+.nav { display: grid; gap: 1px; padding: 0 8px; }
+.nav a, .side-projects a { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 8px; border-radius: var(--r-md); color: var(--text); text-decoration: none; }
+.nav a:hover, .side-projects a:hover { background: var(--surface-3); }
+.nav a[aria-current], .side-projects a[aria-current] { background: var(--surface); box-shadow: var(--elev-1); font-weight: 600; }
+.nav kbd { margin-left: auto; }
+.side-h { display: flex; align-items: center; justify-content: space-between; padding: 16px 8px 4px 16px; }
+.side-h h2 { margin: 0; font-size: var(--fs-small); font-weight: 600; color: var(--text-muted); }
+.side-projects { position: relative; list-style: none; margin: 0; padding: 0 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; overflow: auto; min-height: 0; align-content: start; }
+.side-projects .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-hint { padding: 2px 16px 6px; font-size: var(--fs-small); color: var(--text-muted); }
+.side-hint p { margin: 0; }
+.side-det { display: flex; flex-direction: column; min-height: 0; }
+.side-sub { margin: 0; padding: 12px 16px 4px; font-size: var(--fs-small); font-weight: 600; color: var(--text-muted); }
+.side-projects li.has-act { display: flex; align-items: center; gap: 2px; }
+.side-projects li.has-act a { flex: 1; min-width: 0; }
+.side-projects li.has-act .btn { flex: none; }
+.side-more .btn { width: 100%; justify-content: flex-start; color: var(--text-muted); }
+.mono-av { flex: none; width: 20px; height: 20px; border-radius: 5px; display: grid; place-items: center; font-size: 10px; font-weight: 700; background: var(--surface-3); color: var(--text-muted); }
+.cnt { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-small); font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.cnt[data-s="attn"] { color: var(--attn); font-weight: 700; }
+.cnt[data-s="attn"]::before { content: ""; width: 7px; height: 7px; transform: rotate(45deg); background: currentColor; }
+.side-foot { margin-top: auto; padding: 10px 16px 12px; border-top: 1px solid var(--line); font-size: var(--fs-small); color: var(--text-muted); display: grid; gap: 2px; }
+.side-foot .env { display: grid; gap: 2px; }
+.side-foot > .btn { justify-self: start; margin: 6px 0 0 -6px; }
+.env-ok::before, .env-bad::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: var(--busy); vertical-align: 1px; }
+.env-bad { color: var(--danger); font-weight: 600; }
+.env-bad::before { background: var(--danger); border-radius: 1px; transform: rotate(45deg); }
+
+/* the base rules app.css gives every page and session.css sizes differently: scoped here, so the sidebar looks the same on both */
+.side .ic { width: 16px; height: 16px; stroke-width: 1.5; }
+.side .btn { font-size: var(--fs-body); }
+.side .btn.icon { width: var(--h-ctl); }
+.side kbd { font: var(--fs-cap)/1 var(--mono); padding: 2px 5px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: var(--r-sm); color: var(--text-muted); background: var(--surface); }
+
+/* the Full / Rail toggle (design 1.2): Full is the accent colour, the panel icon with its chevron to the left and a solid chip */
+.side-tg { margin-left: auto; gap: 4px; padding: 0 6px; color: var(--accent); }
+.side-tg .tg-rail { display: none; }
+.side-tg .onoff { border-style: solid; }
+@media (max-width: 900px) { .side-tg { display: none; } } /* the rail is forced there: nothing to toggle */

@@ -18,11 +18,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import vm from 'node:vm';
 import { installDom } from './fake-dom.js';
 import { statusEl, STATUS } from '../public/ui.js';
-import { h, icon } from '../public/dom.js';
-import { DETECTED_MAX, sidebarModel } from '../public/dash-model.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const PAGES = fs.readdirSync(PUBLIC).filter((f) => f.endsWith('.html'));
@@ -287,95 +284,28 @@ describe('the controls that public/*.js builds: the text scan', () => {
 
 describe('the rail (900 px and below): every sidebar link and button has a title', () => {
   const html = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8');
+  const session = fs.readFileSync(path.join(PUBLIC, 'session.html'), 'utf8'); // 0.6.0 (NAV): the session page has the same sidebar
 
-  test('(+) the static ones: the two nav links, the Add project button, the shortcuts button', () => {
+  test('(+) the static ones: the two nav links, the Add project button, the shortcuts button, the sidebar toggle; on both pages', () => {
     assert.deepEqual(untitledRailControls(html), []);
+    assert.deepEqual(untitledRailControls(session), []);
     const nav = /<nav\b[^>]*\bclass="side"[^>]*>[\s\S]*?<\/nav>/.exec(html)[0];
     assert.match(nav, /<a href="#dashboard" data-nav="dashboard" title="Dashboard">/);
     assert.match(nav, /<a href="#settings" data-nav="settings" title="Settings">/);
+    const nav2 = /<nav\b[^>]*\bclass="side"[^>]*>[\s\S]*?<\/nav>/.exec(session)[0];
+    assert.match(nav2, /<a href="\/#dashboard" data-nav="dashboard" title="Dashboard">/);
+    assert.match(nav2, /<a href="\/#settings" data-nav="settings" title="Settings">/);
   });
 
-  test('(−) the app.css rail rule still hides the words, so the titles are what is left', () => {
-    const css = fs.readFileSync(path.join(PUBLIC, 'app.css'), 'utf8');
-    assert.match(css, /@media \(max-width: 900px\) \{[\s\S]*?\.side \.label[\s\S]*?\.side-foot \.long/);
-  });
-});
-
-describe('the rail: a project row\'s title is its accessible name, count included', () => {
-  // project.js renderSide and sideLink run in a vm on the fake page; `accName` is the text a screen reader builds from the row's link.
-  const PROJECT = blankComments(fs.readFileSync(path.join(PUBLIC, 'project.js'), 'utf8'));
-  const fnSrc = (head) => {
-    const at = PROJECT.indexOf(head);
-    assert.ok(at >= 0, `${head} exists`);
-    return PROJECT.slice(at, PROJECT.indexOf('\n}\n', at) + 2);
-  };
-  let restore;
-  before(() => { restore = installDom(); });
-  after(() => restore());
-
-  /** Draws the sidebar for `projects` / `detected`: [{ name, attn, live }]; returns the links of both lists. */
-  function rail({ projects = [], detected = [] }) {
-    const hosts = {};
-    const host = (sel) => (hosts[sel] ??= { sel, nodes: [], hidden: false, textContent: '' });
-    const regs = projects.map((p, i) => ({ key: `p${i}`, name: p.name, dir: `/work/${p.name}` }));
-    const groups = [
-      ...projects.map((p, i) => ({ key: `p${i}`, label: p.name, root: regs[i].dir, project: regs[i], counts: { attn: p.attn, live: p.live } })),
-      ...detected.map((d, i) => ({ key: `d${i}`, label: d.name, root: `/other/${d.name}`, project: null, counts: { attn: d.attn, live: d.live } })),
-    ];
-    const ctx = {
-      state: { projects: regs, route: { name: 'dashboard' }, me: null, expanded: new Set() },
-      DETECTED_MAX, sidebarModel, buildGroups: () => groups, showGroup() {}, addProject() {}, h, icon, $: host,
-      swap: (el, nodes) => { el.nodes = nodes.flat().filter(Boolean); },
-    };
-    const src = ["let sideSig = '';", fnSrc('function sideLink('), fnSrc('function renderSide(')].join('\n');
-    const { renderSide } = vm.runInNewContext(`${src}\n({ renderSide })`, ctx);
-    renderSide();
-    const links = (sel) => host(sel).nodes.map((li) => li.all((n) => n.tag === 'a')[0]);
-    return { projects: links('#side-projects'), detected: links('#side-detected'), host };
-  }
-
-  test('(+) a project that needs you: "name, needs you: N", the words the link is read with', () => {
-    const [a] = rail({ projects: [{ name: 'acme-api', attn: 2, live: 3 }] }).projects;
-    assert.equal(a.attrs.title, 'acme-api, needs you: 2');
-    assert.equal(a.attrs.title, a.accName);
-  });
-
-  test('(+) a project with live agents and nobody waiting: "name, live agents: N"', () => {
-    const [a] = rail({ projects: [{ name: 'web-shop', attn: 0, live: 1 }] }).projects;
-    assert.equal(a.attrs.title, 'web-shop, live agents: 1');
-    assert.equal(a.attrs.title, a.accName);
-  });
-
-  test('(−) a project with no count has just its name, and no count text of any kind', () => {
-    const [a] = rail({ projects: [{ name: 'demo-api', attn: 0, live: 0 }] }).projects;
-    assert.equal(a.attrs.title, 'demo-api');
-    assert.equal(a.attrs.title, a.accName);
-    assert.doesNotMatch(a.attrs.title, /needs you|live agents|:|\d/);
-  });
-
-  test('(+) each row of a mixed list gets its own title, and keeps its href and focus key', () => {
-    const r = rail({ projects: [{ name: 'acme-api', attn: 1, live: 1 }, { name: 'web-shop', attn: 0, live: 4 }, { name: 'demo-api', attn: 0, live: 0 }] });
-    assert.deepEqual(r.projects.map((a) => a.attrs.title), ['acme-api, needs you: 1', 'web-shop, live agents: 4', 'demo-api']);
-    assert.deepEqual(r.projects.map((a) => a.attrs['data-fk']), ['side:p0', 'side:p1', 'side:p2']);
-    assert.deepEqual(r.projects.map((a) => a.attrs.href), ['#project/p0', '#project/p1', '#project/p2']);
-  });
-
-  test('(+) a Detected row keeps "Show … on the dashboard" and adds the count the same way', () => {
-    const r = rail({ detected: [{ name: 'orbit-app', attn: 1, live: 2 }, { name: 'lamp-api', attn: 0, live: 3 }] });
-    const [needs, live] = r.detected;
-    assert.equal(needs.attrs.title, 'Show orbit-app on the dashboard, needs you: 1');
-    assert.equal(live.attrs.title, 'Show lamp-api on the dashboard, live agents: 3');
-    assert.equal(needs.attrs.title, `Show ${'orbit-app'} on the dashboard${needs.accName.slice('orbit-app'.length)}`, 'the tail is what the link is read with');
-  });
-
-  test('(−) a Detected row without waiting agents does not say "needs you"; its Add button keeps its own title', () => {
-    const r = rail({ detected: [{ name: 'lamp-api', attn: 0, live: 3 }] });
-    assert.doesNotMatch(r.detected[0].attrs.title, /needs you/);
-    const add = r.host('#side-detected').nodes[0].all((n) => n.tag === 'button')[0];
-    assert.equal(add.attrs.title, 'Add lamp-api as a project');
-    assert.equal(add.attrs['aria-label'], add.attrs.title);
+  test('(\u2212) side-rail.css still hides the words, so the titles are what is left; both pages link it for 900 px and below', () => {
+    const css = fs.readFileSync(path.join(PUBLIC, 'side-rail.css'), 'utf8');
+    assert.match(css, /\.side \.label[\s\S]*?\.side-foot \.long/);
+    for (const page of [html, session]) assert.match(page, /<link rel="stylesheet" href="\/?side-rail\.css" media="\(max-width: 900px\)" id="side-rail">/);
   });
 });
+
+// 0.6.0 (NAV): "a row's title is its accessible name, count included" (six tests) now runs on side.js createSide().render() in
+// test/side.test.js, with the same assertions; the rig that ran sideLink / renderSide from project.js source is gone with them.
 
 describe('the status glyph (rows show only it at narrow widths)', () => {
   let restore;

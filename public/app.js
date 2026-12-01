@@ -4,12 +4,13 @@
 import { isApp, getJSON, windowCommand } from './api.js';
 import { h, icon, roleTagEl, ctxEl, subagentItemEl, labelEl } from './dom.js';
 import { modeEl, rowMode, rowNote, canEndRow } from './modes.js';
-import { wantsHelp, wantsBack, isTextEntry, openShortcuts, helpHint, backHint, wireWindowKeys } from './shortcuts.js';
+import { wantsHelp, wantsBack, isTextEntry, openShortcuts, helpHint, backHint, wireWindowKeys, navKey } from './shortcuts.js';
 import { copyBanner } from './app-copy.js';
 import { removeRow, removedLineEl } from './removed.js';
 import { arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef, go, currentRef, backAction } from './nav.js';
 import {
   endedPlan, noMatchText, resetEndedState, roleTag, skippedText, statusOf, parentOf, treeRows, hasTree, subagentView, subagentHref, agentLabelView,
+  joinGroups, groupCounts as countsOf,
 } from './dash-model.js';
 import {
   $, $$, MAC, SHAPE, ORDER, state, hooks, load, loadFlag, save, timeEl, tickTimes, announce, toast, copyText,
@@ -29,34 +30,9 @@ export function sOf(a) {
 }
 const reasonOf = (a) => a.attention ?? a.state;
 
-function countsOf(list) {
-  const c = { attn: 0, idle: 0, busy: 0, ended: 0, live: 0 };
-  for (const a of list) {
-    const s = sOf(a);
-    c[s] += 1;
-    if (s !== 'ended') c.live += 1;
-  }
-  return c;
-}
-
 /** Registered projects (app tier) joined with the snapshot's groups: a project without agents still gets a group. */
 export function buildGroups() {
-  const projects = isApp ? state.projects ?? [] : [];
-  const byKey = new Map(projects.map((p) => [p.key, p]));
-  const byDir = new Map(projects.map((p) => [p.dir, p]));
-  const seen = new Set();
-  const out = [];
-  for (const [i, g] of (state.data?.groups ?? []).entries()) {
-    const project = byKey.get(g.key) ?? byDir.get(g.root) ?? null;
-    if (project) seen.add(project.key);
-    out.push({ key: project?.key ?? g.key ?? `g${i}`, project, label: project?.name ?? g.label, root: project?.dir ?? g.root, last: g.lastActivity ?? 0, hidden: g.hidden ?? 0, agents: g.agents });
-  }
-  for (const p of projects) {
-    if (!seen.has(p.key)) out.push({ key: p.key, project: p, label: p.name, root: p.dir, last: 0, hidden: 0, agents: [] });
-  }
-  for (const g of out) g.counts = countsOf(g.agents);
-  // "needs you" first everywhere, then groups with live agents, then the most recent
-  return out.sort((a, b) => Number(b.counts.attn > 0) - Number(a.counts.attn > 0) || Number(b.counts.live > 0) - Number(a.counts.live > 0) || b.last - a.last || a.label.localeCompare(b.label));
+  return joinGroups(isApp ? state.projects ?? [] : [], state.data?.groups ?? []); // 0.6.0 (NAV): the join lives in dash-model.js
 }
 
 function matches(a, g, q) {
@@ -682,9 +658,6 @@ function initControls() {
     a.title = hint.title;
     a.setAttribute('aria-keyshortcuts', hint.keys);
   }
-  // key hints in the sidebar follow the platform (Cmd on macOS, Ctrl elsewhere)
-  for (const k of $$('kbd[data-mod]')) k.textContent = `${MAC ? '⌘' : 'Ctrl+'}${k.dataset.mod}`;
-  for (const a of $$('[data-nav]')) a.setAttribute('aria-keyshortcuts', `${MAC ? 'Meta' : 'Control'}+${a.dataset.nav === 'settings' ? ',' : '1'}`);
 }
 
 /** Mod = Cmd on macOS, Ctrl elsewhere. No single-character shortcuts (WCAG 2.1.4). */
@@ -706,12 +679,11 @@ function initKeys() {
       return;
     }
     if (!isApp || modal) return;
-    if (mod && !e.altKey && !e.shiftKey && e.key === '1') {
+    const nav = navKey(e, { mac: MAC, passthrough: false, dialogOpen: Boolean(modal) }); // 0.6.0 (NAV): Mod+1 / Mod+, (shortcuts.js, both pages)
+    if (nav) {
       e.preventDefault();
-      go('#dashboard'); // 0.6.0 (NAV): the next page's Back returns here
-    } else if (mod && !e.altKey && !e.shiftKey && e.key === ',') {
-      e.preventDefault();
-      go('#settings');
+      if (nav === 'dashboard') go('#dashboard'); // 0.6.0 (NAV): the next page's Back returns here
+      else if (state.route.name !== 'settings') go('#settings'); // already on Settings: nothing, no new entry
     } else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'o') {
       e.preventDefault();
       hooks.addProject?.();

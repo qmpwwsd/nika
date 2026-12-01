@@ -86,6 +86,10 @@ body.m-bypass .mode-frame { background: repeating-linear-gradient(135deg, var(--
 .st[data-s="ended"] .st-g { width: 8px; height: 8px; margin: 1px; border-radius: 1px; background: var(--st-c); opacity: 0.85; }
 
 /* layout */
+/* 0.6.0 (NAV): the sidebar beside the session column (design-060-nav 2.4). The column is a size container: the split rule and the
+   narrow header measure it, not the window (2.5), so a sidebar toggle moves the breakpoints with it. Nothing inside is position: fixed. */
+.sess-app { flex: 1; min-height: 0; display: flex; }
+.sess-col { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; container: sesscol / inline-size; }
 .main { flex: 1; min-height: 0; display: flex; flex-direction: column; outline: none; }
 .pane-tabs { display: none; }
 .split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(300px, 38%) minmax(0, 1fr); }
@@ -322,14 +326,14 @@ button.fit:hover, button.fit[aria-expanded="true"] { border-color: currentColor;
 .empty h2 { font-size: var(--fs-display); margin: 0 0 8px; }
 .empty p { color: var(--text-muted); margin: 0 0 12px; }
 
-/* the transcript toggle (spec 4.1): wide windows only (below that the tabs choose), and never without a terminal, or nothing would show */
-@media (min-width: 1001px) {
+/* the transcript toggle (spec 4.1): wide columns only (below that the tabs choose), and never without a terminal, or nothing would show */
+@container sesscol (min-width: 1001px) {
   .split.hist-off:not(.no-term) { grid-template-columns: minmax(0, 1fr); }
   .split.hist-off:not(.no-term) .hist { display: none; }
 }
 
-/* narrow windows: tabs instead of a split (spec section 6) */
-@media (max-width: 1000px) {
+/* narrow columns: tabs instead of a split (spec section 6) */
+@container sesscol (max-width: 1000px) {
   #hist-toggle { display: none; }
   .pane-tabs { display: flex; gap: 4px; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--surface); }
   .pane-tabs button { min-height: 28px; padding: 0 12px; border: 0; border-radius: var(--r-md); background: none; font-weight: 600; color: var(--text-muted); }
@@ -341,7 +345,7 @@ button.fit:hover, button.fit[aria-expanded="true"] { border-color: currentColor;
   .sess-ac .ac-short { display: inline; }
   .sess-meta .sess-ac .ac-long { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; } /* drawn off, but still read: the short text is aria-hidden */
 }
-@media (max-width: 760px) {
+@container sesscol (max-width: 760px) {
   .bar .btn .lbl, .term-head .btn .lbl, .term-head .btn kbd { display: none; }   /* the segments keep their words at every width (spec 9.3) */
   .bar { padding: 6px 12px; }
   .q-narrow .lbl { display: none; }   /* Compact, Clear and Rewind keep their name in aria-label and title */

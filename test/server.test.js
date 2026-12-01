@@ -535,3 +535,128 @@ describe('folder on the app tier only (0.6.0, FU-5)', () => {
     assert.match(src, /displayPath\(a\.cwd, home\)/);
   });
 });
+
+// 0.6.0 (NAV): first paint of the remembered sidebar (design-060-nav 3.4). The app tier swaps one fixed attribute value of the rail
+// stylesheet link while the saved state is rail; the browser tier sends both pages exactly as the files are.
+describe('first paint of the sidebar: pageSide (0.6.0 (NAV))', () => {
+  const RAIL_OFF = 'media="(max-width: 900px)" id="side-rail"';
+  const RAIL_ON = 'media="all" id="side-rail"';
+  const file = (name) => fs.readFileSync(new URL(`../public/${name}`, import.meta.url), 'utf8');
+  const PAGES = [['/', () => file('index.html').replace('__NIKA_TOKEN__', TOKEN)], ['/session.html', () => file('session.html')]];
+  const started = [];
+  after(() => Promise.all(started.map((s) => new Promise((r) => s.close(r)))));
+  async function serve(opts) {
+    const s = createServer({ config: fx.config, exec: fakeExec(), token: TOKEN, now: () => NOW, version: '0.6.0', ...opts });
+    await new Promise((r) => s.listen(0, '127.0.0.1', r));
+    started.push(s);
+    const p = s.address().port;
+    return (path) => new Promise((resolve, reject) => {
+      const r = http.request({ host: '127.0.0.1', port: p, method: 'GET', path, headers: { host: `127.0.0.1:${p}` } }, (res) => {
+        let data = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => { data += c; });
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
+      });
+      r.on('error', reject);
+      r.end();
+    });
+  }
+  const app = async () => false; // an app handler that claims nothing: the app tier's static files are the same files
+
+  test('(+) RAIL_OFF occurs exactly once in index.html and in session.html, and RAIL_ON in neither', () => {
+    for (const name of ['index.html', 'session.html']) {
+      const text = file(name);
+      assert.equal(text.split(RAIL_OFF).length - 1, 1, name);
+      assert.equal(text.includes(RAIL_ON), false, name);
+    }
+  });
+
+  test('(+) app tier, rail: both pages carry media="all" on the rail link, and nothing else of the file changes', async () => {
+    const calls = [];
+    const get = await serve({ app, pageSide: async () => { calls.push(1); return 'rail'; } });
+    for (const [p, want] of PAGES) {
+      const r = await get(p);
+      assert.equal(r.status, 200, p);
+      assert.ok(r.body.includes(RAIL_ON), p);
+      assert.equal(r.body.includes(RAIL_OFF), false, p);
+      assert.equal(r.body, want().replace(RAIL_OFF, RAIL_ON), p);
+      assert.equal(r.headers['cache-control'], 'no-cache', p);
+    }
+    assert.equal(calls.length, 2, 'one read per page load');
+  });
+
+  test('(+) app tier, full: both pages are byte for byte the files (index.html after its token)', async () => {
+    const get = await serve({ app, pageSide: async () => 'full' });
+    for (const [p, want] of PAGES) assert.equal((await get(p)).body, want(), p);
+  });
+
+  test('(-) browser tier: both pages are byte for byte the files whatever config.json says (it is never read)', async () => {
+    const dir = fs.mkdtempSync(path.join(fx.root, 'nav2-cfg-'));
+    const env = { NIKA_CONFIG_DIR: dir, XDG_STATE_HOME: path.join(dir, 'state') };
+    fs.mkdirSync(path.join(dir, 'nika'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'nika', 'config.json'), JSON.stringify({ ui: { sidebar: 'rail' } }));
+    const get = await serve({ config: { ...fx.config, env } });
+    for (const [p, want] of PAGES) {
+      const r = await get(p);
+      assert.equal(r.status, 200, p);
+      assert.equal(r.body, want(), p);
+      assert.equal(r.body.includes(RAIL_ON), false, p);
+    }
+  });
+
+  test('(-) a pageSide answer other than rail, a rejection or a throw sends the unmodified page', async () => {
+    for (const pageSide of [async () => 'evil', async () => 'RAIL', async () => null, async () => ({ toString: () => 'rail' }), async () => { throw new Error('read failed'); }, () => { throw new Error('sync'); }]) {
+      const get = await serve({ app, pageSide });
+      for (const [p, want] of PAGES) {
+        const r = await get(p);
+        assert.equal(r.status, 200, `${p} ${pageSide}`);
+        assert.equal(r.body, want(), `${p} ${pageSide}`);
+      }
+    }
+  });
+
+  test('(-) no other file is ever rewritten or asks pageSide, also while the state is rail', async () => {
+    const calls = [];
+    const get = await serve({ app, pageSide: async () => { calls.push(1); return 'rail'; } });
+    for (const [p, name] of [['/app.css', 'app.css'], ['/side-rail.css', 'side-rail.css'], ['/side.css', 'side.css'], ['/side.js', 'side.js'], ['/session.css', 'session.css']]) {
+      const r = await get(p);
+      assert.equal(r.status, 200, p);
+      assert.equal(r.body, file(name), p);
+    }
+    assert.equal(calls.length, 0);
+  });
+
+  test('(+) the cache keeps the original: a rail answer, then a full answer, gives the file bytes again', async () => {
+    let side = 'rail';
+    const get = await serve({ app, pageSide: async () => side });
+    for (const [p, want] of PAGES) {
+      side = 'rail';
+      assert.equal((await get(p)).body, want().replace(RAIL_OFF, RAIL_ON), p);
+      side = 'full';
+      assert.equal((await get(p)).body, want(), p);
+      side = 'rail';
+      assert.equal((await get(p)).body, want().replace(RAIL_OFF, RAIL_ON), p);
+    }
+  });
+
+  test('(+) the STATIC map serves nav.js, side.js, side.css and side-rail.css with their content types; a query string does not change the match', async () => {
+    for (const [p, type] of [['/nav.js', /^text\/javascript/], ['/side.js', /^text\/javascript/], ['/side.css', /^text\/css/], ['/side-rail.css', /^text\/css/], ['/side-rail.css?x', /^text\/css/]]) {
+      const r = await req('GET', p);
+      assert.equal(r.status, 200, p);
+      assert.match(r.headers['content-type'], type, p);
+    }
+    assert.equal((await req('GET', '/side-rail.css?x')).body, file('side-rail.css'));
+  });
+
+  test('(-) unknown paths near the new files are 404', async () => {
+    for (const p of ['/side-rail.css.map', '/side.css/', '/nav.mjs', '/side.js.map', '/Side.css', '/side-rail.css%00']) assert.equal((await req('GET', p)).status, 404, p);
+  });
+
+  test('(+) only the app tier passes pageSide: appio.js reads ui.sidebar through loadConfig, and cli.js starts the browser tier without it', () => {
+    const appio = fs.readFileSync(new URL('../src/appio.js', import.meta.url), 'utf8');
+    assert.match(appio, /createServer\(\{[^\n]*pageSide: async \(\) => \(await loadConfig\(env\)\)\.config\.ui\.sidebar[^\n]*\}\)/);
+    const src = fs.readdirSync(new URL('../src/', import.meta.url), { recursive: true }).filter((f) => f.endsWith('.js'));
+    const users = src.filter((f) => fs.readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8').includes('pageSide'));
+    assert.deepEqual(users.sort(), ['appio.js', 'server.js']);
+  });
+});

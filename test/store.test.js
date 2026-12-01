@@ -238,8 +238,8 @@ describe('ui.theme', () => {
 
   test('(+) default is system; light and dark are saved, merged one level deep and reloaded', async () => {
     const env = fresh('ui1');
-    assert.deepEqual(defaults().ui, { theme: 'system', singleKeyShortcuts: true });
-    assert.deepEqual((await loadConfig(env)).config.ui, { theme: 'system', singleKeyShortcuts: true });
+    assert.deepEqual(defaults().ui, { theme: 'system', singleKeyShortcuts: true, sidebar: 'full' });
+    assert.deepEqual((await loadConfig(env)).config.ui, { theme: 'system', singleKeyShortcuts: true, sidebar: 'full' });
     assert.equal((await updateSettings({ ui: { theme: 'dark' } }, env)).ui.theme, 'dark');
     assert.equal((await loadConfig(env)).config.ui.theme, 'dark');
     assert.equal((await updateSettings({ permissionMode: 'plan' }, env)).ui.theme, 'dark', 'an unrelated patch keeps the theme');
@@ -251,7 +251,7 @@ describe('ui.theme', () => {
     const env = fresh('ui2');
     fs.writeFileSync(dirOf(env), JSON.stringify({ permissionMode: 'plan' }));
     const r = await loadConfig(env);
-    assert.deepEqual(r.config.ui, { theme: 'system', singleKeyShortcuts: true });
+    assert.deepEqual(r.config.ui, { theme: 'system', singleKeyShortcuts: true, sidebar: 'full' });
     assert.deepEqual(r.warnings, []);
   });
 
@@ -265,11 +265,11 @@ describe('ui.theme', () => {
     }
     fs.writeFileSync(dirOf(env), JSON.stringify({ ui: { theme: 'light', accent: 'red' } }));
     const r = await loadConfig(env);
-    assert.deepEqual(r.config.ui, { theme: 'light', singleKeyShortcuts: true });
+    assert.deepEqual(r.config.ui, { theme: 'light', singleKeyShortcuts: true, sidebar: 'full' });
     assert.ok(r.warnings.some((w) => w.includes('unknown key ui.accent')));
     fs.writeFileSync(dirOf(env), JSON.stringify({ ui: 'dark' }));
     const s = await loadConfig(env);
-    assert.deepEqual(s.config.ui, { theme: 'system', singleKeyShortcuts: true });
+    assert.deepEqual(s.config.ui, { theme: 'system', singleKeyShortcuts: true, sidebar: 'full' });
     assert.ok(s.warnings.some((w) => w.includes('ui invalid')));
   });
 
@@ -299,9 +299,9 @@ describe('ui.singleKeyShortcuts', () => {
 
   test('(+) false round-trips, merges one level deep with the theme, and survives an unrelated patch', async () => {
     const env = fresh('sk2');
-    assert.deepEqual((await updateSettings({ ui: { singleKeyShortcuts: false } }, env)).ui, { theme: 'system', singleKeyShortcuts: false });
+    assert.deepEqual((await updateSettings({ ui: { singleKeyShortcuts: false } }, env)).ui, { theme: 'system', singleKeyShortcuts: false, sidebar: 'full' });
     assert.equal((await loadConfig(env)).config.ui.singleKeyShortcuts, false);
-    assert.deepEqual((await updateSettings({ ui: { theme: 'dark' } }, env)).ui, { theme: 'dark', singleKeyShortcuts: false }, 'a theme patch keeps the switch');
+    assert.deepEqual((await updateSettings({ ui: { theme: 'dark' } }, env)).ui, { theme: 'dark', singleKeyShortcuts: false, sidebar: 'full' }, 'a theme patch keeps the switch');
     assert.equal((await updateSettings({ permissionMode: 'plan' }, env)).ui.singleKeyShortcuts, false);
     assert.equal((await updateSettings({ ui: { singleKeyShortcuts: true } }, env)).ui.singleKeyShortcuts, true);
     assert.equal(JSON.parse(fs.readFileSync(fileOf(env), 'utf8')).ui.singleKeyShortcuts, true);
@@ -325,6 +325,58 @@ describe('ui.singleKeyShortcuts', () => {
     }
     await assert.rejects(saveConfig({ ...defaults(), ui: { theme: 'system', singleKeyShortcuts: 'yes' } }, env), { code: 'EINVAL' });
     assert.equal((await loadConfig(env)).config.ui.singleKeyShortcuts, false);
+  });
+});
+
+// 0.6.0 (NAV): the remembered sidebar state (design-060-nav 3.1-3.3): 'full' or 'rail', saved only through updateSettings
+describe('ui.sidebar', () => {
+  const fileOf = (env) => { fs.mkdirSync(configDir(env), { recursive: true, mode: 0o700 }); return path.join(configDir(env), 'config.json'); };
+
+  test('(+) defaults to full, also for a config.json written before 0.6, with no warning; rail round-trips through saveConfig and loadConfig', async () => {
+    const env = fresh('sb1');
+    assert.equal(defaults().ui.sidebar, 'full');
+    assert.equal((await loadConfig(env)).config.ui.sidebar, 'full');
+    fs.writeFileSync(fileOf(env), JSON.stringify({ ui: { theme: 'dark', singleKeyShortcuts: false } }));
+    const r = await loadConfig(env);
+    assert.equal(r.config.ui.sidebar, 'full');
+    assert.deepEqual(r.warnings, []);
+    await saveConfig({ ...defaults(), ui: { theme: 'system', singleKeyShortcuts: true, sidebar: 'rail' } }, env);
+    assert.equal((await loadConfig(env)).config.ui.sidebar, 'rail');
+    assert.equal(JSON.parse(fs.readFileSync(fileOf(env), 'utf8')).ui.sidebar, 'rail');
+  });
+
+  test('(-) a bad value in config.json reads as full, with the warning naming the field', async () => {
+    const env = fresh('sb2');
+    for (const bad of ['hidden', 1, null, 'RAIL', '', ['rail'], { sidebar: 'rail' }, true]) {
+      fs.writeFileSync(fileOf(env), JSON.stringify({ ui: { sidebar: bad } }));
+      const r = await loadConfig(env);
+      assert.equal(r.config.ui.sidebar, 'full', JSON.stringify(bad));
+      assert.ok(r.warnings.includes('ui.sidebar invalid, default used'), JSON.stringify(bad));
+    }
+  });
+
+  test('(+) updateSettings({ ui: { sidebar } }) keeps the theme and the shortcut switch, and the other order keeps the sidebar', async () => {
+    const env = fresh('sb3');
+    await updateSettings({ ui: { theme: 'dark', singleKeyShortcuts: false } }, env);
+    assert.deepEqual((await updateSettings({ ui: { sidebar: 'rail' } }, env)).ui, { theme: 'dark', singleKeyShortcuts: false, sidebar: 'rail' });
+    assert.deepEqual((await loadConfig(env)).config.ui, { theme: 'dark', singleKeyShortcuts: false, sidebar: 'rail' });
+    // Settings' own Save sends ui: { theme, singleKeyShortcuts } only (settings.js formValue): the merge keeps the sidebar
+    assert.deepEqual((await updateSettings({ ui: { theme: 'light', singleKeyShortcuts: true } }, env)).ui, { theme: 'light', singleKeyShortcuts: true, sidebar: 'rail' });
+    assert.equal((await updateSettings({ permissionMode: 'plan' }, env)).ui.sidebar, 'rail', 'an unrelated patch keeps the sidebar');
+    assert.equal((await updateSettings({ ui: { sidebar: 'full' } }, env)).ui.sidebar, 'full');
+    assert.equal(JSON.parse(fs.readFileSync(fileOf(env), 'utf8')).ui.sidebar, 'full');
+  });
+
+  test('(-) updateSettings and saveConfig refuse a bad sidebar (EINVAL) and leave the file unchanged', async () => {
+    const env = fresh('sb4');
+    await updateSettings({ ui: { sidebar: 'rail' } }, env);
+    const before = fs.readFileSync(fileOf(env));
+    for (const bad of ['wide', 'Full', '', null, 0, ['rail'], {}]) {
+      await assert.rejects(updateSettings({ ui: { sidebar: bad } }, env), { code: 'EINVAL' }, JSON.stringify(bad));
+    }
+    await assert.rejects(saveConfig({ ...defaults(), ui: { theme: 'system', singleKeyShortcuts: true, sidebar: 'hidden' } }, env), { code: 'EINVAL' });
+    assert.ok(fs.readFileSync(fileOf(env)).equals(before), 'the file is byte for byte as before');
+    assert.equal((await loadConfig(env)).config.ui.sidebar, 'rail');
   });
 });
 

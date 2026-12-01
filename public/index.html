@@ -9,6 +9,8 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/tokens.css">
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/side.css">
+<link rel="stylesheet" href="/side-rail.css" media="(max-width: 900px)" id="side-rail">
 <script type="module" src="/app.js"></script>
 </head>
 <body data-tier="browser">
@@ -48,18 +50,22 @@
   <symbol id="i-compact-off" viewBox="0 0 16 16"><path d="M6 2.5V6H2.5M10 2.5V6h3.5M6 13.5V10H2.5M10 13.5V10h3.5M2.2 2.2l11.6 11.6"/></symbol>
   <symbol id="i-eye-off" viewBox="0 0 16 16"><path d="M1.5 8C3 5 5.3 3.5 8 3.5S13 5 14.5 8C13 11 10.7 12.5 8 12.5S3 11 1.5 8zM2.2 2.2l11.6 11.6"/><circle cx="8" cy="8" r="2"/></symbol>
   <symbol id="i-m-unknown" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M6.2 6.3a1.9 1.9 0 1 1 2.7 1.7c-.6.3-.9.7-.9 1.3v.3M8 11.5v.2"/></symbol>
+  <symbol id="i-side-full" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M6 2.5v11M11 6l-2 2 2 2"/></symbol>
+  <symbol id="i-side-rail" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4 2.5v11M8.5 6l2 2-2 2"/></symbol>
 </svg>
 
 <div class="app">
-  <nav class="side" aria-label="Main" data-app-only>
-    <div class="brand"><svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg><b>nika</b><span id="brand-ver"></span></div>
+  <nav class="side" id="side" aria-label="Main" data-app-only>
+    <div class="brand"><svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg><b>nika</b><span id="brand-ver"></span>
+      <button type="button" class="btn ghost side-tg" id="side-tg" aria-controls="side" aria-expanded="true" aria-label="Sidebar"
+      aria-keyshortcuts="Control+Backslash" title="Collapse the sidebar (Ctrl+\)"><svg class="ic tg-full" aria-hidden="true"><use href="#i-side-full"/></svg><svg class="ic tg-rail" aria-hidden="true"><use href="#i-side-rail"/></svg><span class="onoff tg-full" aria-hidden="true">Full</span><span class="onoff tg-rail" aria-hidden="true">Rail</span></button></div>
     <div class="nav">
       <a href="#dashboard" data-nav="dashboard" title="Dashboard"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><span class="label">Dashboard</span><kbd data-mod="1"></kbd></a>
       <a href="#settings" data-nav="settings" title="Settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg><span class="label">Settings</span><kbd data-mod=","></kbd></a>
     </div>
     <div class="side-h"><h2 id="side-p">Projects</h2><button type="button" class="btn icon ghost" id="side-add" aria-label="Add project" title="Add project"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
     <div class="side-hint" id="side-hint" hidden><p>No projects yet.</p><p>Add a repo with + to start agents and apply rules here.</p></div>
-    <ul class="side-projects" id="side-projects" aria-labelledby="side-p"></ul>
+    <ul class="side-projects" id="side-projects" aria-labelledby="side-p" aria-busy="true"></ul>
     <div class="side-det" id="side-det" hidden>
       <h3 class="side-sub" id="side-d">Detected</h3>
       <ul class="side-projects" id="side-detected" aria-labelledby="side-d"></ul>

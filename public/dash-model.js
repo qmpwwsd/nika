@@ -257,6 +257,41 @@ export function statusOf(a) {
   return a.state === 'busy' || a.state === 'idle' ? a.state : 'attn';
 }
 
+/** One count per status of `list`, plus `live` (every agent that has not ended). 0.6.0 (NAV): moved here from app.js countsOf. */
+export function groupCounts(list) {
+  const c = { attn: 0, idle: 0, busy: 0, ended: 0, live: 0 };
+  for (const a of list) {
+    const s = statusOf(a);
+    c[s] += 1;
+    if (s !== 'ended') c.live += 1;
+  }
+  return c;
+}
+
+/**
+ * Registered projects joined with the snapshot's groups: a project without agents still gets a group. `projects` is [] in the browser
+ * tier. 0.6.0 (NAV): moved here from app.js buildGroups, so the session page's sidebar joins them the same way.
+ */
+export function joinGroups(projects, groups) {
+  const byKey = new Map(projects.map((p) => [p.key, p]));
+  const byDir = new Map(projects.map((p) => [p.dir, p]));
+  const seen = new Set();
+  const out = [];
+  for (const [i, g] of groups.entries()) {
+    const project = byKey.get(g.key) ?? byDir.get(g.root) ?? null;
+    if (project) seen.add(project.key);
+    // 0.6.0 (NAV): a group whose agents are missing, null or not a list counts as empty, so joinGroups never throws on it
+    const agents = Array.isArray(g.agents) ? g.agents : [];
+    out.push({ key: project?.key ?? g.key ?? `g${i}`, project, label: project?.name ?? g.label, root: project?.dir ?? g.root, last: g.lastActivity ?? 0, hidden: g.hidden ?? 0, agents });
+  }
+  for (const p of projects) {
+    if (!seen.has(p.key)) out.push({ key: p.key, project: p, label: p.name, root: p.dir, last: 0, hidden: 0, agents: [] });
+  }
+  for (const g of out) g.counts = groupCounts(g.agents);
+  // "needs you" first everywhere, then groups with live agents, then the most recent
+  return out.sort((a, b) => Number(b.counts.attn > 0) - Number(a.counts.attn > 0) || Number(b.counts.live > 0) - Number(a.counts.live > 0) || b.last - a.last || a.label.localeCompare(b.label));
+}
+
 /**
  * The agent `a` hangs under, among `agents`, or null. `a.parent` is a session id when the server could resolve one and a pane id
  * otherwise (contract C6); a value of any other shape, a parent that is not listed, an ended pane and `a` itself all give null.

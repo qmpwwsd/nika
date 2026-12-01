@@ -17,6 +17,7 @@ const PROJECTS_MAX = 100;
 const ROLES = ['orchestrator', 'reasoner', 'builder', 'scout']; // the keys of `models`, in the order the page lists them
 export const TEMPLATE_NAME = /^[A-Za-z0-9_-]{1,64}\.md$/;
 const THEMES = ['system', 'light', 'dark']; // system = follow prefers-color-scheme
+const SIDEBARS = ['full', 'rail']; // 0.6.0 (NAV): the app tier's sidebar, remembered across launches (design-060-nav 3.1)
 const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const bad = (m) => Object.assign(new Error(m), { code: 'EINVAL' });
@@ -33,7 +34,7 @@ export function defaults() {
     perProject: {},
     projects: [],
     rules: { localTemplate: null },
-    ui: { theme: 'system', singleKeyShortcuts: true },
+    ui: { theme: 'system', singleKeyShortcuts: true, sidebar: 'full' },
     compaction: { enabled: true, pct: 80, window: 400000 }, // auto-compact for the sessions nika starts (src/compact.js)
     attachments: { keepDays: 7 }, // days an attachment of the session window stays on disk (src/attachments.js)
     fit: { mode: 'auto' }, // how a session window fits Claude's pane to its panel; read by src/fit.js through setMode (0.5.4)
@@ -195,7 +196,7 @@ const SCHEMA = {
   perProject,
   projects,
   rules: { localTemplate: (v) => (v === null ? v : str(TEMPLATE_NAME)(v)) },
-  ui: { theme: oneOf(THEMES), singleKeyShortcuts: bool },
+  ui: { theme: oneOf(THEMES), singleKeyShortcuts: bool, sidebar: oneOf(SIDEBARS) },
   compaction: { enabled: bool, pct: intIn(20, 95), window: oneOf([200000, 400000, 1000000, 'model']) },
   attachments: { keepDays: intIn(1, 30) },
   fit: { mode: oneOf(FIT_MODES) },

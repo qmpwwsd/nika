@@ -10,7 +10,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { El, focus } from './fake-dom.js';
 import { SID } from './helpers.js';
-import { backHint, wantsHelp, wantsBack, isTextEntry } from '../public/shortcuts.js';
+import { backHint, wantsHelp, wantsBack, isTextEntry, navKey } from '../public/shortcuts.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const read = (f) => fs.readFileSync(path.join(PUBLIC, f), 'utf8');
@@ -517,6 +517,17 @@ describe('go', () => {
     assert.equal(JSON.parse(r.log.set.at(-1)[1]).to, '/#settings');
   });
 
+  test('(+) 0.6.0 (NAV): from the session page, the sidebar\'s four targets hand off and assign as written', async () => {
+    const N = await load();
+    for (const to of ['/#dashboard', '/#settings', '/#add-project', `/#project/${KEY}`]) {
+      const r = rig({ url: SESS });
+      N.setHere(() => N.makeRef('session', 'build-7'));
+      N.go(to);
+      assert.deepEqual(r.log.assigned, [to], to);
+      assert.equal(JSON.parse(r.log.set.at(-1)[1]).to, to, to);
+    }
+  });
+
   test('(-) a foreign or non-page target neither hands off nor assigns', async () => {
     const N = await load();
     const r = rig();
@@ -896,7 +907,7 @@ describe('design 4.11 walkthroughs: app.js and session.js page code on the real 
     doc.skips = [mkLink('#main', { class: 'skip' }, 'Skip to content').a];
     doc.ids = { main };
     const ctx = {
-      ...N, isApp: true, MAC: false, backHint, wantsHelp, wantsBack, isTextEntry, openKbd() {},
+      ...N, isApp: true, MAC: false, backHint, wantsHelp, wantsBack, isTextEntry, navKey, openKbd() {},
       state: { route: { name: 'dashboard' }, projects: [{ key: KEY, name: NAMES.project }], settings: null },
       hooks: {}, render() {}, $$: () => [],
       $: (sel) => (sel === '[data-screen="project"] a.back' ? back.a : sel === '#proj-h' ? h1 : / h1$/.test(sel) ? { focus() {} } : null),

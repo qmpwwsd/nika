@@ -4,7 +4,7 @@
 import { appFetch, applyTheme } from './api.js';
 import { h, icon } from './dom.js';
 import {
-  $, state, hooks, RX, save, toast, announce, errText, copyText, setBusy, fieldError, openDialog, rulesEl, sessionHref, menuEl, closeMenu, syncRadioCards,
+  $, state, hooks, RX, save, toast, announce, errText, copyText, setBusy, fieldError, openDialog, rulesEl, sessionHref, menuEl, closeMenu, syncRadioCards, MAC,
 } from './ui.js';
 import { parseModes, parseCompacted, modesAfter, settingModeEl, MODE_META } from './modes.js';
 import { copyBanner, copyErrorText, copyToast } from './app-copy.js';
@@ -14,12 +14,13 @@ import {
 import { buildGroups, agentNodes, swap, interacting, render, refresh } from './app.js';
 import { removeGroup, removedLineEl } from './removed.js';
 import {
-  DETECTED_MAX, sidebarModel, orchState, savedPick, otherRunning, roleTag, spawnLimits, effectiveAgents, resetEndedState, KINDS, KIND_TEXT, ROLE_KIND, kindFromModel,
+  orchState, savedPick, otherRunning, roleTag, spawnLimits, effectiveAgents, resetEndedState, KINDS, KIND_TEXT, ROLE_KIND, kindFromModel,
 } from './dash-model.js';
 import { createPanel, loadPanel, dropPanel } from './ps.js';
 import { summaryText } from './ps-view.js';
 import { diffEl } from './save-view.js';
 import { go } from './nav.js';
+import { createSide } from './side.js';
 
 const PERM_LABEL = {
   default: 'Claude Code default (no flag)',
@@ -50,6 +51,7 @@ export async function loadSettings() {
   if (r.status === 200) {
     state.settings = r.body;
     applyTheme(r.body.ui?.theme);
+    side?.set(r.body.ui?.sidebar); // 0.6.0 (NAV): the stored sidebar state; side.js ignores anything but full or rail
   }
   return r;
 }
@@ -147,15 +149,6 @@ function mainOrchestrator(g) {
 }
 
 /* ---------- sidebar and environment ---------- */
-/** One sidebar row's link: initials, name and the attention or live count (shared by the project list and the Detected list). */
-function sideLink(attrs, r) {
-  return h('a', attrs,
-    h('span', { class: 'mono-av', 'aria-hidden': 'true', text: r.name.split(/[-_ .]+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || '?' }),
-    h('span', { class: 'label', text: r.name }),
-    r.attn ? h('span', { class: 'cnt', 'data-s': 'attn' }, h('span', { class: 'sr-only', text: ', needs you: ' }), String(r.attn))
-      : r.live ? h('span', { class: 'cnt' }, h('span', { class: 'sr-only', text: ', live agents: ' }), String(r.live)) : null);
-}
-
 /** A Detected row opens the dashboard and puts focus on that repository's group heading (focus scrolls it into view). */
 function showGroup(key) {
   const focus = () => document.getElementById(`g-${key}`)?.focus();
@@ -167,38 +160,10 @@ function showGroup(key) {
   go('#dashboard'); // 0.6.0 (NAV): the dashboard's Back stamp names this page
 }
 
-let sideSig = '';
+/** 0.6.0 (NAV): the sidebar is side.js's (design-060-nav 2.8); this page hands it the list, the groups, me and the current project. */
+let side = null; // set in initApp, before the first loadSettings
 function renderSide() {
-  const { empty, rows, detected, detectedMore } = sidebarModel({ projects: state.projects, groups: buildGroups(), showAll: state.expanded.has('detected') });
-  const cur = state.route.name === 'project' ? state.route.key : '';
-  const env = [state.me?.tmux, state.me?.claude, state.me?.version];
-  const sig = JSON.stringify([rows, detected, detectedMore, cur, env]);
-  if (sig === sideSig) return;
-  sideSig = sig;
-  // the count as the row's link is read to a screen reader, and so in its tooltip (the rail shows only the badge): ", needs you: 2", ", live agents: 1" or nothing
-  const sideCount = (r) => (r.attn ? `, needs you: ${r.attn}` : r.live ? `, live agents: ${r.live}` : '');
-  swap($('#side-projects'), rows.map((r) => h('li', null,
-    sideLink({ href: `#project/${r.key}`, 'data-fk': `side:${r.key}`, title: `${r.name}${sideCount(r)}`, 'aria-current': r.key === cur ? 'page' : null }, r))));
-  $('#side-projects').hidden = empty;
-  $('#side-hint').hidden = !empty;
-  swap($('#side-detected'), [
-    detected.map((r) => h('li', { class: 'has-act' },
-      sideLink({ href: '#dashboard', 'data-fk': `det:${r.key}`, title: `Show ${r.name} on the dashboard${sideCount(r)}`, onclick: (e) => { e.preventDefault(); showGroup(r.key); } }, r),
-      h('button', { type: 'button', class: 'btn icon ghost', 'data-fk': `detadd:${r.key}`, 'aria-label': `Add ${r.name} as a project`, title: `Add ${r.name} as a project`, onclick: () => addProject() }, icon('plus')))),
-    detectedMore ? h('li', { class: 'side-more' }, h('button', {
-      type: 'button', class: 'btn ghost', 'data-fk': 'det-more', 'aria-label': `Show ${detectedMore} more detected ${detectedMore === 1 ? 'repository' : 'repositories'}`, text: `${detectedMore} more`,
-      onclick: () => { state.expanded.add('detected'); renderSide(); $(`#side-detected li:nth-child(${DETECTED_MAX + 1}) a`)?.focus(); }, // focus: the first row that was behind the button
-    })) : null,
-  ]);
-  $('#side-det').hidden = !detected.length;
-  const me = state.me;
-  $('#brand-ver').textContent = me?.version ? me.version.split('.').slice(0, 2).join('.') : '';
-  const envWord = (name, ok) => `${name} ${ok ? 'ready' : 'missing'}`; // the rail shows only the dot: the title says which one it is
-  swap($('#env'), me ? [
-    h('span', { class: me.tmux ? 'env-ok' : 'env-bad', title: envWord('tmux', me.tmux) }, h('span', { class: 'long', text: envWord('tmux', me.tmux) })),
-    h('span', { class: me.claude ? 'env-ok' : 'env-bad', title: envWord('claude', me.claude) }, h('span', { class: 'long', text: envWord('claude', me.claude) })),
-    h('span', { class: 'long', text: `nika ${me.version} · app` }),
-  ] : []);
+  side?.render({ projects: state.projects, groups: buildGroups(), me: state.me, current: state.route.name === 'project' ? state.route.key : '' });
 }
 
 /* ---------- add project (native folder picker in the shell) ---------- */
@@ -1533,7 +1498,17 @@ export async function initApp() {
     await loadMe().catch(() => {});
     render(true);
   };
-  $('#side-add').addEventListener('click', () => addProject());
+  side = createSide({ // 0.6.0 (NAV): its + calls onAdd, so the click listener on #side-add is side.js's now
+    mac: MAC,
+    passthrough: () => false,
+    projectHref: (key) => `#project/${key}`,
+    detectedHref: '#dashboard',
+    onDetected: (r, e) => { e.preventDefault(); showGroup(r.key); },
+    onAdd: addProject,
+    notify: (m, k) => toast(m, { kind: k }),
+    save: (side) => appFetch('/api/app/settings', { method: 'PUT', json: { ui: { sidebar: side } } }), // design 2.8's form; the parameter shadows the module let here only
+    load: () => appFetch('/api/app/settings'),
+  });
   wireEnded();
   wirePS();
   wireModels();

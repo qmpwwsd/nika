@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SHORTCUTS, shortcutsFor, isMac, isTextEntry, wantsHelp, wantsBack, wantsHistToggle, backHint, helpHint, histHint, passKeyLabel, windowAction, wireWindowKeys, openShortcuts } from '../public/shortcuts.js';
+import { SHORTCUTS, shortcutsFor, isMac, isTextEntry, wantsHelp, wantsBack, wantsHistToggle, wantsSideToggle, navKey, backHint, helpHint, histHint, sideHint, passKeyLabel, windowAction, wireWindowKeys, openShortcuts } from '../public/shortcuts.js';
 import { initDialogs, initMenus, openDialog } from '../public/ui.js';
 import { fakeStyle } from './fake-dom.js';
 import { setHere, makeRef, HAND_KEY } from '../public/nav.js'; // the instance shortcuts.js imports (same URL)
@@ -157,6 +157,7 @@ describe('shortcutsFor: the dashboard, app tier', () => {
     ['Add project', 'Ctrl+O', 'Choose a folder to add as a project'],
     ['Filter agents', 'Ctrl+F', 'Move to the agent filter (dashboard)'],
     ['Back', `Alt+${LEFT}`, 'Go back to the previous page (project view, Settings)'],
+    ['Sidebar', 'Ctrl+\\', 'Collapse the sidebar to icons or expand it (windows wider than 900 px)'],
     ['Keyboard shortcuts', '? or Ctrl+/', 'Show this list'],
   ];
   const DIALOGS = [
@@ -188,6 +189,7 @@ describe('shortcutsFor: the dashboard, app tier', () => {
     assert.equal(by.Settings, `${CMD}+,`);
     assert.equal(by['Add project'], `${CMD}+O`);
     assert.equal(by.Back, `${CMD}+[`);
+    assert.equal(by.Sidebar, `${CMD}+\\`);
     assert.equal(by['Keyboard shortcuts'], `? or ${CMD}+/`);
     assert.equal(by['Run the main action'], `${CMD}+Enter`);
     assert.equal(by.Close, 'Esc');
@@ -228,6 +230,9 @@ describe('shortcutsFor: the session window', () => {
   const EXPECT = [
     ['Window', [
       ['Back', `Alt+${LEFT}`, 'Back to the previous page'],
+      ['Dashboard', 'Ctrl+1', 'Open the dashboard'],
+      ['Settings', 'Ctrl+,', 'Open Settings'],
+      ['Sidebar', 'Ctrl+\\', 'Collapse the sidebar to icons or expand it (windows wider than 900 px)'],
       ['Show or hide transcript', 'Ctrl+Shift+H', 'Give the terminal the full width (wide windows; narrow ones have tabs)'],
       ['Keyboard shortcuts', '? or Ctrl+/', 'Show this list'],
       ['Quit nika', 'Ctrl+Q', 'Quit the app (your agents keep running in tmux), also while typing into the pane'],
@@ -292,10 +297,10 @@ describe('shortcutsFor: the session window', () => {
     assert.equal(by.Paste, `${CMD}+V`);
   });
 
-  test('(+) 0.3.4: the transcript row sits in the Window group right after Back, and only in the session window', () => {
+  test('(+) 0.3.4: the transcript row sits in the Window group right after Back and the three navigation rows (0.6.0 (NAV)), and only in the session window', () => {
     for (const mac of [false, true]) {
       const names = shortcutsFor({ window: 'session', tier: 'app', mac })[0].rows.map((r) => r.name);
-      assert.deepEqual(names, ['Back', 'Show or hide transcript', 'Keyboard shortcuts', 'Quit nika', 'Close window', 'Zoom in', 'Zoom out', 'Actual size']);
+      assert.deepEqual(names, ['Back', 'Dashboard', 'Settings', 'Sidebar', 'Show or hide transcript', 'Keyboard shortcuts', 'Quit nika', 'Close window', 'Zoom in', 'Zoom out', 'Actual size']);
     }
     for (const tier of ['app', 'browser']) {
       const all = shortcutsFor({ window: 'dashboard', tier, mac: false }).flatMap((g) => g.rows).map((r) => r.name);
@@ -312,6 +317,9 @@ describe('shortcutsFor: the read-only subagent view (0.5, W8, design 4.4)', () =
   const EXPECT = [
     ['Window', [
       ['Back', `Alt+${LEFT}`, 'Back to the previous page, else the session that runs it'],
+      ['Dashboard', 'Ctrl+1', 'Open the dashboard'],
+      ['Settings', 'Ctrl+,', 'Open Settings'],
+      ['Sidebar', 'Ctrl+\\', 'Collapse the sidebar to icons or expand it (windows wider than 900 px)'],
       ['Keyboard shortcuts', '? or Ctrl+/', 'Show this list'],
       ['Quit nika', 'Ctrl+Q', 'Quit the app (your agents keep running in tmux)'],
       ['Close window', 'Ctrl+W', 'Close this window'],
@@ -321,7 +329,7 @@ describe('shortcutsFor: the read-only subagent view (0.5, W8, design 4.4)', () =
     ]],
   ];
 
-  test('(+) one Window group: Back, Keyboard shortcuts, Quit, Close, Zoom in, Zoom out, Actual size (Linux labels)', () => {
+  test('(+) one Window group: Back, Dashboard, Settings, Sidebar, Keyboard shortcuts, Quit, Close, Zoom in, Zoom out, Actual size (Linux labels)', () => {
     assert.deepEqual(table(shortcutsFor({ window: 'subagent', tier: 'app', mac: false })), EXPECT);
   });
 
@@ -350,6 +358,38 @@ describe('shortcutsFor: the read-only subagent view (0.5, W8, design 4.4)', () =
   });
 });
 
+describe('shortcutsFor: the sidebar and navigation rows (0.6.0 (NAV))', () => {
+  const SIDE = 'Collapse the sidebar to icons or expand it (windows wider than 900 px)';
+  const rowsOf = (win, tier, mac) => shortcutsFor({ window: win, tier, mac }).flatMap((g) => g.rows.map((r) => [g.group, r.name, cell(r), r.description]));
+
+  test('(+) the dashboard lists Sidebar in Navigation right after Back; macOS shows the command glyph', () => {
+    const names = shortcutsFor({ window: 'dashboard', tier: 'app', mac: false })[0].rows.map((r) => r.name);
+    assert.equal(names[names.indexOf('Back') + 1], 'Sidebar');
+    assert.deepEqual(rowsOf('dashboard', 'app', true).find((r) => r[1] === 'Sidebar'), ['Navigation', 'Sidebar', `${CMD}+\\`, SIDE]);
+  });
+
+  test('(+) the session and subagent windows list Dashboard, Settings and Sidebar in Window right after Back, on both platforms', () => {
+    for (const win of ['session', 'subagent']) {
+      for (const [mac, m] of [[false, 'Ctrl+'], [true, `${CMD}+`]]) {
+        const rows = rowsOf(win, 'app', mac);
+        const at = rows.findIndex((r) => r[1] === 'Back');
+        assert.deepEqual(rows.slice(at + 1, at + 4), [
+          ['Window', 'Dashboard', `${m}1`, 'Open the dashboard'],
+          ['Window', 'Settings', `${m},`, 'Open Settings'],
+          ['Window', 'Sidebar', `${m}\\`, SIDE],
+        ], `${win} ${mac}`);
+      }
+    }
+  });
+
+  test('(-) the browser tier lists no Sidebar, Dashboard or Settings row in any window', () => {
+    for (const win of ['dashboard', 'session', 'subagent']) {
+      const names = rowsOf(win, 'browser', false).map((r) => r[1]);
+      for (const n of ['Sidebar', 'Dashboard', 'Settings']) assert.ok(!names.includes(n), `${win}: ${n}`);
+    }
+  });
+});
+
 describe('shortcutsFor: filtering and shape', () => {
   test('(−) an unknown window or tier is an empty list, never a throw', () => {
     assert.deepEqual(shortcutsFor({ window: 'nope', tier: 'app', mac: false }), []);
@@ -365,7 +405,7 @@ describe('shortcutsFor: filtering and shape', () => {
   });
 
   test('(+) every row is complete data: both platforms, at least one key, a description', () => {
-    assert.equal(SHORTCUTS.length, 49, '15 dashboard rows (13 app, 2 browser), 27 session rows and 7 subagent rows');
+    assert.equal(SHORTCUTS.length, 56, '16 dashboard rows (14 app, 2 browser), 30 session rows and 10 subagent rows (0.6.0 (NAV): Sidebar on the dashboard; Dashboard, Settings and Sidebar in the two windows)');
     for (const r of SHORTCUTS) {
       assert.ok(['dashboard', 'session', 'subagent'].includes(r.window), r.name);
       assert.ok(['app', 'browser', 'both'].includes(r.tier), r.name);
@@ -510,6 +550,82 @@ describe('wantsHistToggle (0.3.4, spec 4.1: Mod+Shift+H shows or hides the trans
   test('(−) not while a dialog is open', () => {
     assert.equal(wantsHistToggle(ev('H', { ctrlKey: true, shiftKey: true }), { ...H, dialogOpen: true }), false);
     assert.equal(wantsHistToggle(ev('H', { metaKey: true, shiftKey: true }), { ...H, mac: true, dialogOpen: true }), false);
+  });
+});
+
+describe('wantsSideToggle (0.6.0 (NAV), design 1.3: Mod+\\ collapses or expands the sidebar)', () => {
+  const S = { mac: false, passthrough: false, dialogOpen: false };
+  const MAC = { ...S, mac: true };
+
+  test('(+) Ctrl+\\ on Linux and Command+\\ on macOS, by key and by the physical key', () => {
+    assert.equal(wantsSideToggle(ev('\\', { ctrlKey: true }), S), true);
+    assert.equal(wantsSideToggle(ev('\\', { metaKey: true }), MAC), true);
+    assert.equal(wantsSideToggle(ev('#', { ctrlKey: true, code: 'Backslash' }), S), true, 'a layout where that key types another character');
+    assert.equal(wantsSideToggle(ev('#', { metaKey: true, code: 'Backslash' }), MAC), true);
+    assert.equal(wantsSideToggle(ev('\\', { ctrlKey: true, code: 'IntlBackslash' }), S), true, 'by key alone');
+  });
+
+  test('(+) Command+\\ still works in passthrough on macOS, where the Command key stays the app\'s', () => {
+    assert.equal(wantsSideToggle(ev('\\', { metaKey: true }), { ...MAC, passthrough: true }), true);
+  });
+
+  test('(-) Alt, Shift, Meta on Linux, Ctrl on macOS, both Mods, no Mod, other keys and a missing key are not the toggle', () => {
+    assert.equal(wantsSideToggle(ev('\\', { ctrlKey: true, altKey: true }), S), false);
+    assert.equal(wantsSideToggle(ev('\\', { metaKey: true, altKey: true }), MAC), false);
+    assert.equal(wantsSideToggle(ev('|', { ctrlKey: true, shiftKey: true, code: 'Backslash' }), S), false);
+    assert.equal(wantsSideToggle(ev('|', { metaKey: true, shiftKey: true, code: 'Backslash' }), MAC), false);
+    assert.equal(wantsSideToggle(ev('\\', { metaKey: true }), S), false, 'Meta on Linux');
+    assert.equal(wantsSideToggle(ev('\\', { ctrlKey: true }), MAC), false, 'Ctrl on macOS');
+    assert.equal(wantsSideToggle(ev('\\', { ctrlKey: true, metaKey: true }), S), false);
+    assert.equal(wantsSideToggle(ev('\\', { ctrlKey: true, metaKey: true }), MAC), false);
+    assert.equal(wantsSideToggle(ev('\\'), S), false, 'a bare backslash is typing');
+    for (const key of ['/', ']', 'Enter', '']) assert.equal(wantsSideToggle(ev(key, { ctrlKey: true }), S), false, key);
+    assert.equal(wantsSideToggle({ ctrlKey: true, code: 'Backslash' }, S), false, 'no key at all');
+  });
+
+  test('(-) over a dialog on both platforms, and in passthrough on Linux (the pane keeps every key but Ctrl+])', () => {
+    assert.equal(wantsSideToggle(ev('\\', { ctrlKey: true }), { ...S, dialogOpen: true }), false);
+    assert.equal(wantsSideToggle(ev('\\', { metaKey: true }), { ...MAC, dialogOpen: true }), false);
+    assert.equal(wantsSideToggle(ev('\\', { ctrlKey: true }), { ...S, passthrough: true }), false);
+  });
+});
+
+describe('navKey (0.6.0 (NAV), design 1.3: Mod+1 and Mod+, on both pages)', () => {
+  const N = { mac: false, passthrough: false, dialogOpen: false };
+  const MAC = { ...N, mac: true };
+
+  test('(+) Mod+1 is the dashboard and Mod+, is Settings: Ctrl on Linux, Command on macOS', () => {
+    assert.equal(navKey(ev('1', { ctrlKey: true }), N), 'dashboard');
+    assert.equal(navKey(ev(',', { ctrlKey: true }), N), 'settings');
+    assert.equal(navKey(ev('1', { metaKey: true }), MAC), 'dashboard');
+    assert.equal(navKey(ev(',', { metaKey: true }), MAC), 'settings');
+  });
+
+  test('(-) never in passthrough, on either platform: both keys leave the page', () => {
+    for (const k of ['1', ',']) {
+      assert.equal(navKey(ev(k, { ctrlKey: true }), { ...N, passthrough: true }), null, k);
+      assert.equal(navKey(ev(k, { metaKey: true }), { ...MAC, passthrough: true }), null, k);
+    }
+  });
+
+  test('(-) never over a dialog, with Alt or Shift, with the other platform\'s Mod, both Mods or none', () => {
+    for (const k of ['1', ',']) {
+      assert.equal(navKey(ev(k, { ctrlKey: true }), { ...N, dialogOpen: true }), null);
+      assert.equal(navKey(ev(k, { metaKey: true }), { ...MAC, dialogOpen: true }), null);
+      assert.equal(navKey(ev(k, { ctrlKey: true, altKey: true }), N), null);
+      assert.equal(navKey(ev(k, { ctrlKey: true, shiftKey: true }), N), null);
+      assert.equal(navKey(ev(k, { metaKey: true, altKey: true }), MAC), null);
+      assert.equal(navKey(ev(k, { metaKey: true, shiftKey: true }), MAC), null);
+      assert.equal(navKey(ev(k, { metaKey: true }), N), null);
+      assert.equal(navKey(ev(k, { ctrlKey: true }), MAC), null);
+      assert.equal(navKey(ev(k, { ctrlKey: true, metaKey: true }), N), null);
+      assert.equal(navKey(ev(k), N), null);
+    }
+  });
+
+  test('(-) other keys with Mod are not navigation', () => {
+    for (const k of ['2', '0', '.', '\\', '[', 'Enter', '']) assert.equal(navKey(ev(k, { ctrlKey: true }), N), null, k);
+    assert.equal(navKey({ ctrlKey: true }, N), null, 'no key at all');
   });
 });
 
@@ -679,6 +795,13 @@ describe('button and link hints', () => {
   test('(+) the transcript toggle names Mod+Shift+H in its title and aria-keyshortcuts (0.3.4)', () => {
     assert.deepEqual(histHint({ mac: true }), { title: `Show or hide the transcript (${CMD}${SHIFT}H)`, keys: 'Meta+Shift+H' });
     assert.deepEqual(histHint({ mac: false }), { title: 'Show or hide the transcript (Ctrl+Shift+H)', keys: 'Control+Shift+H' });
+  });
+
+  test('(+) 0.6.0 (NAV): the sidebar toggle names Mod+\\, and its verb follows the state', () => {
+    assert.deepEqual(sideHint({ mac: true, side: 'full' }), { title: `Collapse the sidebar (${CMD}\\)`, keys: 'Meta+Backslash' });
+    assert.deepEqual(sideHint({ mac: false, side: 'full' }), { title: 'Collapse the sidebar (Ctrl+\\)', keys: 'Control+Backslash' });
+    assert.deepEqual(sideHint({ mac: true, side: 'rail' }), { title: `Expand the sidebar (${CMD}\\)`, keys: 'Meta+Backslash' });
+    assert.deepEqual(sideHint({ mac: false, side: 'rail' }), { title: 'Expand the sidebar (Ctrl+\\)', keys: 'Control+Backslash' });
   });
 
   test('(+) the Keyboard shortcuts button names "?" while the setting is on, and both keys in aria-keyshortcuts', () => {
@@ -858,7 +981,7 @@ describe('openShortcuts', () => {
     assert.equal(ids['kbd-sub'].textContent, 'Subagent window');
     assert.deepEqual(tagged(ids['kbd-body'], 'section').map((s) => tagged(s, 'h3')[0].textContent), ['Window']);
     const names = tagged(ids['kbd-body'], 'tr').map((tr) => tagged(tr, 'td')[0]?.textContent).filter(Boolean);
-    assert.deepEqual(names, ['Back', 'Keyboard shortcuts', 'Quit nika', 'Close window', 'Zoom in', 'Zoom out', 'Actual size']);
+    assert.deepEqual(names, ['Back', 'Dashboard', 'Settings', 'Sidebar', 'Keyboard shortcuts', 'Quit nika', 'Close window', 'Zoom in', 'Zoom out', 'Actual size']);
     assert.deepEqual(tagged(ids['kbd-foot'], 'button').map((b) => b.textContent), ['Change in Settings', 'Close']);
   });
 

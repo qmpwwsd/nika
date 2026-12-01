@@ -826,13 +826,13 @@ describe('settings', () => {
   });
 
   test('(+) ui.theme: default system; light, dark and system are saved and read back', async () => {
-    assert.deepEqual((await a.call('GET', '/api/app/settings')).body.ui, { theme: 'system', singleKeyShortcuts: true });
+    assert.deepEqual((await a.call('GET', '/api/app/settings')).body.ui, { theme: 'system', singleKeyShortcuts: true, sidebar: 'full' });
     for (const theme of ['dark', 'light', 'system']) {
       const r = await put({ ui: { theme } });
       assert.equal(r.status, 200);
-      assert.deepEqual(r.body.ui, { theme, singleKeyShortcuts: true });
+      assert.deepEqual(r.body.ui, { theme, singleKeyShortcuts: true, sidebar: 'full' });
       assert.equal((await loadConfig(w.env)).config.ui.theme, theme);
-      assert.deepEqual((await a.call('GET', '/api/app/settings')).body.ui, { theme, singleKeyShortcuts: true });
+      assert.deepEqual((await a.call('GET', '/api/app/settings')).body.ui, { theme, singleKeyShortcuts: true, sidebar: 'full' });
     }
   });
 
@@ -867,6 +867,52 @@ describe('settings', () => {
     }
     assert.equal((await loadConfig(w.env)).config.ui.singleKeyShortcuts, false);
     assert.equal((await put({ ui: { singleKeyShortcuts: true } })).status, 200);
+  });
+
+  // 0.6.0 (NAV): the remembered sidebar (design-060-nav 3.3) goes through this route; no new route, no new cap
+  test('(+) ui.sidebar: rail is saved through PUT /api/app/settings and read back; the theme and the switch are kept', async () => {
+    assert.equal((await put({ ui: { theme: 'dark' } })).status, 200);
+    const r = await put({ ui: { sidebar: 'rail' } });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.ui.sidebar, 'rail');
+    assert.equal(r.body.ui.theme, 'dark', 'a sidebar-only PUT keeps the theme');
+    assert.equal(r.body.ui.singleKeyShortcuts, true);
+    assert.equal((await loadConfig(w.env)).config.ui.sidebar, 'rail');
+    assert.equal((await a.call('GET', '/api/app/settings')).body.ui.sidebar, 'rail');
+    assert.equal((await put({ ui: { sidebar: 'full' } })).body.ui.sidebar, 'full');
+    assert.equal((await put({ ui: { theme: 'system' } })).status, 200);
+  });
+
+  test('(-) ui.sidebar: a bad value is 400 invalid naming the field, and nothing is written', async () => {
+    assert.equal((await put({ ui: { sidebar: 'rail' } })).status, 200);
+    const file = path.join(configDir(w.env), 'config.json');
+    const before = fs.readFileSync(file);
+    for (const bad of ['wide', 'Rail', '', null, 1, ['rail']]) {
+      const r = await put({ ui: { sidebar: bad } });
+      assert.equal(r.status, 400, JSON.stringify(bad));
+      assert.equal(r.body.error, 'invalid');
+      assert.match(r.body.message, /ui\.sidebar/);
+    }
+    assert.ok(fs.readFileSync(file).equals(before), 'config.json is byte for byte as before');
+    assert.equal((await loadConfig(w.env)).config.ui.sidebar, 'rail');
+    assert.equal((await put({ ui: { sidebar: 'full' } })).status, 200);
+  });
+
+  test('(-) ui.sidebar: the browser tier (no app handler) has no settings route, so the same body is 404 there', async () => {
+    const server = createServer({ config: fx.config, exec: fakeExec(), token: 'tok', now: () => NOW, version: '0.0.0' });
+    await new Promise((res) => server.listen(0, '127.0.0.1', res));
+    servers.push(server);
+    const port = server.address().port;
+    const body = JSON.stringify({ ui: { sidebar: 'rail' } });
+    const status = await new Promise((resolve, reject) => {
+      const q = http.request({ host: '127.0.0.1', port, method: 'PUT', path: '/api/app/settings', headers: { host: `127.0.0.1:${port}`, 'x-nika-app': SECRET, 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)) } }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode));
+      });
+      q.on('error', reject);
+      q.end(body);
+    });
+    assert.equal(status, 404);
   });
 
   test('(+) compaction (C7): the default is on, 80 %, 400k; every window and a one-key patch are saved and read back', async () => {

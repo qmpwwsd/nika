@@ -1,0 +1,23 @@
+/* 0.6.0 (NAV): the sidebar as a 60 px rail of icons (design-060-nav 1.4, 2.3). The page links this file with
+   media="(max-width: 900px)" in the Full state and media="all" in the Rail state, so its rules sit at top level. Moved from
+   app.css's 900 px block; tokens only. */
+:root { --side-w: var(--side-rail); }
+.side .label, .side .side-h h2, .side .side-sub, .side .side-hint, .brand > b, .brand > span, .nav kbd, .side-foot .long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.side-h { justify-content: center; padding: 12px 0 4px; }
+.nav a, .side-projects a { justify-content: center; padding: 0; position: relative; min-height: 36px; }
+.side-projects .cnt { position: absolute; top: 2px; right: 6px; }
+.side-projects li.has-act .btn { display: none; } /* the rail keeps one "+": the header's opens the same folder picker */
+.side-more .btn { justify-content: center; padding: 0; font-size: var(--fs-small); } /* "12 more" fits the 60 px rail */
+.side-det { margin-top: 6px; border-top: 1px solid var(--line); }
+.side-projects .cnt:not([data-s="attn"]) { display: none; }
+.brand { justify-content: center; padding: 14px 0; }
+.side-foot { padding: 10px 0; text-align: center; }
+.side-foot > .btn { justify-self: center; margin-left: 0; }
+
+/* the Full / Rail toggle in the Rail state (design 1.2): muted colour, the panel icon with its chevron to the right and a dashed chip */
+.side-tg { color: var(--text-muted); }
+.side-tg .tg-full { display: none; }
+.side-tg .tg-rail { display: inline; }
+.side-tg .onoff { border-style: dashed; }
+.brand { flex-direction: column; gap: 6px; }
+.side-tg { margin-left: 0; flex-direction: column; gap: 2px; padding: 4px; min-height: 0; } /* 60 px rail: the icon over the word */

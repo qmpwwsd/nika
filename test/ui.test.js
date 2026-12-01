@@ -11,7 +11,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { makeFixture, cleanup, fakeExec, NOW } from './helpers.js';
 import { createServer } from '../src/server.js';
 import { CUSTOM as CUSTOM_VALUE } from '../public/models-ui.js';
-import { wantsHelp, wantsBack, isTextEntry, helpHint, backHint } from '../public/shortcuts.js';
+import { wantsHelp, wantsBack, isTextEntry, helpHint, backHint, navKey } from '../public/shortcuts.js';
 import { copyBanner, copyErrorText, copyToast } from '../public/app-copy.js';
 import { backAction as backActionReal, makeRef as makeRefReal } from '../public/nav.js';
 
@@ -112,14 +112,14 @@ describe('HTML pages under the strict CSP', () => {
     });
   }
 
-  test('(+) index.html: one module script, tokens.css then app.css, one token placeholder, no external URL', () => {
+  test('(+) index.html: one module script, tokens.css then app.css, then the sidebar\'s side.css and side-rail.css, one token placeholder, no external URL', () => {
     const src = read('index.html');
     const scripts = [...src.matchAll(/<script\b([^>]*)>/gi)].map((m) => m[1]);
     assert.equal(scripts.length, 1);
     assert.match(scripts[0], /type="module"/);
     assert.match(scripts[0], /src="\/?app\.js"/);
     const links = [...src.matchAll(/<link\b[^>]*rel="stylesheet"[^>]*>/gi)].map((m) => /href="([^"]+)"/.exec(m[0])[1]);
-    assert.deepEqual(links.map((l) => l.replace(/^\//, '')), ['tokens.css', 'app.css']);
+    assert.deepEqual(links.map((l) => l.replace(/^\//, '')), ['tokens.css', 'app.css', 'side.css', 'side-rail.css']); // 0.6.0 (NAV): the sidebar's two stylesheets
     assert.equal(src.split('__NIKA_TOKEN__').length - 1, 1, 'the server replaces the placeholder once');
     assert.deepEqual([...src.matchAll(/(?:src|href)="(https?:[^"]*)"/g)].map((m) => m[1]), []);
   });
@@ -467,7 +467,7 @@ describe('Back button and the Keyboard shortcuts window on the dashboard (spec 3
     let handler;
     const state = { settings, route: { name: route } };
     const ctx = {
-      isApp, state, MAC: mac, hooks: {}, wantsHelp, wantsBack, isTextEntry,
+      isApp, state, MAC: mac, hooks: {}, wantsHelp, wantsBack, isTextEntry, navKey,
       openKbd: (opener) => log.kbd.push(opener),
       location: { set hash(v) { log.hash.push(v); } },
       go: (href) => log.go.push(href), currentRef: () => ref, backAction: backActionReal, history: { length, back: () => { log.back += 1; } }, // 0.6.0 (NAV)
@@ -670,7 +670,10 @@ describe('tier separation in the page code', () => {
     const parse = app.slice(app.indexOf('function parseRoute('), app.indexOf('function route('));
     assert.doesNotMatch(parse, /add-project/);
     assert.match(parse, /if \(isApp\) \{/); // the screen routes themselves stay app-only
-    for (const f of JS.filter((x) => x !== 'app.js' && x !== 'nav.js')) assert.doesNotMatch(code(read(f)), /add-project/, f);
+    for (const f of JS.filter((x) => x !== 'app.js' && x !== 'nav.js' && x !== 'session.js')) assert.doesNotMatch(code(read(f)), /add-project/, f);
+    const session = code(read('session.js'));
+    assert.equal(session.match(/add-project/g).length, 1, '0.6.0 (NAV): session.js names it once, as the target of its sidebar +');
+    assert.match(session, /onAdd: \(\) => go\('\/#add-project'\),/);
     const nav = code(read('nav.js'));
     assert.equal(nav.match(/add-project/g).length, 1, 'nav.js names it once');
     assert.match(nav, /^const INDEX_HASHES = \['', '#dashboard', '#settings', '#add-project'\];$/m, 'only as a target nikaTarget accepts');
@@ -1239,16 +1242,28 @@ describe('0.6.0 (NAV): Back through history on index.html (design-060-nav 4.4, 4
     const t = tabOf(hash, state);
     const log = { calls: [] };
     const screens = ['dashboard', 'project', 'settings'].map((name) => ({ dataset: { screen: name }, hidden: true }));
+    // the sidebar's two nav links (0.6.0 (NAV)): only their aria-current is read back
+    const links = ['dashboard', 'settings'].map((name) => ({ dataset: { nav: name }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; } }));
     const ctx = {
       isApp, state: { route: null }, location: t.location, history: t.history, document: { title: '' },
       hooks: { addProject: () => log.calls.push('addProject'), enterProject: (k) => log.calls.push(['enterProject', k]), enterSettings: () => log.calls.push('enterSettings') },
-      $$: (sel) => (sel === '[data-screen]' ? screens : []), $: () => ({ focus() {} }), render: () => log.calls.push('render'),
+      $$: (sel) => (sel === '[data-screen]' ? screens : sel === '[data-nav]' ? links : []), $: () => ({ focus() {} }), render: () => log.calls.push('render'),
       arrive: real?.arrive ?? (() => log.calls.push(['arrive', t.url.hash])),
       projBack: projBack ? { paint: () => log.calls.push(['paint', screens.filter((x) => !x.hidden).map((x) => x.dataset.screen)]) } : null,
     };
     const api = vm.runInNewContext(`${topFn(APP_SRC, 'parseRoute')}\n${topFn(APP_SRC, 'route')}\n({ route })`, ctx);
-    return { ...api, t, log, ctx };
+    return { ...api, t, log, ctx, links };
   };
+
+  test('(+) the sidebar\'s nav links: aria-current="page" follows the route name, not the address (no hash and an unknown hash are the dashboard)', () => {
+    const current = (r) => r.links.map((a) => a.attrs['aria-current'] ?? null);
+    for (const [hash, want] of [['', ['page', null]], ['#nope', ['page', null]], ['#dashboard', ['page', null]], ['#settings', [null, 'page']], [`#project/${KEY}`, [null, null]]]) {
+      const r = routeRig({ hash });
+      r.links[1].attrs['aria-current'] = 'page'; // left from an earlier route: route() clears it unless Settings is the route
+      r.route(true);
+      assert.deepEqual(current(r), want, `hash ${JSON.stringify(hash)}`);
+    }
+  });
 
   test('(+) route() calls arrive() first, before the #add-project replace and the screen switch', () => {
     const r = routeRig({ hash: '#add-project' });
@@ -1414,7 +1429,7 @@ describe('0.6.0 (NAV): the dashboard keys hand off through go() (decision 1, des
     const log = { hash: [], go: [], back: 0, clicks: 0 };
     let handler;
     const ctx = {
-      isApp, state: { settings: null, route: { name: route } }, MAC: mac, hooks: {}, wantsHelp, wantsBack, isTextEntry, openKbd() {},
+      isApp, state: { settings: null, route: { name: route } }, MAC: mac, hooks: {}, wantsHelp, wantsBack, isTextEntry, navKey, openKbd() {},
       location: { set hash(v) { log.hash.push(v); } }, go: (href) => log.go.push(href), currentRef: () => ref, backAction: backActionReal,
       history: { length, back: () => { log.back += 1; } },
       $: (sel) => (sel === 'dialog[open]' && dialog ? { id: 'open-dialog' } : sel === '[data-screen="project"] a.back' ? { click: () => { log.clicks += 1; } } : null),
@@ -1468,10 +1483,26 @@ describe('0.6.0 (NAV): the dashboard keys hand off through go() (decision 1, des
     }
   });
 
-  test('(+) the source: the Mod+1 / Mod+, branches call go(), and the Back branch keeps one plain location.hash for the Settings fallback', () => {
+  test('(+) the source: Mod+1 / Mod+, come from navKey and call go(), and the Back branch keeps one plain location.hash for the Settings fallback', () => {
     const keys = code(topFn(app, 'initKeys'));
-    assert.match(keys, /e\.key === '1'\) \{\s*e\.preventDefault\(\);\s*go\('#dashboard'\);/);
-    assert.match(keys, /e\.key === ','\) \{\s*e\.preventDefault\(\);\s*go\('#settings'\);/);
+    assert.match(keys, /const nav = navKey\(e, \{ mac: MAC, passthrough: false, dialogOpen: Boolean\(modal\) \}\);\s*if \(nav\) \{\s*e\.preventDefault\(\);\s*if \(nav === 'dashboard'\) go\('#dashboard'\);\s*else if \(state\.route\.name !== 'settings'\) go\('#settings'\);/);
+    assert.doesNotMatch(keys, /e\.key === '1'|e\.key === ','/, 'one rule for the two keys, in shortcuts.js');
     assert.equal(keys.match(/location\.hash = /g).length, 1);
+  });
+
+  test('(+) Mod+, on Settings does nothing: no go(), no hash, no new entry; Mod+1 there still goes to the dashboard', () => {
+    for (const [mac, mod] of [[false, 'ctrlKey'], [true, 'metaKey']]) {
+      const r = rig({ mac, route: 'settings' });
+      r.press(',', { [mod]: true });
+      assert.deepEqual([r.log.go, r.log.hash, r.log.back], [[], [], 0], `mac: ${mac}`);
+      r.press('1', { [mod]: true });
+      assert.deepEqual(r.log.go, ['#dashboard']);
+    }
+  });
+
+  test('(-) app.js no longer fills the sidebar\'s key hints: side.js does it on both pages (route() still sets aria-current by route name)', () => {
+    assert.doesNotMatch(code(topFn(app, 'initControls')), /kbd\[data-mod\]|\[data-nav\]|aria-keyshortcuts', `\$\{MAC/);
+    assert.doesNotMatch(code(app), /kbd\[data-mod\]/);
+    assert.match(app, /^import \{[^}]*\bnavKey\b[^}]*\} from '\.\/shortcuts\.js';$/m);
   });
 });

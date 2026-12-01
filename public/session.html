@@ -8,6 +8,8 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="session.css">
+<link rel="stylesheet" href="side.css">
+<link rel="stylesheet" href="side-rail.css" media="(max-width: 900px)" id="side-rail">
 <script type="module" src="session.js"></script>
 </head>
 <body class="sess">
@@ -62,8 +64,34 @@
   <symbol id="i-window" viewBox="0 0 16 16"><rect x="1.8" y="5.2" width="9" height="8" rx="1.3"/><path d="M5.2 5.2V3.6a1.3 1.3 0 0 1 1.3-1.3h6.2a1.3 1.3 0 0 1 1.3 1.3v5.2a1.3 1.3 0 0 1-1.3 1.3h-1.9"/></symbol>
   <symbol id="i-term" viewBox="0 0 16 16"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.5"/><path d="M4.6 6.4 6.6 8.2 4.6 10M8.2 10.2h3.2"/></symbol>
   <symbol id="i-term-pin" viewBox="0 0 16 16"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.5"/><path d="M4.6 6.4 6.6 8.2 4.6 10M8.2 10.2h3.2"/><circle cx="11" cy="6" r=".25"/></symbol>
+  <symbol id="i-logo" viewBox="0 0 24 24"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.6 10.6 15.4 7.4M8.6 13.4l6.8 3.2"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-side-full" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M6 2.5v11M11 6l-2 2 2 2"/></symbol>
+  <symbol id="i-side-rail" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4 2.5v11M8.5 6l2 2-2 2"/></symbol>
 </svg>
 
+<div class="sess-app">
+<nav class="side" id="side" aria-label="Main" data-app-only>
+  <div class="brand"><svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg><b>nika</b><span id="brand-ver"></span>
+    <button type="button" class="btn ghost side-tg" id="side-tg" aria-controls="side" aria-expanded="true" aria-label="Sidebar"
+      aria-keyshortcuts="Control+Backslash" title="Collapse the sidebar (Ctrl+\)"><svg class="ic tg-full" aria-hidden="true"><use href="#i-side-full"/></svg><svg class="ic tg-rail" aria-hidden="true"><use href="#i-side-rail"/></svg><span class="onoff tg-full" aria-hidden="true">Full</span><span class="onoff tg-rail" aria-hidden="true">Rail</span></button></div>
+  <div class="nav">
+    <a href="/#dashboard" data-nav="dashboard" title="Dashboard"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><span class="label">Dashboard</span><kbd data-mod="1"></kbd></a>
+    <a href="/#settings" data-nav="settings" title="Settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg><span class="label">Settings</span><kbd data-mod=","></kbd></a>
+  </div>
+  <div class="side-h"><h2 id="side-p">Projects</h2><button type="button" class="btn icon ghost" id="side-add" aria-label="Add project" title="Add project"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+  <div class="side-hint" id="side-hint" hidden><p>No projects yet.</p><p>Add a repo with + to start agents and apply rules here.</p></div>
+  <ul class="side-projects" id="side-projects" aria-labelledby="side-p" aria-busy="true"></ul>
+  <div class="side-det" id="side-det" hidden>
+    <h3 class="side-sub" id="side-d">Detected</h3>
+    <ul class="side-projects" id="side-detected" aria-labelledby="side-d"></ul>
+  </div>
+  <div class="side-foot">
+    <div class="env" id="env" aria-label="Environment"></div>
+  </div>
+</nav>
+<div class="sess-col" id="sess-col">
 <header class="bar" id="bar">
   <a class="back" id="back" href="/#dashboard" data-nav-up><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg><span id="proj">Dashboard</span></a>
   <h1 id="sess-h">Session</h1>
@@ -218,6 +246,8 @@
     <p id="empty-text"></p>
   </section>
 </main>
+</div>
+</div>
 
 <dialog id="end-dlg" class="dlg-confirm" aria-labelledby="end-h" aria-describedby="end-d">
   <div class="dlg-head"><h2 id="end-h" tabindex="-1">End session?</h2></div>

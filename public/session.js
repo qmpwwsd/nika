@@ -11,7 +11,7 @@
 import { h, icon, roleTagEl, ctxEl, subStateEl, subagentItemEl, labelEl, placeMenuX, clearMenuPlacement, timeEl } from './dom.js';
 import { acView, cleanNote } from './ctx.js';
 import { isApp, appFetch, getJSON, applyTheme, windowCommand } from './api.js';
-import { roleTag, savedPick, subagentView, subagentGroups, subagentHref, SUBAGENT_ID, agentLabelView, subLabelView } from './dash-model.js';
+import { roleTag, savedPick, subagentView, subagentGroups, subagentHref, SUBAGENT_ID, agentLabelView, subLabelView, joinGroups } from './dash-model.js';
 import { toRenderModel, cutCursor, applyMirror, planSend, planPaste, chunkText, keyForEvent, KEY_LABEL, arrowEcho } from './mirror-render.js';
 import { createDraftSync, cleanDraft, cutAt, caretAfter, draftSendPlan, suggestionFor, submitResult, submitMessage, STILL_SENDING, STILL_SENDING_MS, RESTORING_TEXT } from './draft-sync.js';
 import { MODE_META, MODE_TARGETS, modeKey, modeEl, bypassTag, switcherState, modeNote, switchFailure } from './modes.js';
@@ -22,7 +22,7 @@ import {
 import { MODEL_ID, MODEL_HINT, CUSTOM, fillModelSelect } from './models-ui.js';
 import { openEndDialog } from './end-dialog.js';
 import { paletteQuery, cleanCommands, paletteView, commandsButton, shouldFetch, sourceLabel, insertion, moveActive } from './palette.js';
-import { isMac, isTextEntry, wantsHelp, wantsBack, wantsHistToggle, backHint, helpHint, histHint, passKeyLabel, openShortcuts, wireWindowKeys } from './shortcuts.js';
+import { isMac, isTextEntry, wantsHelp, wantsBack, wantsHistToggle, navKey, backHint, helpHint, histHint, passKeyLabel, openShortcuts, wireWindowKeys } from './shortcuts.js';
 import { panelSize, panelFrame, createFitPlanner, fitPanelView, stillOffSay, remeasure, hiddenRows, fillSize, drawnScale, roomStep, refitFrom, createRedrawHold, HOLD_POLL_MS, REFIT_MS, GROW_IDLE, growStep, growRebase, growAsk, scaleRows, growWanted } from './fit-ui.js';
 import { createScrollPlanner, routeFor, wheelRows, scrollGate, viewRowsOf, pageRowsOf, refusalLine, noteView, scrolledSay, NOTE_MS } from './scroll.js';
 import { createGlideArm, frameOf, glideFrom, matrixY, paneWriteDisarms, GLIDE_MS } from './glide.js';
@@ -31,7 +31,8 @@ import { createAttachTray } from './attach.js';
 import { createImageViewer, dataUrlOf, sizeLabel, MAX_THUMBS, MAX_THUMB_BYTES, IMAGE_MIME } from './image-viewer.js';
 import { createDialogForm, cleanDialog } from './dialog-form.js';
 import { createSurveyPanel, cleanSurvey } from './survey-panel.js';
-import { arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef } from './nav.js';
+import { arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef, go } from './nav.js';
+import { createSide } from './side.js';
 
 const PROJECT_KEY = /^[a-z0-9]{16}$/;
 const CLAUDE_SESSION = /^session_[A-Za-z0-9]{1,64}$/;
@@ -480,6 +481,8 @@ async function refreshAgent() {
     return; // the header keeps its last values; the next poll tries again
   }
   if (!Array.isArray(snapshot?.groups)) return;
+  SIDE_DATA.groups = joinGroups(SIDE_DATA.projects ?? [], snapshot.groups); // 0.6.0 (NAV): the sidebar's counts come with this snapshot
+  renderSide();
   const all = snapshot.groups.flatMap((g) => (g.agents ?? []).map((a) => ({ a, g })));
   const find = (id) => all.findLast(({ a }) => (id ? a.id === id : paneId && a.live && a.pane?.id === paneId)) ?? null;
   let hit = find(sessionId);
@@ -3312,10 +3315,13 @@ function wireTerminal() {
 
 // ---- the transcript toggle (docs/design/spec.md 4.1 and 6; the key rule: shortcuts.js) ---------------------------------------------
 
-/** The toggle does something only where the split exists: a transcript and a terminal, and a window wider than 1000 px (session.css; below that the tabs choose). */
+/** 0.6.0 (NAV): the split rule measures the session column, not the window (design-060-nav 2.5): the sidebar takes part of the window. */
+const narrowCol = () => ($('sess-col')?.clientWidth ?? innerWidth) <= 1000;
+
+/** The toggle does something only where the split exists: a transcript and a terminal, and a column wider than 1000 px (session.css; below that the tabs choose). */
 function histToggleable() {
   const split = $('split');
-  return !split.classList.contains('no-hist') && !split.classList.contains('no-term') && !window.matchMedia('(max-width: 1000px)').matches;
+  return !split.classList.contains('no-hist') && !split.classList.contains('no-term') && !narrowCol();
 }
 
 const HIST = { at: null }; // where the reader was in the transcript when it was hidden: { top, bottom }; a hidden column loses its scroll offset
@@ -3379,14 +3385,22 @@ function wireTabs() {
       to.focus();
     });
   });
-  const mq = window.matchMedia('(max-width: 1000px)');
+  let narrow = narrowCol();
   const roles = () => {
     for (const id of ['sess-term', 'sess-hist']) {
-      if (mq.matches) $(id).setAttribute('role', 'tabpanel');
+      if (narrow) $(id).setAttribute('role', 'tabpanel');
       else $(id).removeAttribute('role');
     }
   };
-  mq.addEventListener('change', roles);
+  // 0.6.0 (NAV): the column's width decides (design 2.5); a sidebar toggle resizes the column without resizing the window
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => {
+      const now = narrowCol();
+      if (now === narrow) return;
+      narrow = now;
+      roles();
+    }).observe($('sess-col'));
+  }
   roles();
 }
 
@@ -3439,12 +3453,62 @@ function onPageKey(e) {
   }
 }
 
+// ---- the sidebar (0.6.0 (NAV), design-060-nav 1.3, 2.4, 2.7, 2.8; the module: side.js) --------------------------------------------
+
+const SIDE_POLL_MS = 30000; // the project list and the environment; the counts come with refreshAgent's snapshot
+let SIDE = null; // createSide's answer: the app tier only
+const SIDE_DATA = { projects: null, me: null, groups: [] };
+
+/** The browser tier has no sidebar: its markup is removed, not hidden (design 2.7), as index.html does in app.js. */
+function dropAppOnly() {
+  for (const el of document.querySelectorAll('[data-app-only]')) el.remove();
+}
+
+function renderSide() {
+  SIDE?.render({ ...SIDE_DATA, current: '' }); // no project page is the current page here
+}
+
+/** The project list and the environment; a failed answer keeps the last good one. */
+async function refreshSide() {
+  const [p, m] = await Promise.all([call('/api/app/projects'), call('/api/app/me')]);
+  if (p.status === 200 && Array.isArray(p.body?.projects)) SIDE_DATA.projects = p.body.projects;
+  if (m.status === 200 && m.body) SIDE_DATA.me = m.body;
+  renderSide();
+}
+
+/** The app tier's sidebar. boot() starts it before the bad-link returns, so those pages have a way out too (design 2.4). */
+function startSide() {
+  SIDE = createSide({
+    mac: MAC,
+    passthrough: () => P.on,
+    projectHref: (key) => `/#project/${key}`,
+    detectedHref: '/#dashboard',
+    onDetected: null,
+    onAdd: () => go('/#add-project'),
+    notify: (m, k) => (k === 'error' ? showProblem(m, 'error', 8000) : toast(m)),
+    save: (side) => call('/api/app/settings', { method: 'PUT', json: { ui: { sidebar: side } } }),
+    load: () => call('/api/app/settings'),
+  });
+  // Mod+1 and Mod+, (design 1.3): here, not in onPageKey, so the keys the sidebar shows also work on the bad-link pages
+  document.addEventListener('keydown', (e) => {
+    const to = navKey(e, { mac: MAC, passthrough: P.on, dialogOpen: Boolean(document.querySelector('dialog[open]')) });
+    if (!to) return;
+    e.preventDefault();
+    go(to === 'settings' ? '/#settings' : '/#dashboard');
+  });
+  refreshSide();
+  setInterval(() => { if (!document.hidden) refreshSide(); }, SIDE_POLL_MS);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshSide(); });
+  window.addEventListener('pageshow', (e) => { if (e?.persisted === true) refreshSide(); });
+}
+
 async function loadSettings() {
   const r = await call('/api/app/settings');
   const ui = r.body?.ui;
   if (ui?.theme === 'system' || ui?.theme === 'light' || ui?.theme === 'dark') applyTheme(ui.theme);
   UI.singleKey = ui?.singleKeyShortcuts !== false;
   syncKbdHint();
+  SIDE?.set(ui?.sidebar); // 0.6.0 (NAV): the stored sidebar state; side.js ignores anything but full or rail
 }
 
 function showEmpty(text) {
@@ -3464,10 +3528,12 @@ function boot() {
   syncPassKeys();
   watchNotes();
   if (!appMode) {
+    dropAppOnly(); // 0.6.0 (NAV): the browser tier has no sidebar (design 2.7)
     $('kbd-open').hidden = true;
     showEmpty('The session window is part of the nika app. This page was opened in a browser, which only shows the read-only dashboard.');
     return;
   }
+  startSide(); // 0.6.0 (NAV): before the bad-link returns, so those pages have the sidebar to leave by (design 2.4)
   if (BAD_AGENT) {
     showEmpty('This link has no valid subagent id. Open the subagent again from its session.');
     return;

@@ -47,10 +47,16 @@ const STATIC = new Map([
   ['/ps.js', ['ps.js', 'text/javascript; charset=utf-8']],
   ['/save-view.js', ['save-view.js', 'text/javascript; charset=utf-8']],
   ['/nav.js', ['nav.js', 'text/javascript; charset=utf-8']],
+  ['/side.js', ['side.js', 'text/javascript; charset=utf-8']],
+  ['/side.css', ['side.css', 'text/css; charset=utf-8']],
+  ['/side-rail.css', ['side-rail.css', 'text/css; charset=utf-8']],
   ['/ctx.js', ['ctx.js', 'text/javascript; charset=utf-8']],
   ['/removed.js', ['removed.js', 'text/javascript; charset=utf-8']],
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml']],
 ]);
+// 0.6.0 (NAV): the rail stylesheet link of index.html and session.html, each exactly once (design-060-nav 3.4)
+const RAIL_OFF = 'media="(max-width: 900px)" id="side-rail"';
+const RAIL_ON = 'media="all" id="side-rail"';
 const CSP = [
   "default-src 'self'",
   "script-src 'self'",
@@ -123,8 +129,10 @@ const withFolders = (snap, home) => ({ ...snap, groups: snap.groups.map((g) => (
  * @param {string} o.version
  * @param {Function|null} [o.app]  app tier only: (req, res, url, port) => Promise<boolean>, mounted on /api/app/*
  * @param {string} [o.home]  the home folder that `folder` shows as ~ (app tier only); unset means the one default in src/paths.js; tests pass a fixture folder
+ * @param {Function|null} [o.pageSide]  app tier only (0.6.0 (NAV)): async () => 'full' | 'rail', the saved sidebar; while it is 'rail' the two pages
+ *   are sent with the rail stylesheet applied (design-060-nav 3.4). The browser tier passes none and reads nothing.
  */
-export function createServer({ config, exec, token, now = Date.now, version, app = null, home }) {
+export function createServer({ config, exec, token, now = Date.now, version, app = null, pageSide = null, home }) {
   const collectorCache = {};
   const snapshots = new Map();
   const staticCache = new Map();
@@ -147,6 +155,15 @@ export function createServer({ config, exec, token, now = Date.now, version, app
     return promise;
   }
 
+  /** The saved sidebar state; a failed read is the default, full. */
+  async function savedSide() {
+    try {
+      return await pageSide();
+    } catch {
+      return 'full';
+    }
+  }
+
   async function serveStatic(res, [file, type]) {
     let body = staticCache.get(file);
     if (body === undefined) {
@@ -158,6 +175,8 @@ export function createServer({ config, exec, token, now = Date.now, version, app
       if (file === 'index.html') body = body.replace('__NIKA_TOKEN__', token);
       staticCache.set(file, body);
     }
+    // 0.6.0 (NAV): one fixed attribute value for another, on a copy; the cache keeps the file as it is
+    if (pageSide && (file === 'index.html' || file === 'session.html') && await savedSide() === 'rail') body = body.replace(RAIL_OFF, RAIL_ON);
     return send(res, 200, body, type, { 'Cache-Control': 'no-cache' });
   }
 

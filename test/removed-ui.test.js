@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { El, installDom, focus } from './fake-dom.js';
 import { h, icon, timeEl, timeWordsEl, ago, agoWords } from '../public/dom.js';
 import { menuEl, sessionHref, SHAPE } from '../public/ui.js';
+import { joinGroups } from '../public/dash-model.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const read = (f) => fs.readFileSync(path.join(PUBLIC, f), 'utf8');
@@ -790,13 +791,12 @@ describe('the folder header on the dashboard (app.js groupEl; 0.5.4 SF, RM revie
 });
 
 describe('the lines and the group model (app.js, project.js)', () => {
-  test('(+) buildGroups carries each group\'s hidden count (0 for a project with no group or an older server)', () => {
+  test('(+) buildGroups carries each group\'s hidden count (0 for a project with no group or an older server): 0.6.0 (NAV) joinGroups in dash-model.js', () => {
     const state = {
       data: { groups: [{ key: KEY, label: 'demo', root: '/x', lastActivity: 1, agents: [], hidden: 3 }, { key: KEY2, label: 'old', root: '/y', lastActivity: 1, agents: [] }] },
       projects: [{ key: 'cdef3456cdef3456', dir: '/z', name: 'proj', rules: null }],
     };
-    const build = vm.runInNewContext(`${fn(APP.replace('export function buildGroups', 'function buildGroups'), 'function buildGroups(')}; buildGroups`, { isApp: true, state, countsOf: () => ({ attn: 0, live: 0 }), Number, Set, Map });
-    const out = plain(build());
+    const out = plain(joinGroups(state.projects, state.data.groups));
     assert.equal(out.find((g) => g.key === KEY).hidden, 3);
     assert.equal(out.find((g) => g.key === KEY2).hidden, 0);
     assert.equal(out.find((g) => g.key === 'cdef3456cdef3456').hidden, 0);
