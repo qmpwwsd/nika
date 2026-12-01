@@ -248,9 +248,11 @@ async function checkChain(root, rel, proj, create) {
  * apply), the folder chain, a re-read that must equal the planned `current` (else 409 `conflict`), the byte-for-byte backup, the
  * mode. Then, per file, the chain again (missing folders are made) and the atomic write with the post-write check. A refusal keeps
  * its status and `code`; a partial write adds `written` and `backupDir` to the error body. Nothing here compares the plan hash: the
- * caller recomputes the plan inside withProjectLock, compares, and then calls this.
+ * caller recomputes the plan inside withProjectLock, compares, and then calls this. 0.6.0 (PS, P2AU): `beforeWrite()` (a caller's own
+ * step, async) runs once after the prepare step and before the first write, only when a file will be written; a throw there is a
+ * refusal before any write.
  */
-export async function applySave(project, plan, { include = () => true, guard } = {}, ctx = {}) {
+export async function applySave(project, plan, { include = () => true, guard, beforeWrite } = {}, ctx = {}) {
   checkModes(plan.files); // 0.6.0 (PS, P2a): checked again where the mode is used, so a plan changed after planSave cannot widen it
   const written = [];
   let backupDir;
@@ -269,6 +271,7 @@ export async function applySave(project, plan, { include = () => true, guard } =
       await backupFile(c.abs, backupDir, f.path);
       prepared.push({ f, c, mode: await targetMode(c.abs, f.newMode ?? 0o644) });
     }
+    if (prepared.length) await beforeWrite?.();
     for (const { f, c, mode } of prepared) {
       await checkChain(dir, f.path, proj, true);
       await writeAtomic(c.dir, c.name, f.next, { mode, root: project.dir, ...proj });

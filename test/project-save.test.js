@@ -498,6 +498,20 @@ describe('applySave (+)', () => {
     assert.deepEqual(seen, [['a.md', 'update', false, 'a0'], ['n.md', 'create', false, 'a0']]);
   });
 
+  test('(+) beforeWrite (0.6.0, PS, P2AU) runs once, after every guard and backup and before the first write', async () => {
+    const w = world();
+    put(w, 'a.md', 'a0');
+    const p = await plan(w, [entry(w, 'a.md', 'a1'), { path: 'n.md', current: null, next: 'n' }]);
+    const seen = [];
+    const r = await applySave(w.project, p, {
+      guard: async (f) => { seen.push(`guard ${f.path}`); },
+      beforeWrite: async () => { seen.push(['before', fs.readFileSync(path.join(p.backupDir, 'a.md'), 'utf8'), get(w, 'a.md'), exists(w, 'n.md')]); },
+    }, w.ctx);
+    assert.equal(r.status, 200);
+    assert.deepEqual(seen, ['guard a.md', 'guard n.md', ['before', 'a0', 'a0', false]]);
+    assert.deepEqual([get(w, 'a.md'), get(w, 'n.md')], ['a1', 'n']);
+  });
+
   test('(+) missing folders are created 0755 one level at a time and the file is written below them', async () => {
     const w = world();
     const r = await go(w, [{ path: 'one/two/three.md', current: null, next: 'x\n' }, { path: 'one/four.md', current: null, next: 'y\n' }]);
@@ -559,6 +573,36 @@ describe('applySave (\u2212) a change after the plan, a bad target, a bad folder
     const r = await applySave(w.project, p, { guard: async (f) => { if (f.path === 'n.md') throw fail(409, 'conflict', 'guarded'); } }, w.ctx);
     assert.deepEqual([r.status, r.body], [409, { error: 'conflict', message: 'guarded' }]);
     assert.deepEqual([get(w, 'a.md'), exists(w, 'n.md')], ['a0', false]);
+  });
+
+  test('(\u2212) a throwing beforeWrite (0.6.0, PS, P2AU) is a refusal before any write: its own answer, or 409 refused for an fs code; nothing written, no written list', async () => {
+    for (const [err, want] of [
+      [fail(409, 'refused', 'held'), { error: 'refused', message: 'held' }],
+      [Object.assign(new Error('denied'), { code: 'EACCES' }), { error: 'refused', code: 'EACCES', message: 'denied' }],
+    ]) {
+      const w = world();
+      put(w, 'a.md', 'a0');
+      const p = await plan(w, [entry(w, 'a.md', 'a1'), { path: 'n.md', current: null, next: 'n' }]);
+      const r = await applySave(w.project, p, { beforeWrite: async () => { throw err; } }, w.ctx);
+      assert.deepEqual([r.status, r.body], [409, want]);
+      assert.deepEqual([get(w, 'a.md'), exists(w, 'n.md')], ['a0', false]);
+    }
+  });
+
+  test('(\u2212) beforeWrite (0.6.0, PS, P2AU) does not run when nothing is written, nor when the prepare loop refused; it does run for a write', async () => {
+    const w = world();
+    put(w, 'a.md', 'a0');
+    let calls = 0;
+    const beforeWrite = async () => { calls++; };
+    assert.equal((await go(w, [entry(w, 'a.md', 'a0')], { beforeWrite })).status, 200, 'unchanged only');
+    assert.equal((await go(w, [entry(w, 'opt.md', 'o', { extra: { optional: true } })], { beforeWrite, include: (f) => !f.extra.optional })).status, 200, 'left out by include');
+    const stale = await plan(w, [entry(w, 'a.md', 'a1')]);
+    put(w, 'a.md', 'a2');
+    assert.equal((await applySave(w.project, stale, { beforeWrite }, w.ctx)).body.error, 'conflict', 'a re-read refusal');
+    assert.equal((await go(w, [entry(w, 'a.md', 'a3')], { beforeWrite, guard: async () => { throw fail(409, 'conflict', 'guarded'); } })).status, 409, 'a guard refusal');
+    assert.equal(calls, 0);
+    assert.equal((await go(w, [entry(w, 'a.md', 'a3')], { beforeWrite })).status, 200);
+    assert.equal(calls, 1, 'one write: one call');
   });
 
   test('(\u2212) a symlinked target, a hard-linked target and a folder in place of a file are refused, nothing written', async () => {

@@ -16,6 +16,7 @@ import { listSkills } from './collect/commands.js';
 import { SKILL_STATES } from './ids.js';
 import { clean } from './text.js';
 import { fail, toResult, sha, checkProject, readText, readTarget, planSave, publicFiles, withProjectLock, applySave } from './project-save.js';
+import { readRecord, writeRecord, RECORD_NOT_SAVED, RECORD_NOT_UPDATED } from './apply-record.js';
 
 /** Bump when the built-in template or its placeholder set changes: files written with an older value become `outdated`. */
 export const TEMPLATE_VERSION = 3; // 3: `--kind` on spawn (0.5, W9)
@@ -41,6 +42,9 @@ const NOT_INSTALLED = (id) => `\`${id}\` is On but not installed for this projec
 const SKILL_MISSING = (name) => `\`${name}\` is set but nika cannot find this skill.`;
 const PART_UNREADABLE = (part) => `\`${part}\` in this file is not an object, so nika leaves that part alone.`;
 const OVERRIDE_INVALID = (name, value) => `Claude skips this whole file while \`${name}\` has the invalid value \`${value}\`. Fix it in the file, or set this skill here.`;
+// 0.6.0 (PS, P2AU): an entry nika wrote at an earlier Apply that now holds another value is the user's: it stays and is named
+const HAND_CHANGED = (part, key) => `\`${part}.${key}\` was changed by hand, so nika leaves it.`;
+const NO_DROP = Object.freeze({ plugins: Object.freeze([]), skills: Object.freeze([]) });
 // shortcut: a line match, not gitignore semantics (no negation, no nested .gitignore files, no global excludes)
 const IGNORING_LINES = new Set([
   '.claude/settings.local.json', '/.claude/settings.local.json', '**/.claude/settings.local.json',
@@ -264,16 +268,80 @@ export function wantFor({ plugins, skills, installed, found }, cur) {
 }
 
 /**
+ * 0.6.0 (PS, P2AU, owner answer K2): the entries a later Apply removes. `record` is nika's own Apply record (`{ plugins, skills }`, what the
+ * last successful Apply wanted plus what it carried, K2; null: none or unreadable, so nothing is removed), `states` the effective states,
+ * `cur` the parsed file. A recorded entry whose item has no effective state any more is removed only while the file's part still holds
+ * exactly the recorded value; a different value stays and is named (HAND_CHANGED); an entry the file no longer has needs nothing. An item
+ * that still has a state is never removed here (wantFor sets it or warns). Returns `{ drop: { plugins: [id], skills: [name] }, warnings }`.
+ * Pure.
+ */
+export function dropFor(record, states, cur) {
+  const drop = { plugins: [], skills: [] };
+  const warnings = [];
+  if (!record) return { drop, warnings };
+  for (const [sec, part] of [['plugins', 'enabledPlugins'], ['skills', 'skillOverrides']]) {
+    const inFile = isPlain(cur?.[part]) ? cur[part] : {};
+    for (const [key, value] of Object.entries(record[sec])) {
+      if (hasOwn(states[sec], key) || !hasOwn(inFile, key)) continue;
+      if (inFile[key] === value) drop[sec].push(key);
+      else warnings.push(HAND_CHANGED(part, clean(key, 100) ?? '?'));
+    }
+  }
+  return { drop, warnings };
+}
+
+/**
+ * 0.6.0 (PS, P2AU, K2): the recorded entries this Apply keeps in the record although it does not want them: each entry of nika's own
+ * valid `record` (never one from the file) whose key `want` does not hold, whose item still has an effective state (`states`; an entry
+ * with none is dropFor's) and whose value in the parsed file `cur` is exactly the recorded one. So a skill whose folder is gone or a
+ * plugin no longer installed, still set, stays nika's while the file holds nika's value, and a later Not set still removes it. A value
+ * changed by hand is not carried (no warning: the item still has a state). Returns `{ plugins, skills }`. Pure.
+ */
+export function carryFor(record, states, cur, want) {
+  const carry = { plugins: {}, skills: {} };
+  if (!record) return carry;
+  for (const [sec, part] of [['plugins', 'enabledPlugins'], ['skills', 'skillOverrides']]) {
+    const inFile = isPlain(cur?.[part]) ? cur[part] : {};
+    for (const [key, value] of Object.entries(record[sec])) {
+      if (hasOwn(want[sec], key) || !hasOwn(states[sec], key) || !hasOwn(inFile, key)) continue;
+      if (inFile[key] === value) carry[sec][key] = value;
+    }
+  }
+  return carry;
+}
+
+/**
+ * 0.6.0 (PS, P2AU): `want` without the entries of a part that the parsed file `cur` holds as something other than an object:
+ * settingsWith writes nothing there (PART_UNREADABLE), so the record does not name them. Pure.
+ */
+function writableWant(want, cur) {
+  const keep = (part, entries) => (hasOwn(cur, part) && !isPlain(cur[part]) ? {} : entries);
+  return { plugins: keep('enabledPlugins', want.plugins), skills: keep('skillOverrides', want.skills) };
+}
+
+/**
+ * 0.6.0 (PS, P2AU): the entries of the record `old` that `kept` holds with the same key and the same value (`{ plugins, skills }`).
+ * Written before the first file of an Apply, it stays true whether the file ends up old or new. Pure.
+ */
+function cutRecord(old, kept) {
+  const pick = (sec) => Object.fromEntries(Object.entries(old[sec]).filter(([key, value]) => hasOwn(kept[sec], key) && kept[sec][key] === value));
+  return { plugins: pick('plugins'), skills: pick('skills') };
+}
+
+/**
  * T5, 0.6.0 (PS, P2a): merges `want` (`{ plugins: { id: true|false }, skills: { name: state } }`) into the current
- * settings.local.json. Nothing wanted: `current` as it is, not even parsed (an absent file stays absent). Else each wanted entry
- * is set in place in `enabledPlugins` / `skillOverrides` or appended; every other entry (other `true` plugins included) and every
+ * settings.local.json and (0.6.0, PS, P2AU) removes the entries `drop` names (`{ plugins: [id], skills: [name] }`, from dropFor; never a
+ * wanted entry). Nothing wanted and nothing to remove (or no file): `current` as it is, not even parsed (an absent file stays absent).
+ * Else each wanted entry is set in place in `enabledPlugins` / `skillOverrides` or appended, each dropped entry the file has is removed (a
+ * part that becomes empty stays as `{}`; a removal alone never adds a part); every other entry (other `true` plugins included) and every
  * other key are copied verbatim and asserted deep-equal. A part that is not an object is left alone with a warning; a foreign
  * `skillOverrides` value that is not one of Claude's four values is kept and named. Returns `{ next, warnings }`: `next` is the
  * new text, `current` when nothing changes, or null when there is no file and nothing to write. Never interprets hooks,
  * permissions, env, apiKeyHelper, mcpServers or model.
  */
-export function settingsWith(current, want) {
-  if (!Object.keys(want.plugins).length && !Object.keys(want.skills).length) return { next: current, warnings: [] };
+export function settingsWith(current, want, drop = NO_DROP) {
+  const removing = drop.plugins.length > 0 || drop.skills.length > 0;
+  if (!Object.keys(want.plugins).length && !Object.keys(want.skills).length && (!removing || current === null)) return { next: current, warnings: [] };
   const invalid = (m) => fail(400, 'invalid', `${SETTINGS}: ${m}`);
   let obj = {};
   if (current !== null) {
@@ -286,12 +354,17 @@ export function settingsWith(current, want) {
     if (hasForbiddenKey(obj)) throw invalid('contains a __proto__, constructor or prototype key');
   }
   const warnings = [];
-  const parts = { enabledPlugins: want.plugins, skillOverrides: want.skills };
+  const parts = { enabledPlugins: [want.plugins, drop.plugins], skillOverrides: [want.skills, drop.skills] };
   const next = { ...obj }; // keeps the key order; a new part is appended
-  for (const [key, part] of Object.entries(parts)) {
-    if (!Object.keys(part).length) continue;
-    if (hasOwn(obj, key) && !isPlain(obj[key])) warnings.push(PART_UNREADABLE(key));
-    else next[key] = { ...obj[key], ...part }; // set in place, or appended when new
+  for (const [key, [part, gone]] of Object.entries(parts)) {
+    if (!Object.keys(part).length && !gone.length) continue;
+    if (hasOwn(obj, key) && !isPlain(obj[key])) {
+      warnings.push(PART_UNREADABLE(key));
+      continue;
+    }
+    const m = { ...obj[key], ...part }; // set in place, or appended when new
+    for (const name of gone) if (!hasOwn(part, name)) delete m[name];
+    if (Object.keys(part).length || hasOwn(obj, key)) next[key] = m;
   }
   if (isPlain(obj.skillOverrides)) {
     for (const [name, v] of Object.entries(obj.skillOverrides)) if (!hasOwn(want.skills, name) && !SKILL_STATES.includes(v)) warnings.push(OVERRIDE_INVALID(clean(name, 100) ?? '?', clean(String(v), 40) ?? ''));
@@ -300,13 +373,13 @@ export function settingsWith(current, want) {
   if (isDeepStrictEqual(next, obj)) return { next: current, warnings }; // keep the file's own formatting when nothing changes
   const text = `${JSON.stringify(next, null, 2)}\n`;
 
-  // deep-equal assertion: every value outside the wanted entries must survive the rewrite
+  // deep-equal assertion: every value outside the wanted and dropped entries must survive the rewrite
   const outside = (o) => {
     const r = { ...o };
-    for (const [key, part] of Object.entries(parts)) {
+    for (const [key, [part, gone]] of Object.entries(parts)) {
       if (!isPlain(o[key])) continue;
       const m = { ...o[key] };
-      for (const name of Object.keys(part)) delete m[name];
+      for (const name of [...Object.keys(part), ...gone]) delete m[name];
       if (Object.keys(m).length || hasOwn(obj, key)) r[key] = m;
       else delete r[key];
     }
@@ -384,16 +457,27 @@ async function plan(project, ctx = {}) {
   const instructions = await planInstructions(dir, ctx);
   for (const f of instructions.files) add(f.path, f.current, f.next, f.extra, f.skip);
 
-  // only items with an effective state change; with none, the file stays as it is (0.6.0, PS, P2a)
+  // only items with an effective state change, and (0.6.0, PS, P2AU) the entries nika's own Apply record names whose item has none any more
+  // (removed while the file still holds the recorded value); with neither, the file stays as it is (0.6.0, PS, P2a)
   const settingsCurrent = await readTarget(dir, SETTINGS);
   let settingsNext = settingsCurrent;
-  if (Object.keys(states.plugins).length || Object.keys(states.skills).length) {
-    const found = Object.keys(states.skills).length ? await foundSkills(claudeDir, dir) : new Set();
-    const wanted = wantFor({ ...states, installed, found }, parseLoose(settingsCurrent));
-    const merged = settingsWith(settingsCurrent, wanted.want);
+  const cur = parseLoose(settingsCurrent);
+  let want = { plugins: {}, skills: {} };
+  const recorded = await readRecord(project.key, env); // never throws; read only, a preview never writes it
+  const dropped = dropFor(recorded.record, states, cur);
+  const stated = Object.keys(states.plugins).length || Object.keys(states.skills).length;
+  if (stated || dropped.drop.plugins.length || dropped.drop.skills.length) {
+    let wantWarnings = [];
+    if (stated) {
+      const found = Object.keys(states.skills).length ? await foundSkills(claudeDir, dir) : new Set();
+      ({ want, warnings: wantWarnings } = wantFor({ ...states, installed, found }, cur));
+    }
+    const merged = settingsWith(settingsCurrent, want, dropped.drop);
     settingsNext = merged.next;
-    warnings.push(...wanted.warnings, ...merged.warnings);
+    warnings.push(...wantWarnings, ...merged.warnings);
   }
+  if (recorded.warning) warnings.push(recorded.warning);
+  warnings.push(...dropped.warnings);
   // a new settings.local.json is 0600 (user-local settings); the diff shows only the enabledPlugins and skillOverrides blocks, the hash still covers the whole file
   add(SETTINGS, settingsCurrent, settingsNext, { keysPreserved: true }, false, { newMode: 0o600, view: settingsView });
 
@@ -411,7 +495,11 @@ async function plan(project, ctx = {}) {
     if (!readable || !isIgnored(gitignore)) warnings.push('settings.local.json is not gitignored');
   }
 
-  return { ...(await planSave(project, entries, ctx)), warnings, agents: instructions.kind };
+  // `want`: what apply() records after a successful write (0.6.0, PS, P2AU), less a part that is not an object; never part of the preview's answer
+  // `carry` (0.6.0, PS, P2AU, K2): recorded entries apply() keeps in the record beside `want`; internal like `want`, never hashed
+  // `old` (0.6.0, PS, P2AU): the valid record read here (null: none or unreadable); apply() cuts it before the first write
+  const carry = carryFor(recorded.record, states, cur, want);
+  return { ...(await planSave(project, entries, ctx)), warnings, agents: instructions.kind, want: writableWant(want, cur), carry, old: recorded.record };
 }
 
 // --------------------------------------------------------------------------------------------------------------- public
@@ -486,7 +574,13 @@ export function agentsGuard(dir, p) {
  * Recomputes the preview inside the project lock; a different hash is 409 `conflict`, a foreign rules file without
  * `overwriteForeign` is 409 `foreign`. Then the shared save flow applies the plan: per changed file the path check, the folder
  * chain, a re-read, a backup and an atomic write (src/project-save.js). Every check and backup runs before the first write, so a
- * refusal leaves the project untouched.
+ * refusal leaves the project untouched. After a successful write, still inside the lock, the Apply record gets exactly the entries this
+ * Apply wanted (0.6.0, PS, P2AU) plus the carried ones (carryFor, K2), whether or not the file changed; a failed record write keeps the
+ * 200 and adds RECORD_NOT_SAVED as `warnings`. 0.6.0 (PS, P2AU): before the first write (applySave's `beforeWrite`) a record that
+ * would lose an entry is cut to the entries this Apply keeps with the same value, so a record that stays stale after a failure can
+ * only make a later Apply leave an entry; a cut that cannot be written refuses the Apply (409 `refused`, RECORD_NOT_UPDATED, nothing
+ * written). A refusal after the cut puts the old record back, and one that landed the settings file records what this Apply keeps
+ * (both best effort; the answer stays as it is).
  */
 export async function apply(project, opts, ctx = {}) {
   try {
@@ -497,7 +591,33 @@ export async function apply(project, opts, ctx = {}) {
       if (p.hash !== opts.hash) throw fail(409, 'conflict', 'the project changed since the preview; preview again');
       const rules = p.files.find((f) => f.path === RULES);
       if (rules.extra.foreign && !opts.overwriteForeign) throw fail(409, 'foreign', `${RULES} was not written by nika; overwriting needs overwriteForeign`);
-      return applySave(project, p, { include: (f) => !f.extra.optional || opts.gitignore === true, guard: agentsGuard(project.dir, p) }, ctx);
+      const env = ctx.env ?? process.env;
+      const kept = { plugins: { ...p.want.plugins, ...p.carry.plugins }, skills: { ...p.want.skills, ...p.carry.skills } };
+      const cut = p.old && cutRecord(p.old, kept);
+      const shrinks = cut && (Object.keys(cut.plugins).length + Object.keys(cut.skills).length < Object.keys(p.old.plugins).length + Object.keys(p.old.skills).length);
+      let cutWritten = false;
+      const beforeWrite = async () => {
+        if (!shrinks) return;
+        try {
+          await writeRecord(project.key, env, cut);
+        } catch {
+          throw fail(409, 'refused', RECORD_NOT_UPDATED); // fixed text: no path, no error message
+        }
+        cutWritten = true;
+      };
+      const done = await applySave(project, p, { include: (f) => !f.extra.optional || opts.gitignore === true, guard: agentsGuard(project.dir, p), beforeWrite }, ctx);
+      if (done.status !== 200) {
+        // best effort, the answer stays as it is: a partial write that landed the settings file records what it keeps; else the cut goes back to the old record
+        if (Array.isArray(done.body.written) && done.body.written.includes(SETTINGS)) await writeRecord(project.key, env, kept).catch(() => {});
+        else if (cutWritten) await writeRecord(project.key, env, p.old).catch(() => {});
+        return done;
+      }
+      try {
+        await writeRecord(project.key, env, kept);
+      } catch {
+        done.body.warnings = [RECORD_NOT_SAVED];
+      }
+      return done;
     });
   } catch (err) {
     return toResult(err);

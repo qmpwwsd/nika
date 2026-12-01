@@ -343,12 +343,43 @@ export function openItem(p, kind, row) {
   const name = itemName(kind, row);
   Object.assign(item, { panel: p, kind, row, edit: null, opener: kind === 'plugin-skill' ? `ps-cfg:plugin-skill:${row.plugin}:${row.name}` : `ps-cfg:${kind}:${name}` });
   $('#psi-h').textContent = name;
-  $('#psi-d').textContent = kind === 'plugin' ? 'Plugin' : kind === 'plugin-skill' ? `Skill from ${row.plugin}` : 'Skill';
-  // 0.6.0 (PS, P2AF): a text node ' ' between the two, so the dialog's description is read apart
-  if (kind === 'skill' && row.menuName) $('#psi-d').replaceChildren(h('span', { text: 'Skill' }), ' ', menuLine(row));
+  describeItem(kind, row);
   if (!dlg.open) dlg.showModal();
   $('#psi-h').focus();
   return loadItem();
+}
+
+/** The modal's description (#psi-d): the kind, and for a skill with a menuName the muted "In the / menu as" line. */
+function describeItem(kind, row) {
+  $('#psi-d').textContent = kind === 'plugin' ? 'Plugin' : kind === 'plugin-skill' ? `Skill from ${row.plugin}` : 'Skill';
+  // 0.6.0 (PS, P2AF): a text node ' ' between the two, so the dialog's description is read apart
+  if (kind === 'skill' && row.menuName) $('#psi-d').replaceChildren(h('span', { text: 'Skill' }), ' ', menuLine(row));
+}
+
+/**
+ * 0.6.0 (PS, P2AU, LC-P2AF K3): after a SKILL.md save, a fresh listing of the skills gives the panel's rows and the open modal's menu line
+ * the skill's menuName as the server lists it now (a changed `name:` shows at once; no line when the / menu lists the folder). A failed
+ * listing leaves both as they were; an answer that comes after the panel loaded again (`p.seq`) never replaces the newer list, and one that
+ * comes after the modal closed or moved to another item never reaches it.
+ */
+async function refreshSkill(p, name) {
+  const my = item.seq;
+  const mine = p.seq;
+  let r = null;
+  try {
+    r = await appFetch(`/api/app/skills?project=${encodeURIComponent(p.project.key)}`);
+  } catch {
+    return;
+  }
+  const list = r?.status === 200 && Array.isArray(r.body?.skills) ? r.body.skills : null;
+  if (!list || mine !== p.seq) return;
+  p.skills = list;
+  drawPanel(p);
+  if (my !== item.seq || item.panel !== p || item.kind !== 'skill' || item.row?.name !== name) return;
+  const fresh = view(p).skills.rows.find((x) => x.name === name);
+  if (!fresh) return;
+  item.row = fresh;
+  describeItem('skill', fresh);
 }
 
 function infoUrl() {
@@ -551,6 +582,7 @@ function editorEl(info) {
         save.hidden = true;
         out.replaceChildren();
         status.replaceChildren(h('span', { text: r.body.written.length ? `Saved ${r.body.written.join(', ')}.` : 'Nothing to save.' }));
+        if (r.body.written.length) await refreshSkill(p, row.name);
         return;
       }
       fail(r);

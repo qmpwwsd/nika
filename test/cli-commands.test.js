@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { main, COMMAND_NAMES, sessionTarget } from '../src/cli.js';
 import { deniedTools } from '../src/spawn.js';
-import { reportsDir } from '../src/paths.js';
+import { reportsDir, projectStateDir } from '../src/paths.js';
 import { listProjects, getOrchestrator, setOrchestrator } from '../src/store.js';
 import { fakeTmux, makeWorld, TMUX } from './tmux-fake.js';
 
@@ -808,6 +808,60 @@ describe('rules', () => {
     const backupDir = /^backups: (.+)$/m.exec(done.out)[1];
     assert.equal(fs.readFileSync(path.join(backupDir, 'rules', 'orchestration.md'), 'utf8'), mine);
     assert.ok(backupDir.startsWith(w.env.XDG_STATE_HOME), 'backups live in nika\'s state dir, not in the repo');
+  });
+
+  // 0.6.0 (PS, P2AU): the apply's own warnings print after written: and backups:, one warning: line each, as the preview's do
+  test('(+) a record that cannot be written: apply still writes the files and prints one warning: line after written: and backups:', { skip: process.getuid?.() === 0 && 'root ignores a read-only folder' }, async () => {
+    const w = await world();
+    const state = projectStateDir(w.project.key, w.env);
+    fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+    fs.chmodSync(state, 0o500);
+    let a;
+    try {
+      a = await cli(['rules', 'apply', '--yes'], { env: w.cliEnv, cwd: w.nested });
+    } finally {
+      fs.chmodSync(state, 0o700);
+    }
+    assert.equal(a.code, 0, a.err);
+    assert.match(a.out, /\nwritten: [^\n]+\nbackups: [^\n]+\nwarning: the apply record was not saved; a later Not set may not undo this Apply\n$/);
+    assert.equal(fs.existsSync(path.join(w.project.dir, 'rules', 'orchestration.md')), true);
+    assert.deepEqual(fs.readdirSync(state), [], 'no record and no temp file');
+  });
+
+  // 0.6.0 (PS, P2AU): a pending removal whose apply record nika cannot cut before the first write refuses the whole apply
+  test('(\u2212) a pending removal whose record cannot be cut: apply exits 3 with the refusal\'s fixed text, prints no written: line and writes nothing', { skip: process.getuid?.() === 0 && 'root ignores a read-only folder' }, async () => {
+    const w = await world();
+    const state = projectStateDir(w.project.key, w.env);
+    fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+    const record = path.join(state, 'apply-record.json');
+    fs.writeFileSync(record, '{"v":1,"plugins":{},"skills":{"tidy":"off"}}\n', { mode: 0o600 }); // an earlier Apply set tidy Off; it has no state now
+    const settings = path.join(w.project.dir, '.claude', 'settings.local.json');
+    fs.mkdirSync(path.dirname(settings), { recursive: true });
+    fs.writeFileSync(settings, '{"skillOverrides":{"tidy":"off"}}\n');
+    fs.chmodSync(state, 0o500);
+    let a;
+    try {
+      a = await cli(['rules', 'apply', '--yes'], { env: w.cliEnv, cwd: w.nested });
+    } finally {
+      fs.chmodSync(state, 0o700);
+    }
+    assert.equal(a.code, 3, a.err);
+    assert.equal(a.err, 'nika: refused: nika could not update its apply record, so nothing was written\n');
+    assert.match(a.out, /-\s+"tidy": "off"/, 'the preview showed the removal first');
+    assert.doesNotMatch(a.out, /^written:/m);
+    assert.equal(`${a.out}${a.err}`.includes(state), false, 'no path of the state folder');
+    assert.equal(fs.readFileSync(settings, 'utf8'), '{"skillOverrides":{"tidy":"off"}}\n');
+    assert.equal(fs.readFileSync(record, 'utf8'), '{"v":1,"plugins":{},"skills":{"tidy":"off"}}\n');
+    assert.equal(fs.existsSync(path.join(w.project.dir, 'rules', 'orchestration.md')), false);
+  });
+
+  test('(\u2212) a normal apply prints no warning: line after backups:', async () => {
+    const w = await world();
+    const a = await cli(['rules', 'apply', '--yes'], { env: w.cliEnv, cwd: w.nested });
+    assert.equal(a.code, 0, a.err);
+    assert.match(a.out, /\nbackups: [^\n]+\n$/, 'backups: is the last line');
+    assert.doesNotMatch(a.out, /apply record/);
+    assert.equal(fs.existsSync(path.join(projectStateDir(w.project.key, w.env), 'apply-record.json')), true, 'the record was written');
   });
 });
 

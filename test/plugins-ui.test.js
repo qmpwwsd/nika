@@ -893,7 +893,8 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     assert.equal(r.body.byFk('psi-skill-save').hidden, false);
     r.body.byFk('psi-skill-save').click();
     await settle();
-    assert.deepEqual(r.calls.at(-1), { method: 'POST', url: `/api/app/projects/${KEY}/skills/apply`, json: { op: 'edit', name: 'tidy', text: edited, hash: HASH } });
+    assert.deepEqual(r.calls.at(-2), { method: 'POST', url: `/api/app/projects/${KEY}/skills/apply`, json: { op: 'edit', name: 'tidy', text: edited, hash: HASH } });
+    assert.deepEqual(r.calls.at(-1), { method: 'GET', url: `/api/app/skills?project=${KEY}`, json: undefined }, '0.6.0 (PS, P2AU): then a fresh listing for the menu line');
     assert.ok(r.body.all((n) => n.attrs.role === 'status').some((n) => txt(n) === `Saved ${SKILL_PATH}.`));
   });
 
@@ -926,6 +927,107 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     await settle();
     assert.ok(r.body.all((n) => n.attrs.role === 'alert').map(txt).includes('SKILL.md must start with a closed --- header that has a description'));
     assert.equal(r.body.byFk('psi-skill-save').hidden, true);
+  });
+
+  // 0.6.0 (PS, P2AU, LC-P2AF K3): a SKILL.md save that changes `name:` shows in the open dialog at once, and in the row behind it: the menu
+  // line comes from a fresh listing of the skills (the server's menuName only), never from the text the user typed
+  const oddDialog = ({ menu = () => 'odd-name', apply = () => {} } = {}) => {
+    const oddText = '---\nname: odd-name\ndescription: Odd\n---\n';
+    const oddPath = '.claude/skills/odd-folder/SKILL.md';
+    const oddRow = () => ({ name: 'odd-folder', ...(menu() ? { menuName: menu() } : {}), sources: ['project'], description: 'Odd', userInvocable: true, modelInvocable: true });
+    const odd = { name: 'odd-folder', sources: ['project'], headers: [{ source: 'project', name: 'odd-folder', description: 'Odd', userInvocable: true, modelInvocable: true }], body: oddText, editable: true };
+    const r = psRig({
+      routes: {
+        [`GET /api/app/skills?project=${KEY}`]: () => ({ status: 200, body: { skills: [oddRow(), ...SKILLS] } }),
+        [`GET /api/app/skills/info?name=odd-folder&project=${KEY}`]: () => ({ status: 200, body: odd }),
+        [`GET /api/app/skills/info?name=tidy&project=${KEY}`]: () => ({ status: 200, body: TIDY }),
+        [`POST /api/app/projects/${KEY}/skills/preview`]: () => ({ status: 200, body: { files: [{ path: oddPath, action: 'update', diff: '@@ -1 +1 @@\n-a\n+b\n' }], hash: HASH } }),
+        [`POST /api/app/projects/${KEY}/skills/apply`]: () => { apply(); return { status: 200, body: { written: [oddPath] } }; },
+      },
+    });
+    const saveText = async (text) => {
+      const area = r.body.byFk('psi-text');
+      area.value = text;
+      area.fire('input');
+      r.body.byFk('psi-review').click();
+      await settle();
+      r.body.byFk('psi-skill-save').click();
+      await settle();
+    };
+    const line = () => r.nodes['#psi-d'].kids.map((k) => [k.tag, k.className, k.textContent]);
+    return { r, oddRow, oddText, oddPath, saveText, line, listing: `GET /api/app/skills?project=${KEY}` };
+  };
+  const menuAs = (name) => [['span', '', 'Skill'], ['#text', '', ' '], ['span', 'muted ps-also', `In the / menu as /${name}`]];
+
+  test('(+) after a save that changes name:, the open dialog says "In the / menu as /<new>" at once and so does the row behind it; with no menuName the line goes', async () => {
+    let menu = 'odd-name';
+    let next = 'odd-new';
+    const o = oddDialog({ menu: () => menu, apply: () => { menu = next; } });
+    const { r } = o;
+    await r.load();
+    await r.configure('ps-cfg:skill:odd-folder');
+    assert.deepEqual(o.line(), menuAs('odd-name'));
+    const renamed = o.oddText.replace('odd-name', 'odd-new');
+    await o.saveText(renamed);
+    assert.deepEqual(r.calls.at(-1), { method: 'GET', url: `/api/app/skills?project=${KEY}`, json: undefined }, 'a fresh listing after the save');
+    assert.deepEqual(o.line(), menuAs('odd-new'));
+    assert.deepEqual(r.fk('ps-row:skill:odd-folder').all(withClass('ps-also')).map(txt), ['In the / menu as /odd-new'], 'the row behind the dialog too');
+    assert.ok(r.body.all((n) => n.attrs.role === 'status').some((n) => txt(n) === `Saved ${o.oddPath}.`), 'the editor and its Saved line stay');
+    assert.equal(r.body.byFk('psi-text').value, renamed);
+    next = null; // name: is the folder again: the palette lists it by the folder, so no line
+    await o.saveText('---\nname: odd-folder\ndescription: Odd\n---\n');
+    assert.deepEqual([r.nodes['#psi-d'].kids.length, r.nodes['#psi-d'].textContent], [0, 'Skill']);
+    assert.deepEqual(r.fk('ps-row:skill:odd-folder').all(withClass('ps-also')), []);
+    r.dlg.close();
+    assert.equal(focused, r.fk('ps-cfg:skill:odd-folder'), 'Close gives the focus to the redrawn row\'s Configure');
+  });
+
+  test('(\u2212) a save that keeps name: leaves the line as it was; a listing that fails, or answers after the dialog moved to another skill, changes nothing', async () => {
+    let menu = 'odd-name';
+    const o = oddDialog({ menu: () => menu });
+    const { r } = o;
+    await r.load();
+    await r.configure('ps-cfg:skill:odd-folder');
+    await o.saveText(`${o.oddText}more\n`);
+    assert.deepEqual(r.calls.at(-1), { method: 'GET', url: `/api/app/skills?project=${KEY}`, json: undefined }, 'the listing was asked');
+    assert.deepEqual(o.line(), menuAs('odd-name'));
+    r.table[o.listing] = () => ({ status: 500, body: { error: 'internal', message: 'down' } });
+    menu = 'odd-new';
+    await o.saveText(`${o.oddText}again\n`);
+    assert.equal(r.calls.at(-1).url, `/api/app/skills?project=${KEY}`);
+    assert.deepEqual(o.line(), menuAs('odd-name'), 'a failed listing leaves the line');
+    assert.deepEqual(r.fk('ps-row:skill:odd-folder').all(withClass('ps-also')).map(txt), ['In the / menu as /odd-name']);
+    let release;
+    const gate = new Promise((res) => { release = res; });
+    r.table[o.listing] = () => gate.then(() => ({ status: 200, body: { skills: [o.oddRow(), ...SKILLS] } }));
+    await o.saveText(`${o.oddText}late\n`);
+    r.dlg.close();
+    await r.configure('ps-cfg:skill:tidy');
+    release();
+    await settle();
+    assert.deepEqual([r.nodes['#psi-h'].textContent, r.nodes['#psi-d'].kids.length, r.nodes['#psi-d'].textContent], ['tidy', 0, 'Skill'], 'the late answer never reaches the dialog of another skill');
+  });
+
+  test('(\u2212) a listing that answers after the panel loaded again never replaces the newer list, in the rows or in the open dialog', async () => {
+    let menu = 'odd-name';
+    const o = oddDialog({ menu: () => menu });
+    const { r } = o;
+    await r.load();
+    await r.configure('ps-cfg:skill:odd-folder');
+    let release;
+    const gate = new Promise((res) => { release = res; });
+    const late = { status: 200, body: { skills: [o.oddRow(), ...SKILLS].map((s) => (s.name === 'odd-folder' ? { ...s, menuName: 'odd-old' } : s)) } };
+    r.table[o.listing] = () => gate.then(() => late);
+    await o.saveText(`${o.oddText}late\n`);
+    assert.deepEqual(r.calls.at(-1), { method: 'GET', url: `/api/app/skills?project=${KEY}`, json: undefined }, 'the listing after the save is on its way');
+    menu = 'odd-new';
+    r.table[o.listing] = () => ({ status: 200, body: { skills: [o.oddRow(), ...SKILLS] } });
+    await r.load();
+    assert.deepEqual(r.fk('ps-row:skill:odd-folder').all(withClass('ps-also')).map(txt), ['In the / menu as /odd-new'], 'the panel loaded again');
+    release();
+    await settle();
+    assert.deepEqual(r.fk('ps-row:skill:odd-folder').all(withClass('ps-also')).map(txt), ['In the / menu as /odd-new'], 'the late answer leaves the newer rows');
+    assert.notDeepEqual(o.line(), menuAs('odd-old'), 'and never reaches the open dialog');
   });
 
   test('(\u2212) a SKILL.md nika cannot edit shows the server\'s message alone, or without one the reason\'s sentence and "Edit it in your editor.", with no textarea', async () => {

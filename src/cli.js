@@ -526,6 +526,8 @@ async function rulesCmd(rest, cx) {
   }
   const done = ok(await rulesApply(project, { hash: p.hash, overwriteForeign: overwrite, gitignore }, ctx));
   cx.out.write(`written: ${done.written.join(', ')}\nbackups: ${clean(done.backupDir, 500)}\n`);
+  // 0.6.0 (PS, P2AU): the apply's own warnings (the Apply record was not saved), one line each, as the preview prints its warnings
+  for (const w of Array.isArray(done.warnings) ? done.warnings : []) if (typeof w === 'string') cx.out.write(`warning: ${clean(w, 300)}\n`);
   return 0;
 }
 

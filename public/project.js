@@ -1372,8 +1372,11 @@ function filesPhase() {
 
 function successPhase() {
   const written = ru.result?.written ?? [];
+  // 0.6.0 (PS, P2AU): the apply's own warnings (the Apply record was not saved), with the preview's warn alert; strings only, as text
+  const warnings = Array.isArray(ru.result?.warnings) ? ru.result.warnings.filter((w) => typeof w === 'string') : [];
   return [h('div', { class: 'success', role: 'status' },
     h('div', { class: 'alert', 'data-kind': 'ok' }, icon('check'), h('p', null, h('strong', { text: `Rules applied to ${ru.project.name}.` }), ` ${written.length} file${written.length === 1 ? '' : 's'} written. Review and commit them yourself; nika did not run git.`)),
+    warnings.length ? h('div', { class: 'alert', 'data-kind': 'warn' }, icon('warn'), h('div', null, warnings.map((w) => h('p', { text: w })))) : null,
     written.length ? h('ul', null, written.map((w) => h('li', null, icon('check'), w))) : null,
     ru.result?.backupDir ? [h('p', { class: 'help', text: 'Previous versions are in the backup folder:' }),
       h('div', { class: 'pathbox' }, h('span', { text: ru.result.backupDir }),

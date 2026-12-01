@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { render, rulesState, preview, apply, TEMPLATE_VERSION } from '../src/rules.js';
 import * as rulesMod from '../src/rules.js';
 import { addProject, loadConfig, saveConfig, updateSettings, updateProjectConfig, setItemState } from '../src/store.js';
-import { configDir, backupsDir } from '../src/paths.js';
+import { configDir, backupsDir, projectStateDir } from '../src/paths.js';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nika-rules-')));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -2110,5 +2110,542 @@ describe('settings.local.json merge at two levels (0.6.0, PS, P2a)', () => {
       installed, found,
     }, {});
     assert.deepEqual(r.want, { plugins: { [A]: true }, skills: { 's-b': 'user-invocable-only' } });
+  });
+});
+
+// 0.6.0 (PS, P2AU, owner answer K2): every successful Apply records the enabledPlugins and skillOverrides entries it wanted (nika's own Apply
+// record in its state dir); a later Apply removes such an entry when its item has no effective state any more, and only while the file
+// still holds the recorded value. A value changed by hand stays and is named; the removal shows in the preview first.
+describe('undo what nika applied (0.6.0, PS, P2AU)', () => {
+  const settings = '.claude/settings.local.json';
+  const A = 'alpha@demo-market';
+  const B = 'beta@demo-market';
+  const at = (w, level, kind, name, st) => setItemState(level, level === 'settings' ? null : w.project.key, kind, name, st, w.env);
+  const userSkill = (w, name) => {
+    const f = path.join(w.env.CLAUDE_CONFIG_DIR, 'skills', name, 'SKILL.md');
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, '---\ndescription: d\n---\nbody\n');
+  };
+  const projectSkill = (w, name) => put(w, `.claude/skills/${name}/SKILL.md`, '---\ndescription: d\n---\nbody\n');
+  const recordFile = (w) => path.join(projectStateDir(w.project.key, w.env), 'apply-record.json');
+  const record = (w) => JSON.parse(fs.readFileSync(recordFile(w), 'utf8'));
+  const file = (w) => JSON.parse(get(w, settings));
+  const HAND = (part, key) => `\`${part}.${key}\` was changed by hand, so nika leaves it.`;
+  const RECORD_UNREADABLE = 'the apply record cannot be read; nothing is removed';
+  const NOT_SAVED = 'the apply record was not saved; a later Not set may not undo this Apply';
+  const NOT_UPDATED = 'nika could not update its apply record, so nothing was written';
+  const NOT_INSTALLED = (id) => `\`${id}\` is On but not installed for this project. Install it here first.`;
+  const MISSING = (name) => `\`${name}\` is set but nika cannot find this skill.`;
+  const stateWarnings = (body) => body.warnings.filter((x) => !/gitignored|git repository/.test(x));
+  const lines = (s) => s.diff.split('\n');
+  /** Preview, then apply exactly that preview; asserts 200. */
+  const applied = async (w) => {
+    const r = await go(w, await prev(w));
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    return r;
+  };
+
+  test('(+) a skill Off applied, then Not set (Settings) or Use Settings with no Settings value (project): the preview shows the removal and Apply removes it; the part stays as {}', async () => {
+    for (const level of ['settings', 'project']) {
+      const w = await world();
+      userSkill(w, 'tidy');
+      await at(w, level, 'skill', 'tidy', 'off');
+      await applied(w);
+      assert.deepEqual(file(w), { skillOverrides: { tidy: 'off' } }, level);
+      await at(w, level, 'skill', 'tidy', null);
+      const body = await prev(w);
+      const s = entry(body, settings);
+      assert.equal(s.action, 'update', level);
+      assert.ok(lines(s).includes('-    "tidy": "off"'), s.diff);
+      assert.deepEqual(stateWarnings(body), [], level);
+      assert.equal((await go(w, body)).status, 200);
+      assert.equal(get(w, settings), '{\n  "skillOverrides": {}\n}\n', level);
+      assert.deepEqual(stateWarnings(await prev(w)), [], 'nothing more to remove');
+      assert.equal(entry(await prev(w), settings).action, 'unchanged');
+    }
+  });
+
+  test('(+) a plugin false or true nika applied is removed the same way when the plugin has no effective state', async () => {
+    const w = await world({ installed: [A, B] });
+    await at(w, 'project', 'plugin', A, 'off');
+    await at(w, 'settings', 'plugin', B, 'on');
+    await applied(w);
+    assert.deepEqual(file(w), { enabledPlugins: { [A]: false, [B]: true } });
+    await at(w, 'project', 'plugin', A, null);
+    await at(w, 'settings', 'plugin', B, null);
+    const body = await prev(w);
+    const s = entry(body, settings);
+    assert.ok(lines(s).includes(`-    "${A}": false,`) && lines(s).includes(`-    "${B}": true`), s.diff);
+    assert.deepEqual(stateWarnings(body), []);
+    assert.equal((await go(w, body)).status, 200);
+    assert.deepEqual(file(w), { enabledPlugins: {} });
+  });
+
+  test('(+) Use Settings in the project with a Settings value is no removal: the Settings value is written', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'settings', 'skill', 'tidy', 'on');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    assert.deepEqual(file(w), { skillOverrides: { tidy: 'off' } });
+    await at(w, 'project', 'skill', 'tidy', null);
+    await applied(w);
+    assert.deepEqual([file(w), record(w)], [{ skillOverrides: { tidy: 'on' } }, { v: 1, plugins: {}, skills: { tidy: 'on' } }]);
+  });
+
+  test('(\u2212) a value changed by hand stays, and the preview names it; the file is not written', async () => {
+    const w = await world({ installed: [A] });
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'plugin', A, 'off');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    put(w, settings, JSON.stringify({ enabledPlugins: { [A]: true }, skillOverrides: { tidy: 'name-only' } }));
+    const before = get(w, settings);
+    await at(w, 'project', 'plugin', A, null);
+    await at(w, 'project', 'skill', 'tidy', null);
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), [HAND('enabledPlugins', A), HAND('skillOverrides', 'tidy')]);
+    assert.equal(entry(body, settings).action, 'unchanged');
+    assert.equal((await go(w, body)).status, 200);
+    assert.equal(get(w, settings), before, 'byte for byte');
+    assert.deepEqual(record(w), { v: 1, plugins: {}, skills: {} }, 'the record forgets the entry: it is the user\'s now');
+    assert.deepEqual(stateWarnings(await prev(w)), [], 'named once');
+  });
+
+  test('(\u2212) an entry the record does not name is never removed, nor any other key; with the record\'s entries gone the file is the original again, key order included', async () => {
+    const w = await world({ installed: [A] });
+    userSkill(w, 'tidy');
+    userSkill(w, 'lint');
+    const original = {
+      pluginConfigs: { [A]: { options: { level: 'high' } } }, permissions: { allow: ['Read(x)'] }, env: { SYNTH: '1' },
+      enabledPlugins: { 'hand@demo-market': true, [B]: false }, skillOverrides: { lint: 'off', other: 'name-only' }, z: [1, { a: null }],
+    };
+    put(w, settings, JSON.stringify(original));
+    await at(w, 'project', 'plugin', A, 'off');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    assert.deepEqual(file(w), { ...original, enabledPlugins: { ...original.enabledPlugins, [A]: false }, skillOverrides: { ...original.skillOverrides, tidy: 'off' } });
+    await at(w, 'project', 'plugin', A, null);
+    await at(w, 'project', 'skill', 'tidy', null);
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), []);
+    assert.equal((await go(w, body)).status, 200);
+    const out = file(w);
+    assert.deepEqual(out, original);
+    assert.deepEqual([Object.keys(out), Object.keys(out.enabledPlugins), Object.keys(out.skillOverrides)], [Object.keys(original), Object.keys(original.enabledPlugins), Object.keys(original.skillOverrides)]);
+    assert.equal(JSON.stringify(entry(body, settings)).includes('SYNTH'), false, 'no other value reaches the preview');
+  });
+
+  test('(\u2212) no record, nothing removed: a value equal to one nika would write, but written by hand, stays; so does one after the record is gone', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    put(w, settings, JSON.stringify({ skillOverrides: { tidy: 'off' } }));
+    let body = await prev(w);
+    assert.deepEqual([entry(body, settings).action, stateWarnings(body)], ['unchanged', []]);
+    await at(w, 'project', 'skill', 'tidy', 'name-only');
+    await applied(w);
+    assert.deepEqual(record(w).skills, { tidy: 'name-only' }, 'the Apply was recorded');
+    fs.rmSync(recordFile(w));
+    await at(w, 'project', 'skill', 'tidy', null);
+    body = await prev(w);
+    assert.deepEqual([entry(body, settings).action, stateWarnings(body)], ['unchanged', []]);
+    await go(w, body);
+    assert.deepEqual(file(w), { skillOverrides: { tidy: 'name-only' } });
+  });
+
+  test('(\u2212) a record that does not parse: one warning, nothing removed; the next Apply writes a valid record', async () => {
+    for (const bad of ['{"v":1,', JSON.stringify({ v: 2, plugins: {}, skills: { tidy: 'off' } }), JSON.stringify({ v: 1, plugins: {}, skills: { tidy: 'off', constructor: 'off' } })]) {
+      const w = await world();
+      userSkill(w, 'tidy');
+      await at(w, 'project', 'skill', 'tidy', 'off');
+      await applied(w);
+      assert.deepEqual(record(w).skills, { tidy: 'off' });
+      fs.writeFileSync(recordFile(w), bad);
+      await at(w, 'project', 'skill', 'tidy', null);
+      const body = await prev(w);
+      assert.deepEqual([stateWarnings(body), entry(body, settings).action], [[RECORD_UNREADABLE], 'unchanged'], bad);
+      assert.equal((await go(w, body)).status, 200);
+      assert.deepEqual([file(w), record(w)], [{ skillOverrides: { tidy: 'off' } }, { v: 1, plugins: {}, skills: {} }], bad);
+    }
+  });
+
+  test('(\u2212) no settings file but a record: nothing is created and nothing is said', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    assert.deepEqual(record(w).skills, { tidy: 'off' });
+    fs.rmSync(path.join(w.dir, settings));
+    await at(w, 'project', 'skill', 'tidy', null);
+    const body = await prev(w);
+    assert.deepEqual([entry(body, settings).action, stateWarnings(body), entry(body, '.gitignore')], ['unchanged', [], undefined]);
+    assert.equal((await go(w, body)).status, 200);
+    assert.equal(has(w, settings), false);
+  });
+
+  test('(+) the record after a successful Apply is exactly what it wanted (not what it warned about), also when the file did not change', async () => {
+    const w = await world({ installed: [A, B] });
+    userSkill(w, 'tidy');
+    projectSkill(w, 'p-on');
+    await at(w, 'project', 'plugin', A, 'on');
+    await at(w, 'settings', 'plugin', B, 'off');
+    await at(w, 'settings', 'plugin', 'gamma@demo-market', 'on');
+    await at(w, 'project', 'skill', 'tidy', 'name-only');
+    await at(w, 'project', 'skill', 'p-on', 'on');
+    await at(w, 'project', 'skill', 'ghost', 'off');
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), [NOT_INSTALLED('gamma@demo-market'), MISSING('ghost')]);
+    assert.equal((await go(w, body)).status, 200);
+    const want = { v: 1, plugins: { [A]: true, [B]: false }, skills: { 'p-on': 'on', tidy: 'name-only' } };
+    assert.deepEqual(record(w), want);
+    assert.equal(mode(recordFile(w)), 0o600);
+    fs.rmSync(recordFile(w));
+    const again = await prev(w);
+    assert.equal(entry(again, settings).action, 'unchanged');
+    assert.equal((await go(w, again)).status, 200);
+    assert.deepEqual(record(w), want, 'written again though the file did not change');
+  });
+
+  test('(+) an Apply that wants nothing leaves an empty record, so a value written by hand afterwards is never removed', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    await at(w, 'project', 'skill', 'tidy', null);
+    await applied(w);
+    assert.deepEqual([file(w), record(w)], [{ skillOverrides: {} }, { v: 1, plugins: {}, skills: {} }]);
+    put(w, settings, JSON.stringify({ skillOverrides: { tidy: 'off' } }));
+    const body = await prev(w);
+    assert.deepEqual([entry(body, settings).action, stateWarnings(body)], ['unchanged', []]);
+  });
+
+  test('(\u2212) a preview never writes the record', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await prev(w);
+    assert.equal(fs.existsSync(recordFile(w)), false, 'no record before the first Apply');
+    await applied(w);
+    const before = fs.readFileSync(recordFile(w), 'utf8');
+    const stat = fs.statSync(recordFile(w));
+    await at(w, 'project', 'skill', 'tidy', 'on');
+    await prev(w);
+    await at(w, 'project', 'skill', 'tidy', null);
+    await prev(w);
+    assert.deepEqual([fs.readFileSync(recordFile(w), 'utf8'), fs.statSync(recordFile(w)).mtimeMs, fs.statSync(recordFile(w)).ino], [before, stat.mtimeMs, stat.ino]);
+  });
+
+  test('(\u2212) a value change whose record cannot be cut (state folder read-only): the Apply is refused with the fixed text and writes nothing; a normal Apply has no warnings field', { skip: process.getuid?.() === 0 && 'root ignores a read-only folder' }, async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    const ok = await applied(w);
+    assert.equal(Object.hasOwn(ok.body, 'warnings'), false);
+    await at(w, 'project', 'skill', 'tidy', 'name-only'); // Off -> Name only: the recorded tidy: off is not kept, so the record shrinks
+    const state = projectStateDir(w.project.key, w.env);
+    const before = fs.readFileSync(recordFile(w), 'utf8');
+    const fileBefore = get(w, settings);
+    fs.chmodSync(state, 0o500);
+    let r;
+    try {
+      r = await go(w, await prev(w));
+    } finally {
+      fs.chmodSync(state, 0o700);
+    }
+    assert.deepEqual([r.status, r.body], [409, { error: 'refused', message: NOT_UPDATED }]);
+    assert.equal(get(w, settings), fileBefore);
+    assert.deepEqual(file(w), { skillOverrides: { tidy: 'off' } });
+    assert.equal(fs.readFileSync(recordFile(w), 'utf8'), before, 'the old record stays');
+    assert.deepEqual(fs.readdirSync(state).filter((n) => n !== 'apply-record.json'), [], 'no temp file is left');
+  });
+
+  test('(\u2212) a stale record (its value differs from the file) only ever leaves the entry, named', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    const old = fs.readFileSync(recordFile(w), 'utf8');
+    await at(w, 'project', 'skill', 'tidy', 'on');
+    await applied(w);
+    fs.writeFileSync(recordFile(w), old); // as if the second record write had failed
+    await at(w, 'project', 'skill', 'tidy', null);
+    const body = await prev(w);
+    assert.deepEqual([stateWarnings(body), entry(body, settings).action], [[HAND('skillOverrides', 'tidy')], 'unchanged']);
+    await go(w, body);
+    assert.deepEqual(file(w), { skillOverrides: { tidy: 'on' } });
+  });
+
+  test('(\u2212) an item that still has a state is never removed, even when Apply cannot write it now (skill gone, plugin no longer installed)', async () => {
+    const w = await world({ installed: [A] });
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'plugin', A, 'on');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    assert.deepEqual(record(w), { v: 1, plugins: { [A]: true }, skills: { tidy: 'off' } });
+    fs.rmSync(path.join(w.env.CLAUDE_CONFIG_DIR, 'skills', 'tidy'), { recursive: true });
+    install(w, {});
+    const body = await prev(w);
+    assert.deepEqual([stateWarnings(body), entry(body, settings).action], [[NOT_INSTALLED(A), MISSING('tidy')], 'unchanged']);
+    assert.equal((await go(w, body)).status, 200);
+    assert.deepEqual(file(w), { enabledPlugins: { [A]: true }, skillOverrides: { tidy: 'off' } });
+  });
+
+  test('(\u2212) a recorded entry that is no longer in the file: nothing to remove and nothing said', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    assert.deepEqual(record(w).skills, { tidy: 'off' });
+    put(w, settings, '{"skillOverrides":{}}');
+    await at(w, 'project', 'skill', 'tidy', null);
+    const body = await prev(w);
+    assert.deepEqual([entry(body, settings).action, stateWarnings(body)], ['unchanged', []]);
+  });
+
+  test('(\u2212) an Apply that is refused after the hash check leaves the record as it was', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    const before = fs.readFileSync(recordFile(w), 'utf8');
+    await at(w, 'project', 'skill', 'tidy', 'on');
+    const body = await prev(w);
+    fs.chmodSync(w.dir, 0o777);
+    let r;
+    try {
+      r = await go(w, body);
+    } finally {
+      fs.chmodSync(w.dir, 0o755);
+    }
+    assert.deepEqual([r.status, r.body.code], [409, 'EMODE']);
+    assert.equal(fs.readFileSync(recordFile(w), 'utf8'), before);
+  });
+
+  // 0.6.0 (PS, P2AU): before the first write an Apply cuts its record down to the entries it keeps with the same value, so a record
+  // that is stale after a failure can only make a later Apply leave an entry; a cut it cannot write refuses the Apply
+  const readOnly = { skip: process.getuid?.() === 0 && 'root ignores a read-only folder' };
+  /** Runs `fn` with `dir` read-only (0500), then gives it back `back`. */
+  const lockedDir = async (dir, back, fn) => {
+    fs.chmodSync(dir, 0o500);
+    try {
+      return await fn();
+    } finally {
+      fs.chmodSync(dir, back);
+    }
+  };
+
+  test('(\u2212) a pending removal whose record cannot be cut (state folder read-only): 409 refused with the fixed text; the settings file and the record are byte-equal', readOnly, async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    await at(w, 'project', 'skill', 'tidy', null);
+    const body = await prev(w);
+    assert.equal(entry(body, settings).action, 'update', 'the removal is pending');
+    const [fileBefore, recordBefore] = [get(w, settings), fs.readFileSync(recordFile(w), 'utf8')];
+    const state = projectStateDir(w.project.key, w.env);
+    const r = await lockedDir(state, 0o700, () => go(w, body));
+    assert.deepEqual([r.status, r.body], [409, { error: 'refused', message: NOT_UPDATED }]);
+    assert.equal(get(w, settings), fileBefore);
+    assert.equal(fs.readFileSync(recordFile(w), 'utf8'), recordBefore);
+    assert.deepEqual(fs.readdirSync(state), ['apply-record.json'], 'no temp file is left');
+  });
+
+  test('(\u2212) the record is cut, then the final record write fails (over 64 KB): 200 with the warning; a value typed back by hand is then neither proposed for removal nor removed', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    // 400 plugin states Off at the longest id (200 at Settings, 200 in the project), each already false in the file: the record
+    // that wants them all is about 84 KB, over the 64 KB cap
+    const ids = Array.from({ length: 400 }, (_, i) => `p${String(i).padStart(3, '0')}${'x'.repeat(96)}@${'m'.repeat(100)}`);
+    const offs = (list) => Object.fromEntries(list.map((id) => [id, 'off']));
+    const { config } = await loadConfig(w.env);
+    config.defaults = { ...config.defaults, plugins: offs(ids.slice(0, 200)) };
+    config.perProject[w.project.key] = { ...config.perProject[w.project.key], plugins: offs(ids.slice(200)) };
+    await saveConfig(config, w.env);
+    const plugins = Object.fromEntries(ids.map((id) => [id, false]));
+    put(w, settings, JSON.stringify({ enabledPlugins: plugins, skillOverrides: { tidy: 'off' } }));
+    await at(w, 'project', 'skill', 'tidy', null);
+    const r = await go(w, await prev(w));
+    assert.deepEqual([r.status, r.body.warnings], [200, [NOT_SAVED]]);
+    assert.deepEqual(file(w), { enabledPlugins: plugins, skillOverrides: {} });
+    assert.deepEqual(record(w), { v: 1, plugins: {}, skills: {} }, 'the cut record: tidy is no longer nika\'s');
+    put(w, settings, JSON.stringify({ enabledPlugins: plugins, skillOverrides: { tidy: 'off' } })); // typed back by hand
+    const body = await prev(w);
+    assert.deepEqual([entry(body, settings).action, stateWarnings(body)], ['unchanged', []]);
+    assert.equal((await go(w, body)).status, 200);
+    assert.deepEqual(file(w).skillOverrides, { tidy: 'off' });
+  });
+
+  test('(\u2212) a refusal after the cut and before the settings file is written (rules/ read-only): the record is the old one again; once fixed, the next Apply still removes the entry', readOnly, async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    await at(w, 'project', 'skill', 'tidy', null);
+    fs.rmSync(path.join(w.dir, 'rules', 'orchestration.md')); // a create in rules/, written before the settings file
+    const body = await prev(w);
+    const [fileBefore, recordBefore] = [get(w, settings), fs.readFileSync(recordFile(w), 'utf8')];
+    const r = await lockedDir(path.join(w.dir, 'rules'), 0o755, () => go(w, body));
+    assert.deepEqual([r.status, r.body.error, r.body.code, Object.hasOwn(r.body, 'written')], [409, 'refused', 'EACCES', false]);
+    assert.equal(get(w, settings), fileBefore);
+    assert.equal(fs.readFileSync(recordFile(w), 'utf8'), recordBefore, 'the old record is back');
+    await applied(w);
+    assert.deepEqual([file(w), record(w)], [{ skillOverrides: {} }, { v: 1, plugins: {}, skills: {} }]);
+  });
+
+  test('(+) a partial write that landed the settings file and then stopped (.gitignore, project folder read-only): the record is what this Apply keeps', readOnly, async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    userSkill(w, 'lint');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    await at(w, 'project', 'skill', 'tidy', null);
+    await at(w, 'project', 'skill', 'lint', 'off'); // kept { lint } differs from the cut {}
+    const body = await prev(w);
+    const r = await lockedDir(w.dir, 0o755, () => go(w, body, { gitignore: true }));
+    assert.deepEqual([r.status, r.body.error, r.body.code, r.body.written], [409, 'refused', 'EACCES', [settings]]);
+    assert.equal(has(w, '.gitignore'), false);
+    assert.deepEqual([file(w), record(w)], [{ skillOverrides: { lint: 'off' } }, { v: 1, plugins: {}, skills: { lint: 'off' } }]);
+  });
+
+  test('(+) an Apply that shrinks nothing writes no record before the first file: a read-only state folder still gives 200 with the warning', readOnly, async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    userSkill(w, 'lint');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    const before = fs.readFileSync(recordFile(w), 'utf8');
+    await at(w, 'project', 'skill', 'lint', 'off'); // kept holds every recorded entry with its value, and one more
+    const body = await prev(w);
+    const r = await lockedDir(projectStateDir(w.project.key, w.env), 0o700, () => go(w, body));
+    assert.deepEqual([r.status, r.body.written, r.body.warnings], [200, [settings], [NOT_SAVED]]);
+    assert.deepEqual(file(w), { skillOverrides: { tidy: 'off', lint: 'off' } });
+    assert.equal(fs.readFileSync(recordFile(w), 'utf8'), before);
+  });
+
+  test('(\u2212) a part that is not an object (skillOverrides: 5): its wanted entries are not recorded, the other part\'s are; a later Not set leaves the entry once the part is fixed by hand', async () => {
+    const w = await world({ installed: [A] });
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'plugin', A, 'off');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    put(w, settings, '{"skillOverrides": 5}');
+    const body = await prev(w);
+    assert.ok(body.warnings.includes('`skillOverrides` in this file is not an object, so nika leaves that part alone.'), JSON.stringify(body.warnings));
+    assert.equal((await go(w, body)).status, 200);
+    assert.deepEqual(file(w), { skillOverrides: 5, enabledPlugins: { [A]: false } });
+    assert.deepEqual(record(w), { v: 1, plugins: { [A]: false }, skills: {} });
+    await at(w, 'project', 'skill', 'tidy', null);
+    put(w, settings, JSON.stringify({ skillOverrides: { tidy: 'off' }, enabledPlugins: { [A]: false } }));
+    assert.deepEqual([entry(await prev(w), settings).action, stateWarnings(await prev(w))], ['unchanged', []]);
+  });
+
+  test('(\u2212) settingsWith with removals: an entry is removed only when named, an absent file stays absent, a part that is not an object is left with its warning', () => {
+    const none = { plugins: {}, skills: {} };
+    const text = JSON.stringify({ a: 1, enabledPlugins: { [A]: false, [B]: true }, skillOverrides: { tidy: 'off', lint: 'off' } });
+    const r = rulesMod.settingsWith(text, none, { plugins: [A], skills: ['tidy'] });
+    assert.deepEqual([JSON.parse(r.next), r.warnings], [{ a: 1, enabledPlugins: { [B]: true }, skillOverrides: { lint: 'off' } }, []]);
+    assert.deepEqual(rulesMod.settingsWith(null, none, { plugins: [A], skills: ['tidy'] }), { next: null, warnings: [] });
+    assert.deepEqual(rulesMod.settingsWith(text, none, { plugins: [], skills: [] }), { next: text, warnings: [] });
+    const odd = JSON.stringify({ skillOverrides: 'x' });
+    assert.deepEqual(rulesMod.settingsWith(odd, none, { plugins: [], skills: ['tidy'] }), { next: odd, warnings: ['`skillOverrides` in this file is not an object, so nika leaves that part alone.'] });
+  });
+  // 0.6.0 (PS, P2AU, K2): carry-forward. A recorded entry whose item still has a state but that this Apply could not write (a skill folder
+  // gone, a plugin no longer installed) stays in the record while the file still holds the recorded value, so a later Not set still
+  // removes it. Its own describe, so it can be taken out together with carryFor.
+  describe('carry-forward of an entry nika could not write again (0.6.0, PS, P2AU, K2)', () => {
+    const gone = (w, name) => fs.rmSync(path.join(w.env.CLAUDE_CONFIG_DIR, 'skills', name), { recursive: true });
+
+    test('(+) a skill Off applied, then its folder gone (still Off): Apply keeps it in the record; then Not set: the preview shows the removal and Apply removes it', async () => {
+      const w = await world();
+      userSkill(w, 'tidy');
+      await at(w, 'project', 'skill', 'tidy', 'off');
+      await applied(w);
+      gone(w, 'tidy');
+      const body = await prev(w);
+      assert.deepEqual([stateWarnings(body), entry(body, settings).action], [[MISSING('tidy')], 'unchanged']);
+      assert.deepEqual([Object.hasOwn(body, 'want'), Object.hasOwn(body, 'carry')], [false, false], 'internal only, never in the preview answer');
+      assert.equal((await go(w, body)).status, 200);
+      assert.deepEqual([file(w), record(w)], [{ skillOverrides: { tidy: 'off' } }, { v: 1, plugins: {}, skills: { tidy: 'off' } }]);
+      await at(w, 'project', 'skill', 'tidy', null);
+      const later = await prev(w);
+      assert.ok(lines(entry(later, settings)).includes('-    "tidy": "off"'), entry(later, settings).diff);
+      assert.deepEqual(stateWarnings(later), []);
+      assert.equal((await go(w, later)).status, 200);
+      assert.deepEqual([file(w), record(w)], [{ skillOverrides: {} }, { v: 1, plugins: {}, skills: {} }], 'removed, and a removed entry is never carried');
+    });
+
+    test('(+) a plugin On applied, then no longer installed (still On): Apply keeps it in the record; then Not set: the preview shows the removal and Apply removes it', async () => {
+      const w = await world({ installed: [A] });
+      await at(w, 'project', 'plugin', A, 'on');
+      await applied(w);
+      install(w, {});
+      const body = await prev(w);
+      assert.deepEqual([stateWarnings(body), entry(body, settings).action], [[NOT_INSTALLED(A)], 'unchanged']);
+      assert.equal((await go(w, body)).status, 200);
+      assert.deepEqual([file(w), record(w)], [{ enabledPlugins: { [A]: true } }, { v: 1, plugins: { [A]: true }, skills: {} }]);
+      await at(w, 'project', 'plugin', A, null);
+      const later = await prev(w);
+      assert.ok(lines(entry(later, settings)).includes(`-    "${A}": true`), entry(later, settings).diff);
+      assert.deepEqual(stateWarnings(later), []);
+      assert.equal((await go(w, later)).status, 200);
+      assert.deepEqual([file(w), record(w)], [{ enabledPlugins: {} }, { v: 1, plugins: {}, skills: {} }]);
+    });
+
+    test('(\u2212) a file entry the record does not name, for an item nika cannot write, is never recorded: a later Not set leaves it', async () => {
+      const w = await world();
+      userSkill(w, 'tidy');
+      put(w, settings, JSON.stringify({ skillOverrides: { ghost: 'off' } }));
+      await at(w, 'project', 'skill', 'tidy', 'on');
+      await at(w, 'project', 'skill', 'ghost', 'off');
+      await applied(w);
+      await applied(w); // the second Apply has a valid record before it
+      assert.deepEqual(record(w), { v: 1, plugins: {}, skills: { tidy: 'on' } });
+      await at(w, 'project', 'skill', 'ghost', null);
+      const body = await prev(w);
+      assert.deepEqual([entry(body, settings).action, stateWarnings(body)], ['unchanged', []]);
+      await go(w, body);
+      assert.deepEqual(file(w), { skillOverrides: { ghost: 'off', tidy: 'on' } });
+    });
+
+    test('(\u2212) a recorded entry the file changed by hand is not carried and not named: a later Not set leaves it', async () => {
+      const w = await world();
+      userSkill(w, 'tidy');
+      await at(w, 'project', 'skill', 'tidy', 'off');
+      await applied(w);
+      gone(w, 'tidy');
+      put(w, settings, JSON.stringify({ skillOverrides: { tidy: 'name-only' } }));
+      const body = await prev(w);
+      assert.deepEqual(stateWarnings(body), [MISSING('tidy')], 'the item still has a state: no hand-changed warning');
+      assert.equal((await go(w, body)).status, 200);
+      assert.deepEqual(record(w), { v: 1, plugins: {}, skills: {} });
+      await at(w, 'project', 'skill', 'tidy', null);
+      const later = await prev(w);
+      assert.deepEqual([entry(later, settings).action, stateWarnings(later)], ['unchanged', []]);
+      await go(w, later);
+      assert.deepEqual(file(w), { skillOverrides: { tidy: 'name-only' } });
+    });
+
+    test('(\u2212) no record, or one that cannot be read: nothing is carried, so a later Not set leaves the entry', async () => {
+      for (const how of ['none', 'unreadable']) {
+        const w = await world();
+        userSkill(w, 'tidy');
+        await at(w, 'project', 'skill', 'tidy', 'off');
+        await applied(w);
+        gone(w, 'tidy');
+        if (how === 'none') fs.rmSync(recordFile(w));
+        else fs.writeFileSync(recordFile(w), '{"v":1,');
+        const body = await prev(w);
+        assert.deepEqual(stateWarnings(body), how === 'none' ? [MISSING('tidy')] : [MISSING('tidy'), RECORD_UNREADABLE], how);
+        assert.equal((await go(w, body)).status, 200);
+        assert.deepEqual(record(w), { v: 1, plugins: {}, skills: {} }, how);
+        await at(w, 'project', 'skill', 'tidy', null);
+        const later = await prev(w);
+        assert.deepEqual([entry(later, settings).action, stateWarnings(later)], ['unchanged', []], how);
+        await go(w, later);
+        assert.deepEqual(file(w), { skillOverrides: { tidy: 'off' } }, how);
+      }
+    });
   });
 });

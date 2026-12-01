@@ -13,13 +13,13 @@ import { createSessionControl } from '../src/session-control.js';
 import { createAppApi } from '../src/api-app.js';
 import { readHistory, readSubagentHistory } from '../src/collect/history.js';
 import { loadConfig, saveConfig, addProject, removeProject, getOrchestrator, setOrchestrator, setItemState } from '../src/store.js';
-import { preview as realPreview } from '../src/rules.js';
+import { preview as realPreview, apply as realApply } from '../src/rules.js';
 import { createAttachments, MAX_BYTES } from '../src/attachments.js';
 import { collect, findSession, findSessions } from '../src/model.js';
 import { listCommands as realListCommands } from '../src/collect/commands.js';
 import { startOrchestrator } from '../src/orchestrate.js';
 import { spawnAgent } from '../src/spawn.js';
-import { configDir, stateDir, reportsDir, backupsDir } from '../src/paths.js';
+import { configDir, stateDir, reportsDir, backupsDir, projectStateDir } from '../src/paths.js';
 import { lastNonBlank, modeFromRows, promptFromRows, surveyShown, PROMPT_ROWS } from '../src/mode.js';
 import { MODEL_CATALOG } from '../src/models.js';
 import { makeWorld, fakeTmux, TMUX, CLAUDE } from './tmux-fake.js';
@@ -1624,6 +1624,100 @@ describe('plugins and skills (0.6.0, PS, P2a)', () => {
     // 0.6.0 (PS, P2AF): the folder name is now a row's name (the key), so it is sent; a skill file's path is sent only by a preview or an apply
     for (const raw of [...raws, ...errors]) assert.equal(raw.includes('.claude/skills'), false, 'no path of a project skill is sent, except as the relative file path of a preview or an apply');
     assert.ok(raws[4].includes('"name":"p-folder"'), 'the listing names the row by its folder');
+  });
+
+  // 0.6.0 (PS, P2AU, owner answer K2): an entry nika applied is removed by a later Apply once its item has no state; the removal is in the
+  // preview's answer first, and nika's own apply record (in its state dir) is never named in an answer. A world of its own.
+  test('(+) Use Settings after an applied Off: the preview answer shows the removal and Apply removes it; (\u2212) no answer names the apply record or its folder', async () => {
+    const rw = await makeWorld();
+    try {
+      const claudeDir = path.join(rw.root, 'claude');
+      skill(claudeDir, 'tidy', '---\ndescription: Tidy\n---\n');
+      const b = await boot({ world: rw, deps: makeDeps({ preview: realPreview, apply: realApply }), ctxOver: { claudeDir } });
+      const k = rw.project.key;
+      const file = path.join(rw.project.dir, '.claude', 'settings.local.json');
+      const step = async (state) => {
+        assert.equal((await b.call('PUT', `/api/app/projects/${k}/item`, { json: { kind: 'skill', name: 'tidy', state } })).status, 200);
+        const p = await b.call('POST', '/api/app/rules/preview', { json: { project: k } });
+        assert.equal(p.status, 200, JSON.stringify(p.body));
+        const r = await b.call('POST', '/api/app/rules/apply', { json: { project: k, hash: p.body.hash } });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        return [p, r];
+      };
+      const first = await step('off');
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { skillOverrides: { tidy: 'off' } });
+      const second = await step(null);
+      const s = second[0].body.files.find((f) => f.path === '.claude/settings.local.json');
+      assert.equal(s.action, 'update');
+      assert.ok(s.diff.split('\n').includes('-    "tidy": "off"'), s.diff);
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { skillOverrides: {} });
+      assert.ok(fs.existsSync(path.join(projectStateDir(k, rw.env), 'apply-record.json')), 'the record is there, so the checks below look at real answers');
+      for (const res of [...first, ...second]) {
+        for (const bad of ['apply-record', `projects/${k}`, projectStateDir(k, rw.env)]) assert.equal(res.raw.includes(bad), false, `${bad} in ${res.raw.slice(0, 160)}`);
+      }
+    } finally {
+      rw.cleanup();
+    }
+  });
+
+  // 0.6.0 (PS, P2AU): the apply record's two answers end to end: a record that cannot be saved after the write (200 with `warnings`),
+  // and a pending removal whose record cannot be cut before the first write (409 refused, nothing written). Each a world of its own.
+  const readOnly = { skip: process.getuid?.() === 0 && 'root ignores a read-only folder' };
+  const routeApply = async (b, k) => {
+    const p = await b.call('POST', '/api/app/rules/preview', { json: { project: k } });
+    assert.equal(p.status, 200, JSON.stringify(p.body));
+    return b.call('POST', '/api/app/rules/apply', { json: { project: k, hash: p.body.hash } });
+  };
+
+  test('(+) a record that cannot be saved: POST /api/app/rules/apply answers 200 with the files written and the warning in warnings', readOnly, async () => {
+    const rw = await makeWorld();
+    try {
+      const b = await boot({ world: rw, deps: makeDeps({ preview: realPreview, apply: realApply }), ctxOver: { claudeDir: path.join(rw.root, 'claude') } });
+      const state = projectStateDir(rw.project.key, rw.env);
+      fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+      fs.chmodSync(state, 0o500);
+      let r;
+      try {
+        r = await routeApply(b, rw.project.key);
+      } finally {
+        fs.chmodSync(state, 0o700);
+      }
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.ok(r.body.written.includes('rules/orchestration.md'), JSON.stringify(r.body));
+      assert.deepEqual(r.body.warnings, ['the apply record was not saved; a later Not set may not undo this Apply']);
+      assert.deepEqual(fs.readdirSync(state), []);
+    } finally {
+      rw.cleanup();
+    }
+  });
+
+  test('(\u2212) a pending removal whose record cannot be cut: POST /api/app/rules/apply answers 409 refused with the fixed text, no path of the state folder, and writes nothing', readOnly, async () => {
+    const rw = await makeWorld();
+    try {
+      const claudeDir = path.join(rw.root, 'claude');
+      skill(claudeDir, 'tidy', '---\ndescription: Tidy\n---\n');
+      const b = await boot({ world: rw, deps: makeDeps({ preview: realPreview, apply: realApply }), ctxOver: { claudeDir } });
+      const k = rw.project.key;
+      const file = path.join(rw.project.dir, '.claude', 'settings.local.json');
+      const set = async (state) => assert.equal((await b.call('PUT', `/api/app/projects/${k}/item`, { json: { kind: 'skill', name: 'tidy', state } })).status, 200);
+      await set('off');
+      assert.equal((await routeApply(b, k)).status, 200);
+      await set(null);
+      const state = projectStateDir(k, rw.env);
+      const before = [fs.readFileSync(file, 'utf8'), fs.readFileSync(path.join(state, 'apply-record.json'), 'utf8')];
+      fs.chmodSync(state, 0o500);
+      let r;
+      try {
+        r = await routeApply(b, k);
+      } finally {
+        fs.chmodSync(state, 0o700);
+      }
+      assert.deepEqual([r.status, r.body], [409, { error: 'refused', message: 'nika could not update its apply record, so nothing was written' }]);
+      for (const bad of ['apply-record', `projects/${k}`, state, rw.root]) assert.equal(r.raw.includes(bad), false, `${bad} in ${r.raw}`);
+      assert.deepEqual([fs.readFileSync(file, 'utf8'), fs.readFileSync(path.join(state, 'apply-record.json'), 'utf8')], before);
+    } finally {
+      rw.cleanup();
+    }
   });
 });
 
