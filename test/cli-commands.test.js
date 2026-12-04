@@ -15,6 +15,7 @@ import { deniedTools } from '../src/spawn.js';
 import { reportsDir, projectStateDir } from '../src/paths.js';
 import { listProjects, getOrchestrator, setOrchestrator } from '../src/store.js';
 import { fakeTmux, makeWorld, TMUX } from './tmux-fake.js';
+import { preview as rulesPreview, apply as rulesApply } from '../src/rules.js';
 
 const APP_ID = 'io.github.qmpwwsd.nika';
 const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
@@ -813,6 +814,7 @@ describe('rules', () => {
   // 0.6.0 (PS, P2AU): the apply's own warnings print after written: and backups:, one warning: line each, as the preview's do
   test('(+) a record that cannot be written: apply still writes the files and prints one warning: line after written: and backups:', { skip: process.getuid?.() === 0 && 'root ignores a read-only folder' }, async () => {
     const w = await world();
+    fs.writeFileSync(path.join(w.project.dir, 'CLAUDE.md'), '# acme-api\n'); // 0.6.0 (LC): a file that was there before, so a backup folder is made
     const state = projectStateDir(w.project.key, w.env);
     fs.mkdirSync(state, { recursive: true, mode: 0o700 });
     fs.chmodSync(state, 0o500);
@@ -857,11 +859,48 @@ describe('rules', () => {
 
   test('(\u2212) a normal apply prints no warning: line after backups:', async () => {
     const w = await world();
+    fs.writeFileSync(path.join(w.project.dir, 'CLAUDE.md'), '# acme-api\n'); // 0.6.0 (LC): a file that was there before, so a backup folder is made
     const a = await cli(['rules', 'apply', '--yes'], { env: w.cliEnv, cwd: w.nested });
     assert.equal(a.code, 0, a.err);
     assert.match(a.out, /\nbackups: [^\n]+\n$/, 'backups: is the last line');
     assert.doesNotMatch(a.out, /apply record/);
     assert.equal(fs.existsSync(path.join(projectStateDir(w.project.key, w.env), 'apply-record.json')), true, 'the record was written');
+  });
+
+  // 0.6.0 (LC): nika backs up only a file that was there before, so apply names the backup folder only when a written file was an update in
+  // the preview
+  const BACKUPS = '/state/backups/acme-api/20261113T000000Z';
+  const act = (file, action) => ({ path: file, action, diff: '' });
+  const MIXED = [act('rules/orchestration.md', 'create'), act('CLAUDE.md', 'update'), act('.gitignore', 'update')];
+  test('(+) the lines after an apply name the backup folder when a written file was an update, and apply prints exactly those lines', async () => {
+    const { appliedLines } = await import('../src/cli.js');
+    assert.equal(appliedLines({ written: ['rules/orchestration.md', 'CLAUDE.md'], backupDir: BACKUPS }, MIXED), `written: rules/orchestration.md, CLAUDE.md\nbackups: ${BACKUPS}\n`);
+    const src = fs.readFileSync(new URL('../src/cli.js', import.meta.url), 'utf8');
+    assert.match(src, /\n  cx\.out\.write\(appliedLines\(done, p\.files\)\);\n/);
+  });
+
+  test('(\u2212) the lines after an apply name no backup folder when no written file was an update', async () => {
+    const { appliedLines } = await import('../src/cli.js');
+    assert.equal(appliedLines({ written: [], backupDir: BACKUPS }, MIXED), 'written: \n');
+    assert.equal(appliedLines({ written: ['rules/orchestration.md'], backupDir: BACKUPS }, MIXED), 'written: rules/orchestration.md\n', 'updates in the preview that were not written');
+    const fresh = [act('rules/orchestration.md', 'create'), act('CLAUDE.md', 'create')];
+    assert.equal(appliedLines({ written: ['rules/orchestration.md', 'CLAUDE.md'], backupDir: BACKUPS }, fresh), 'written: rules/orchestration.md, CLAUDE.md\n');
+  });
+
+  test('(\u2212) a first apply that only creates files makes no backup folder, and apply names none', async () => {
+    const { appliedLines } = await import('../src/cli.js');
+    const w = await world();
+    const p = await rulesPreview(w.project, { env: w.cliEnv });
+    const done = await rulesApply(w.project, { hash: p.body.hash }, { env: w.cliEnv });
+    assert.equal(done.status, 200);
+    assert.deepEqual(done.body.written, ['rules/orchestration.md', 'CLAUDE.md']);
+    assert.equal(fs.existsSync(done.body.backupDir), false, 'no folder was made');
+    assert.equal(appliedLines(done.body, p.body.files), 'written: rules/orchestration.md, CLAUDE.md\n');
+    const other = await world();
+    const a = await cli(['rules', 'apply', '--yes'], { env: other.cliEnv, cwd: other.nested });
+    assert.equal(a.code, 0, a.err);
+    assert.match(a.out, /\nwritten: rules\/orchestration\.md, CLAUDE\.md\n$/, 'written: is the last line');
+    assert.doesNotMatch(a.out, /^backups:/m);
   });
 });
 

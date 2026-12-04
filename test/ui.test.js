@@ -152,7 +152,7 @@ describe('HTML pages under the strict CSP', () => {
 
   test('(+) index.html: app-only controls are marked so the browser tier removes them', () => {
     const src = read('index.html');
-    assert.match(src, /<body[^>]*data-tier="browser"/);
+    assert.doesNotMatch(src, /<body\b[^>]*data-tier/); // 0.6.0 (LC): boot() names the tier, the file ships none
     assert.match(src, /<nav\b[^>]*data-app-only/);
     assert.match(src, /data-browser-only/);
   });
@@ -1579,5 +1579,81 @@ describe('0.6.0 (NAV): the dashboard keys hand off through go() (decision 1, des
     assert.doesNotMatch(code(topFn(app, 'initControls')), /kbd\[data-mod\]|\[data-nav\]|aria-keyshortcuts', `\$\{MAC/);
     assert.doesNotMatch(code(app), /kbd\[data-mod\]/);
     assert.match(app, /^import \{[^}]*\bnavKey\b[^}]*\} from '\.\/shortcuts\.js';$/m);
+  });
+});
+
+// 0.6.0 (LC): the page ships no tier and the shell stays unseen until boot() names one, so it never lays out as the wrong tier
+describe('0.6.0 (LC): the page shell waits for its tier (first paint)', () => {
+  /** Selector parts of every rule in index.html's stylesheets that name the .app shell and hide it, whatever the media or container query around it. */
+  function hidesShell() {
+    const sheets = [...read('index.html').matchAll(/<link rel="stylesheet" href="\/([a-z-]+\.css)"/g)].map((m) => m[1]);
+    assert.deepEqual(sheets, ['tokens.css', 'app.css', 'side.css', 'side-rail.css']);
+    const hide = /(?:^|;)\s*(?:visibility\s*:\s*(?:hidden|collapse)|display\s*:\s*none|content-visibility\s*:\s*hidden|opacity\s*:\s*0)\s*(?:!important\s*)?(?:;|$)/;
+    const found = [];
+    for (const f of sheets) {
+      for (const [, sel, decl] of read(f).replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (!hide.test(decl.trim())) continue;
+        for (const part of sel.split(',').map((x) => x.trim())) if (/\.app(?![\w-])[^\s>+~]*$/.test(part)) found.push(`${f}: ${part} {${decl.trim()}}`);
+      }
+    }
+    return found;
+  }
+
+  test('(+) index.html has one body tag with no data-tier, and app.css hides .app while body has none', () => {
+    const src = read('index.html');
+    assert.deepEqual(src.match(/<body\b[^>]*>/g), ['<body>']);
+    assert.ok(hidesShell().includes('app.css: body:not([data-tier]) .app {visibility: hidden;}'), hidesShell().join(' | '));
+  });
+
+  test('(\u2212) no rule hides .app once a tier is set: the only rule that hides the shell is scoped to a body without data-tier', () => {
+    assert.deepEqual(hidesShell(), ['app.css: body:not([data-tier]) .app {visibility: hidden;}']);
+  });
+
+  /** boot() from app.js with every DOM entry point logged; storage reads (load, loadFlag) touch no DOM and are not logged. */
+  async function bootLog(isApp) {
+    const app = read('app.js');
+    const fn = new RegExp('\nasync function boot\\(\\) \\{[^]*?\n\\}\n').exec(app)?.[0];
+    assert.ok(fn, 'app.js defines boot()');
+    const log = [];
+    const call = (name, result) => () => { log.push(name); return result; };
+    const dataset = new Proxy({}, { set: (t, k, v) => { log.push(`body.dataset.${String(k)}=${v}`); t[k] = v; return true; } });
+    const ctx = {
+      isApp, MAC: false, SINCE: ['7d'], state: {}, console: { error() {} },
+      load: (key, fallback) => fallback, loadFlag: () => false,
+      document: { body: { dataset } },
+      $: call('$', null), $$: call('$$', []),
+      wireNav: call('wireNav'), initDialogs: call('initDialogs'), initMenus: call('initMenus'), initControls: call('initControls'), initKeys: call('initKeys'),
+      wireWindowKeys: call('wireWindowKeys'), windowCommand: call('windowCommand'), route: call('route'), refresh: call('refresh'),
+    };
+    await vm.runInNewContext(`${fn}\nboot()`, ctx);
+    return log;
+  }
+
+  test('(+) boot() sets the tier before any other DOM work, in both tiers', async () => {
+    for (const [isApp, tier] of [[false, 'browser'], [true, 'app']]) {
+      const log = await bootLog(isApp);
+      assert.equal(log[0], `body.dataset.tier=${tier}`, log.join(' > '));
+      assert.ok(log.length > 5 && log.includes('route'), `the rest of boot() ran: ${log.join(' > ')}`);
+      assert.equal(log.filter((x) => x.startsWith('body.dataset.')).length, 1);
+    }
+  });
+});
+
+// 0.6.0 (LC): the "!" of a field error is only a picture: empty alternative text keeps it out of the accessibility tree
+describe('0.6.0 (LC): the "!" before an error message is drawn, never read', () => {
+  /** Every ::before / ::after rule of the stylesheets that sets content, with its values in order (comments removed). */
+  const generated = () => CSS.flatMap((f) => [...read(f).replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([, sel]) => /::?(?:before|after)\b/.test(sel))
+    .map(([, sel, decl]) => ({ at: `${f}: ${sel.trim()}`, content: [...decl.matchAll(/(?:^|;)\s*content\s*:\s*([^;]+?)\s*(?=;|$)/g)].map((m) => m[1]) }))
+    .filter((r) => r.content.length));
+
+  test('(+) .err::before has a plain content line for engines without the syntax, then the "!" with empty alternative text', () => {
+    assert.deepEqual(generated().find((r) => r.at === 'app.css: .err::before')?.content, ['"!"', '"!" / ""']);
+  });
+
+  test('(\u2212) no ::before or ::after that draws a glyph is left without empty alternative text in its last content value', () => {
+    const drawn = generated().filter((r) => r.content.some((v) => !/^(?:""|''|none|normal)$/.test(v)));
+    assert.ok(drawn.some((r) => r.at === 'app.css: .err::before'), 'the scan sees the error mark');
+    for (const r of drawn) assert.match(r.content.at(-1), /\/\s*""$/, r.at);
   });
 });

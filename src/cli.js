@@ -499,6 +499,15 @@ async function confirm(cx, question) {
   }
 }
 
+/**
+ * 0.6.0 (LC): what `rules apply` prints after a 200 answer; `files` are the preview's. nika backs up only a file that was there before,
+ * so a backup folder was made, and is named, only when a written file was an `update` there.
+ */
+export function appliedLines(done, files) {
+  const backedUp = files.some((f) => f.action === 'update' && done.written.includes(f.path));
+  return `written: ${done.written.join(', ')}\n${backedUp ? `backups: ${clean(done.backupDir, 500)}\n` : ''}`;
+}
+
 async function rulesCmd(rest, cx) {
   const [sub, ...args] = rest;
   if (sub !== 'preview' && sub !== 'apply') throw new UsageError('usage: nika rules preview|apply [dir] [--yes] [--overwrite-foreign] [--gitignore]');
@@ -525,7 +534,7 @@ async function rulesCmd(rest, cx) {
     if (!(await confirm(cx, 'Apply? [y/N] '))) throw new CliError('not applied (declined); nothing was written', 3);
   }
   const done = ok(await rulesApply(project, { hash: p.hash, overwriteForeign: overwrite, gitignore }, ctx));
-  cx.out.write(`written: ${done.written.join(', ')}\nbackups: ${clean(done.backupDir, 500)}\n`);
+  cx.out.write(appliedLines(done, p.files));
   // 0.6.0 (PS, P2AU): the apply's own warnings (the Apply record was not saved), one line each, as the preview prints its warnings
   for (const w of Array.isArray(done.warnings) ? done.warnings : []) if (typeof w === 'string') cx.out.write(`warning: ${clean(w, 300)}\n`);
   return 0;

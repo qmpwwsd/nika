@@ -77,7 +77,8 @@ kbd { font: var(--fs-cap)/1 var(--mono); padding: 2px 5px; border: 1px solid var
 .field.wide { max-width: 420px; }
 .help { margin: 0; color: var(--text-muted); font-size: var(--fs-small); }
 .err { margin: 0; display: flex; gap: 6px; align-items: flex-start; color: var(--danger); font-size: var(--fs-small); font-weight: 600; }
-.err::before { content: "!"; flex: none; display: inline-grid; place-items: center; width: 14px; height: 14px; margin-top: 1px; border-radius: 50%; background: var(--danger); color: var(--surface); font-size: 10px; }
+/* 0.6.0 (LC): the second content line gives the "!" empty alternative text, so it is drawn and never read; an engine without that syntax keeps the first */
+.err::before { content: "!"; content: "!" / ""; flex: none; display: inline-grid; place-items: center; width: 14px; height: 14px; margin-top: 1px; border-radius: 50%; background: var(--danger); color: var(--surface); font-size: 10px; }
 input[type="text"], input[type="search"], input[type="number"], select, textarea {
   min-height: var(--h-ctl-lg); padding: 4px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-md);
   background: var(--surface); color: var(--text); width: 100%;
@@ -149,6 +150,8 @@ legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
 
 /* ---------- shell: sidebar + main ---------- */
 .app { display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); height: 100vh; }
+/* 0.6.0 (LC): the shell is not drawn or read until boot() names the tier, so the page never lays out as the other one */
+body:not([data-tier]) .app { visibility: hidden; }
 body[data-tier="browser"] .app { grid-template-columns: minmax(0, 1fr); }
 .brand-inline .logo { width: 20px; height: 20px; fill: none; stroke: var(--text); stroke-width: 2; }
 .brand-inline .logo circle:first-child { fill: var(--text); }
