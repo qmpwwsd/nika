@@ -123,12 +123,19 @@
 
     <section class="screen" data-screen="settings" aria-labelledby="set-h" hidden data-app-only>
       <header class="bar"><h1 id="set-h" tabindex="-1">Settings</h1><p class="sub">Defaults for every project, saved to <code>config.json</code> in nika's config folder. Each project can change its plugins and skills on its page.</p></header>
-      <div class="scroll">
+      <div class="scroll" id="set-scroll">
         <div class="set-grid">
           <nav class="set-index" aria-label="Settings sections">
-            <a href="#settings" data-jump="s-appearance">Appearance</a><a href="#settings" data-jump="s-models">Models</a><a href="#settings" data-jump="s-compact">Auto-compact</a><a href="#settings" data-jump="s-rc">Remote Control</a><a href="#settings" data-jump="s-perm">Permission mode</a><a href="#settings" data-jump="s-panes">Panes and limits</a><a href="#settings" data-jump="s-fit">Session window</a><a href="#settings" data-jump="s-attach">Attachments</a><a href="#settings" data-jump="s-tpl">Rules template</a><a href="#settings" data-jump="s-plugins">Plugins</a><a href="#settings" data-jump="s-skills">Skills</a>
+            <ul><li><a href="#settings/appearance" data-sec="appearance"><span>Appearance</span></a></li></ul>
+            <p class="set-grp" id="sg-agents">Agents</p>
+            <ul aria-labelledby="sg-agents"><li><a href="#settings/models" data-sec="models"><span>Models</span></a></li><li><a href="#settings/compact" data-sec="compact"><span>Auto-compact</span></a></li><li><a href="#settings/rc" data-sec="rc"><span>Remote Control</span></a></li><li><a href="#settings/perm" data-sec="perm"><span>Permission mode</span></a></li><li><a href="#settings/panes" data-sec="panes"><span>Panes and limits</span></a></li></ul>
+            <p class="set-grp" id="sg-sessions">Sessions</p>
+            <ul aria-labelledby="sg-sessions"><li><a href="#settings/fit" data-sec="fit"><span>Session window</span></a></li><li><a href="#settings/attach" data-sec="attach"><span>Attachments</span></a></li></ul>
+            <p class="set-grp" id="sg-projects">Projects</p>
+            <ul aria-labelledby="sg-projects"><li><a href="#settings/tpl" data-sec="tpl"><span>Rules template</span></a></li><li><a href="#settings/plugins" data-sec="plugins"><span>Plugins</span></a></li><li><a href="#settings/skills" data-sec="skills"><span>Skills</span></a></li></ul>
           </nav>
           <div>
+            <div class="set-secmenu" id="set-secmenu"></div>
             <form id="set-form" novalidate>
               <div class="alert err-sum" data-kind="danger" role="alert" id="set-sum" hidden tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg><p id="set-sum-text"></p></div>
 
@@ -232,21 +239,21 @@
                 <h2 id="s-tpl-h">Rules template</h2>
                 <div class="field wide"><label for="set-tpl">Template for rules/orchestration.md</label><select id="set-tpl" aria-describedby="set-tpl-help"></select><p class="help" id="set-tpl-help">Local templates are Markdown files in the <code>templates</code> folder next to config.json. Projects whose rules came from another template show “Rules outdated”.</p></div>
               </section>
-              <div class="savebar" id="set-bar" hidden><span>Unsaved changes</span><span class="sp"></span><button type="button" class="btn" id="set-discard">Discard</button><button type="submit" class="btn primary" id="set-save">Save changes</button></div>
             </form>
             <section class="set-sec" id="s-plugins" aria-labelledby="s-plugins-h">
               <h2 id="s-plugins-h">Plugins</h2>
-              <p>Saved as soon as you pick. Not set: nika leaves this item alone in each project's file.</p>
+              <p>Defaults for every project. Each pick is saved at once and reaches a project when you apply rules there.</p>
               <div id="ps-set-plugins"></div>
             </section>
             <section class="set-sec" id="s-skills" aria-labelledby="s-skills-h">
               <h2 id="s-skills-h">Skills</h2>
-              <p>Saved as soon as you pick. Not set: nika leaves this item alone in each project's file.</p>
+              <p>Defaults for every project. Each pick is saved at once and reaches a project when you apply rules there.</p>
               <div id="ps-set-skills"></div>
             </section>
           </div>
         </div>
       </div>
+      <footer class="savebar" id="set-bar" hidden><span class="where" id="set-where"></span><span class="sp"></span><button type="button" class="btn" id="set-discard">Discard</button><button type="submit" form="set-form" class="btn primary" id="set-save">Save changes</button></footer>
     </section>
   </main>
 </div>
@@ -293,7 +300,7 @@
 </dialog>
 
 <dialog id="dlg-plugins" class="dlg-plugins" aria-labelledby="pl-h" aria-describedby="pl-d" data-app-only>
-  <div class="dlg-head"><div><h2 id="pl-h" tabindex="-1"></h2><p id="pl-d">Each pick is saved at once. Apply rules writes them into <code>.claude/settings.local.json</code>.</p></div><button type="button" class="btn icon ghost" data-close id="pl-x" data-fk="pl-x" aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div class="dlg-head"><div><h2 id="pl-h" tabindex="-1"></h2><p id="pl-d">Each pick is saved at once. Apply rules writes them into <code>.claude/settings.local.json</code>.</p><p class="muted">Defaults for every project are in <a href="#settings/plugins" id="pl-set">Settings &rsaquo; Plugins</a>.</p></div><button type="button" class="btn icon ghost" data-close id="pl-x" data-fk="pl-x" aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div class="dlg-body">
     <section class="ps-sec" aria-labelledby="pl-plugins-h"><h3 id="pl-plugins-h">Plugins</h3><div id="pl-plugins"></div></section>
     <section class="ps-sec" aria-labelledby="pl-skills-h"><h3 id="pl-skills-h">Skills</h3><div id="pl-skills"></div></section>

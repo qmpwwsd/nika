@@ -4,9 +4,14 @@
 // 0.6.0 (PS, P2a): the Plugins and Skills sections sit after the form, in the same grid beside the section index. A pick there is
 // saved at once (PUT /api/app/settings/item, ps.js) and never counts as an unsaved change; a project's own choices are saved on
 // its page.
+// 0.6.0 (PSUX, design-060-psux 1): one page at a time, picked from the section list beside it (or, in a narrow column, from one
+// "Section: <page>" menu). A switch replaces this history entry's address (#settings/<id>) and keeps its Back stamp, so one Back
+// leaves Settings. The form's pages stay in the one form, only hidden, so typed edits survive a switch; the footer bar names the
+// pages that hold them, and a refused Save shows the first bad field's page.
 import { appFetch, applyTheme } from './api.js';
 import { h, icon } from './dom.js';
-import { $, $$, state, hooks, RX, toast, announce, errText, fieldError, setBusy, syncRadioCards } from './ui.js';
+import { $, $$, state, hooks, RX, toast, announce, errText, fieldError, setBusy, syncRadioCards, menuEl } from './ui.js';
+import { SETTINGS_SECTIONS } from './nav.js';
 import { CUSTOM, MODEL_ID, MODEL_HINT, fillModelSelect } from './models-ui.js';
 import { loadSettings, loadModels } from './project.js';
 import { compactPreview } from './ctx.js';
@@ -17,12 +22,24 @@ let templates = [];
 let snapshot = ''; // JSON of formValue() as last populated or saved: the form has unsaved changes when it differs
 let wired = false;
 let psPanel = null; // 0.6.0 (PS, P2a): the Plugins and Skills sections, made on the first visit
+let current = null; // 0.6.0 (PSUX): the page on screen, a listed id whose section exists
+let fixPages = new Set(); // 0.6.0 (PSUX): the pages a refused Save marked "Needs a fix", while they still hold an invalid field
+let menuKey = ''; // 0.6.0 (PSUX): what the narrow menu was last drawn for
 
 const ROLES = ['orchestrator', 'reasoner', 'builder', 'scout'];
 const roleSel = (r) => $(`#set-model-${r}`);
 const roleCustom = (r) => $(`#set-model-${r}-custom`);
 
 const PCT_MSG = 'Choose a whole number from 20 to 95.';
+
+// 0.6.0 (PSUX): the page each part of the form's shape (formValue) sits on, to name the pages that hold unsaved edits
+const GROUP_PAGE = { ui: 'appearance', models: 'models', compaction: 'compact', remoteControl: 'rc', permissionMode: 'perm', panePlacement: 'panes', limits: 'panes', fit: 'fit', attachments: 'attach', rules: 'tpl' };
+// 0.6.0 (PSUX): a page's marker, never colour alone: its own icon, its words (for a screen reader in the list, shown in the menu)
+// and its own colour (app.css .set-mark, .set-mk). Needs a fix replaces Unsaved.
+const MARKS = {
+  edit: { icon: 'm-edits', sr: ', unsaved changes', title: 'Unsaved changes', word: 'Unsaved', away: 'Unsaved elsewhere' },
+  fix: { icon: 'warn', sr: ', needs a fix', title: 'Needs a fix', word: 'Needs a fix', away: 'Needs a fix elsewhere' },
+};
 const DEFAULT_COMPACT = { enabled: true, pct: 80, window: 400000 };
 
 const form = () => $('#set-form');
@@ -126,6 +143,143 @@ function syncBar() {
   const was = bar.hidden;
   bar.hidden = JSON.stringify(formValue()) === snapshot;
   if (was && !bar.hidden) announce('Unsaved changes. Save or discard them at the bottom.');
+  syncMarks();
+}
+
+// ---- 0.6.0 (PSUX): the pages ----
+
+/** The section of a listed page, else null: an id passes the list before it names an element, so no other string becomes one. */
+const pageEl = (id) => (SETTINGS_SECTIONS.includes(id) ? document.getElementById(`s-${id}`) : null);
+const pageLinks = () => $$('.set-index a[data-sec]');
+/** A page's name as the section list shows it (the link's first child; markers come after it). */
+const labelOf = (id) => pageLinks().find((a) => a.dataset.sec === id)?.firstElementChild?.textContent ?? '';
+/** The page a field sits on, found by its element, never by a string. */
+const pageOf = (field) => SETTINGS_SECTIONS.find((id) => pageEl(id) === field.closest('.set-sec')) ?? null;
+
+/** The pages whose part of the form differs from the saved state, in page order. */
+function dirtyPages() {
+  if ($('#set-bar').hidden || !snapshot) return [];
+  const now = formValue();
+  const was = JSON.parse(snapshot);
+  const groups = Object.keys(GROUP_PAGE).filter((g) => JSON.stringify(now[g]) !== JSON.stringify(was[g]));
+  return SETTINGS_SECTIONS.filter((id) => groups.some((g) => GROUP_PAGE[g] === id));
+}
+
+/** Each page's marker now: 'fix', 'edit' or null. A page leaves "Needs a fix" once it holds no invalid field. */
+function pageMarks() {
+  const dirty = dirtyPages();
+  for (const id of [...fixPages]) if (!$('[aria-invalid="true"]', pageEl(id))) fixPages.delete(id);
+  return Object.fromEntries(SETTINGS_SECTIONS.map((id) => [id, fixPages.has(id) ? 'fix' : dirty.includes(id) ? 'edit' : null]));
+}
+
+/** A marker's icon in its own colour (data-k), for the list. */
+function markIcon(kind) {
+  const ic = icon(MARKS[kind].icon, 'ic set-mark');
+  if (kind === 'fix') ic.setAttribute('data-k', 'err');
+  return ic;
+}
+
+/** A marker with its visible words, for the menu: its icon, then the words (after ", " for a screen reader in an item). */
+const markWords = (kind, words, sep) => h('span', { class: 'set-mk', 'data-k': kind === 'fix' ? 'err' : 'edit' },
+  sep ? h('span', { class: 'sr-only', text: ', ' }) : null, icon(MARKS[kind].icon), h('span', { text: words }));
+
+/**
+ * The list's markers, the footer bar's page names and the narrow menu, from the form as it is now.
+ * 0.6.0 (PSUX): a marker, and the bar's names, are drawn again only when they change, and a list link keeps its label: only the
+ * marker after it is swapped. Leaving an edited field runs this between a press's mousedown and its click, and an element removed
+ * or put back in between gets no click.
+ */
+function syncMarks() {
+  const marks = pageMarks();
+  for (const a of pageLinks()) {
+    const kind = marks[a.dataset.sec];
+    if ((a.dataset.mark ?? '') === (kind ?? '')) continue;
+    a.dataset.mark = kind ?? '';
+    for (const n of [...a.childNodes].slice(1)) n.remove(); // the label stays in place, so a press on it still clicks
+    if (kind) a.append(h('span', { class: 'sr-only', text: MARKS[kind].sr }), markIcon(kind));
+    if (kind) a.setAttribute('title', MARKS[kind].title);
+    else a.removeAttribute('title');
+  }
+  drawWhere(dirtyPages());
+  drawMenu(marks);
+}
+
+/** The footer bar's words: the first two pages with unsaved edits as buttons, then how many more. */
+function drawWhere(pages) {
+  const where = $('#set-where');
+  if ((where.dataset.pages ?? '') === pages.join(' ')) return;
+  where.dataset.pages = pages.join(' ');
+  const name = (id) => h('button', { type: 'button', class: 'btn link', text: labelOf(id), onclick: () => switchTo(id) });
+  const words = [];
+  pages.slice(0, pages.length > 2 ? 2 : pages.length).forEach((id, i) => words.push(...(i ? [pages.length === 2 ? ' and ' : ', '] : []), name(id)));
+  if (pages.length > 2) words.push(` and ${pages.length - 2} more`);
+  where.replaceChildren(...(pages.length ? ['Unsaved changes in ', ...words] : []));
+}
+
+/**
+ * The narrow column's menu (owner 2026-12-01): "Section: <page>", the groups as labels, one item per page with its marker. It is
+ * drawn again on every switch, so a pick leaves no open menu behind to take the focus back from the page's h2.
+ * 0.6.0 (PSUX): without a switch, while the button would read the same, the button stays and only the items are replaced. Leaving
+ * an edited field runs this between a press's mousedown and its click, and a button removed in between gets no click.
+ */
+function drawMenu(marks, force = false) {
+  const host = $('#set-secmenu');
+  const key = JSON.stringify([current, marks]);
+  if (!host || !current || (!force && key === menuKey)) return;
+  menuKey = key;
+  const others = SETTINGS_SECTIONS.filter((id) => id !== current && marks[id]);
+  const away = others.some((id) => marks[id] === 'fix') ? 'fix' : others.length ? 'edit' : null;
+  const words = `Section: ${labelOf(current)}`;
+  const items = [];
+  for (const ul of $$('.set-index ul')) {
+    const head = ul.getAttribute('aria-labelledby');
+    if (head) items.push({ heading: document.getElementById(head)?.textContent ?? '' });
+    for (const a of $$('a[data-sec]', ul)) {
+      const id = a.dataset.sec;
+      const kind = marks[id];
+      items.push({ text: labelOf(id), fk: `secmenu:${id}`, current: id === current, run: () => switchTo(id), content: [h('span', { text: labelOf(id) }), kind ? markWords(kind, MARKS[kind].word, true) : null] });
+    }
+  }
+  const fresh = menuEl(away ? `${words}, ${MARKS[away].away}` : words, items, 'set-secmenu', [h('span', { text: words }), away ? markWords(away, MARKS[away].away) : null, icon('chev')]);
+  const btnKey = JSON.stringify([current, away]); // all the button's words come from these two
+  const old = host.firstElementChild;
+  if (!force && old && host.dataset.btn === btnKey) {
+    $('.menu', old).replaceChildren(...$('.menu', fresh).children);
+    return;
+  }
+  host.dataset.btn = btnKey;
+  host.replaceChildren(fresh);
+}
+
+/** Shows one page (an unlisted or missing one is Appearance): the list marks it current, the title names it. */
+function show(id) {
+  current = pageEl(id) ? id : 'appearance';
+  for (const sec of SETTINGS_SECTIONS) {
+    const el = pageEl(sec);
+    if (el) el.hidden = sec !== current;
+  }
+  for (const a of pageLinks()) {
+    if (a.dataset.sec === current) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+  document.title = `${labelOf(current)} \u00b7 Settings \u00b7 nika`;
+  drawMenu(pageMarks(), true);
+}
+
+/** A switch inside Settings: this entry's address is replaced (its Back stamp kept; no hashchange, no new entry), then the page shows. */
+function switchTo(id, { focus = true } = {}) {
+  if (!pageEl(id)) return;
+  try {
+    history.replaceState(history.state, '', `#settings/${id}`);
+  } catch {
+    // WebKit limits how often an address may be replaced; the page still switches
+  }
+  show(id);
+  $('#set-scroll').scrollTop = 0;
+  if (!focus) return;
+  const head = $('h2', pageEl(id));
+  head.tabIndex = -1;
+  head.focus({ preventScroll: true });
 }
 
 function populate() {
@@ -152,6 +306,8 @@ function populate() {
   syncCompact();
   snapshot = JSON.stringify(formValue());
   $('#set-bar').hidden = true;
+  fixPages.clear();
+  syncMarks();
 }
 
 /**
@@ -200,7 +356,15 @@ async function save(e) {
   if ($('#set-bar').hidden) return; // nothing changed: Enter and Mod+Enter send nothing
   const bad = validate();
   if (bad.length) {
-    summary(`${bad.length} field${bad.length === 1 ? ' needs' : 's need'} a fix before saving. Each one is marked below.`);
+    // 0.6.0 (PSUX): each page that holds a bad field is marked; the first one in page order is shown, with its field focused
+    const pages = SETTINGS_SECTIONS.map((id) => [id, bad.filter((f) => pageOf(f) === id).length]).filter(([, n]) => n);
+    const n = bad.length;
+    summary(pages.length > 1 ? `${n} fields need a fix before saving: ${pages.map(([id, k]) => `${k} on ${labelOf(id)}`).join(', ')}.`
+      : pages.length ? `${n} field${n === 1 ? ' needs' : 's need'} a fix before saving, on the ${labelOf(pages[0][0])} page.`
+        : `${n} field${n === 1 ? ' needs' : 's need'} a fix before saving.`);
+    fixPages = new Set(pages.map(([id]) => id));
+    if (pages.length) switchTo(pages[0][0], { focus: false });
+    syncMarks();
     bad[0].focus();
     return;
   }
@@ -242,7 +406,10 @@ function wire() {
     syncCompact();
     syncBar();
   });
-  $('#set-compact-pct').addEventListener('blur', () => compactError($('#set-compact').checked && !compactPctOk() ? PCT_MSG : ''));
+  $('#set-compact-pct').addEventListener('blur', () => {
+    compactError($('#set-compact').checked && !compactPctOk() ? PCT_MSG : '');
+    syncMarks(); // 0.6.0 (PSUX): a field that is valid again takes its page out of "Needs a fix"
+  });
   f.addEventListener('submit', save);
   $('#set-discard').addEventListener('click', () => {
     populate();
@@ -256,6 +423,7 @@ function wire() {
     });
     roleCustom(r).addEventListener('blur', () => {
       if (!roleCustom(r).hidden) fieldError(roleCustom(r), MODEL_ID.test(roleCustom(r).value.trim()) ? '' : MODEL_HINT);
+      syncMarks();
     });
   }
   for (const input of $$('[data-rx]', f)) {
@@ -263,6 +431,7 @@ function wire() {
       if (input.disabled) return;
       const [re, msg] = RX[input.dataset.rx];
       fieldError(input, re.test(input.value.trim()) && (input.dataset.rx === 'prefix' || input.value.trim() !== '') ? '' : msg);
+      syncMarks();
     });
   }
   for (const b of $$('[data-step]', f)) {
@@ -273,20 +442,19 @@ function wire() {
       i.dispatchEvent(new Event('input', { bubbles: true }));
     });
   }
-  for (const a of $$('[data-jump]', $('.set-index'))) { // 0.6.0 (PS, P2a): the index sits beside the form in one grid, not inside it
+  for (const a of pageLinks()) { // 0.6.0 (PSUX): a plain click switches the page; a middle or modifier click is the browser's
     a.addEventListener('click', (e) => {
-      e.preventDefault(); // the link only scrolls; it must not change the route
-      const sec = document.getElementById(a.dataset.jump);
-      sec.scrollIntoView({ block: 'start' });
-      const head = $('h2', sec);
-      head.tabIndex = -1;
-      head.focus({ preventScroll: true });
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      switchTo(a.dataset.sec);
     });
   }
 }
 
-hooks.enterSettings = async () => {
+/** Arrival at Settings (route()): the page the address names is shown at once, before anything loads. */
+hooks.enterSettings = async (sec) => {
   if (!wired) wire();
+  show(sec);
   if (!state.settings) await loadSettings().catch(() => null);
   if (!state.models) await loadModels().catch(() => null); // the first load may have failed; without a catalog only Custom ID is offered
   if (!state.settings) {
@@ -303,3 +471,6 @@ hooks.enterSettings = async () => {
   });
   loadPanel(psPanel, { states: state.settings.defaults }); // not awaited: the form is ready first
 };
+
+// 0.6.0 (PSUX): "Change in Settings" (shortcuts.js) while Settings is on screen: a switch, not a second Settings entry
+hooks.showSettingsSection = (id) => switchTo(id);

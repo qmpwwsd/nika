@@ -312,6 +312,7 @@ details.ended > summary:hover { color: var(--text); }
 .menu-vals button { white-space: nowrap; }   /* a value menu (New agents card): "Use Settings" and its chip stay on one line; row menus still wrap long names */
 .menu button:hover, .menu a:hover { background: var(--surface-2); }
 .menu li.grp { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; }   /* a rule above the item that starts a group */
+.menu li.menu-head { margin: 6px 0 2px; padding: 0 10px; font-size: var(--fs-small); font-weight: 600; letter-spacing: 0.02em; color: var(--text-muted); }   /* 0.6.0 (PSUX): a group's label, not a control */
 .menu [aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }   /* a disabled item still answers with its reason */
 .menu-val { font-weight: 600; padding: 0 6px 0 8px; }   /* a menu button that shows the current value (the project page's New agents card) */
 .menu-val .ic { color: var(--text-muted); }
@@ -414,11 +415,37 @@ dialog.dlg-plugins { width: min(720px, calc(100vw - 32px)); height: min(640px, c
 dialog.dlg-plugins[open] { display: flex; flex-direction: column; }
 
 /* ---------- settings ---------- */
-.set-grid { display: grid; grid-template-columns: 180px minmax(0, 640px); gap: var(--sp-6); padding: var(--sp-4) var(--sp-4) 96px; }
-.set-index { position: sticky; top: 16px; align-self: start; display: grid; gap: 1px; }
-.set-index a { color: var(--text-muted); text-decoration: none; padding: 4px 8px; border-radius: var(--r-sm); min-height: 28px; display: flex; align-items: center; }
+/* 0.6.0 (PSUX, design-060-psux 1.5): one page at a time, picked from a 160 px list beside it; the Save bar is the screen's footer */
+.set-grid { display: grid; grid-template-columns: 160px minmax(0, 760px); gap: var(--sp-6); padding: var(--sp-4) var(--sp-4) var(--sp-6); }
+.set-index { position: sticky; top: 16px; align-self: start; display: grid; gap: 0; }
+.set-index ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+.set-grp { margin: 12px 0 2px; padding: 0 8px 0 11px; font-size: var(--fs-small); font-weight: 600; letter-spacing: 0.02em; color: var(--text-muted); }
+.set-index a { color: var(--text-muted); text-decoration: none; padding: 4px 8px 4px 11px; border-radius: var(--r-sm); min-height: 28px; display: flex; align-items: center; gap: 6px; }
 .set-index a:hover { color: var(--text); background: var(--surface-3); }
-.set-sec { padding: 0 0 var(--sp-6); margin-bottom: var(--sp-6); border-bottom: 1px solid var(--line); display: grid; gap: 14px; scroll-margin-top: 16px; }
+.set-index a[aria-current="page"] { color: var(--text); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+/* a page's marker: its own icon, words for a screen reader and a title, and its own colour (Unsaved / Needs a fix) */
+/* 0.6.0 (PSUX): the icon takes no pointer events, so a press on it is a press on the link: the icon can be swapped between mousedown
+   and mouseup (a corrected field being left), and the link still gets its click */
+.set-mark { width: 14px; height: 14px; flex: none; margin-left: auto; color: var(--accent); pointer-events: none; }
+.set-mark[data-k="err"] { color: var(--danger); }
+.set-sec { display: grid; gap: 14px; }
+/* the narrow column's "Section: <page>" menu (owner 2026-12-01): shown instead of the list below a 520 px Settings column, measured on
+   the scroll area itself (a container), not on the window, so the sidebar's width and the zoom both count */
+/* 0.6.0 (PSUX): the Save bar sits outside this scroll area, so below a focused field it keeps only the focus ring's reach (--sp-1:
+   2px outline, 2px offset); .scroll's 64px left too little room to show the whole field in a short area (200 % zoom) */
+#set-scroll { container: setmain / inline-size; scroll-padding-bottom: var(--sp-1); }
+.set-secmenu { display: none; margin: 0 0 var(--sp-4); }
+.set-secmenu .menu-wrap { max-width: 100%; }
+.set-secmenu .menu-val { max-width: 100%; white-space: normal; flex-wrap: wrap; justify-content: flex-start; text-align: left; padding-block: 4px; }   /* "Section: <page>" and its marker wrap inside a narrow column */
+.set-mk { display: inline-flex; align-items: center; gap: 4px; font-weight: 400; color: var(--accent); }
+.set-mk[data-k="err"] { color: var(--danger); }
+.set-mk .ic { width: 14px; height: 14px; flex: none; color: inherit; }   /* not .menu-val .ic's muted grey: the marker keeps its colour */
+.menu .set-mk { margin-left: auto; }
+@container setmain (max-width: 519px) {
+  .set-grid { grid-template-columns: minmax(0, 1fr); }
+  .set-index { display: none; }
+  .set-secmenu { display: block; }
+}
 .set-sec h2 { margin: 0; font-size: var(--fs-h2); }
 .set-sec > p { margin: -8px 0 0; color: var(--text-muted); }
 .err-sum { margin: 0 0 var(--sp-4); }
@@ -428,7 +455,10 @@ dialog.dlg-plugins[open] { display: flex; flex-direction: column; }
 .onoff-st[data-on="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-line); }
 .onoff-st[data-on="false"] { color: var(--text-muted); border: 1px dashed var(--line-strong); }
 .onoff-st .ic { width: 14px; height: 14px; }
-.savebar { position: sticky; bottom: 0; display: flex; align-items: center; gap: 8px; padding: 10px var(--sp-4); background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -8px 16px -12px rgb(0 0 0 / 30%); }
+/* 0.6.0 (PSUX): the screen's footer, under the scroll area, so it never covers a focused field; it names the pages with edits */
+.savebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px var(--sp-4); background: var(--surface); border-top: 1px solid var(--line); }
+.savebar .where { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
+.savebar .btn.link { min-height: 24px; padding: 0 2px; }
 
 /* ---------- window width (the app's minimum window is 720 x 480) ---------- */
 /* the list sits beside the cards only while it is 424 px wide or more: its rows (the 600 px grid) need a 198 px name cell for a sub-orchestrator row;
@@ -442,8 +472,6 @@ dialog.dlg-plugins[open] { display: flex; flex-direction: column; }
   .grp-actions .btn .lbl { display: none; }
   .grp-actions .btn { width: var(--h-ctl); padding: 0; }
   .search { width: 160px; }
-  .set-grid { grid-template-columns: minmax(0, 1fr); }
-  .set-index { display: none; }
   .grid2, .seg-cards { grid-template-columns: 1fr; }
   .rules-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .files { grid-auto-flow: column; grid-auto-columns: minmax(180px, 1fr); overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }

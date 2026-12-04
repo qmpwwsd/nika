@@ -12,6 +12,7 @@ import { El, installDom, focus } from './fake-dom.js';
 import { h, icon } from '../public/dom.js';
 import { CUSTOM, MODEL_ID, MODEL_HINT, fillModelSelect } from '../public/models-ui.js';
 import { compactPreview } from '../public/ctx.js';
+import { SETTINGS_SECTIONS } from '../public/nav.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const read = (f) => fs.readFileSync(path.join(PUBLIC, f), 'utf8');
@@ -20,6 +21,17 @@ const HTML = read('index.html');
 const APP_CSS = read('app.css').replace(/\/\*[\s\S]*?\*\//g, '');
 const plain = (v) => JSON.parse(JSON.stringify(v)); // values built inside a vm have another realm's prototypes
 const settle = () => new Promise((r) => setImmediate(r));
+// 0.6.0 (PSUX): Settings shows one page at a time. Each field's page and the section list's links are read from index.html, so the rig
+// answers field.closest('.set-sec') and the list the way the browser would; the page names in the expected texts are written out below.
+const PAGE_OF = {};
+for (const m of HTML.matchAll(/<section class="set-sec" id="s-(\w+)"[\s\S]*?<\/section>/g)) for (const i of m[0].matchAll(/\bid="([^"]+)"/g)) PAGE_OF[i[1]] ??= m[1];
+const LINKS = [...HTML.matchAll(/<a href="#settings\/(\w+)" data-sec="\1"><span>([^<]+)<\/span><\/a>/g)].map((m) => [m[1], m[2]]);
+/** True when the section list holds these links (`<id>:<name>`) one right after the other. */
+const linksInOrder = (...want) => {
+  const all = LINKS.map(([id, name]) => `${id}:${name}`);
+  const i = all.indexOf(want[0]);
+  return i >= 0 && want.every((w, k) => all[i + k] === w);
+};
 
 let restore;
 before(() => { restore = installDom(); });
@@ -58,9 +70,16 @@ function rig({ compaction = DEFAULT, attachments, put = { status: 200 }, hold = 
   };
   const kinds = { '#set-tpl': 'select', '#set-compact-win': 'select', '#set-compact-st': 'span' };
   const node = (sel) => {
-    if (!nodes.has(sel)) nodes.set(sel, strValue(new El(kinds[sel] ?? (sel.startsWith('#set-model') && !sel.endsWith('-custom') ? 'select' : 'input'))));
+    if (!nodes.has(sel)) {
+      const n = strValue(new El(kinds[sel] ?? (sel.startsWith('#set-model') && !sel.endsWith('-custom') ? 'select' : 'input')));
+      const page = sel.startsWith('#') ? PAGE_OF[sel.slice(1)] : undefined; // 0.6.0 (PSUX): the page this field sits on
+      n.closest = (q) => (q === '.set-sec' && page ? node(`#s-${page}`) : null);
+      nodes.set(sel, n);
+    }
     return nodes.get(sel);
   };
+  const links = LINKS.map(([sec, name]) => { const a = new El('a'); a.attrs['data-sec'] = sec; a.append(new El('span', name)); return a; });
+  const replaced = [];
   const step = (n, forId, delta, extra = {}) => Object.assign(new El('button'), { attrs: { 'data-step': String(delta), ...(forId ? { 'data-step-for': forId } : {}), ...extra } });
   const buttons = {
     compactDec: step(null, 'set-compact-pct', -5, { 'data-fk': 'compact-dec' }),
@@ -93,9 +112,11 @@ function rig({ compaction = DEFAULT, attachments, put = { status: 200 }, hold = 
   const hooks = {};
   const rxFields = []; // the [data-rx] inputs on the page: none unless a test adds the Name prefix (see breakField)
   const RX = {};
-  const $ = (sel) => {
+  const $ = (sel, root) => {
     const m = /^input\[name="(\w+)"\]:checked$/.exec(sel);
     if (m) return radios[m[1]].find((r) => r.checked) ?? null;
+    if (sel === '[aria-invalid="true"]') return [...nodes.values()].find((n) => n.attrs['aria-invalid'] === 'true' && (!root || n.closest('.set-sec') === root)) ?? null;
+    if (root) return new El(sel); // a page's h2
     return node(sel);
   };
   const $$ = (sel) => {
@@ -105,6 +126,7 @@ function rig({ compaction = DEFAULT, attachments, put = { status: 200 }, hold = 
     if (sel === '[aria-invalid="true"]') return [...nodes.values()].filter((n) => n.attrs['aria-invalid'] === 'true');
     if (sel === '[data-step-for="set-compact-pct"]') return [buttons.compactDec, buttons.compactInc];
     if (sel === '[data-rx]') return rxFields;
+    if (sel === '.set-index a[data-sec]') return links;
     return [];
   };
   const ctx = {
@@ -115,6 +137,10 @@ function rig({ compaction = DEFAULT, attachments, put = { status: 200 }, hold = 
     setBusy: (b, on, label) => { b.disabled = on; b.busy = on ? label : null; },
     loadSettings: async () => ({ status: 200 }), loadModels: async () => ({ status: 200 }),
     createPanel: () => ({}), loadPanel: async () => null, // 0.6.0 (PS, P2a): the Plugins and Skills sections are not under test here
+    // 0.6.0 (PSUX): the pages; the narrow menu is tested in test/settings-pages.test.js
+    SETTINGS_SECTIONS, menuEl: () => new El('div'),
+    history: { state: null, replaceState: (...a) => replaced.push(a) },
+    document: { title: '', getElementById: (id) => (HTML.includes(`id="${id}"`) ? node(`#${id}`) : null) },
     appFetch: async (url, opts = {}) => {
       const method = opts.method ?? 'GET';
       calls.push({ method, url, json: opts.json === undefined ? undefined : plain(opts.json) });
@@ -128,7 +154,7 @@ function rig({ compaction = DEFAULT, attachments, put = { status: 200 }, hold = 
   };
   runModule('settings.js', ctx, '({ hooks })');
   const r = {
-    node, buttons, calls, toasts, announced, state, form, pct, release, rxFields, RX, radios,
+    node, buttons, calls, toasts, announced, state, form, pct, release, rxFields, RX, radios, replaced,
     keep: node('#set-keep-days'),
     sw: node('#set-compact'),
     win: node('#set-compact-win'),
@@ -161,7 +187,7 @@ describe('index.html: the Auto-compact section', () => {
     assert.ok(sec, 's-compact exists');
     const at = (s) => HTML.indexOf(s);
     assert.ok(at('id="s-models"') < at('id="s-compact"') && at('id="s-compact"') < at('id="s-rc"'));
-    assert.match(HTML, /data-jump="s-models">Models<\/a><a href="#settings" data-jump="s-compact">Auto-compact<\/a><a href="#settings" data-jump="s-rc">/);
+    assert.ok(linksInOrder('models:Models', 'compact:Auto-compact', 'rc:Remote Control'), LINKS.join(' ')); // 0.6.0 (PSUX): the grouped section list
     assert.match(sec, /<section class="set-sec" id="s-compact" aria-labelledby="s-compact-h">/);
     assert.match(sec, /<h2 id="s-compact-h">Auto-compact<\/h2>\s*<p>Compacts a session's conversation before it gets too long\.<\/p>/);
   });
@@ -532,7 +558,7 @@ describe('Auto-compact: Save', () => {
       assert.deepEqual(s.puts(), [], bad);
       assert.deepEqual([s.err.hidden, s.err.textContent, s.pct.attrs['aria-invalid']], [false, ERR, 'true'], bad);
       assert.equal(s.node('#set-sum').hidden, false);
-      assert.equal(s.node('#set-sum-text').textContent, '1 field needs a fix before saving. Each one is marked below.');
+      assert.equal(s.node('#set-sum-text').textContent, '1 field needs a fix before saving, on the Auto-compact page.');
       assert.equal(focus.el, s.pct);
       assert.equal(s.bar().hidden, false);
     }
@@ -641,7 +667,7 @@ describe('index.html: the Attachments section', () => {
     const at = (s) => HTML.indexOf(s);
     assert.ok(at('id="s-panes"') < at('id="s-attach"') && at('id="s-attach"') < at('id="s-tpl"'));
     // 0.5.4 P2 (requirement change): the Session window link sits between Panes and limits and Attachments (its own test follows below)
-    assert.match(HTML, /data-jump="s-fit">Session window<\/a><a href="#settings" data-jump="s-attach">Attachments<\/a><a href="#settings" data-jump="s-tpl">Rules template<\/a>/);
+    assert.ok(linksInOrder('fit:Session window', 'attach:Attachments', 'tpl:Rules template'), LINKS.join(' ')); // 0.6.0 (PSUX): the grouped section list
     assert.match(sec, /<section class="set-sec" id="s-attach" aria-labelledby="s-attach-h">\s*<h2 id="s-attach-h">Attachments<\/h2>/);
   });
 
@@ -724,7 +750,7 @@ describe('Attachments: Save', () => {
       assert.deepEqual(s.puts(), [], JSON.stringify(bad));
       assert.deepEqual([s.keep.attrs['aria-invalid'], s.keep.errMsg], ['true', KEEP_ERR], JSON.stringify(bad));
       assert.equal(s.node('#set-sum').hidden, false);
-      assert.equal(s.node('#set-sum-text').textContent, '1 field needs a fix before saving. Each one is marked below.');
+      assert.equal(s.node('#set-sum-text').textContent, '1 field needs a fix before saving, on the Attachments page.');
       assert.equal(focus.el, s.keep, JSON.stringify(bad));
       assert.equal(s.bar().hidden, false);
     }
@@ -739,7 +765,7 @@ describe('Attachments: Save', () => {
     s.submit();
     await settle();
     assert.deepEqual(s.puts(), []);
-    assert.equal(s.node('#set-sum-text').textContent, '2 fields need a fix before saving. Each one is marked below.');
+    assert.equal(s.node('#set-sum-text').textContent, '2 fields need a fix before saving: 1 on Auto-compact, 1 on Attachments.');
     assert.deepEqual([s.pct.attrs['aria-invalid'], s.keep.attrs['aria-invalid']], ['true', 'true'], 'both are marked');
     assert.equal(focus.el, s.pct, 'the Auto-compact row comes before the Attachments row in the page, so it takes the focus');
   });
@@ -751,7 +777,7 @@ describe('Attachments: Save', () => {
     s.typeKeep('0');
     s.submit();
     await settle();
-    assert.equal(s.node('#set-sum-text').textContent, '1 field needs a fix before saving. Each one is marked below.');
+    assert.equal(s.node('#set-sum-text').textContent, '1 field needs a fix before saving, on the Attachments page.');
     assert.equal(s.pct.attrs['aria-invalid'], 'false');
     assert.equal(focus.el, s.keep);
   });
@@ -870,6 +896,9 @@ const BREAK = {
   keep: (s) => { s.typeKeep('0'); return s.keep; },
 };
 const PAGE_ORDER = ['model', 'compact', 'prefix', 'max', 'keep'];
+// 0.6.0 (PSUX): the Settings page each field sits on, its id and its name in the section list
+const PAGE_ID = { model: 'models', compact: 'compact', prefix: 'rc', max: 'panes', keep: 'attach' };
+const PAGE_NAME = { model: 'Models', compact: 'Auto-compact', prefix: 'Remote Control', max: 'Panes and limits', keep: 'Attachments' };
 
 describe('Settings: Save focuses the first invalid field in the page', () => {
   test('(+) the checks run in the order of index.html: Models, Auto-compact, Name prefix, Agents per orchestrator, Keep attachments for', () => {
@@ -889,7 +918,8 @@ describe('Settings: Save focuses the first invalid field in the page', () => {
       await settle();
       assert.deepEqual(s.puts(), []);
       assert.equal(field.attrs['aria-invalid'], 'true');
-      assert.equal(s.node('#set-sum-text').textContent, '1 field needs a fix before saving. Each one is marked below.');
+      assert.equal(s.node('#set-sum-text').textContent, `1 field needs a fix before saving, on the ${PAGE_NAME[which]} page.`);
+      assert.deepEqual(plain(s.replaced.at(-1)), [null, '', `#settings/${PAGE_ID[which]}`], 'Save switches to the page of the bad field');
       assert.equal(focus.el, field);
     });
   }
@@ -907,7 +937,8 @@ describe('Settings: Save focuses the first invalid field in the page', () => {
         s.submit();
         await settle();
         assert.deepEqual(s.puts(), []);
-        assert.equal(s.node('#set-sum-text').textContent, '2 fields need a fix before saving. Each one is marked below.');
+        assert.equal(s.node('#set-sum-text').textContent, `2 fields need a fix before saving: 1 on ${PAGE_NAME[first]}, 1 on ${PAGE_NAME[second]}.`);
+        assert.deepEqual(plain(s.replaced.at(-1)), [null, '', `#settings/${PAGE_ID[first]}`], 'Save switches to the page of the first bad field');
         assert.deepEqual([upper.attrs['aria-invalid'], lower.attrs['aria-invalid']], ['true', 'true']);
         assert.equal(focus.el, upper);
       });
@@ -935,7 +966,7 @@ describe('index.html: the Session window section (0.5.4 P2, M-23)', () => {
     assert.ok(sec, 's-fit exists');
     const at = (s) => HTML.indexOf(s);
     assert.ok(at('id="s-panes"') < at('id="s-fit"') && at('id="s-fit"') < at('id="s-attach"'));
-    assert.match(HTML, /data-jump="s-panes">Panes and limits<\/a><a href="#settings" data-jump="s-fit">Session window<\/a><a href="#settings" data-jump="s-attach">Attachments<\/a>/);
+    assert.ok(linksInOrder('panes:Panes and limits', 'fit:Session window', 'attach:Attachments'), LINKS.join(' ')); // 0.6.0 (PSUX): the grouped section list
     assert.match(sec, /<section class="set-sec" id="s-fit" aria-labelledby="s-fit-h">\s*<h2 id="s-fit-h">Session window<\/h2>\s*<p>How a session window fits Claude's pane to its panel\. For every project\.<\/p>/);
   });
 

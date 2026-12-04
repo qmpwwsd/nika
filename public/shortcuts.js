@@ -264,9 +264,10 @@ function closeMenus(opener) {
  * Close closes it, and focus goes back to `opener` (or the screen heading when the opener is gone). This function is the only owner
  * of that focus: the markup carries data-own-focus, so ui.js initDialogs does not restore it a second time. An open menu is closed
  * first, so one Esc closes the window. The app tier's footer shows the Single-key switch and a way to Settings; the browser tier's has
- * only Close. Opening it twice does nothing.
+ * only Close. Opening it twice does nothing. 0.6.0 (PSUX): `onSettings`, when given, is asked first by "Change in Settings": true
+ * means the page was on Settings and showed Appearance itself, so nothing navigates.
  */
-export function openShortcuts({ window: win, tier, mac, singleKey, opener }) {
+export function openShortcuts({ window: win, tier, mac, singleKey, opener, onSettings }) {
   const dlg = $('kbd-dlg');
   if (!dlg || dlg.open) return;
   const back = closeMenus(opener);
@@ -276,6 +277,7 @@ export function openShortcuts({ window: win, tier, mac, singleKey, opener }) {
   const toSettings = () => {
     leaving = true;
     dlg.close();
+    if (onSettings?.()) return; // 0.6.0 (PSUX): Settings already shows; it switched to Appearance in place, so Back still leaves Settings
     go(onSessionPage ? '/#settings' : '#settings'); // 0.6.0 (NAV): hands off, so Settings' Back returns here
   };
   $('kbd-sub').textContent = win === 'session' ? 'Session window' : win === 'subagent' ? 'Subagent window' : 'Dashboard';

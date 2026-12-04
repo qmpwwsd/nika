@@ -902,9 +902,9 @@ describe('side.css and side-rail.css', () => {
     assert.match(APP, /\n\.brand-inline \{ display: inline-flex;/);
     const block = /@media \(max-width: 900px\) \{\n([\s\S]*?)\n\}/.exec(APP)[1];
     const sels = block.split('\n').map((l) => l.trim().split(' {')[0]);
-    assert.deepEqual(sels, ['.grp-actions .btn .lbl', '.grp-actions .btn', '.search', '.set-grid', '.set-index', '.grid2, .seg-cards', '.rules-body', '.files']);
-    assert.match(block, /\.set-grid \{ grid-template-columns: minmax\(0, 1fr\); \}/, 'left for the Settings pages');
-    assert.match(block, /\.set-index \{ display: none; \}/);
+    assert.deepEqual(sels, ['.grp-actions .btn .lbl', '.grp-actions .btn', '.search', '.grid2, .seg-cards', '.rules-body', '.files']);
+    // 0.6.0 (PSUX): the Settings pages switch to their menu on the width of their own column (container setmain), not of the window
+    assert.doesNotMatch(block, /\.set-(?:grid|index|secmenu)\b/);
     assert.match(APP, /\n\.app \{ display: grid; grid-template-columns: var\(--side-w\) minmax\(0, 1fr\); height: 100vh; \}/);
   });
 

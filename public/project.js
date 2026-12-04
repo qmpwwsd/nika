@@ -703,7 +703,7 @@ function setupCards(p, g, inDrawer = false) {
       }))),
     h('div', { class: 'card' },
       h(title, { text: 'Project setup' }),
-      h('p', { class: 'help' }, 'Applies to this project only. Defaults are in ', h('a', { href: '#settings', text: 'Settings' }), '.'),
+      h('p', { class: 'help' }, 'Applies to this project only. Defaults are in ', h('a', { href: '#settings/plugins', text: 'Settings' }), '.'), // 0.6.0 (PSUX): the Plugins page
       h(part, { text: 'Plugins and skills' }),
       sum
         ? h('dl', { class: 'kv', 'data-fk': 'setup-ps' },
@@ -782,6 +782,11 @@ function openPS(p) {
 function wirePS() {
   menuEscape($('#dlg-plugins'), () => psPanel?.swallow === true);
   $('#dlg-plugins').addEventListener('close', () => { if (psPanel) dropPanel(psPanel); }); // a late answer after Close draws nothing
+  // 0.6.0 (PSUX): "Settings > Plugins" in the head closes the dialog first; the link itself goes on (a middle or modifier click is the browser's)
+  $('#pl-set').addEventListener('click', (e) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    $('#dlg-plugins').close();
+  });
 }
 
 /* ---------- choose models (dialog; docs/design/spec.md 3.15) ---------- */

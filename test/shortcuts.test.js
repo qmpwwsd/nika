@@ -960,6 +960,27 @@ describe('openShortcuts', () => {
     assert.deepEqual([page.location.assigned, page.store.size], [[], 0]);
   });
 
+  test('(+) 0.6.0 (PSUX): on a Settings page, Change in Settings asks onSettings, which shows Appearance in place: the window closes, nothing is assigned or handed off', () => {
+    const asked = [];
+    const { ids, dlg } = open({ onSettings: () => { asked.push(1); return true; } });
+    page.location.href = 'http://127.0.0.1:4100/#settings/plugins';
+    setHere(() => makeRef('settings', 'Settings'));
+    button(ids['kbd-foot'], 'Change in Settings').fire('click');
+    assert.equal(dlg.open, false);
+    assert.equal(asked.length, 1);
+    assert.deepEqual([page.location.assigned, page.store.size], [[], 0], 'one Settings entry, so Back still leaves Settings');
+  });
+
+  test('(\u2212) 0.6.0 (PSUX): when onSettings answers false (another screen), Change in Settings goes to #settings as before', () => {
+    const asked = [];
+    const { ids, dlg } = open({ onSettings: () => { asked.push(1); return false; } });
+    setHere(() => makeRef('dashboard', 'Dashboard'));
+    button(ids['kbd-foot'], 'Change in Settings').fire('click');
+    assert.equal(dlg.open, false);
+    assert.equal(asked.length, 1);
+    assert.deepEqual(page.location.assigned, ['/#settings']);
+  });
+
   test('(+) 0.6.0 (NAV): the source: both branches of Change in Settings go through go(), none sets location', () => {
     const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'shortcuts.js'), 'utf8');
     const body = src.slice(src.indexOf('const toSettings = () => {'), src.indexOf('};', src.indexOf('const toSettings = () => {')));

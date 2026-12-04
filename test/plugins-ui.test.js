@@ -20,12 +20,17 @@ import { stateItems, stateChip, installChip, rowsView, menuName, rowNote, summar
 import { diffEl, saveErrorText } from '../public/save-view.js';
 import { fillModelSelect, CUSTOM, MODEL_ID, MODEL_HINT, ROLES, ROLE_LABEL, modelLabel, fillRoleOverride, effectiveRoleModels } from '../public/models-ui.js';
 import { compactPreview } from '../public/ctx.js';
+import { SETTINGS_SECTIONS } from '../public/nav.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const read = (f) => fs.readFileSync(path.join(PUBLIC, f), 'utf8');
 const code = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1');
 const HTML = read('index.html');
 const APP_CSS = read('app.css').replace(/\/\*[\s\S]*?\*\//g, '');
+// 0.6.0 (PSUX): Settings shows one page at a time; each field's page and the section list's links are read from index.html
+const SET_PAGE_OF = {};
+for (const m of HTML.matchAll(/<section class="set-sec" id="s-(\w+)"[\s\S]*?<\/section>/g)) for (const i of m[0].matchAll(/\bid="([^"]+)"/g)) SET_PAGE_OF[i[1]] ??= m[1];
+const SET_LINKS = [...HTML.matchAll(/<a href="#settings\/(\w+)" data-sec="\1"><span>([^<]+)<\/span><\/a>/g)].map((m) => [m[1], m[2]]);
 
 /** The element children of the element whose open tag starts at `at` in `html`, as { tag, open, start, end }. 0.6.0 (PS, P2a). */
 function childrenAt(html, at) {
@@ -1131,6 +1136,18 @@ describe('Project setup card', () => {
     assert.ok(card.all((n) => n.tag === 'p' && n.textContent === 'Written into .claude/settings.local.json when you apply rules.').length === 1);
   });
 
+  test('(+) 0.6.0 (PSUX): the card\'s "Settings" link opens Settings at its Plugins page, as a plain link (NAV hands off, so Back returns here)', () => {
+    const r = projectRig();
+    const links = r.card().all((n) => n.tag === 'a');
+    assert.deepEqual(links.map((a) => [a.attrs.href, a.textContent]), [['#settings/plugins', 'Settings']]);
+    assert.deepEqual(Object.keys(links[0].listeners), [], 'no click handler of its own');
+  });
+
+  test('(\u2212) 0.6.0 (PSUX): no link on the card goes to bare #settings (that is Appearance)', () => {
+    const r = projectRig();
+    assert.equal(r.card().all((n) => n.tag === 'a' && n.attrs.href === '#settings').length, 0);
+  });
+
   test('(\u2212) before the config loads, or when it fails, the card says "Not loaded yet." and no number; nothing set says "none set"', async () => {
     const r = projectRig({ configStatus: 500 });
     assert.equal(r.card().byFk('setup-ps'), null);
@@ -1297,6 +1314,38 @@ describe('page wiring and source checks', () => {
     assert.doesNotMatch(dlg, /pl-filter|pl-save|pl-list|pl-retry|<form\b|class="[^"]*\bprimary\b/);
   });
 
+  test('(+) 0.6.0 (PSUX): the dialog head names where the defaults are, a muted line whose link opens Settings at its Plugins page', () => {
+    const dlg = /<dialog id="dlg-plugins"[\s\S]*?<\/dialog>/.exec(HTML)?.[0];
+    const head = /<div class="dlg-head">[\s\S]*?<\/div>/.exec(dlg)?.[0];
+    assert.match(head, /<p id="pl-d">[^<]*<code>[^<]*<\/code>[^<]*<\/p><p class="muted">Defaults for every project are in <a href="#settings\/plugins" id="pl-set">Settings &rsaquo; Plugins<\/a>\.<\/p>/);
+    assert.equal((HTML.match(/id="pl-set"/g) ?? []).length, 1);
+  });
+
+  test('(+) 0.6.0 (PSUX): a plain click on that link closes the dialog first (its panel is dropped) and leaves the link to the browser', async () => {
+    const r = projectRig();
+    r.api.wirePS();
+    r.card().byFk('ps-open').click();
+    await settle();
+    assert.equal(r.dlg.open, true);
+    const e = r.node('#pl-set').fire('click', { button: 0 });
+    assert.equal(r.dlg.open, false);
+    assert.equal(e.defaultPrevented, false, 'the link navigates and NAV hands off');
+  });
+
+  test('(\u2212) 0.6.0 (PSUX): a middle or modifier click on that link leaves the dialog open (the browser opens it elsewhere)', async () => {
+    const r = projectRig();
+    r.api.wirePS();
+    r.card().byFk('ps-open').click();
+    await settle();
+    for (const extra of [{ button: 1 }, { button: 0, metaKey: true }, { button: 0, ctrlKey: true }, { button: 0, shiftKey: true }, { button: 0, altKey: true }]) {
+      const e = r.node('#pl-set').fire('click', extra);
+      assert.equal(r.dlg.open, true, JSON.stringify(extra));
+      assert.equal(e.defaultPrevented, false, JSON.stringify(extra));
+    }
+    r.node('#pl-set').fire('click', { button: 0 });
+    assert.equal(r.dlg.open, false, 'control: a plain click on the same link closes it');
+  });
+
   test('(+) #dlg-ps-item is the first dialog in the page (Mod+Enter and Esc reach it first), owns its focus and has a heading that takes focus', () => {
     const first = /<dialog\b[^>]*>/.exec(HTML)[0];
     assert.equal(first, '<dialog id="dlg-ps-item" class="dlg-ps-item" aria-labelledby="psi-h" aria-describedby="psi-d" data-own-focus data-app-only>');
@@ -1459,7 +1508,12 @@ function settingsRig({ settings, put = { status: 200 }, templates = ['mine.md'],
   };
   const nodes = new Map();
   const node = (sel) => {
-    if (!nodes.has(sel)) nodes.set(sel, new El(sel.startsWith('#set-model') && !sel.endsWith('-custom') ? 'select' : sel === '#set-tpl' ? 'select' : 'input'));
+    if (!nodes.has(sel)) {
+      const n = new El(sel.startsWith('#set-model') && !sel.endsWith('-custom') ? 'select' : sel === '#set-tpl' ? 'select' : 'input');
+      const page = sel.startsWith('#') ? SET_PAGE_OF[sel.slice(1)] : undefined; // 0.6.0 (PSUX): the page this field sits on
+      n.closest = (q) => (q === '.set-sec' && page ? node(`#s-${page}`) : null);
+      nodes.set(sel, n);
+    }
     return nodes.get(sel);
   };
   const calls = [];
@@ -1469,32 +1523,28 @@ function settingsRig({ settings, put = { status: 200 }, templates = ['mine.md'],
   const release = { fn: null };
   const state = { settings: { ...base, ...settings }, models: [{ id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', group: 'latest' }, { id: 'opus', label: 'Opus', group: 'alias' }, { id: 'haiku', label: 'Haiku', group: 'alias' }], projects: [PROJECT] };
   const hooks = {};
-  // 0.6.0 (PS, P2a, round 2): the section index sits beside the form in one grid, not inside it, so its links are found from the
-  // index (or the document) and never from the form; each section scrolls into view and its heading takes the focus
-  const index = node('.set-index');
-  const jumps = ['s-tpl', 's-plugins', 's-skills'].map((id) => { const a = new El('a'); a.setAttribute('data-jump', id); return a; });
-  const scrolled = [];
-  const headFocus = [];
-  for (const id of ['s-tpl', 's-plugins', 's-skills']) {
-    const sec = node(`#${id}`);
-    sec.scrollIntoView = (o) => scrolled.push([id, plain(o)]);
-    sec.heading = new El('h2');
-    sec.heading.focus = (o) => headFocus.push([id, plain(o)]);
-  }
+  // 0.6.0 (PSUX): the section list beside the form switches the page; a switch replaces this entry's address and keeps its Back stamp
+  const links = SET_LINKS.map(([sec, name]) => { const a = new El('a'); a.setAttribute('data-sec', sec); a.append(new El('span', name)); return a; });
+  const stamp = { nika: 1, back: null };
+  const replaced = [];
+  const doc = { title: '', getElementById: (id) => (HTML.includes(`id="${id}"`) ? node(`#${id}`) : null) };
+  const menuList = Object.assign(new El('ul'), { children: [] }); // 0.6.0 (PSUX): the narrow menu's item list, refilled in place
   const $ = (sel, root) => {
     const m = /^input\[name="(\w+)"\]:checked$/.exec(sel);
     if (m) return radios[m[1]].find((r) => r.checked) ?? null;
-    if (sel === 'h2' && root?.heading) return root.heading;
+    if (sel === '[aria-invalid="true"]') return [...nodes.values()].find((n) => n.attrs['aria-invalid'] === 'true' && (!root || n.closest('.set-sec') === root)) ?? null;
+    if (sel === 'h2' && root) return (root.heading ??= new El('h2'));
+    if (sel === '.menu') return menuList;
     return node(sel);
   };
-  const $$ = (sel, root) => {
-    if (sel === '[data-jump]') return root === undefined || root === index ? jumps : [];
+  const $$ = (sel) => {
+    if (sel === '.set-index a[data-sec]') return links;
     const m = /^input\[name="(\w+)"\]$/.exec(sel);
     return m ? radios[m[1]] : [];
   };
   const ctx = {
     h, icon, $, $$, state, hooks, CUSTOM, MODEL_ID, MODEL_HINT, fillModelSelect, compactPreview, JSON, Number, Promise, Object, Array, Set,
-    document: { getElementById: (id) => node(`#${id}`) },
+    document: doc, SETTINGS_SECTIONS, menuEl: () => new El('div'), history: { state: stamp, replaceState: (...a) => replaced.push(a) },
     RX: { agent: [/^[a-z0-9][a-z0-9-]{0,39}$/, 'x'], prefix: [/^(?:[a-z0-9][a-z0-9-]{0,19})?$/, 'Lowercase letters, digits and dashes, up to 20, starting with a letter or digit. Leave empty to use the project name.'] },
     toast: (msg) => toasts.push(msg), announce: (m) => announced.push(m), errText: (r) => r?.body?.message ?? 'x',
     fieldError: () => {}, syncRadioCards: () => {}, applyTheme: () => {}, render: (f) => renders.push(f),
@@ -1519,7 +1569,7 @@ function settingsRig({ settings, put = { status: 200 }, templates = ['mine.md'],
   node('#set-form'); node('#set-bar').hidden = true; node('#set-sum').hidden = true; node('#set-compact-err').hidden = true;
   const api = runModule('settings.js', ctx, '({ hooks })');
   return {
-    api, ctx, node, radios, calls, announced, toasts, renders, release, state, jumps, scrolled, headFocus,
+    api, ctx, node, radios, calls, announced, toasts, renders, release, state, links, stamp, replaced, doc,
     form: node('#set-form'),
     enter: async () => { await hooks.enterSettings(); },
     type: (sel, value) => { node(sel).value = value; node('#set-form').fire('input'); },
@@ -1547,7 +1597,7 @@ describe('Settings holds defaults only', () => {
   });
 
 
-  test('(+) the Plugins and Skills sections sit after the Settings form, so the Save bar never counts their picks; each has a nav link and its intro line', async () => {
+  test('(+) the Plugins and Skills sections sit after the Settings form, so the Save bar never counts their picks; each has a section link and its intro line', async () => {
     const start = HTML.indexOf('<form id="set-form"');
     const end = HTML.indexOf('</form>', start);
     assert.doesNotMatch(HTML.slice(start, end), /id="s-plugins"|id="s-skills"|ps-set-/);
@@ -1555,9 +1605,11 @@ describe('Settings holds defaults only', () => {
       const at = HTML.indexOf(`<section class="set-sec" id="s-${sec}" aria-labelledby="s-${sec}-h">`);
       assert.ok(at > end, `s-${sec} comes after the form`);
       assert.ok(HTML.indexOf(`<div id="ps-set-${sec}"></div>`, at) > at, `its host is inside s-${sec}`);
-      assert.ok(HTML.includes(`<a href="#settings" data-jump="s-${sec}">`), `the nav links to s-${sec}`);
+      assert.ok(HTML.includes(`<a href="#settings/${sec}" data-sec="${sec}">`), `the section list links to #settings/${sec}`);
     }
-    assert.equal(HTML.split("<p>Saved as soon as you pick. Not set: nika leaves this item alone in each project's file.</p>").length - 1, 2);
+    // 0.6.0 (PSUX): the intro line of design 1 (owner 2026-12-01), once in each of the two sections
+    assert.equal(HTML.split('<p>Defaults for every project. Each pick is saved at once and reaches a project when you apply rules there.</p>').length - 1, 2);
+    assert.doesNotMatch(HTML, /Saved as soon as you pick\./);
     const s = settingsRig({ settings: { defaults: DEFAULTS } });
     await s.enter();
     await settle();
@@ -1566,35 +1618,61 @@ describe('Settings holds defaults only', () => {
     assert.equal(s.form.all(withClass('ps-row')).length, 0);
   });
 
-  test('(+) one grid holds the whole page: the section index in column 1 and, in column 2, the form and then the Plugins and Skills sections; the index\'s last links jump to s-plugins and s-skills', () => {
+  test('(+) one grid holds the whole page: the section list in column 1 and, in column 2, the narrow menu, the form and then the Plugins and Skills sections; the list ends with Rules template, Plugins and Skills; the Save bar is the screen\'s footer', () => {
     assert.equal(HTML.split('class="set-grid').length - 1, 1, 'one .set-grid on the Settings page, so its bottom padding comes once, after Skills');
     const cols = childrenAt(HTML, HTML.indexOf('<div class="set-grid">'));
     assert.deepEqual(cols.map((c) => c.tag), ['nav', 'div'], 'column 1 the index, column 2 one wrapper');
     assert.equal(cols[0].open, '<nav class="set-index" aria-label="Settings sections">');
     const main = childrenAt(HTML, cols[1].start);
-    assert.deepEqual(main.map((c) => c.tag), ['form', 'section', 'section']);
-    assert.match(main[0].open, /^<form id="set-form"/);
-    assert.match(main[1].open, /^<section class="set-sec" id="s-plugins"/);
-    assert.match(main[2].open, /^<section class="set-sec" id="s-skills"/);
-    const form = HTML.slice(main[0].start, main[0].end);
-    assert.doesNotMatch(form, /class="set-index"|data-jump=/, 'the form no longer holds the index');
-    assert.match(childrenAt(HTML, main[0].start).at(-1).open, /id="set-bar"/, 'the Save bar stays inside the form, last');
-    const jumps = [...HTML.slice(cols[0].start, cols[0].end).matchAll(/data-jump="([^"]+)"/g)].map((m) => m[1]);
-    assert.deepEqual(jumps.slice(-3), ['s-tpl', 's-plugins', 's-skills'], 'Rules template, then Plugins and Skills last');
+    assert.deepEqual(main.map((c) => c.tag), ['div', 'form', 'section', 'section']);
+    assert.equal(main[0].open, '<div class="set-secmenu" id="set-secmenu">', '0.6.0 (PSUX): the narrow menu comes first');
+    assert.match(main[1].open, /^<form id="set-form"/);
+    assert.match(main[2].open, /^<section class="set-sec" id="s-plugins"/);
+    assert.match(main[3].open, /^<section class="set-sec" id="s-skills"/);
+    const form = HTML.slice(main[1].start, main[1].end);
+    assert.doesNotMatch(form, /class="set-index"|data-jump=|data-sec=/, 'the form does not hold the section list');
+    assert.doesNotMatch(form, /id="set-bar"/, '0.6.0 (PSUX): the Save bar left the form');
+    const screen = childrenAt(HTML, HTML.indexOf('<section class="screen" data-screen="settings"'));
+    assert.deepEqual(screen.map((c) => c.tag), ['header', 'div', 'footer'], 'the bar is the screen\'s footer, outside the scroll area');
+    assert.match(screen[1].open, /^<div class="scroll" id="set-scroll">$/);
+    assert.match(screen[2].open, /^<footer class="savebar" id="set-bar" hidden>$/);
+    assert.match(HTML.slice(screen[2].start, screen[2].end), /<button type="submit" form="set-form" class="btn primary" id="set-save">Save changes<\/button>/, 'Save still submits the form');
+    const secs = [...HTML.slice(cols[0].start, cols[0].end).matchAll(/data-sec="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(secs.slice(-3), ['tpl', 'plugins', 'skills'], 'Rules template, then Plugins and Skills last');
     assert.doesNotMatch(APP_CSS, /\.set-ps\b/, 'no style of a second grid is left');
   });
 
-  test('(+) the index links are wired from the index, which is outside the form: Plugins and Skills scroll their section into view and focus its heading, and the route stays', async () => {
+  test('(+) a plain click on a section link shows its page: the entry\'s address is replaced with the Back stamp kept, the other pages hide, the title names it and its heading takes the focus', async () => {
     const s = settingsRig({ settings: { defaults: DEFAULTS } });
     await s.enter();
     await settle();
-    for (const id of ['s-plugins', 's-skills']) {
-      const e = s.jumps.find((a) => a.dataset.jump === id).fire('click');
-      assert.equal(e.defaultPrevented, true, 'the link only scrolls; the route does not change');
-      assert.deepEqual(s.scrolled.at(-1), [id, { block: 'start' }]);
-      assert.deepEqual(s.headFocus.at(-1), [id, { preventScroll: true }]);
-      assert.equal(s.node(`#${id}`).heading.tabIndex, -1);
+    for (const [id, name] of [['plugins', 'Plugins'], ['skills', 'Skills'], ['tpl', 'Rules template']]) {
+      const e = s.links.find((a) => a.dataset.sec === id).fire('click', { button: 0 });
+      assert.equal(e.defaultPrevented, true, 'no hash change, so no second entry');
+      assert.equal(s.replaced.at(-1)[0], s.stamp, 'the same history.state object');
+      assert.deepEqual(s.replaced.at(-1).slice(1), ['', `#settings/${id}`]);
+      assert.equal(s.node(`#s-${id}`).hidden, false);
+      assert.equal(s.node('#s-appearance').hidden, true);
+      assert.equal(s.links.find((a) => a.dataset.sec === id).getAttribute('aria-current'), 'page');
+      assert.equal(s.doc.title, `${name} \u00b7 Settings \u00b7 nika`);
+      assert.equal(focused, s.node(`#s-${id}`).heading);
+      assert.equal(s.node(`#s-${id}`).heading.tabIndex, -1);
     }
+  });
+
+  test('(\u2212) a middle or modifier click on a section link is left to the browser: nothing is replaced and the page stays', async () => {
+    const s = settingsRig({ settings: { defaults: DEFAULTS } });
+    await s.enter();
+    await settle();
+    const link = s.links.find((a) => a.dataset.sec === 'skills');
+    for (const extra of [{ button: 1 }, { button: 0, metaKey: true }, { button: 0, ctrlKey: true }, { button: 0, shiftKey: true }, { button: 0, altKey: true }]) {
+      const e = link.fire('click', extra);
+      assert.equal(e.defaultPrevented, false, JSON.stringify(extra));
+      assert.deepEqual(s.replaced, [], JSON.stringify(extra));
+      assert.equal(s.node('#s-skills').hidden, true, JSON.stringify(extra));
+    }
+    link.fire('click', { button: 0 }); // control: the same link with a plain click switches
+    assert.deepEqual(s.replaced.at(-1).slice(1), ['', '#settings/skills']);
   });
 
   test('(\u2212) a pick is saved at once with PUT /api/app/settings/item and is no unsaved change; a later Save still sends no defaults', async () => {

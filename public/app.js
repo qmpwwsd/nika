@@ -7,7 +7,7 @@ import { modeEl, rowMode, rowNote, canEndRow } from './modes.js';
 import { wantsHelp, wantsBack, isTextEntry, openShortcuts, helpHint, backHint, wireWindowKeys, navKey } from './shortcuts.js';
 import { copyBanner } from './app-copy.js';
 import { removeRow, removedLineEl } from './removed.js';
-import { arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef, go, currentRef, backAction } from './nav.js';
+import { arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef, go, currentRef, backAction, SETTINGS_SECTIONS } from './nav.js';
 import {
   endedPlan, noMatchText, resetEndedState, roleTag, skippedText, statusOf, parentOf, treeRows, hasTree, subagentView, subagentHref, agentLabelView,
   joinGroups, groupCounts as countsOf,
@@ -535,7 +535,12 @@ function parseRoute() {
   if (isApp) {
     const m = /^#project\/([a-z0-9]{16})$/.exec(hash);
     if (m) return { name: 'project', key: m[1] };
-    if (hash === '#settings') return { name: 'settings' };
+    // 0.6.0 (PSUX): one address per Settings page, #settings/<id>. The id passes the closed list before s-<id> is looked up (a
+    // hash is never a selector); a bare, unknown or not yet built id is Appearance, and route() puts that address in place.
+    if (hash === '#settings' || hash.startsWith('#settings/')) {
+      const id = hash.slice('#settings/'.length);
+      return { name: 'settings', sec: SETTINGS_SECTIONS.includes(id) && document.getElementById(`s-${id}`) ? id : 'appearance' };
+    }
   }
   return { name: 'dashboard' };
 }
@@ -549,6 +554,9 @@ function route(initial = false) {
   }
   state.route = parseRoute();
   const name = state.route.name;
+  // 0.6.0 (PSUX): the one Settings entry carries the address of the page it shows, so Back, Forward and reload come back to it;
+  // history.state is kept (the stamp arrive() just checked), never replaced with null
+  if (name === 'settings' && location.hash !== `#settings/${state.route.sec}`) history.replaceState(history.state, '', `#settings/${state.route.sec}`);
   for (const s of $$('[data-screen]')) s.hidden = s.dataset.screen !== name;
   for (const a of $$('[data-nav]')) {
     if (a.dataset.nav === name) a.setAttribute('aria-current', 'page');
@@ -558,7 +566,7 @@ function route(initial = false) {
   if (name === 'dashboard') document.title = 'nika · Claude agents';
   if (name === 'settings') document.title = 'Settings · nika';
   if (name === 'project') hooks.enterProject?.(state.route.key);
-  if (name === 'settings') hooks.enterSettings?.();
+  if (name === 'settings') hooks.enterSettings?.(state.route.sec); // 0.6.0 (PSUX): shows that page and names it in the title
   render(true);
   if (!initial) $(`[data-screen="${name}"] h1`)?.focus();
 }
@@ -604,7 +612,13 @@ function singleKey() {
 }
 
 function openKbd(opener) {
-  openShortcuts({ window: 'dashboard', tier: isApp ? 'app' : 'browser', mac: MAC, singleKey: singleKey(), opener });
+  // 0.6.0 (PSUX): "Change in Settings" while Settings shows switches to Appearance in place (one Settings entry); elsewhere it navigates
+  const onSettings = () => {
+    if (state.route.name !== 'settings' || !hooks.showSettingsSection) return false;
+    hooks.showSettingsSection('appearance');
+    return true;
+  };
+  openShortcuts({ window: 'dashboard', tier: isApp ? 'app' : 'browser', mac: MAC, singleKey: singleKey(), opener, onSettings });
 }
 
 let hintSig = null;

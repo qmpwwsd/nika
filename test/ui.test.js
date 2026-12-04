@@ -13,7 +13,7 @@ import { createServer } from '../src/server.js';
 import { CUSTOM as CUSTOM_VALUE } from '../public/models-ui.js';
 import { wantsHelp, wantsBack, isTextEntry, helpHint, backHint, navKey } from '../public/shortcuts.js';
 import { copyBanner, copyErrorText, copyToast } from '../public/app-copy.js';
-import { backAction as backActionReal, makeRef as makeRefReal } from '../public/nav.js';
+import { backAction as backActionReal, makeRef as makeRefReal, SETTINGS_SECTIONS as SECTIONS_REAL } from '../public/nav.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const read = (f) => fs.readFileSync(path.join(PUBLIC, f), 'utf8');
@@ -1238,15 +1238,18 @@ describe('0.6.0 (NAV): Back through history on index.html (design-060-nav 4.4, 4
   };
 
   /** route() and parseRoute() of app.js, run for real; arrive and projBack are spies unless `real` hands the real nav.js in. */
-  const routeRig = ({ hash = '#dashboard', isApp = true, state = null, real = null, projBack = true } = {}) => {
+  // 0.6.0 (PSUX): the Settings pages index.html has today (market and mcp are listed for later pages and have no section yet)
+  const BUILT = ['appearance', 'models', 'compact', 'rc', 'perm', 'panes', 'fit', 'attach', 'tpl', 'plugins', 'skills'];
+  const routeRig = ({ hash = '#dashboard', isApp = true, state = null, real = null, projBack = true, built = BUILT } = {}) => {
     const t = tabOf(hash, state);
-    const log = { calls: [] };
+    const log = { calls: [], ids: [] };
     const screens = ['dashboard', 'project', 'settings'].map((name) => ({ dataset: { screen: name }, hidden: true }));
     // the sidebar's two nav links (0.6.0 (NAV)): only their aria-current is read back
     const links = ['dashboard', 'settings'].map((name) => ({ dataset: { nav: name }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; } }));
     const ctx = {
-      isApp, state: { route: null }, location: t.location, history: t.history, document: { title: '' },
-      hooks: { addProject: () => log.calls.push('addProject'), enterProject: (k) => log.calls.push(['enterProject', k]), enterSettings: () => log.calls.push('enterSettings') },
+      isApp, state: { route: null }, location: t.location, history: t.history, SETTINGS_SECTIONS: SECTIONS_REAL,
+      document: { title: '', getElementById: (id) => { log.ids.push(id); return built.some((b) => id === `s-${b}`) ? { id } : null; } },
+      hooks: { addProject: () => log.calls.push('addProject'), enterProject: (k) => log.calls.push(['enterProject', k]), enterSettings: (sec) => log.calls.push(['enterSettings', sec]) },
       $$: (sel) => (sel === '[data-screen]' ? screens : sel === '[data-nav]' ? links : []), $: () => ({ focus() {} }), render: () => log.calls.push('render'),
       arrive: real?.arrive ?? (() => log.calls.push(['arrive', t.url.hash])),
       projBack: projBack ? { paint: () => log.calls.push(['paint', screens.filter((x) => !x.hidden).map((x) => x.dataset.screen)]) } : null,
@@ -1319,6 +1322,78 @@ describe('0.6.0 (NAV): Back through history on index.html (design-060-nav 4.4, 4
     }
     assert.deepEqual(plain(r.t.state), { nika: 1, back: null });
     assert.deepEqual(r.t.replaced.map(([, u]) => u), [undefined, '#dashboard']);
+  });
+
+  // ---- 0.6.0 (PSUX): one address per Settings page (design-060-psux 1.2, 1.4) ----
+  test('(+) 0.6.0 (PSUX): #settings/<id> is the Settings route with that page; the address is kept and the page is handed to Settings', () => {
+    for (const sec of BUILT) {
+      const stamp = { nika: 1, back: WEB };
+      const r = routeRig({ hash: `#settings/${sec}`, state: stamp });
+      r.route(true);
+      assert.deepEqual(plain(r.ctx.state.route), { name: 'settings', sec }, sec);
+      assert.equal(r.t.url.hash, `#settings/${sec}`, sec);
+      assert.deepEqual(r.t.replaced, [], `${sec}: an address that is already right is not replaced`);
+      assert.deepEqual(r.log.calls.filter((c) => c[0] === 'enterSettings'), [['enterSettings', sec]], sec);
+      assert.equal(r.ctx.document.title, 'Settings \u00b7 nika', `${sec}: the fallback title until the Settings screen names the page`);
+    }
+  });
+
+  test('(\u2212) 0.6.0 (PSUX): a bare, empty, unknown, changed-case, suffixed or not-yet-built id shows Appearance and is replaced with history.state kept, never null', () => {
+    for (const hash of ['#settings', '#settings/', '#settings/x', '#settings/Plugins', '#settings/plugins/x', '#settings/plugins?x', '#settings/market', '#settings/mcp', '#settings/s-models', '#settings/%70lugins']) {
+      const stamp = { nika: 1, back: WEB };
+      const r = routeRig({ hash, state: stamp });
+      r.route(true);
+      assert.deepEqual(plain(r.ctx.state.route), { name: 'settings', sec: 'appearance' }, hash);
+      assert.equal(r.t.replaced.length, 1, `${hash}: one replace`);
+      assert.equal(r.t.replaced[0][0], stamp, `${hash}: the same history.state object, not null and not a copy`);
+      assert.equal(r.t.replaced[0][1], '#settings/appearance', hash);
+      assert.equal(r.t.url.hash, '#settings/appearance', hash);
+      assert.deepEqual(r.log.calls.filter((c) => c[0] === 'enterSettings'), [['enterSettings', 'appearance']], hash);
+    }
+    const built = routeRig({ hash: '#settings/models', built: BUILT.filter((b) => b !== 'models') });
+    built.route(true);
+    assert.equal(built.ctx.state.route.sec, 'appearance', 'a listed id whose page is missing is not shown');
+    assert.equal(built.t.url.hash, '#settings/appearance');
+  });
+
+  test('(\u2212) 0.6.0 (PSUX): an id is looked up as s-<id> only after it passed the list; nothing else from the hash reaches the document', () => {
+    for (const hash of ['#settings/x', '#settings/models"]', '#settings/s-models', '#settings/Plugins', '#settings/market', '#settings']) {
+      const r = routeRig({ hash });
+      r.route(true);
+      const listed = SECTIONS_REAL.map((sec) => `s-${sec}`);
+      assert.deepEqual(r.log.ids.filter((id) => !listed.includes(id)), [], `${hash}: ${JSON.stringify(r.log.ids)}`);
+    }
+    const ok = routeRig({ hash: '#settings/plugins' });
+    ok.route(true);
+    assert.deepEqual(ok.log.ids, ['s-plugins'], 'the listed id is looked up once');
+  });
+
+  test('(\u2212) 0.6.0 (PSUX): the browser tier has no Settings route: #settings/<id> is the dashboard and nothing is replaced', () => {
+    const r = routeRig({ hash: '#settings/plugins', isApp: false });
+    r.route(true);
+    assert.deepEqual(plain(r.ctx.state.route), { name: 'dashboard' });
+    assert.deepEqual(r.t.replaced, []);
+    assert.deepEqual(r.log.ids, []);
+    const app = routeRig({ hash: '#settings/plugins' });
+    app.route(true);
+    assert.deepEqual(plain(app.ctx.state.route), { name: 'settings', sec: 'plugins' }, 'the control: the app tier has it');
+  });
+
+  test('(+) 0.6.0 (PSUX): an arrival at bare #settings with a hand-off keeps the hand-off\'s stamp at #settings/appearance (arrive first, then the replace)', async () => {
+    const N = await nav();
+    const store = new Map([['nika.backHandOff', JSON.stringify({ nika: 1, to: '/#settings', back: WEB })]]);
+    const r = routeRig({ hash: '#settings', real: N });
+    const saved = { window: globalThis.window, history: globalThis.history, location: globalThis.location };
+    Object.assign(globalThis, { window: { sessionStorage: { getItem: (k) => store.get(k) ?? null, setItem() {}, removeItem: (k) => store.delete(k) } }, history: r.t.history, location: r.t.location });
+    try {
+      r.route(true);
+    } finally {
+      Object.assign(globalThis, saved);
+    }
+    assert.equal(r.t.url.hash, '#settings/appearance');
+    assert.deepEqual(plain(r.t.state), { nika: 1, back: WEB }, 'the hand-off was matched at /#settings, before the replace');
+    assert.equal(store.size, 0);
+    assert.deepEqual(r.t.replaced.map(([, u]) => u), [undefined, '#settings/appearance'], 'arrive() stamps first, the canonical address second');
   });
 
   // -- wireNav: what boot wires, per tier
@@ -1407,7 +1482,7 @@ describe('0.6.0 (NAV): Back through history on index.html (design-060-nav 4.4, 4
   });
 
   test('(+) app.js imports the Back pieces from nav.js and keeps the project Back link in a module let', () => {
-    assert.match(APP_SRC, /^import \{ arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef, go, currentRef, backAction \} from '\.\/nav\.js';$/m);
+    assert.match(APP_SRC, /^import \{ arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef, go, currentRef, backAction, SETTINGS_SECTIONS \} from '\.\/nav\.js';$/m);
     assert.match(APP_SRC, /^let projBack = null;/m);
   });
 

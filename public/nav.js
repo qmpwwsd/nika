@@ -17,6 +17,10 @@ const HAND_MAX = 1024;
 const BAD = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]|\p{Cf}/u;
 const INDEX_HASHES = ['', '#dashboard', '#settings', '#add-project'];
 const PROJECT_HASH = /^#project\/[a-z0-9]{16}$/;
+// 0.6.0 (PSUX): the Settings pages, each with its own address #settings/<id>. An id is checked against this list before
+// it is used for anything else; the hash itself is never a selector.
+export const SETTINGS_SECTIONS = Object.freeze(['appearance', 'models', 'compact', 'rc', 'perm', 'panes', 'fit', 'attach', 'tpl', 'plugins', 'skills', 'market', 'mcp']);
+const SETTINGS_PREFIX = '#settings/';
 
 let current = null;
 let here = () => null;
@@ -66,6 +70,9 @@ export function readEntry(state) {
   return back ? { back } : null;
 }
 
+/** 0.6.0 (PSUX): true when `hash` is exactly `#settings/<id>` for a listed Settings page. */
+const settingsHash = (hash) => hash.startsWith(SETTINGS_PREFIX) && SETTINGS_SECTIONS.includes(hash.slice(SETTINGS_PREFIX.length));
+
 /** Path, search and hash of `href` when it is one of nika's own pages on this origin, else null. */
 export function nikaTarget(href, base = location.href) {
   let url;
@@ -77,7 +84,7 @@ export function nikaTarget(href, base = location.href) {
     return null;
   }
   if (url.origin === 'null' || url.origin !== from.origin) return null;
-  const index = url.pathname === '/' && url.search === '' && (INDEX_HASHES.includes(url.hash) || PROJECT_HASH.test(url.hash));
+  const index = url.pathname === '/' && url.search === '' && (INDEX_HASHES.includes(url.hash) || PROJECT_HASH.test(url.hash) || settingsHash(url.hash));
   const session = url.pathname === '/session.html' && url.hash === '';
   return index || session ? url.pathname + url.search + url.hash : null;
 }

@@ -286,6 +286,26 @@ describe('nikaTarget', () => {
     assert.equal(N.nikaTarget('/', 'not a url'), null);
     assert.equal(N.nikaTarget('/', 'about:blank'), null, 'an opaque origin is never nika');
   });
+
+  // 0.6.0 (PSUX): a Settings page has its own address, #settings/<id>, for the listed ids only.
+  test('(+) every listed Settings section is a nika address, absolute or relative', async () => {
+    const N = await load();
+    assert.deepEqual([...N.SETTINGS_SECTIONS], ['appearance', 'models', 'compact', 'rc', 'perm', 'panes', 'fit', 'attach', 'tpl', 'plugins', 'skills', 'market', 'mcp']);
+    assert.ok(Object.isFrozen(N.SETTINGS_SECTIONS), 'the list cannot be changed by page code');
+    for (const id of N.SETTINGS_SECTIONS) {
+      assert.equal(N.nikaTarget(`/#settings/${id}`, BASE), `/#settings/${id}`, id);
+      assert.equal(N.nikaTarget(`#settings/${id}`, BASE), `/#settings/${id}`, `${id} relative to the index`);
+      assert.equal(N.nikaTarget(`/#settings/${id}`, `${ORIGIN}${SESS}`), `/#settings/${id}`, `${id} from the session page`);
+    }
+  });
+
+  test('(-) an unknown id, a suffix, a case change, an encoded slash or an empty id is not a Settings address', async () => {
+    const N = await load();
+    assert.equal(N.nikaTarget('/#settings/plugins', BASE), '/#settings/plugins', 'the control: a listed id is accepted');
+    for (const href of ['/#settings/', '/#settings/x', '/#settings/plugin', '/#settings/plugins/x', '/#settings/plugins?', '/#settings/plugins?x', '/#settings/Plugins', '/#Settings/plugins', '/#settings/PLUGINS', '/#settings%2Fplugins', '/#settings/plugins%2Fx', '/#settings/%70lugins', '/#settings/../plugins', '/#settings//plugins', '/#settings/plugins/', '/#settings/ plugins', '/#settingsplugins', '/#settings/s-plugins', '/?x#settings/plugins']) {
+      assert.equal(N.nikaTarget(href, BASE), null, href);
+    }
+  });
 });
 
 // ---- readHandOff ------------------------------------------------------------------------------------------------------------
@@ -905,11 +925,14 @@ describe('design 4.11 walkthroughs: app.js and session.js page code on the real 
     main.setAttribute('tabindex', '-1');
     main.tabIndex = -1;
     doc.skips = [mkLink('#main', { class: 'skip' }, 'Skip to content').a];
-    doc.ids = { main };
+    // 0.6.0 (PSUX): the Settings pages index.html has (market and mcp are listed for later pages and have none yet)
+    const built = ['appearance', 'models', 'compact', 'rc', 'perm', 'panes', 'fit', 'attach', 'tpl', 'plugins', 'skills'];
+    doc.ids = { main, ...Object.fromEntries(built.map((sec) => [`s-${sec}`, new Node2('section')])) };
+    doc.shown = []; // the Settings page each route() handed to settings.js
     const ctx = {
       ...N, isApp: true, MAC: false, backHint, wantsHelp, wantsBack, isTextEntry, navKey, openKbd() {},
       state: { route: { name: 'dashboard' }, projects: [{ key: KEY, name: NAMES.project }], settings: null },
-      hooks: {}, render() {}, $$: () => [],
+      hooks: { enterSettings: (sec) => doc.shown.push(sec) }, render() {}, $$: () => [],
       $: (sel) => (sel === '[data-screen="project"] a.back' ? back.a : sel === '#proj-h' ? h1 : / h1$/.test(sel) ? { focus() {} } : null),
       window: doc.window, document: doc.document, location: tab.location, history: tab.history, projBack: null,
     };
@@ -1000,6 +1023,7 @@ describe('design 4.11 walkthroughs: app.js and session.js page code on the real 
           if (u !== undefined) e.url = new URL(u, e.url).href;
         },
         back() { tab.pending = { back: true }; },
+        forward() { tab.pending = { forward: true }; }, // 0.6.0 (PSUX): the walkthrough of Settings pages goes forward again
       };
       this.storage = {
         getItem: (k) => (tab.items.has(k) ? tab.items.get(k) : null),
@@ -1032,9 +1056,9 @@ describe('design 4.11 walkthroughs: app.js and session.js page code on the real 
       while (this.pending) {
         const p = this.pending;
         this.pending = null;
-        if (p.back) {
+        if (p.back || p.forward) {
           const from = this.doc;
-          this.i -= 1;
+          this.i += p.forward ? 1 : -1;
           const e = this.entries[this.i];
           if (e.doc === from) from.fire('hashchange');
           else if (this.restore === 'reload') await this.boot(e);
@@ -1101,7 +1125,7 @@ describe('design 4.11 walkthroughs: app.js and session.js page code on the real 
       // Settings from the session page: "Change in Settings" (shortcuts.js) runs go('/#settings'); the session sidebar is NAV-2
       tab.doc.ctx.go('/#settings');
       await tab.settle();
-      assert.equal(tab.here, '/#settings');
+      assert.equal(tab.here, '/#settings/appearance', '0.6.0 (PSUX): bare #settings is shown as Appearance under its own address');
       assert.deepEqual(plain(tab.history.state), { nika: 1, back: { kind: 'session', name: 'fix-login' } });
       const set = tab.doc.key('ArrowLeft', { altKey: true });
       assert.equal(set.defaultPrevented, true);
@@ -1217,6 +1241,55 @@ describe('design 4.11 walkthroughs: app.js and session.js page code on the real 
       assert.equal(tab.i, 0);
     });
   }
+
+  // 0.6.0 (PSUX, design-060-psux 1.3): settings.js switches a page with history.replaceState(history.state, '', '#settings/<id>')
+  // (pinned by test/settings-pages.test.js); here that call is made by hand, to walk Back, Forward and reload over it.
+  for (const restore of ['bfcache', 'reload']) {
+    test(`(+) 8 (${restore}): dashboard -> Mod+, -> two page switches -> Mod+[ leaves Settings in one press; Forward and reload come back to the last page shown`, async () => {
+      const tab = new Tab({ restore });
+      await tab.load('/#dashboard');
+      tab.doc.key(',', { ctrlKey: true });
+      await tab.settle();
+      assert.equal(tab.here, '/#settings/appearance', 'bare #settings is Appearance under its own address');
+      assert.deepEqual(plain(tab.history.state), { nika: 1, back: { kind: 'dashboard', name: 'Dashboard' } });
+      const length = tab.history.length;
+      for (const sec of ['models', 'plugins']) tab.history.replaceState(tab.history.state, '', `#settings/${sec}`);
+      assert.deepEqual([tab.here, tab.history.length], ['/#settings/plugins', length], 'a switch adds no entry');
+      assert.deepEqual(plain(tab.history.state), { nika: 1, back: { kind: 'dashboard', name: 'Dashboard' } }, 'and keeps the stamp');
+      const e = tab.doc.key('ArrowLeft', { altKey: true });
+      assert.equal(e.defaultPrevented, true);
+      await tab.settle();
+      assert.equal(tab.here, '/#dashboard', 'one Back press leaves Settings');
+      assert.equal(tab.doc.ctx.state.route.name, 'dashboard');
+      tab.history.forward();
+      await tab.settle();
+      assert.equal(tab.here, '/#settings/plugins', 'Forward: the entry carries the last page shown');
+      assert.deepEqual(plain(tab.doc.ctx.state.route), { name: 'settings', sec: 'plugins' });
+      assert.equal(tab.doc.shown.at(-1), 'plugins');
+      await tab.boot(tab.entries[tab.i]); // a reload (Cmd+R) of this entry
+      assert.equal(tab.here, '/#settings/plugins', 'reload: the page comes back from the address');
+      assert.deepEqual(plain(tab.doc.ctx.state.route), { name: 'settings', sec: 'plugins' });
+      assert.deepEqual(tab.doc.shown, ['plugins']);
+      assert.deepEqual(plain(tab.history.state), { nika: 1, back: { kind: 'dashboard', name: 'Dashboard' } });
+    });
+  }
+
+  test('(\u2212) 8: a page address from another nika page (a project link to #settings/plugins) is one new entry whose Back returns there; an unknown one is not followed', async () => {
+    const tab = new Tab();
+    await tab.load(`/#project/${KEY}`);
+    const length = tab.history.length;
+    await tab.click(mkLink('#settings/plugins').a);
+    assert.deepEqual([tab.here, tab.history.length], ['/#settings/plugins', length + 1]);
+    assert.deepEqual(plain(tab.history.state), { nika: 1, back: WEB }, 'wireLinks handed the project over');
+    assert.equal(tab.doc.shown.at(-1), 'plugins');
+    tab.doc.key('ArrowLeft', { altKey: true });
+    await tab.settle();
+    assert.equal(tab.here, `/#project/${KEY}`);
+    const before = tab.history.length;
+    tab.doc.ctx.go('#settings/nope');
+    await tab.settle();
+    assert.deepEqual([tab.here, tab.history.length], [`/#project/${KEY}`, before], 'go() refuses an id that is not listed');
+  });
 
   test('(+) 7: index.html: the skip link on Settings and on the project page keeps that screen (no entry, no fall to the dashboard) and focuses main', async () => {
     const tab = new Tab();
