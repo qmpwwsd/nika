@@ -18,6 +18,7 @@ export class El {
     this.tag = tag; this.attrs = {}; this.kids = []; this.listeners = {}; this.parent = null; this.own = text;
     this.className = ''; this.value = ''; this.checked = false; this.hidden = false; this.disabled = false; this.open = false;
     this.style = fakeStyle();
+    this.scrollTop = 0;
   }
 
   get dataset() {
@@ -43,7 +44,11 @@ export class El {
 
   append(...nodes) { for (const n of nodes) this.kids.push(this.adopt(n)); }
 
-  replaceChildren(...nodes) { this.kids = nodes.map((n) => this.adopt(n)); }
+  replaceChildren(...nodes) {
+    this.kids = nodes.map((n) => this.adopt(n));
+    // 0.6.0 (LC): as in WebKit, a menu is back at its top after this (Chrome keeps the offset)
+    if (this.className.split(' ').includes('menu')) this.scrollTop = 0;
+  }
 
   adopt(n) {
     const node = typeof n === 'string' ? new El('#text', n) : n;

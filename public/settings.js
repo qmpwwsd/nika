@@ -248,7 +248,10 @@ function drawMenu(marks, force = false) {
     // 0.6.0 (LC): a check that waited for a press runs after the menu has opened and focused an item, and removing that item
     // would drop the focus: the item that takes its place gets it back, with no scroll. With the focus elsewhere nothing moves.
     const fk = $$('[data-fk]', menu).find((n) => n === document.activeElement)?.dataset.fk;
+    // 0.6.0 (LC): in WebKit replaceChildren puts an open, scrolled menu back to its top, so its offset is kept
+    const top = menu.scrollTop;
     menu.replaceChildren(...$('.menu', fresh).children);
+    menu.scrollTop = top;
     if (fk) $(`[data-fk="${fk}"]`, menu)?.focus({ preventScroll: true });
     return;
   }

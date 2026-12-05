@@ -1107,6 +1107,35 @@ describe('settings.js: a blur that shows or clears an error waits for the press 
     assert.equal(focus.el, menuItem(r, 'skills'));
   });
 
+  // 0.6.0 (LC): WebKit puts a menu's scroll back to the top at replaceChildren, and so does the rig's menu (fake-dom.js)
+  for (const [where, at] of [['on an item inside it', (r) => menuItem(r, 'skills')], ['outside it', (r) => r.el('set-rc')]]) {
+    test(`(+) an open menu scrolled to 120 stays there when a marks redraw replaces its items, with the focus ${where}`, async () => {
+      const r = await corrected();
+      const menu = r.$('#set-secmenu .menu');
+      const before = menuItem(r, 'skills');
+      menu.hidden = false;
+      menu.scrollTop = 120;
+      at(r).focus();
+      leavePrefix(r);
+      assert.equal(r.$('#set-secmenu .menu'), menu, 'the control: the same menu');
+      assert.notEqual(menuItem(r, 'skills'), before, 'the control: its items were replaced');
+      assert.deepEqual([menu.scrollTop, menu.hidden], [120, false]);
+      assert.equal(focus.el, at(r));
+    });
+  }
+
+  test('(\u2212) a section switch draws a fresh menu at its top: the old menu\'s scroll offset is not carried over', async () => {
+    const r = await corrected();
+    const menu = r.$('#set-secmenu .menu');
+    menu.hidden = false;
+    menu.scrollTop = 120;
+    menuItem(r, 'panes').click();
+    const fresh = r.$('#set-secmenu .menu');
+    assert.deepEqual(r.shown(), ['panes']);
+    assert.notEqual(fresh, menu, 'the control: a new menu');
+    assert.equal(fresh.scrollTop, 0);
+  });
+
   for (const [where, at] of [['a list link', (r) => r.link('panes')], ['the Section button', (r) => r.menuBtn()]]) {
     test(`(\u2212) the marks are drawn again while ${where} has the focus: no focus moves`, async () => {
       const r = await corrected();
