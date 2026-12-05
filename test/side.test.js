@@ -487,10 +487,10 @@ describe('side.js: the Full / Rail toggle', () => {
   test('(+) each state paints aria-expanded, title and aria-keyshortcuts, on macOS and elsewhere', async () => {
     const { createSide } = await load();
     const cases = [
-      ['all', true, 'false', 'Expand the sidebar (\u2318\\)', 'Meta+Backslash'],
-      ['all', false, 'false', 'Expand the sidebar (Ctrl+\\)', 'Control+Backslash'],
-      [FULL_MEDIA, true, 'true', 'Collapse the sidebar (\u2318\\)', 'Meta+Backslash'],
-      [FULL_MEDIA, false, 'true', 'Collapse the sidebar (Ctrl+\\)', 'Control+Backslash'],
+      ['all', true, 'false', 'Sidebar: Rail. Expand it (\u2318\\)', 'Meta+Backslash'],
+      ['all', false, 'false', 'Sidebar: Rail. Expand it (Ctrl+\\)', 'Control+Backslash'],
+      [FULL_MEDIA, true, 'true', 'Sidebar: Full. Collapse it (\u2318\\)', 'Meta+Backslash'],
+      [FULL_MEDIA, false, 'true', 'Sidebar: Full. Collapse it (Ctrl+\\)', 'Control+Backslash'],
     ];
     for (const [media, mac, expanded, title, keys] of cases) {
       const p = page({ media });
@@ -514,7 +514,7 @@ describe('side.js: the Full / Rail toggle', () => {
     p.tg.click();
     assert.equal(p.link.media, FULL_MEDIA);
     assert.equal(p.tg.attrs['aria-expanded'], 'true');
-    assert.equal(p.tg.title, 'Collapse the sidebar (Ctrl+\\)');
+    assert.equal(p.tg.title, 'Sidebar: Full. Collapse it (Ctrl+\\)');
     assert.equal(side.side(), 'full');
   });
 
@@ -858,20 +858,28 @@ describe('side.css and side-rail.css', () => {
     for (const sel of ['.side .label', '.side .side-h h2', '.side .side-sub', '.side .side-hint', '.brand > b', '.brand > span', '.nav kbd', '.side-foot .long']) assert.ok(RAIL.includes(sel), sel);
     assert.match(RAIL, /\.side-projects li\.has-act \.btn \{ display: none; \}/);
     for (const sel of ['.side-h', '.nav a, .side-projects a', '.side-projects .cnt', '.side-more .btn', '.side-det', '.side-projects .cnt:not([data-s="attn"])', '.side-foot', '.side-foot > .btn']) assert.ok(rule(RAIL, sel) !== null, sel);
-    assert.doesNotMatch(RAIL, /\.brand b\b|\.brand span\b/, 'child combinators only, so the toggle keeps its word');
+    assert.doesNotMatch(RAIL, /\.brand b\b|\.brand span\b/, 'child combinators only, so they never reach into the toggle');
   });
 
-  test('(+) the toggle: side.css shows Full and hides it at 900 px; side-rail.css shows Rail, muted and dashed', () => {
-    assert.match(rule(SIDE, '.side-tg'), /margin-left: auto;.*color: var\(--accent\);/);
+  test('(+) the toggle: a square icon button at the end of the brand row, hidden at 900 px; each state keeps its own icon', () => {
+    assert.match(rule(SIDE, '.side-tg'), /^ margin-left: auto; width: var\(--h-ctl\); padding: 0; $/);
     assert.equal(rule(SIDE, '.side-tg .tg-rail'), ' display: none; ');
-    assert.equal(rule(SIDE, '.side-tg .onoff'), ' border-style: solid; ');
     assert.match(SIDE, /@media \(max-width: 900px\) \{ \.side-tg \{ display: none; \} \}/);
-    assert.match(RAIL, /(?:^|\n)\.side-tg \{ color: var\(--text-muted\); \}/);
     assert.equal(rule(RAIL, '.side-tg .tg-full'), ' display: none; ');
     assert.equal(rule(RAIL, '.side-tg .tg-rail'), ' display: inline; ');
-    assert.equal(rule(RAIL, '.side-tg .onoff'), ' border-style: dashed; ');
     assert.match(RAIL, /\.brand \{ flex-direction: column; gap: 6px; \}/);
-    assert.match(RAIL, /\.side-tg \{ margin-left: 0; flex-direction: column; gap: 2px; padding: 4px; min-height: 0; \}/);
+    assert.equal(rule(RAIL, '.side-tg'), ' margin-left: 0; ');
+  });
+
+  test('(+) 0.6.0 (LC): the button itself carries the state colour: Full is the accent set, Rail muted with a dashed border; both selectors outrank .btn.ghost', () => {
+    assert.equal(rule(SIDE, '.btn.side-tg'), ' color: var(--accent); background: var(--accent-soft); border-color: var(--accent-line); ');
+    assert.equal(rule(RAIL, '.btn.side-tg'), ' color: var(--text-muted); background: transparent; border: 1px dashed var(--line-strong); ');
+    assert.match(rule(APP, '.onoff-st[data-on="true"]'), /color: var\(--accent\); background: var\(--accent-soft\); border-color: var\(--accent-line\);/, 'the chip colours these copy');
+    assert.match(rule(APP, '.onoff-st[data-on="false"]'), /color: var\(--text-muted\); border: 1px dashed var\(--line-strong\);/);
+  });
+
+  test('(\u2212) 0.6.0 (LC): neither stylesheet keeps a chip rule for the toggle', () => {
+    for (const [name, css] of [['side.css', SIDE], ['side-rail.css', RAIL]]) assert.doesNotMatch(css, /\.side-tg \.onoff/, name);
   });
 
   test('(+) side.css starts with the four scoped base rules, with the values of app.css', () => {
@@ -920,18 +928,18 @@ describe('the sidebar markup on index.html and session.html', () => {
   const PAGES = [['index.html', read('index.html'), ''], ['session.html', read('session.html'), '/']];
   const navOf = (html) => /<nav\b[^>]*\bclass="side"[^>]*>[\s\S]*?<\/nav>/.exec(html)?.[0] ?? '';
 
-  test('(+) the nav is #side, data-app-only, labelled Main; the toggle has its name, state, title, both icons and both words', () => {
+  test('(+) the nav is #side, data-app-only, labelled Main; the toggle has its name, state, title naming the state and the action, and both icons', () => {
     for (const [name, html] of PAGES) {
       const n = navOf(html);
       assert.match(n, /^<nav class="side" id="side" aria-label="Main" data-app-only>/, name);
       const tg = /<button\b[^>]*\bid="side-tg"[^>]*>([\s\S]*?)<\/button>/.exec(n);
       assert.ok(tg, `${name}: #side-tg`);
       const open = tg[0].slice(0, tg[0].indexOf('>') + 1);
-      for (const a of ['type="button"', 'class="btn ghost side-tg"', 'aria-controls="side"', 'aria-expanded="true"', 'aria-label="Sidebar"', 'aria-keyshortcuts="Control+Backslash"', 'title="Collapse the sidebar (Ctrl+\\)"']) assert.ok(open.includes(a), `${name}: ${a}`);
+      for (const a of ['type="button"', 'class="btn ghost side-tg"', 'aria-controls="side"', 'aria-expanded="true"', 'aria-label="Sidebar"', 'aria-keyshortcuts="Control+Backslash"', 'title="Sidebar: Full. Collapse it (Ctrl+\\)"']) assert.ok(open.includes(a), `${name}: ${a}`);
       assert.match(tg[1], /<svg class="ic tg-full" aria-hidden="true"><use href="#i-side-full"\/><\/svg>/);
       assert.match(tg[1], /<svg class="ic tg-rail" aria-hidden="true"><use href="#i-side-rail"\/><\/svg>/);
-      assert.match(tg[1], /<span class="onoff tg-full" aria-hidden="true">Full<\/span>/);
-      assert.match(tg[1], /<span class="onoff tg-rail" aria-hidden="true">Rail<\/span>/);
+      // 0.6.0 (LC): no word on screen in either state: the button holds its two aria-hidden icons and nothing else
+      assert.equal(tg[1], '<svg class="ic tg-full" aria-hidden="true"><use href="#i-side-full"/></svg><svg class="ic tg-rail" aria-hidden="true"><use href="#i-side-rail"/></svg>', name);
       assert.ok(n.indexOf('id="brand-ver"') < n.indexOf('id="side-tg"'), `${name}: after the version`);
       assert.match(n, /<ul class="side-projects" id="side-projects" aria-labelledby="side-p" aria-busy="true"><\/ul>/, `${name}: busy until loaded`);
     }

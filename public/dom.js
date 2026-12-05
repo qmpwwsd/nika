@@ -115,8 +115,22 @@ export function ctxEl(context, { header = false, el = null, note = null } = {}) 
 /** The gap, in px, an open menu keeps from the edge of the space it may use. */
 export const MENU_EDGE = 8;
 
-/** Everything placeMenuX can set inline; clearMenuPlacement removes exactly these and the two attributes. */
-const PLACED_STYLE = ['left', 'right', 'width', 'min-width'];
+/** 0.6.0 (LC): everything placeMenuX and capMenuHeight can set inline; clearMenuPlacement removes exactly these and three attributes. */
+const PLACED_STYLE = ['left', 'right', 'width', 'min-width', 'max-height'];
+
+/**
+ * 0.6.0 (LC): the most height `m` may take before it scrolls inside itself, in px; `null` leaves it as tall as its list. A capped
+ * menu is marked `data-capped`, so a stylesheet can treat it apart from an uncapped one.
+ */
+export function capMenuHeight(m, px) {
+  if (px === null) {
+    m.style.removeProperty('max-height');
+    m.removeAttribute('data-capped');
+  } else {
+    m.style.setProperty('max-height', `${px}px`);
+    m.setAttribute('data-capped', '');
+  }
+}
 
 /**
  * Pure. Where a menu `w` px wide goes when its button is `r` ({ left, right }, window coordinates) and it may use the span lo..hi.
@@ -136,6 +150,7 @@ export function menuSpan(r, w, lo, hi) {
 export function clearMenuPlacement(m) {
   m.removeAttribute('data-up');
   m.removeAttribute('data-x');
+  m.removeAttribute('data-capped');
   for (const p of PLACED_STYLE) m.style.removeProperty(p);
 }
 

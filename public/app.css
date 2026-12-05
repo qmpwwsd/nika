@@ -228,8 +228,10 @@ body[data-tier="app"] .row { grid-template-columns: 104px 128px minmax(232px, 1.
 .tree-orphan { flex: 0 20 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-cap); color: var(--text-muted); }   /* gives way before the name does */
 .c-name { display: flex; align-items: center; gap: 6px; min-width: 0; container: cname / inline-size; }
 .c-name .tag { flex: none; }
+/* 0.6.0 (LC): the @container widths of this file (cname, cwhat, the three of rows, setmain) are in rem, px / 16: under page zoom WebKit
+   compares the zoomed width of a container with a raw px length, so a px query switched at the wrong CSS width. 1rem is 16 px here. */
 /* the long role word ("sub-orchestrator", about 120 px) needs about 270 px with the indent, the fold button and a name of 8 letters; below that the short word shows */
-@container cname (max-width: 269px) {
+@container cname (max-width: 16.8125rem) {
   .c-name .tag .tag-l { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }   /* still read by screen readers */
   .c-name .tag .tag-s { display: inline; }
 }
@@ -245,7 +247,7 @@ a.name:hover { text-decoration: underline; }
 .row[data-s="attn"] .proj-chip + .proj-chip { flex-shrink: 300; }   /* "under <parent>" gives way before the project name */
 .branch { flex: 0 100 auto; min-width: 10ch; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-cap); color: var(--text-muted); background: var(--surface-2); border: 1px solid var(--line); padding: 1px 5px; border-radius: var(--r-sm); }
 /* below 14ch of attention text + the gap + the chip's floor (10ch, about 66 px) there is no room for the branch chip, and the "under <parent>" chip is the first to go (its title and the tree say it): the text gets the cell (the session window shows the branch) */
-@container cwhat (max-width: 188px) { .branch, .proj-chip + .proj-chip { display: none; } }
+@container cwhat (max-width: 11.75rem) { .branch, .proj-chip + .proj-chip { display: none; } }
 .c-act, .c-pane { color: var(--text-muted); font-size: var(--fs-small); text-align: right; }
 .c-pane { font-family: var(--mono); }
 .c-model { min-width: 0; }
@@ -268,7 +270,7 @@ details.ended > summary:hover { color: var(--text); }
 .no-agents { padding: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: var(--text-muted); container-type: normal; }
 .no-agents > span { flex: 1; min-width: 160px; }
 .stale .rows { opacity: 0.6; }
-@container rows (max-width: 860px) {
+@container rows (max-width: 53.75rem) {
   .row { grid-template-columns: 22px minmax(208px, 1.1fr) 56px minmax(0, 2fr) 52px 32px; }
   body[data-tier="app"] .row { grid-template-columns: 22px 24px minmax(208px, 1.1fr) 56px minmax(0, 2fr) 52px 32px; }
   .c-ctx .ctx-bar { display: none; }
@@ -283,7 +285,7 @@ details.ended > summary:hover { color: var(--text); }
   .row[data-depth="3"] .elbow { margin-left: 16px; }
 }
 /* the app tier's wide grid needs 864 px (its floors add up to 748 + 8 gaps + the padding), so it hands over to the narrow grid at 1010 px: from there up the what cell is at least 147 px; the same rules as the 860 block, app tier only */
-@container rows (max-width: 1010px) {
+@container rows (max-width: 63.125rem) {
   body[data-tier="app"] .row { grid-template-columns: 22px 24px minmax(208px, 1.1fr) 56px minmax(0, 2fr) 52px 32px; }
   body[data-tier="app"] .c-ctx .ctx-bar { display: none; }
   body[data-tier="app"] .row .st-l { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -296,7 +298,7 @@ details.ended > summary:hover { color: var(--text); }
   body[data-tier="app"] .row[data-depth="2"] .elbow { margin-left: 4px; }
   body[data-tier="app"] .row[data-depth="3"] .elbow { margin-left: 16px; }
 }
-@container rows (max-width: 600px) {
+@container rows (max-width: 37.5rem) {
   .row { column-gap: 6px; grid-template-columns: 22px minmax(0, 1fr) 56px 40px 32px; }
   body[data-tier="app"] .row { grid-template-columns: 22px 24px minmax(0, 1fr) 56px 40px 32px; }
   .row .c-what { grid-column: 2 / -1; grid-row: 2; }
@@ -422,10 +424,15 @@ dialog.dlg-plugins[open] { display: flex; flex-direction: column; }
 .set-grid { display: grid; grid-template-columns: 160px minmax(0, 760px); gap: var(--sp-6); padding: var(--sp-4) var(--sp-4) var(--sp-6); }
 .set-index { position: sticky; top: 16px; align-self: start; display: grid; gap: 0; }
 .set-index ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
-.set-grp { margin: 12px 0 2px; padding: 0 8px 0 11px; font-size: var(--fs-small); font-weight: 600; letter-spacing: 0.02em; color: var(--text-muted); }
+/* 0.6.0 (LC): a group's header reads as a header, not as an item (owner: "Header + indented items"): --text colour, space above it, its
+   words at the left edge. The group's items hang right of a 1 px guide line at that edge, and the current item's accent bar sits on it */
+.set-grp { margin: var(--sp-4) 0 2px; padding: 0 8px 0 0; font-size: var(--fs-small); font-weight: 600; letter-spacing: 0.02em; color: var(--text); }
 .set-index a { color: var(--text-muted); text-decoration: none; padding: 4px 8px 4px 11px; border-radius: var(--r-sm); min-height: 28px; display: flex; align-items: center; gap: 6px; }
 .set-index a:hover { color: var(--text); background: var(--surface-3); }
 .set-index a[aria-current="page"] { color: var(--text); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+.set-index ul[aria-labelledby] { border-left: 1px solid var(--line-strong); }
+.set-index ul[aria-labelledby] a { padding-left: 10px; }
+.set-index ul[aria-labelledby] a[aria-current="page"] { margin-left: -1px; padding-left: 11px; }
 /* a page's marker: its own icon, words for a screen reader and a title, and its own colour (Unsaved / Needs a fix) */
 /* 0.6.0 (PSUX): the icon takes no pointer events, so a press on it is a press on the link: the icon can be swapped between mousedown
    and mouseup (a corrected field being left), and the link still gets its click */
@@ -440,11 +447,20 @@ dialog.dlg-plugins[open] { display: flex; flex-direction: column; }
 .set-secmenu { display: none; margin: 0 0 var(--sp-4); }
 .set-secmenu .menu-wrap { max-width: 100%; }
 .set-secmenu .menu-val { max-width: 100%; white-space: normal; flex-wrap: wrap; justify-content: flex-start; text-align: left; padding-block: 4px; }   /* "Section: <page>" and its marker wrap inside a narrow column */
+/* 0.6.0 (LC): the menu shows its groups as the list does: the header in --text with space above, the group's items right of a guide line */
+.set-secmenu .menu li.menu-head { margin-top: var(--sp-4); color: var(--text); }
+.set-secmenu .menu li.menu-head ~ li:not(.menu-head) { margin-left: 10px; border-left: 1px solid var(--line-strong); }
+/* 0.6.0 (LC): no taller than the room under its button (settings.js capMenu), so the scroll area cuts none of it off. The 5 px
+   at both edges hold a focus ring's 4 px reach, and 1 px for the rounding of a zoomed page. */
+.set-secmenu .menu { position: absolute; overflow-y: auto; padding-block: 5px; scroll-padding-block: 5px; }
+/* 0.6.0 (LC): a capped menu keeps the wheel, also when its whole list fits; an uncapped one passes it to the area, whose
+   scroll is the only way to reach the items past its edge */
+.set-secmenu .menu[data-capped] { overscroll-behavior: contain; }
 .set-mk { display: inline-flex; align-items: center; gap: 4px; font-weight: 400; color: var(--accent); }
 .set-mk[data-k="err"] { color: var(--danger); }
 .set-mk .ic { width: 14px; height: 14px; flex: none; color: inherit; }   /* not .menu-val .ic's muted grey: the marker keeps its colour */
 .menu .set-mk { margin-left: auto; }
-@container setmain (max-width: 519px) {
+@container setmain (max-width: 32.4375rem) {
   .set-grid { grid-template-columns: minmax(0, 1fr); }
   .set-index { display: none; }
   .set-secmenu { display: block; }

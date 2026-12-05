@@ -3339,7 +3339,7 @@ function setHist(on, user = false) {
   }
   $('hist-toggle').setAttribute('aria-pressed', String(on));
   $('hist-use').setAttribute('href', on ? '#i-hist-on' : '#i-hist-off');
-  $('hist-onoff').textContent = on ? 'on' : 'off';
+  syncHistHint(); // 0.6.0 (LC): no on/off word on the button; the title names the state
   if (!user) return;
   storeSet('transcript', on ? 'shown' : 'hidden');
   announce(on ? 'Transcript shown' : 'Transcript hidden');
@@ -3415,8 +3415,9 @@ function setBack(label) {
   $('back').setAttribute('aria-keyshortcuts', hint.keys);
 }
 
+/** 0.6.0 (LC): the title names the state the button's aria-pressed holds, so every flip calls it again. */
 function syncHistHint() {
-  const hint = histHint({ mac: MAC });
+  const hint = histHint({ mac: MAC, on: $('hist-toggle').getAttribute('aria-pressed') !== 'false' });
   $('hist-toggle').title = hint.title;
   $('hist-toggle').setAttribute('aria-keyshortcuts', hint.keys);
 }

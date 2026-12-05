@@ -204,14 +204,17 @@ export function backHint({ label, mac }) {
   return { title: `Back to ${label} (${mac ? `${CMD}[` : `Alt+${LEFT}`})`, keys: mac ? 'Meta+BracketLeft' : 'Alt+ArrowLeft' };
 }
 
-/** `title` and `aria-keyshortcuts` of the session window's transcript toggle (spec 4.1). */
-export function histHint({ mac }) {
-  return { title: `Show or hide the transcript (${mac ? `${CMD}${SHIFT}H` : 'Ctrl+Shift+H'})`, keys: mac ? 'Meta+Shift+H' : 'Control+Shift+H' };
+/**
+ * `title` and `aria-keyshortcuts` of the session window's transcript toggle (spec 4.1). 0.6.0 (LC): the button shows no on/off word,
+ * so the title names the state (`on`) and then what a press does.
+ */
+export function histHint({ mac, on }) {
+  return { title: `Transcript: ${on ? 'on. Hide' : 'off. Show'} it (${mac ? `${CMD}${SHIFT}H` : 'Ctrl+Shift+H'})`, keys: mac ? 'Meta+Shift+H' : 'Control+Shift+H' };
 }
 
-/** 0.6.0 (NAV): `title` and `aria-keyshortcuts` of the sidebar toggle (design-060-nav 1.2); the verb names what a press does. */
+/** 0.6.0 (NAV): `title` and `aria-keyshortcuts` of the sidebar toggle (design-060-nav 1.2). 0.6.0 (LC): it names the state, then the action. */
 export function sideHint({ mac, side }) {
-  return { title: `${side === 'rail' ? 'Expand' : 'Collapse'} the sidebar (${mac ? `${CMD}\\` : 'Ctrl+\\'})`, keys: mac ? 'Meta+Backslash' : 'Control+Backslash' };
+  return { title: `Sidebar: ${side === 'rail' ? 'Rail. Expand' : 'Full. Collapse'} it (${mac ? `${CMD}\\` : 'Ctrl+\\'})`, keys: mac ? 'Meta+Backslash' : 'Control+Backslash' };
 }
 
 /** `title` and `aria-keyshortcuts` of the Keyboard shortcuts button; with the setting off only Mod+/ is named, because "?" does nothing. */

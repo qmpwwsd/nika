@@ -388,7 +388,7 @@ describe('quick actions, prompt buttons, End dialog and Shell (spec 9.4-9.8)', (
       assert.match(whole(id), /<span class="lbl">/, id);
       assert.match(tag(id), /\baria-label="[A-Z][a-z]+"/, id);
     }
-    assert.match(strip(CSS), /@container sesscol \(max-width: 760px\)[\s\S]*\.q-narrow \.lbl\s*\{[^}]*display:\s*none/);
+    assert.match(strip(CSS), /@container sesscol \(max-width: 47\.5rem\)[\s\S]*\.q-narrow \.lbl\s*\{[^}]*display:\s*none/);
   });
 
   test('(+) every key name sent, in the script and in the rules module, is on the server allow-list', () => {
@@ -2143,7 +2143,7 @@ describe('Task 14b: the header and the 320 px table (markup and stylesheet)', ()
   test('(−) 320 px: the one grid with a fixed pixel column (.split, 300 px) collapses to a single shrinkable column below 1000 px, so the composer fix is not undone one level up', () => {
     const wide = [...css.matchAll(/([^{}@]+)\{[^{}]*grid-template-columns:\s*([^;}]*\b\d{3,}px\b[^;}]*)[;}]/g)].map((m) => m[1].trim());
     assert.deepEqual(wide, ['.split'], 'a new fixed-width grid column needs its own 320 px check');
-    assert.match(css, /@container sesscol \(max-width:\s*1000px\)\s*\{[^@]*?\.split \{ grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+    assert.match(css, /@container sesscol \(max-width:\s*62\.5rem\)\s*\{[^@]*?\.split \{ grid-template-columns:\s*minmax\(0,\s*1fr\);/);
   });
 
   test('(−) B7: the grouping adds no colour and no token', () => {
@@ -2354,7 +2354,7 @@ describe('0.3.3: the hint line, the mode row and the message box name (markup, s
     assert.doesNotMatch(css, /hintline|\.tip\b/);
     assert.doesNotMatch(SRC, /renderTips|hintTips|hintline/);
     assert.doesNotMatch(code(JS['shortcuts.js']), /hintTips/);
-    assert.doesNotMatch(css, /@container composer \(max-width:\s*940px\)/, 'the 940 px query only served the tips'); // 0.5 (W1) adds a 560 px composer query for the dialog form, so only the old width is pinned
+    assert.doesNotMatch(css, /@container composer \(max-width:\s*(?:940px|58\.75rem)\)/, 'the 940 px query only served the tips'); // 0.5 (W1) adds a 560 px composer query for the dialog form, so only the old width is pinned
   });
 
   test('(+) F7: #echo stays a polite live region and is visually hidden by the page\'s screen-reader-only class', () => {
@@ -2467,7 +2467,7 @@ describe('0.3.3: the hint line, the mode row and the message box name (markup, s
   });
 
   test('(−) the 760 px block no longer hides the tips or the switcher\'s words', () => {
-    const block = /@container sesscol \(max-width: 760px\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
+    const block = /@container sesscol \(max-width: 47\.5rem\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
     assert.ok(block.length > 50, 'the block was found');
     assert.doesNotMatch(block, /\.hintline/);
     assert.doesNotMatch(block, /\.msw/);
@@ -2538,15 +2538,15 @@ describe('0.3.4: the transcript toggle', () => {
   const tagOf = (id) => new RegExp(`<[a-z]+\\b[^>]*\\bid="${id}"[^>]*>`).exec(HTML)?.[0] ?? '';
   const head = /<div class="term-head"[^>]*>([\s\S]*?)<div class="pass-banner"/.exec(HTML)?.[1] ?? '';
 
-  test('(+) #hist-toggle is the first control of .term-head: a pressed .btn that controls the transcript, with icon, word and on/off chip', () => {
+  test('(+) #hist-toggle is the first control of .term-head: a pressed .btn that controls the transcript, with its icon and its name', () => {
     const btn = tagOf('hist-toggle');
     assert.match(btn, /^<button type="button" class="btn"/);
     assert.match(btn, /aria-pressed="true"/);
     assert.match(btn, /aria-controls="sess-hist"/);
     assert.match(btn, /aria-keyshortcuts="Control\+Shift\+H"/);
-    assert.match(btn, /title="Show or hide the transcript \(Ctrl\+Shift\+H\)"/);
+    assert.match(btn, /title="Transcript: on\. Hide it \(Ctrl\+Shift\+H\)"/);
     assert.match(head.trim(), /^<button\b[^>]*\bid="hist-toggle"/, 'first in the head');
-    assert.match(head, /<button\b[^>]*\bid="hist-toggle"[^>]*><svg class="ic" aria-hidden="true"><use id="hist-use" href="#i-hist-on"\/><\/svg><span class="lbl">Transcript<\/span><span class="onoff" id="hist-onoff" aria-hidden="true">on<\/span><\/button>/);
+    assert.match(head, /<button\b[^>]*\bid="hist-toggle"[^>]*><svg class="ic" aria-hidden="true"><use id="hist-use" href="#i-hist-on"\/><\/svg><span class="lbl sr-only">Transcript<\/span><\/button>/);
     assert.ok(HTML.indexOf('id="hist-toggle"') < HTML.indexOf('id="live-label"'), 'before the live dot');
   });
 
@@ -2560,17 +2560,51 @@ describe('0.3.4: the transcript toggle', () => {
   });
 
   test('(+) wide windows: .hist-off gives the terminal the full width; narrow windows keep their tabs and hide the button', () => {
-    assert.match(css, /@container sesscol \(min-width: 1001px\)\s*\{[^@]*\.split\.hist-off:not\(\.no-term\)\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);\s*\}[^@]*\.split\.hist-off:not\(\.no-term\) \.hist\s*\{\s*display:\s*none;\s*\}/);
-    const narrow = /@container sesscol \(max-width: 1000px\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
+    assert.match(css, /@container sesscol \(min-width: 62\.5625rem\)\s*\{[^@]*\.split\.hist-off:not\(\.no-term\)\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);\s*\}[^@]*\.split\.hist-off:not\(\.no-term\) \.hist\s*\{\s*display:\s*none;\s*\}/);
+    const narrow = /@container sesscol \(max-width: 62\.5rem\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
     assert.match(narrow, /#hist-toggle\s*\{\s*display:\s*none;\s*\}/);
     assert.doesNotMatch(css, /\.hist-off[^{]*\.pane-tabs|\.split\.hist-off[^{]*\.termcol/, 'the narrow tab and the terminal stay');
   });
 
-  test('(+) the state is told in words, colour and icon: the shared pressed look and the on/off chip', () => {
+  test('(+) 0.6.0 (LC): the state is told by colour and icon on the button, by aria-pressed and by the title', () => {
     assert.match(css, /\.btn\[aria-pressed="true"\]\s*\{[^}]*background: var\(--accent-soft\)/);
+    assert.match(css, /(?:^|\n)#hist-toggle\[aria-pressed="true"\] \{ color: var\(--accent\); background: var\(--accent-soft\); border-color: var\(--accent-line\); \}/);
+    assert.match(css, /(?:^|\n)#hist-toggle\[aria-pressed="false"\] \{ color: var\(--text-muted\); border: 1px dashed var\(--line-strong\); \}/);
     assert.match(fnOf('function setHist('), /'#i-hist-on' : '#i-hist-off'/);
-    assert.match(fnOf('function setHist('), /'on' : 'off'/);
     assert.match(fnOf('function setHist('), /setAttribute\('aria-pressed', String\(on\)\)/);
+    assert.match(fnOf('function setHist('), /syncHistHint\(\);/);
+  });
+
+  test('(+) 0.6.0 (LC): hovered, the on state changes its fill as #side-tg\'s Full state does, and keeps its colour and border', () => {
+    assert.match(css, /(?:^|\n)#hist-toggle\[aria-pressed="true"\]:hover \{ background: var\(--surface-3\); \}/);
+    // the Full state's hover: .btn.ghost:hover's fill over .btn.side-tg, whose colour and border stay
+    assert.match(css, /(?:^|\n)\.btn\.ghost:hover \{ background: var\(--surface-3\); \}/);
+  });
+
+  test('(\u2212) 0.6.0 (LC): no on/off word on the button: no chip in the page, and setHist writes no text on screen', () => {
+    assert.doesNotMatch(HTML, /hist-onoff/);
+    assert.doesNotMatch(SRC, /hist-onoff/);
+    assert.doesNotMatch(fnOf('function setHist('), /textContent|'on' : 'off'/);
+  });
+
+  test('(+) 0.6.0 (LC): an icon-only square button, as wide as #side-tg: its name is still "Transcript", text in the markup that is clipped from view', () => {
+    assert.match(head, /<span class="lbl sr-only">Transcript<\/span><\/button>/);
+    assert.doesNotMatch(tagOf('hist-toggle'), /aria-label|aria-hidden|\shidden\b/, 'nothing replaces or removes the name');
+    assert.match(css, /(?:^|\n)\.notes\.quiet, \.sr-only \{ position: absolute; width: 1px; height: 1px;[^}]*overflow: hidden; clip: rect\(0 0 0 0\);[^}]*\}/);
+    assert.match(css, /(?:^|\n)#hist-toggle \{ width: var\(--h-ctl\); padding: 0; \}/);
+    assert.match(strip(read('side.css')), /(?:^|\n)\.side-tg \{ margin-left: auto; width: var\(--h-ctl\); padding: 0; \}/, 'the sidebar toggle has the same width');
+    assert.match(css, /(?:^|\n)\.btn \{[^}]*min-height: var\(--h-ctl\);/, 'and the height equals the width');
+  });
+
+  test('(\u2212) 0.6.0 (LC): no word on screen: all text in the button sits in an sr-only span, and no rule of the page takes the clip off it', () => {
+    const inner = /<button\b[^>]*\bid="hist-toggle"[^>]*>([\s\S]*?)<\/button>/.exec(HTML)?.[1] ?? '';
+    assert.equal(inner.replace(/<svg\b[\s\S]*?<\/svg>/g, '').replace(/<span class="(?:[^"]* )?sr-only(?: [^"]*)?">[^<]*<\/span>/g, ''), '');
+    // a rule that can reach the word (by .lbl, by .sr-only, or as a span under the button or its head) is the clip itself, or hides it whole
+    const all = ['tokens.css', 'session.css', 'side.css', 'side-rail.css'].map((f) => strip(read(f))).join('\n');
+    const reaches = (sel) => /\.lbl\b|\.sr-only\b|#hist-toggle(?:\[[^\]]*\]|:[a-z-]+)*\s*[ >+~]|(?:\.btn|\.term-head)\b[^,]*[ >+~](?:span\b|\*)/.test(sel);
+    const rules = [...all.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => [m[1].trim(), m[2].trim()]).filter(([sel]) => sel.split(',').some((s) => reaches(s.trim())));
+    assert.ok(rules.some(([sel]) => sel === '.notes.quiet, .sr-only'), 'the scan sees the clip rule itself');
+    for (const [sel, body] of rules) if (sel !== '.notes.quiet, .sr-only') assert.equal(body, 'display: none;', sel);
   });
 
   // ---- behaviour, run for real in a vm against fakes ----
@@ -2592,7 +2626,7 @@ describe('0.3.4: the transcript toggle', () => {
       addEventListener(type, f) { this.listeners[type] = f; },
       focus() { this.focused += 1; doc.activeElement = this; },
     });
-    const els = Object.fromEntries(['split', 'sess-hist', 'hist-scroll', 'hist-toggle', 'hist-use', 'hist-onoff'].map((id) => [id, node(id)]));
+    const els = Object.fromEntries(['split', 'sess-hist', 'hist-scroll', 'hist-toggle', 'hist-use'].map((id) => [id, node(id)]));
     els.split.classList = classList(flags);
     // a browser drops focus from an element that becomes display:none: the fake does it the moment hist-off is set, so a read of
     // document.activeElement after the class flip sees the body, not the element that held focus
@@ -2610,17 +2644,17 @@ describe('0.3.4: the transcript toggle', () => {
     };
     // 0.6.0 (NAV): the split rule measures the session column (design 2.5); the window says the opposite, so a rule that read it would fail
     els['sess-col'] = { clientWidth: narrow ? 1000 : 1001 };
-    const api = mk(['function storeGet(key)', 'function storeSet(key, value)', 'function histToggleable()', 'function setHist(on, user = false)', 'function toggleHist()', 'function wireHist()'], {
-      $: (id) => els[id], document: doc, localStorage, window: {}, innerWidth: narrow ? 1600 : 800, announce: (m) => log.said.push(m),
+    const api = mk(['function storeGet(key)', 'function storeSet(key, value)', 'function histToggleable()', 'function setHist(on, user = false)', 'function toggleHist()', 'function wireHist()', 'function syncHistHint()'], {
+      $: (id) => els[id], document: doc, localStorage, window: {}, innerWidth: narrow ? 1600 : 800, announce: (m) => log.said.push(m), MAC: false, histHint,
       HIST: { at: null }, nearBottom: vm.runInNewContext(`${/const nearBottom = [^\n]*/.exec(SRC)[0]}; nearBottom`),
     }, /const narrowCol = [^\n]*/.exec(SRC)?.[0] ?? '');
-    const state = () => ({ hidden: els.split.classList.has('hist-off'), pressed: els['hist-toggle'].attrs['aria-pressed'], icon: els['hist-use'].attrs.href, word: els['hist-onoff'].textContent });
+    const state = () => ({ hidden: els.split.classList.has('hist-off'), pressed: els['hist-toggle'].attrs['aria-pressed'], icon: els['hist-use'].attrs.href, title: els['hist-toggle'].title });
     return { ...api, els, log, store, state, inside, click: () => els['hist-toggle'].listeners.click() };
   };
-  const SHOWN = { hidden: false, pressed: 'true', icon: '#i-hist-on', word: 'on' };
-  const HIDDEN = { hidden: true, pressed: 'false', icon: '#i-hist-off', word: 'off' };
+  const SHOWN = { hidden: false, pressed: 'true', icon: '#i-hist-on', title: 'Transcript: on. Hide it (Ctrl+Shift+H)' };
+  const HIDDEN = { hidden: true, pressed: 'false', icon: '#i-hist-off', title: 'Transcript: off. Show it (Ctrl+Shift+H)' };
 
-  test('(+) the toggle hides and shows the transcript, sets aria-pressed, swaps the icon and the word, says what happened and keeps the choice', () => {
+  test('(+) the toggle hides and shows the transcript, sets aria-pressed, swaps the icon and the title, says what happened and keeps the choice', () => {
     const r = rig();
     r.wireHist();
     assert.deepEqual(r.state(), SHOWN, 'shown by default');
@@ -2743,19 +2777,21 @@ describe('0.3.4: the transcript toggle', () => {
       assert.deepEqual(r.state(), HIDDEN, JSON.stringify(opts));
     }
     // ... and it never hides the transcript of a window with no terminal (the column would leave an empty window), nor applies below 1001 px
-    const rules = /@container sesscol \(min-width: 1001px\)\s*\{([^@]*)\}\s*\n/.exec(css)?.[1] ?? '';
+    const rules = /@container sesscol \(min-width: 62\.5625rem\)\s*\{([^@]*)\}\s*\n/.exec(css)?.[1] ?? '';
     assert.match(rules, /\.hist-off:not\(\.no-term\) \.hist/);
-    assert.doesNotMatch(css.replace(/@container sesscol \(min-width: 1001px\)\s*\{[^@]*\}\s*\n/, ''), /hist-off/, 'the class has no effect outside that query');
+    assert.doesNotMatch(css.replace(/@container sesscol \(min-width: 62\.5625rem\)\s*\{[^@]*\}\s*\n/, ''), /hist-off/, 'the class has no effect outside that query');
   });
 
-  test('(+) syncHistHint puts the platform\'s key in the title and aria-keyshortcuts', () => {
-    const run = (mac) => {
-      const btn = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+  test('(+) syncHistHint puts the state, the action and the platform\'s key in the title and aria-keyshortcuts', () => {
+    const run = (mac, pressed) => {
+      const btn = { attrs: { 'aria-pressed': pressed }, getAttribute(k) { return this.attrs[k] ?? null; }, setAttribute(k, v) { this.attrs[k] = v; } };
       mk(['function syncHistHint()'], { MAC: mac, histHint, $: () => btn }).syncHistHint();
       return [btn.title, btn.attrs['aria-keyshortcuts']];
     };
-    assert.deepEqual(run(false), ['Show or hide the transcript (Ctrl+Shift+H)', 'Control+Shift+H']);
-    assert.deepEqual(run(true), ['Show or hide the transcript (\u2318\u21e7H)', 'Meta+Shift+H']);
+    assert.deepEqual(run(false, 'true'), ['Transcript: on. Hide it (Ctrl+Shift+H)', 'Control+Shift+H']);
+    assert.deepEqual(run(true, 'true'), ['Transcript: on. Hide it (\u2318\u21e7H)', 'Meta+Shift+H']);
+    assert.deepEqual(run(false, 'false'), ['Transcript: off. Show it (Ctrl+Shift+H)', 'Control+Shift+H']);
+    assert.deepEqual(run(true, 'false'), ['Transcript: off. Show it (\u2318\u21e7H)', 'Meta+Shift+H']);
   });
 
   test('(+) boot: the hint and the saved choice are applied, the click is wired, and the button hides when there is no transcript', () => {
@@ -7621,7 +7657,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     assert.match(css, /\.sess-ac\[data-st="stopped"\]\s*\{\s*color:\s*var\(--idle\);\s*\}/);
     assert.match(css, /\.sess-ac\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;/);
     assert.match(css, /\.sess-ac \.ac-short\s*\{\s*display:\s*none;\s*\}/, 'wide: only the long text is drawn');
-    const narrow = /@container sesscol \(max-width: 1000px\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
+    const narrow = /@container sesscol \(max-width: 62\.5rem\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
     assert.match(narrow, /\.sess-ac \.ac-short\s*\{\s*display:\s*inline;\s*\}/, 'narrow: the short text is drawn');
     const longRule = /\.sess-meta \.sess-ac \.ac-long\s*\{([^}]*)\}/.exec(narrow)?.[1] ?? '';
     assert.match(longRule, /position:\s*absolute/);
@@ -15138,7 +15174,7 @@ describe('0.6.0 (NAV): the session sidebar and the column split rule', () => {
   });
 
   test('(+) the three column blocks are container queries on the session column, once each, in their old order', () => {
-    const at = ['@container sesscol (min-width: 1001px) {', '@container sesscol (max-width: 1000px) {', '@container sesscol (max-width: 760px) {'].map((q) => {
+    const at = ['@container sesscol (min-width: 62.5625rem) {', '@container sesscol (max-width: 62.5rem) {', '@container sesscol (max-width: 47.5rem) {'].map((q) => {
       assert.equal(css.split(q).length, 2, q);
       return css.indexOf(q);
     });

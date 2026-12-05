@@ -1527,7 +1527,8 @@ function settingsRig({ settings, put = { status: 200 }, templates = ['mine.md'],
   const links = SET_LINKS.map(([sec, name]) => { const a = new El('a'); a.setAttribute('data-sec', sec); a.append(new El('span', name)); return a; });
   const stamp = { nika: 1, back: null };
   const replaced = [];
-  const doc = { title: '', getElementById: (id) => (HTML.includes(`id="${id}"`) ? node(`#${id}`) : null) };
+  // 0.6.0 (LC): settings.js also listens for the press on the document; the press is tested in test/settings-pages.test.js
+  const doc = { title: '', getElementById: (id) => (HTML.includes(`id="${id}"`) ? node(`#${id}`) : null), addEventListener: () => {} };
   const menuList = Object.assign(new El('ul'), { children: [] }); // 0.6.0 (PSUX): the narrow menu's item list, refilled in place
   const $ = (sel, root) => {
     const m = /^input\[name="(\w+)"\]:checked$/.exec(sel);

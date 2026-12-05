@@ -41,8 +41,9 @@
 .side .btn.icon { width: var(--h-ctl); }
 .side kbd { font: var(--fs-cap)/1 var(--mono); padding: 2px 5px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: var(--r-sm); color: var(--text-muted); background: var(--surface); }
 
-/* the Full / Rail toggle (design 1.2): Full is the accent colour, the panel icon with its chevron to the left and a solid chip */
-.side-tg { margin-left: auto; gap: 4px; padding: 0 6px; color: var(--accent); }
+/* the Full / Rail toggle (design 1.2). 0.6.0 (LC): icon only (the state's word is in its title), and the button carries the state: Full is
+   the accent colour on accent-soft with a solid accent-line border, and the panel icon with its chevron to the left */
+.side-tg { margin-left: auto; width: var(--h-ctl); padding: 0; }
+.btn.side-tg { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-line); }
 .side-tg .tg-rail { display: none; }
-.side-tg .onoff { border-style: solid; }
 @media (max-width: 900px) { .side-tg { display: none; } } /* the rail is forced there: nothing to toggle */

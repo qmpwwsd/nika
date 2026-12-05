@@ -476,8 +476,8 @@ describe('browser tier has no mode polling', () => {
 
   test('(−) the row has no mode cell and the grids keep the 0.2 columns (only the name column is wider since 0.4) off the app tier (the app grids are scoped to body[data-tier="app"])', () => {
     assert.match(APP_CSS, /\.row \{[^}]*grid-template-columns: 104px minmax\(232px, 1\.5fr\) 88px 64px minmax\(0, 2fr\) 56px 44px 32px;/);
-    assert.match(APP_CSS, /@container rows \(max-width: 860px\) \{\s*\.row \{ grid-template-columns: 22px minmax\(208px, 1\.1fr\) 56px minmax\(0, 2fr\) 52px 32px; \}/);
-    assert.match(APP_CSS, /@container rows \(max-width: 600px\) \{\s*\.row \{ column-gap: 6px; grid-template-columns: 22px minmax\(0, 1fr\) 56px 40px 32px; \}/);
+    assert.match(APP_CSS, /@container rows \(max-width: 53\.75rem\) \{\s*\.row \{ grid-template-columns: 22px minmax\(208px, 1\.1fr\) 56px minmax\(0, 2fr\) 52px 32px; \}/);
+    assert.match(APP_CSS, /@container rows \(max-width: 37\.5rem\) \{\s*\.row \{ column-gap: 6px; grid-template-columns: 22px minmax\(0, 1fr\) 56px 40px 32px; \}/);
     assert.equal([...APP_CSS.matchAll(/^\s*\.row \{ ?grid-template-columns: [^;]*\b24px\b/gm)].length, 0, 'no unscoped rule gives the browser tier a mode column');
     assert.equal([...APP_CSS.matchAll(/^\s*\.row \{ ?grid-template-columns: [^;]*\b128px\b/gm)].length, 0);
   });
@@ -486,8 +486,8 @@ describe('browser tier has no mode polling', () => {
 describe('row grids with the mode column (spec 9.9)', () => {
   test('(+) app tier: 9 columns wide (the context meter after the model, 0.4), then status glyph + icon-only mode at 860, the name row above the prompt at 600', () => {
     assert.match(APP_CSS, /body\[data-tier="app"\] \.row \{ grid-template-columns: 104px 128px minmax\(232px, 1\.5fr\) 88px 64px minmax\(0, 2fr\) 56px 44px 32px; \}/);
-    assert.match(APP_CSS, /@container rows \(max-width: 860px\) \{[^@]*body\[data-tier="app"\] \.row \{ grid-template-columns: 22px 24px minmax\(208px, 1\.1fr\) 56px minmax\(0, 2fr\) 52px 32px; \}/);
-    const small = /@container rows \(max-width: 600px\) \{([^@]*?)\n\}/.exec(APP_CSS)?.[1] ?? '';
+    assert.match(APP_CSS, /@container rows \(max-width: 53\.75rem\) \{[^@]*body\[data-tier="app"\] \.row \{ grid-template-columns: 22px 24px minmax\(208px, 1\.1fr\) 56px minmax\(0, 2fr\) 52px 32px; \}/);
+    const small = /@container rows \(max-width: 37\.5rem\) \{([^@]*?)\n\}/.exec(APP_CSS)?.[1] ?? '';
     assert.match(small, /body\[data-tier="app"\] \.row \{ grid-template-columns: 22px 24px minmax\(0, 1fr\) 56px 40px 32px; \}/);
     assert.match(small, /body\[data-tier="app"\] \.row \.c-what \{ grid-column: 3 \/ -1; grid-row: 2; \}/);
     assert.match(small, /body\[data-tier="app"\] \.row \.c-act \{ grid-row: 1; grid-column: 5; \}/);
@@ -496,8 +496,8 @@ describe('row grids with the mode column (spec 9.9)', () => {
   test('(+) app tier: its wide grid needs 864 px, so the narrow grid takes over at 1010 px with the same rules as the 860 px block (every rule has an app-tier twin)', () => {
     assert.equal(104 + 128 + 232 + 88 + 64 + 56 + 44 + 32 + 8 * 12 + 20, 864, 'the floors of the app wide grid');
     const norm = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ').trim();
-    const narrow = norm(/@container rows \(max-width: 860px\) \{([^@]*?)\n\}/.exec(APP_CSS)?.[1] ?? '');
-    const app = norm(/@container rows \(max-width: 1010px\) \{([^@]*?)\n\}/.exec(APP_CSS)?.[1] ?? '');
+    const narrow = norm(/@container rows \(max-width: 53\.75rem\) \{([^@]*?)\n\}/.exec(APP_CSS)?.[1] ?? '');
+    const app = norm(/@container rows \(max-width: 63\.125rem\) \{([^@]*?)\n\}/.exec(APP_CSS)?.[1] ?? '');
     assert.match(app, /^body\[data-tier="app"\] \.row \{ grid-template-columns: 22px 24px minmax\(208px, 1\.1fr\) 56px minmax\(0, 2fr\) 52px 32px; \}/);
     const rules = [...narrow.matchAll(/([^{}]+)\{([^}]*)\}/g)].map((m) => [m[1].trim(), m[2].trim()]).filter(([sel]) => sel !== '.row' && !sel.startsWith('body[data-tier'));
     assert.equal(rules.length, 10, 'the 860 px block has ten rules besides the two grids');
@@ -514,7 +514,7 @@ describe('row grids with the mode column (spec 9.9)', () => {
   });
 
   test('(+) at 860 px and below the tag is icon-only: the label leaves the layout but stays for screen readers and in the title', () => {
-    const wide = /@container rows \(max-width: 860px\) \{([^@]*?)\n\}/.exec(APP_CSS)?.[1] ?? '';
+    const wide = /@container rows \(max-width: 53\.75rem\) \{([^@]*?)\n\}/.exec(APP_CSS)?.[1] ?? '';
     assert.match(wide, /\.row \.c-mode \.ml \{[^}]*position: absolute;[^}]*clip: rect\(0 0 0 0\)/);
     assert.match(wide, /\.row \.c-mode \.mode \{[^}]*padding: 0 4px;[^}]*gap: 0/);
   });

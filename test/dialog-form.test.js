@@ -2536,7 +2536,7 @@ describe('public/dialog-form.js source', () => {
 
 describe('the review as cards, one column at every width (stylesheet; 0.5.2 R3 replaced the dl.dlg-review rules)', () => {
   const CSS = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'session.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-  const NARROW = '@container composer (max-width: 560px)';
+  const NARROW = '@container composer (max-width: 35rem)';
   /** The text inside the braces of the block that starts at `at` (the first "{" after it, to its matching "}"). */
   const blockAt = (src, at) => {
     const open = src.indexOf('{', at);
@@ -2550,7 +2550,7 @@ describe('the review as cards, one column at every width (stylesheet; 0.5.2 R3 r
   /** Every rule, anywhere in the sheet (inside a query too), whose selector text mentions .dlg-rv (the cards: .dlg-rv, .dlg-rv-row, ...). */
   const reviewRules = (src) => [...src.matchAll(/(?<![^}{])\s*([^{}]*\.dlg-rv[^{}]*)\{([^}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] })); // the lookbehind keeps the closing brace of the rule before free, so rules that follow each other are all found
   const own = reviewRules(CSS);
-  const NARROW_CARD = '@container composer (max-width: 360px)';
+  const NARROW_CARD = '@container composer (max-width: 22.5rem)';
   const cardAt = CSS.indexOf(NARROW_CARD);
   const cardBlock = cardAt === -1 ? '' : blockAt(CSS, cardAt);
   const baseCss = cardAt === -1 ? CSS : CSS.slice(0, cardAt) + CSS.slice(cardAt + CSS.slice(cardAt).indexOf('{') + cardBlock.length + 2);

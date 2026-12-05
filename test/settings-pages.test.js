@@ -9,7 +9,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { El, installDom, focus } from './fake-dom.js';
-import { h, icon } from '../public/dom.js';
+import { h, icon, capMenuHeight, clearMenuPlacement } from '../public/dom.js';
 import { CUSTOM, MODEL_ID, MODEL_HINT, fillModelSelect } from '../public/models-ui.js';
 import { compactPreview } from '../public/ctx.js';
 import { menuEl, RX } from '../public/ui.js';
@@ -178,17 +178,23 @@ function rig({ put = { status: 200 }, settings = BASE } = {}) {
     back() { log.pushed.push(['back']); },
   };
   const location = { get hash() { return '#settings/appearance'; }, set hash(v) { log.hashSet.push(v); }, assign(u) { log.assigned.push(u); }, set href(u) { log.assigned.push(u); } };
-  const document = { title: 'Settings \u00b7 nika', getElementById: (id) => { log.ids.push(id); return byId(id); } };
+  const document = {
+    title: 'Settings \u00b7 nika', getElementById: (id) => { log.ids.push(id); return byId(id); },
+    addEventListener: (type, fn) => doc.addEventListener(type, fn), // 0.6.0 (LC): an event fired on any node of the markup bubbles here
+    get activeElement() { return focus.el; }, // 0.6.0 (LC): the element the last focus() was called on
+  };
+  const timers = []; // 0.6.0 (LC): setTimeout is held here and run by tick()
   const $ = (s, r = doc) => query(r, s)[0] ?? null;
   const $$ = (s, r = doc) => query(r, s);
   const state = { settings: structuredClone(settings), models: [{ id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', group: 'latest' }, { id: 'opus', label: 'Opus', group: 'alias' }, { id: 'haiku', label: 'Haiku', group: 'alias' }], projects: [] };
   const hooks = {};
   const ctx = {
-    h, icon, menuEl, $, $$, state, hooks, SETTINGS_SECTIONS, CUSTOM, MODEL_ID, MODEL_HINT, fillModelSelect, compactPreview, RX,
+    h, icon, capMenuHeight, menuEl, $, $$, state, hooks, SETTINGS_SECTIONS, CUSTOM, MODEL_ID, MODEL_HINT, fillModelSelect, compactPreview, RX,
     JSON, Number, Promise, Object, Array, Set, Map, Math, String, Boolean,
     Event: class { constructor(type) { this.type = type; } },
     document, history, location,
     toast: (m) => log.toasts.push(m), announce: (m) => log.announced.push(m), errText: (r) => r?.body?.message ?? 'x',
+    setTimeout: (fn) => timers.push(fn),
     fieldError: (input, msg) => { // as ui.js: the field's own error line, by its id
       input.setAttribute('aria-invalid', msg ? 'true' : 'false');
       const err = byId(`${input.id}-err`);
@@ -231,6 +237,7 @@ function rig({ put = { status: 200 }, settings = BASE } = {}) {
     },
     menuBtn: () => $('#set-secmenu [data-menu-btn]'),
     menuItems: () => $$('#set-secmenu .menu li'),
+    tick: () => { for (const fn of timers.splice(0)) fn(); },
   };
   return r;
 }
@@ -286,6 +293,19 @@ describe('index.html: the Settings pages (design-060-psux 1.1, 1.3)', () => {
       }
     });
     assert.deepEqual($$('a[data-sec]', nav[0]).map((a) => a.dataset.sec), PAGES.map(([sec]) => sec));
+  });
+
+  test('(\u2212) 0.6.0 (LC): a group header is only its words: no link, button, tabindex, role or listener, so it takes no focus and no press', () => {
+    const heads = $$('.set-grp', screen);
+    assert.equal(heads.length, GROUPS.filter(([label]) => label !== null).length);
+    for (const p of heads) {
+      assert.equal(p.tag, 'p', p.textContent);
+      assert.deepEqual(Object.keys(p.attrs).sort(), ['class', 'id'], p.textContent);
+      assert.deepEqual(p.kids.map((k) => k.tag), ['#text'], p.textContent);
+      assert.equal(p.closest('a'), null);
+      assert.equal(p.closest('ul'), null);
+    }
+    assert.doesNotMatch(code(read('settings.js')), /set-grp/, 'the page script wires nothing on a header');
   });
 
   test('(+) every page link names a listed id whose section exists with its h2, labelled as the link is; (\u2212) no data-jump, no link to a page that does not exist yet', () => {
@@ -367,7 +387,42 @@ describe('app.css: the Settings pages (design-060-psux 1.5) and the narrow menu'
     assert.match(rule(top, '.set-index a'), /color: var\(--text-muted\);[^]*padding: 4px 8px 4px 11px;[^]*min-height: 28px;/);
     assert.match(rule(top, '.set-index a:hover'), /color: var\(--text\); background: var\(--surface-3\);/);
     assert.match(rule(top, '.set-index a[aria-current="page"]'), /color: var\(--text\); font-weight: 600; box-shadow: inset 3px 0 0 var\(--accent\);/);
-    assert.match(rule(top, '.set-grp'), /font-size: var\(--fs-small\); font-weight: 600;[^]*color: var\(--text-muted\);/);
+    assert.match(rule(top, '.set-grp'), /font-size: var\(--fs-small\); font-weight: 600;[^]*color: var\(--text\);/);
+  });
+
+  test('(+) 0.6.0 (LC): a group header reads as a header: --text, 600, normal case, --sp-4 above it, its words at the left edge; its items stay muted and not bold', () => {
+    assert.equal(rule(top, '.set-grp'), ' margin: var(--sp-4) 0 2px; padding: 0 8px 0 0; font-size: var(--fs-small); font-weight: 600; letter-spacing: 0.02em; color: var(--text); ');
+    assert.match(rule(top, '.set-index a'), /color: var\(--text-muted\);/);
+    assert.doesNotMatch(rule(top, '.set-index a'), /font-weight/, 'only the current item is bold');
+  });
+
+  test('(\u2212) 0.6.0 (LC): the header never looks like an item: no hover or focus rule, no link, button or item look in any rule that names it', () => {
+    const rules = [...CSS.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => /\.set-grp\b/.test(m[1]));
+    assert.equal(rules.length, 1, 'one rule');
+    for (const [, sel, decl] of rules) {
+      assert.doesNotMatch(sel, /:(?:hover|focus|active)/, sel);
+      assert.doesNotMatch(decl, /cursor|background|text-decoration|text-transform|box-shadow|border|min-height/, sel);
+    }
+  });
+
+  test('(+) 0.6.0 (LC): each group hangs right of a 1 px --line-strong guide line; the current item\'s 3 px accent bar sits on that line, and Appearance keeps its bar at the same x', () => {
+    assert.match(rule(top, '.set-index ul'), /margin: 0; padding: 0;/, 'every list starts at the same x');
+    assert.equal(rule(top, '.set-index ul[aria-labelledby]'), ' border-left: 1px solid var(--line-strong); ');
+    assert.equal(rule(top, '.set-index ul[aria-labelledby] a'), ' padding-left: 10px; ', '1 px line + 10 px: the item text stays at the 11 px of Appearance');
+    assert.equal(rule(top, '.set-index ul[aria-labelledby] a[aria-current="page"]'), ' margin-left: -1px; padding-left: 11px; ', 'the bar covers the line, the text does not move');
+    assert.match(rule(top, '.set-index a[aria-current="page"]'), /box-shadow: inset 3px 0 0 var\(--accent\);/);
+    assert.doesNotMatch(rule(top, '.set-index a'), /margin-left/);
+  });
+
+  test('(+) 0.6.0 (LC): the narrow menu shows its groups the same way: the header in --text with space above, the group\'s items indented on a guide line', () => {
+    assert.equal(rule(top, '.set-secmenu .menu li.menu-head'), ' margin-top: var(--sp-4); color: var(--text); ');
+    assert.equal(rule(top, '.set-secmenu .menu li.menu-head ~ li:not(.menu-head)'), ' margin-left: 10px; border-left: 1px solid var(--line-strong); ', 'the line at the header\'s text, which is padded 10 px');
+    assert.match(rule(top, '.menu li.menu-head'), /padding: 0 10px; font-size: var\(--fs-small\); font-weight: 600;/);
+  });
+
+  test('(\u2212) 0.6.0 (LC): the shared menu heading rule is unchanged: only the Section menu\'s is restyled', () => {
+    assert.match(rule(top, '.menu li.menu-head'), /^ margin: 6px 0 2px; padding: 0 10px; font-size: var\(--fs-small\); font-weight: 600; letter-spacing: 0\.02em; color: var\(--text-muted\); $/);
+    assert.equal(rule(top, '.menu li.menu-head ~ li:not(.menu-head)'), null);
   });
 
   test('(+) each marker has its own colour token next to its icon and words: Unsaved --accent, Needs a fix --danger; (\u2212) never the same colour', () => {
@@ -409,9 +464,19 @@ describe('app.css: the Settings pages (design-060-psux 1.5) and the narrow menu'
     assert.doesNotMatch(rule(top, '.btn'), /white-space: normal/, 'buttons elsewhere keep one line');
   });
 
+  test('(+) 0.6.0 (LC): the Section menu scrolls inside its own height and keeps a focus ring\'s reach at its edges; (\u2212) other menus are unchanged', () => {
+    const own = rule(top, '.set-secmenu .menu');
+    assert.ok(own, 'a rule for this menu alone');
+    assert.match(own, /overflow-y: auto;/);
+    // 5 px at both edges: a focus ring reaches 4 px outside its item, and a zoomed page rounds by part of a pixel
+    assert.match(own, /(^|;)\s*padding-block: 5px;/);
+    assert.match(own, /scroll-padding-block: 5px;/);
+    assert.doesNotMatch(rule(top, '.menu'), /overflow|max-height|scroll-padding/);
+  });
+
   test('(+) below a 520 px Settings column the list leaves the side and the menu shows; (\u2212) the menu is hidden at 520 px and up, and no @media rule hides or stacks the list', () => {
     assert.match(rule(top, '.set-secmenu'), /display: none;/);
-    const narrow = block(CSS, '@container setmain (max-width: 519px)');
+    const narrow = block(CSS, '@container setmain (max-width: 32.4375rem)');
     assert.ok(narrow, 'one container rule, by the column\'s own width');
     assert.match(rule(narrow, '.set-grid'), /grid-template-columns: minmax\(0, 1fr\);/);
     assert.match(rule(narrow, '.set-index'), /display: none;/);
@@ -842,6 +907,284 @@ describe('settings.js: the narrow "Section: <name>" menu (owner, answer-PSUX2-F 
     await r.enter('tpl');
     assert.equal(r.$$('#set-secmenu .set-mk').length, 0);
     assert.equal(r.menuBtn().attrs['aria-label'], 'Section: Rules template');
+  });
+});
+
+// ---- 0.6.0 (LC): the open Section menu in a short scroll area ------------------------------------------------------------------------
+
+describe('settings.js: the open Section menu is no taller than the room under its button (0.6.0 (LC))', () => {
+  /** The scroll area ends at `bottom` and the button at `btn` (window px); a click on the button reaches the menu's host. */
+  const open = (r, bottom, btn) => {
+    r.el('set-scroll').getBoundingClientRect = () => ({ bottom });
+    r.menuBtn().getBoundingClientRect = () => ({ bottom: btn });
+    r.el('set-secmenu').fire('click');
+    return r.$('#set-secmenu .menu').style.props['max-height'] ?? null;
+  };
+
+  test('(+) the cap is what is left of the area under the button, less 16 px, in whole px, and is measured again at each open', async () => {
+    const r = rig();
+    await r.enter('appearance');
+    assert.equal(open(r, 533, 154), '363px');
+    assert.equal(open(r, 400, 173.4), '210px');
+    r.link('models').fire('click'); // a switch draws a new menu
+    assert.equal(open(r, 533, 319), '198px');
+  });
+
+  test('(+) 119 px of room (600 x 800 at 150 % with the banner and an unsaved edit) still caps the menu', async () => {
+    const r = rig();
+    await r.enter('appearance');
+    assert.equal(open(r, 308, 173), '119px');
+  });
+
+  test('(+) 86, 97 and 98 px of room (a short area with unsaved or refused edits) cap the menu too', async () => {
+    const r = rig();
+    await r.enter('appearance');
+    for (const room of [86, 97, 98]) assert.equal(open(r, 189 + room, 173), `${room}px`);
+  });
+
+  test('(\u2212) with room for less than 60 px the menu stays as tall as its list, and an earlier cap is removed', async () => {
+    const r = rig();
+    await r.enter('appearance');
+    assert.equal(open(r, 249, 173), '60px');
+    assert.equal(open(r, 248, 173), null);
+    assert.equal(open(r, 533, 154), '363px');
+    assert.equal(open(r, 310, 300), null);
+  });
+
+  test('(+) closing the menu takes the cap off with the rest of its placement', async () => {
+    const r = rig();
+    await r.enter('appearance');
+    assert.equal(open(r, 533, 154), '363px');
+    const menu = r.$('#set-secmenu .menu');
+    clearMenuPlacement(menu); // ui.js closeMenu
+    assert.deepEqual(menu.style.props, {});
+  });
+
+  /** The body of app.css's rule for exactly this selector, or null. */
+  const body = (sel) => new RegExp(`(?:^|\\n)${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`).exec(CSS)?.[1] ?? null;
+
+  test('(+) a capped menu is marked data-capped, and app.css keeps the wheel inside a menu so marked', async () => {
+    const r = rig();
+    await r.enter('appearance');
+    assert.equal(open(r, 533, 154), '363px');
+    assert.equal(r.$('#set-secmenu .menu').hasAttribute('data-capped'), true);
+    assert.equal(body('.set-secmenu .menu[data-capped]'), ' overscroll-behavior: contain; ');
+  });
+
+  test('(\u2212) an uncapped menu and a closed one are not marked, and the rule for every Section menu leaves the wheel to chain', async () => {
+    const r = rig();
+    await r.enter('appearance');
+    const marked = () => r.$('#set-secmenu .menu').hasAttribute('data-capped');
+    assert.equal(open(r, 248, 173), null);
+    assert.equal(marked(), false, 'under 60 px of room');
+    open(r, 533, 154);
+    open(r, 248, 173);
+    assert.equal(marked(), false, 'an earlier mark goes with its cap');
+    open(r, 533, 154);
+    clearMenuPlacement(r.$('#set-secmenu .menu')); // ui.js closeMenu
+    assert.equal(marked(), false, 'closing takes it off');
+    const every = [...CSS.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1].split(',').some((s) => s.trim() === '.set-secmenu .menu'));
+    assert.ok(every.length > 0, 'the control: the scan sees the rule');
+    for (const m of every) assert.doesNotMatch(m[2], /overscroll-behavior/);
+  });
+
+  test('(+) the cap is set before ui.js places the menu: the click is taken on the menu\'s host, which it reaches before the document', async () => {
+    const r = rig();
+    await r.enter('appearance');
+    assert.equal((r.el('set-secmenu').listeners.click ?? []).length, 1);
+    assert.equal((r.doc.listeners.click ?? []).length, 0);
+  });
+});
+
+// ---- 0.6.0 (LC): a press and the blur that comes with it ------------------------------------------------------------------------------
+
+// A press that takes the focus from a field: the browser fires mousedown, change, blur, mouseup, click, in that order; a timer
+// set at mouseup runs after the click.
+describe('settings.js: a blur that shows or clears an error waits for the press that caused it (0.6.0 (LC))', () => {
+  const leave = (r, id) => { r.el(id).fire('change'); r.el(id).fire('blur'); };
+  /** A field's error line: [hidden, aria-invalid]. */
+  const line = (r, c) => [r.el(c.err).hidden, r.el(c.id).attrs['aria-invalid'] ?? 'false'];
+  const CLEAN = [true, 'false'];
+  const SHOWN = [false, 'true'];
+  /** A press on `at` while the field `id` has the focus; `during` is asked while it is held and again before its click. */
+  const press = (r, at, id, during, click = () => at.fire('click')) => {
+    at.fire('mousedown');
+    leave(r, id);
+    during('held');
+    at.fire('mouseup');
+    during('before the click');
+    click();
+    r.tick();
+  };
+  const RC = { sec: 'rc', id: 'set-rc-prefix', err: 'set-rc-prefix-err', bad: 'Bad Prefix', good: 'good', open: (r) => r.check('set-rc', true) };
+  const MODEL = {
+    sec: 'models', id: 'set-model-scout-custom', err: 'set-model-scout-custom-err', bad: 'Bad Model', good: 'claude-haiku-5-5',
+    open: (r) => { r.el('set-model-scout').value = CUSTOM; r.el('set-model-scout').fire('change'); },
+  };
+  const PCT = { sec: 'compact', id: 'set-compact-pct', err: 'set-compact-err', bad: '5', good: '70', open: () => {} };
+  const opened = async (c) => {
+    const r = rig();
+    await r.enter(c.sec);
+    c.open(r);
+    return r;
+  };
+
+  for (const [name, c] of [['the Auto-compact number', PCT], ['a custom model ID', MODEL], ['the Name prefix', RC]]) {
+    test(`(+) ${name}: the error its blur would show waits until the press has clicked`, async () => {
+      const r = await opened(c);
+      r.type(c.id, c.bad);
+      press(r, r.link('appearance'), c.id, (when) => assert.deepEqual(line(r, c), CLEAN, `${when}: nothing moves under the press`));
+      assert.deepEqual(line(r, c), SHOWN, 'then the check runs');
+      assert.deepEqual(r.shown(), ['appearance'], 'and the press switched the page');
+    });
+  }
+
+  // The Auto-compact number's error goes at the input that makes it valid (syncCompact), so its blur never has one to clear
+  for (const [name, c] of [['a custom model ID', MODEL], ['the Name prefix', RC]]) {
+    test(`(+) ${name}: the error its blur would clear stays until the press has clicked`, async () => {
+      const r = await opened(c);
+      r.type(c.id, c.bad);
+      leave(r, c.id); // with no press: shown at once
+      assert.deepEqual(line(r, c), SHOWN);
+      r.type(c.id, c.good);
+      press(r, r.link('appearance'), c.id, (when) => assert.deepEqual(line(r, c), SHOWN, `${when}: nothing moves under the press`));
+      assert.deepEqual(line(r, c), CLEAN);
+    });
+  }
+
+  test('(+) after a refused Save, a press on a list link while a corrected field has the focus changes no marker under it', async () => {
+    const r = await corrected();
+    press(r, r.link('panes'), RC.id, (when) => assert.deepEqual([line(r, RC), r.mark('rc').k], [SHOWN, 'err'], when));
+    assert.deepEqual([line(r, RC), r.mark('rc').icon, r.shown()], [CLEAN, '#i-m-edits', ['panes']]);
+  });
+
+  test('(+) after a refused Save, a press on an item of the Section menu while a corrected field has the focus reaches that item: the items are not replaced under it', async () => {
+    const r = await corrected();
+    const item = () => r.$$('#set-secmenu .menu button').find((b) => b.attrs['data-fk'] === 'secmenu:panes');
+    const pressed = item();
+    // the items are fake elements that do not bubble, so the press events are fired on the menu's host in the markup
+    press(r, r.el('set-secmenu'), RC.id, (when) => assert.equal(item(), pressed, `${when}: the pressed item is still in the menu`), () => pressed.click());
+    assert.deepEqual([r.shown(), r.mark('rc').icon], [['panes'], '#i-m-edits']);
+  });
+
+  /** The Section menu's item for a page, as it is now. */
+  const menuItem = (r, sec) => r.$$('#set-secmenu .menu button').find((b) => b.attrs['data-fk'] === `secmenu:${sec}`);
+
+  test('(+) after a refused Save, a press on the Section button while a corrected field has the focus opens the menu, and its first item keeps the focus when the check has run', async () => {
+    const r = await corrected();
+    const first = () => menuItem(r, 'appearance');
+    const before = first();
+    press(r, r.el('set-secmenu'), RC.id, () => {}, () => first().focus()); // ui.js opens the menu on the click and focuses its first item
+    assert.notEqual(first(), before, 'the control: the check ran and replaced the items');
+    assert.equal(focus.el, first(), 'the focus is on the item that took the place of the focused one');
+    assert.deepEqual([plain(focus.el.focusOpts), line(r, RC)], [{ preventScroll: true }, CLEAN], 'and nothing scrolls under it');
+  });
+
+  test('(+) a check that a key lets run while a later item of the menu has the focus keeps the focus on that item', async () => {
+    const r = await corrected();
+    const item = () => menuItem(r, 'skills');
+    const host = r.el('set-secmenu');
+    host.fire('mousedown'); // a press that gets no mouseup: the check waits for the next key
+    leavePrefix(r);
+    const before = item();
+    before.focus();
+    host.fire('keydown', { key: 'Tab', shiftKey: true });
+    r.tick();
+    assert.notEqual(item(), before, 'the control: the check ran and replaced the items');
+    assert.equal(focus.el, item());
+  });
+
+  test('(+) Shift+Tab by Shift+Tab from a corrected field back into the open menu leaves the focus on the item it reaches', async () => {
+    const r = await corrected();
+    const before = menuItem(r, 'skills');
+    r.el(RC.id).fire('keydown', { key: 'Tab', shiftKey: true });
+    leavePrefix(r); // no press is held: the check runs at the blur, before the focus gets to the menu
+    r.el('set-rc').focus();
+    const item = menuItem(r, 'skills');
+    assert.notEqual(item, before, 'the control: the items were replaced at the blur');
+    item.focus(); // the second Shift+Tab
+    r.tick();
+    assert.equal(focus.el, menuItem(r, 'skills'));
+  });
+
+  for (const [where, at] of [['a list link', (r) => r.link('panes')], ['the Section button', (r) => r.menuBtn()]]) {
+    test(`(\u2212) the marks are drawn again while ${where} has the focus: no focus moves`, async () => {
+      const r = await corrected();
+      const before = menuItem(r, 'appearance');
+      const held = at(r);
+      held.focus();
+      leavePrefix(r);
+      assert.notEqual(menuItem(r, 'appearance'), before, 'the control: the items were replaced');
+      assert.equal(focus.el, held);
+    });
+  }
+
+  test('(\u2212) two separate presses each queue one check, and no check runs twice', async () => {
+    const r = await opened(RC);
+    MODEL.open(r);
+    const ran = []; // the field of every error line a check writes
+    const real = r.ctx.fieldError;
+    r.ctx.fieldError = (input, msg) => { ran.push(input.id); real(input, msg); };
+    const at = r.link('rc');
+    for (const c of [RC, MODEL]) {
+      r.type(c.id, c.bad);
+      ran.length = 0;
+      press(r, at, c.id, () => assert.deepEqual(ran, [], `${c.id}: the check waits`));
+      assert.deepEqual(ran, [c.id], `${c.id}: its own check ran once, and no earlier one with it`);
+    }
+    ran.length = 0;
+    at.fire('keydown'); // a later key with no blur: nothing is left to run
+    r.tick();
+    assert.deepEqual(ran, []);
+  });
+
+  for (const end of ['contextmenu', 'dragend', 'keydown']) {
+    test(`(\u2212) a press that gets a ${end} and no mouseup does not hold the checks for good`, async () => {
+      const r = await opened(RC);
+      r.type(RC.id, RC.bad);
+      r.link('rc').fire('mousedown');
+      leave(r, RC.id);
+      assert.deepEqual(line(r, RC), CLEAN, 'the control: it was held');
+      r.link('rc').fire(end);
+      r.tick();
+      assert.deepEqual(line(r, RC), SHOWN);
+      r.type(RC.id, RC.good);
+      leave(r, RC.id);
+      assert.deepEqual(line(r, RC), CLEAN, 'and the next blur is checked at once');
+    });
+  }
+
+  test('(\u2212) a second press that starts before the timer ran keeps the check waiting until it too has ended', async () => {
+    const r = await opened(RC);
+    r.type(RC.id, RC.bad);
+    const at = r.link('rc');
+    at.fire('mousedown');
+    leave(r, RC.id);
+    at.fire('mouseup');
+    at.fire('mousedown');
+    r.tick();
+    assert.deepEqual(line(r, RC), CLEAN, 'the second press is held: nothing moves');
+    at.fire('mouseup');
+    r.tick();
+    assert.deepEqual(line(r, RC), SHOWN);
+  });
+
+  test('(\u2212) with no press held, a blur by keyboard is checked at once, after an earlier press too', async () => {
+    const r = await opened(RC);
+    r.link('rc').fire('mousedown');
+    r.link('rc').fire('mouseup');
+    r.tick();
+    r.type(RC.id, RC.bad);
+    r.el(RC.id).fire('keydown', { key: 'Tab' });
+    leave(r, RC.id);
+    assert.deepEqual(line(r, RC), SHOWN);
+  });
+
+  test('(\u2212) the press that turns Remote Control off still clears the corrected prefix\'s error, though the field is disabled when the check runs', async () => {
+    const r = await corrected();
+    press(r, r.el('set-rc'), RC.id, () => {}, () => r.check('set-rc', false));
+    assert.equal(r.el(RC.id).disabled, true);
+    assert.deepEqual(line(r, RC), CLEAN);
   });
 });
 

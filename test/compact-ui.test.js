@@ -140,7 +140,8 @@ function rig({ compaction = DEFAULT, attachments, put = { status: 200 }, hold = 
     // 0.6.0 (PSUX): the pages; the narrow menu is tested in test/settings-pages.test.js
     SETTINGS_SECTIONS, menuEl: () => new El('div'),
     history: { state: null, replaceState: (...a) => replaced.push(a) },
-    document: { title: '', getElementById: (id) => (HTML.includes(`id="${id}"`) ? node(`#${id}`) : null) },
+    // 0.6.0 (LC): settings.js also listens for the press on the document; the press is tested in test/settings-pages.test.js
+    document: { title: '', getElementById: (id) => (HTML.includes(`id="${id}"`) ? node(`#${id}`) : null), addEventListener: () => {} },
     appFetch: async (url, opts = {}) => {
       const method = opts.method ?? 'GET';
       calls.push({ method, url, json: opts.json === undefined ? undefined : plain(opts.json) });

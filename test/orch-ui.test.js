@@ -1161,7 +1161,7 @@ describe('O1 styles, icon and wiring', () => {
 
   test('(−) app.css no longer defines .tag itself (one definition), and its narrow-rows rule swaps the long word for the short one inside the 860 px container block', () => {
     assert.doesNotMatch(APPCSS, /^\.tag(\.muted)? \{/m);
-    const block = /@container rows \(max-width: 860px\) \{([\s\S]*?)\n\}/.exec(APPCSS)?.[1] ?? '';
+    const block = /@container rows \(max-width: 53\.75rem\) \{([\s\S]*?)\n\}/.exec(APPCSS)?.[1] ?? '';
     assert.match(block, /\.row \.tag \.tag-l \{[^}]*position: absolute;[^}]*clip: rect\(0 0 0 0\)[^}]*\}/, 'clipped, still read by screen readers');
     assert.match(block, /\.row \.tag \.tag-s \{ display: inline; \}/);
   });

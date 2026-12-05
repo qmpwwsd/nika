@@ -793,15 +793,18 @@ describe('button and link hints', () => {
   });
 
   test('(+) the transcript toggle names Mod+Shift+H in its title and aria-keyshortcuts (0.3.4)', () => {
-    assert.deepEqual(histHint({ mac: true }), { title: `Show or hide the transcript (${CMD}${SHIFT}H)`, keys: 'Meta+Shift+H' });
-    assert.deepEqual(histHint({ mac: false }), { title: 'Show or hide the transcript (Ctrl+Shift+H)', keys: 'Control+Shift+H' });
+    assert.deepEqual(histHint({ mac: true, on: true }), { title: `Transcript: on. Hide it (${CMD}${SHIFT}H)`, keys: 'Meta+Shift+H' });
+    assert.deepEqual(histHint({ mac: false, on: true }), { title: 'Transcript: on. Hide it (Ctrl+Shift+H)', keys: 'Control+Shift+H' });
+    // 0.6.0 (LC): the button shows no on/off word, so the title names the state, then what a press does
+    assert.deepEqual(histHint({ mac: true, on: false }), { title: `Transcript: off. Show it (${CMD}${SHIFT}H)`, keys: 'Meta+Shift+H' });
+    assert.deepEqual(histHint({ mac: false, on: false }), { title: 'Transcript: off. Show it (Ctrl+Shift+H)', keys: 'Control+Shift+H' });
   });
 
-  test('(+) 0.6.0 (NAV): the sidebar toggle names Mod+\\, and its verb follows the state', () => {
-    assert.deepEqual(sideHint({ mac: true, side: 'full' }), { title: `Collapse the sidebar (${CMD}\\)`, keys: 'Meta+Backslash' });
-    assert.deepEqual(sideHint({ mac: false, side: 'full' }), { title: 'Collapse the sidebar (Ctrl+\\)', keys: 'Control+Backslash' });
-    assert.deepEqual(sideHint({ mac: true, side: 'rail' }), { title: `Expand the sidebar (${CMD}\\)`, keys: 'Meta+Backslash' });
-    assert.deepEqual(sideHint({ mac: false, side: 'rail' }), { title: 'Expand the sidebar (Ctrl+\\)', keys: 'Control+Backslash' });
+  test('(+) 0.6.0 (NAV): the sidebar toggle names Mod+\\, and its state and verb follow the state', () => {
+    assert.deepEqual(sideHint({ mac: true, side: 'full' }), { title: `Sidebar: Full. Collapse it (${CMD}\\)`, keys: 'Meta+Backslash' });
+    assert.deepEqual(sideHint({ mac: false, side: 'full' }), { title: 'Sidebar: Full. Collapse it (Ctrl+\\)', keys: 'Control+Backslash' });
+    assert.deepEqual(sideHint({ mac: true, side: 'rail' }), { title: `Sidebar: Rail. Expand it (${CMD}\\)`, keys: 'Meta+Backslash' });
+    assert.deepEqual(sideHint({ mac: false, side: 'rail' }), { title: 'Sidebar: Rail. Expand it (Ctrl+\\)', keys: 'Control+Backslash' });
   });
 
   test('(+) the Keyboard shortcuts button names "?" while the setting is on, and both keys in aria-keyshortcuts', () => {

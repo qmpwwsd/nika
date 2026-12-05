@@ -14,10 +14,9 @@
 .side-foot { padding: 10px 0; text-align: center; }
 .side-foot > .btn { justify-self: center; margin-left: 0; }
 
-/* the Full / Rail toggle in the Rail state (design 1.2): muted colour, the panel icon with its chevron to the right and a dashed chip */
-.side-tg { color: var(--text-muted); }
+/* the Full / Rail toggle in the Rail state (design 1.2; 0.6.0 (LC)): muted with a dashed border, the panel icon with its chevron to the right */
+.btn.side-tg { color: var(--text-muted); background: transparent; border: 1px dashed var(--line-strong); }
 .side-tg .tg-full { display: none; }
 .side-tg .tg-rail { display: inline; }
-.side-tg .onoff { border-style: dashed; }
 .brand { flex-direction: column; gap: 6px; }
-.side-tg { margin-left: 0; flex-direction: column; gap: 2px; padding: 4px; min-height: 0; } /* 60 px rail: the icon over the word */
+.side-tg { margin-left: 0; }

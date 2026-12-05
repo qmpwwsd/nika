@@ -9,7 +9,7 @@
 // leaves Settings. The form's pages stay in the one form, only hidden, so typed edits survive a switch; the footer bar names the
 // pages that hold them, and a refused Save shows the first bad field's page.
 import { appFetch, applyTheme } from './api.js';
-import { h, icon } from './dom.js';
+import { h, icon, capMenuHeight } from './dom.js';
 import { $, $$, state, hooks, RX, toast, announce, errText, fieldError, setBusy, syncRadioCards, menuEl } from './ui.js';
 import { SETTINGS_SECTIONS } from './nav.js';
 import { CUSTOM, MODEL_ID, MODEL_HINT, fillModelSelect } from './models-ui.js';
@@ -244,11 +244,34 @@ function drawMenu(marks, force = false) {
   const btnKey = JSON.stringify([current, away]); // all the button's words come from these two
   const old = host.firstElementChild;
   if (!force && old && host.dataset.btn === btnKey) {
-    $('.menu', old).replaceChildren(...$('.menu', fresh).children);
+    const menu = $('.menu', old);
+    // 0.6.0 (LC): a check that waited for a press runs after the menu has opened and focused an item, and removing that item
+    // would drop the focus: the item that takes its place gets it back, with no scroll. With the focus elsewhere nothing moves.
+    const fk = $$('[data-fk]', menu).find((n) => n === document.activeElement)?.dataset.fk;
+    menu.replaceChildren(...$('.menu', fresh).children);
+    if (fk) $(`[data-fk="${fk}"]`, menu)?.focus({ preventScroll: true });
     return;
   }
   host.dataset.btn = btnKey;
   host.replaceChildren(fresh);
+}
+
+/**
+ * 0.6.0 (LC): the least room, px, in which the Section menu scrolls inside itself. In Chrome it then shows one row whole and
+ * part of the next, the cap including the menu's 5 px padding at each edge. With less it stays as tall as its list.
+ */
+const MENU_ROOM = 60;
+
+/**
+ * 0.6.0 (LC): the open Section menu is no taller than what is left of the scroll area under its button, and scrolls inside
+ * (app.css), so a short area cuts none of it off. ui.js opens and places a menu from a click listener on the document, which
+ * runs after this one on the menu's host, so it places the capped menu.
+ */
+function capMenu() {
+  const btn = $('#set-secmenu [data-menu-btn]');
+  if (!btn) return;
+  const room = Math.floor($('#set-scroll').getBoundingClientRect().bottom - btn.getBoundingClientRect().bottom - 16);
+  capMenuHeight($('#set-secmenu .menu'), room >= MENU_ROOM ? room : null);
 }
 
 /** Shows one page (an unlisted or missing one is Appearance): the list marks it current, the title names it. */
@@ -393,8 +416,24 @@ async function save(e) {
   $('#set-sum').focus();
 }
 
+// 0.6.0 (LC): a press that takes the focus makes the browser fire change and blur between its mousedown and its mouseup. A blur
+// check shows or removes an error line, which moves or replaces what is under the pointer, and the press is then lost. So while a
+// press is held the checks wait, and they run after its click.
+let held = false;
+const waiting = [];
+const onLeave = (check) => { if (held) waiting.push(check); else check(); };
+
+/** 0.6.0 (LC): the press is over: its mouseup, or what comes in its place (a drag, a context menu); a key too, so a lost mouseup is not kept. */
+function pressOver() {
+  held = false;
+  if (waiting.length) setTimeout(() => { if (!held) for (const check of waiting.splice(0)) check(); }, 0); // 0.6.0 (LC): after the click
+}
+
 function wire() {
   wired = true;
+  document.addEventListener('mousedown', () => { held = true; }, true);
+  for (const type of ['mouseup', 'dragend', 'contextmenu', 'keydown']) document.addEventListener(type, pressOver, true);
+  $('#set-secmenu').addEventListener('click', capMenu);
   const f = form();
   f.addEventListener('input', () => {
     syncCompact();
@@ -406,10 +445,10 @@ function wire() {
     syncCompact();
     syncBar();
   });
-  $('#set-compact-pct').addEventListener('blur', () => {
+  $('#set-compact-pct').addEventListener('blur', () => onLeave(() => {
     compactError($('#set-compact').checked && !compactPctOk() ? PCT_MSG : '');
     syncMarks(); // 0.6.0 (PSUX): a field that is valid again takes its page out of "Needs a fix"
-  });
+  }));
   f.addEventListener('submit', save);
   $('#set-discard').addEventListener('click', () => {
     populate();
@@ -421,17 +460,19 @@ function wire() {
       roleCustom(r).hidden = roleSel(r).value !== CUSTOM;
       fieldError(roleCustom(r), '');
     });
-    roleCustom(r).addEventListener('blur', () => {
+    roleCustom(r).addEventListener('blur', () => onLeave(() => {
       if (!roleCustom(r).hidden) fieldError(roleCustom(r), MODEL_ID.test(roleCustom(r).value.trim()) ? '' : MODEL_HINT);
       syncMarks();
-    });
+    }));
   }
   for (const input of $$('[data-rx]', f)) {
     input.addEventListener('blur', () => {
-      if (input.disabled) return;
-      const [re, msg] = RX[input.dataset.rx];
-      fieldError(input, re.test(input.value.trim()) && (input.dataset.rx === 'prefix' || input.value.trim() !== '') ? '' : msg);
-      syncMarks();
+      if (input.disabled) return; // 0.6.0 (LC): asked now: the press that took the focus may disable the field before its check runs
+      onLeave(() => {
+        const [re, msg] = RX[input.dataset.rx];
+        fieldError(input, re.test(input.value.trim()) && (input.dataset.rx === 'prefix' || input.value.trim() !== '') ? '' : msg);
+        syncMarks();
+      });
     });
   }
   for (const b of $$('[data-step]', f)) {

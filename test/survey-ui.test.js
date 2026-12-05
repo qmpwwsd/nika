@@ -901,7 +901,7 @@ describe('constraint 6 and the wiring', () => {
     assert.match(css, /\.dlg-kind\[data-k="survey"\]\s*\{\s*color:\s*var\(--accent\)/);
     assert.match(css, /\.ask\.svy\s*\{[^}]*background:\s*var\(--accent-soft\)[^}]*box-shadow:\s*inset 3px 0 0 var\(--accent\)/);
     for (const s of ['sent', 'answered', 'error', 'terminal']) assert.match(css, new RegExp(`\\.svy\\[data-s="${s}"\\]`), s);
-    assert.match(css, /@container composer \(max-width: 560px\)\s*\{[^}]*\.svy-btns[^}]*grid-template-columns:\s*1fr 1fr/s);
+    assert.match(css, /@container composer \(max-width: 35rem\)\s*\{[^}]*\.svy-btns[^}]*grid-template-columns:\s*1fr 1fr/s);
     const mine = css.split('\n').filter((l) => /\.svy|survey/.test(l)).join('\n');
     assert.ok(mine.length > 200, 'rules were found');
     assert.doesNotMatch(mine, /#[0-9a-fA-F]{3,8}\b|rgb\(|hsl\(/, 'no colour literal: tokens only');

@@ -1657,3 +1657,34 @@ describe('0.6.0 (LC): the "!" before an error message is drawn, never read', () 
     for (const r of drawn) assert.match(r.content.at(-1), /\/\s*""$/, r.at);
   });
 });
+
+// 0.6.0 (LC): WebKit compares the width of a zoomed container with a raw px length, so under page zoom a px query switched at the wrong width
+describe('0.6.0 (LC): every @container width is in rem, so a query switches at the same CSS width at any page zoom', () => {
+  const bare = (f) => read(f).replace(/\/\*[\s\S]*?\*\//g, '');
+  const queries = () => CSS.flatMap((f) => [...bare(f).matchAll(/@container\s+([^{]+)\{/g)].map((m) => `${f}: ${m[1].trim()}`));
+  /** Each query as it was in px; at 16 px to the rem the rem value must be exactly this width divided by 16. */
+  const WIDTHS = [
+    ['app.css', 'cname', 'max-width', 269], ['app.css', 'cwhat', 'max-width', 188], ['app.css', 'rows', 'max-width', 860],
+    ['app.css', 'rows', 'max-width', 1010], ['app.css', 'rows', 'max-width', 600], ['app.css', 'setmain', 'max-width', 519],
+    ['session.css', 'sesscol', 'min-width', 1001], ['session.css', 'sesscol', 'max-width', 1000], ['session.css', 'sesscol', 'max-width', 760],
+    ['session.css', 'composer', 'max-width', 360], ['session.css', 'composer', 'max-width', 560],
+  ];
+
+  test('(+) the eleven conditions are the old pixel widths divided by 16, one value each', () => {
+    assert.deepEqual(queries(), WIDTHS.map(([f, name, feature, px]) => `${f}: ${name} (${feature}: ${px / 16}rem)`));
+  });
+
+  test('(\u2212) no container condition of any stylesheet is written in px', () => {
+    assert.ok(queries().length >= WIDTHS.length, 'the scan sees the queries');
+    for (const q of queries()) assert.doesNotMatch(q, /[\d.]px\b/, q);
+  });
+
+  test('(\u2212) no html or :root rule sets a font size, so 1rem stays 16 px', () => {
+    const roots = CSS.flatMap((f) => [...bare(f).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter((m) => m[1].split(',').some((s) => /^(?:html|:root)(?:\[[^\]]*\])?$/.test(s.trim())))
+      .map((m) => ({ at: `${f}: ${m[1].trim()}`, decl: m[2] })));
+    assert.ok(roots.length >= 4, `the scan sees the root rules: ${roots.map((r) => r.at).join(' | ')}`);
+    for (const r of roots) assert.doesNotMatch(r.decl, /(?:^|;)\s*font(?:-size)?\s*:/, r.at);
+    for (const f of JS) assert.doesNotMatch(code(read(f)), /documentElement\.style\.(?:fontSize|font\b|zoom)/, f);
+  });
+});

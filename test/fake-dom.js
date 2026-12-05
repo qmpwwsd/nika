@@ -73,7 +73,7 @@ export class El {
 
   click() { if (!this.disabled) this.fire('click', { currentTarget: this }); }
 
-  focus() { focus.el = this; }
+  focus(opts) { focus.el = this; this.focusOpts = opts ?? null; }
 
   showModal() { this.open = true; }
 
