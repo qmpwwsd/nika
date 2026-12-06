@@ -5741,6 +5741,83 @@ describe('a pasted text whose push Claude\'s input refused stays in the box (REQ
 
 // ---- REQ7 fix round 4: S1 (the server's cache), S2 (an emptied box over a kept paste), S3 (the words) -------------------------------------
 
+describe('a paste whose box meets terminal text the page already saw (REQ7, fix 6)', () => {
+  const PASTED = 'Plan:\n\n  - one\n  - two';
+  const NOTE = { kind: 'partial', icon: 'warn', label: 'Not copied:', text: "Claude's input has other text. Clear it in the terminal and nika copies yours." };
+  const OK = () => ({ status: 200, body: { draft: text(PASTED, { sig: sig(5) }), typed: PASTED.length } });
+
+  test('(+) a paste, then a capture shows other text in Claude\'s input before the push is due: no write, the note says Not copied, the box keeps the paste', async () => {
+    const r = rig();
+    r.answer = OK;
+    r.cap(empty());
+    r.input(PASTED, 'insertFromPaste');
+    r.cap(text('abc def', { sig: sig(3) }));
+    await r.advance(PUSH_MS);
+    assert.equal(r.log.puts.length, 0, 'nothing is written over the terminal text');
+    assert.equal(r.ds.partial(), 'pasted');
+    assert.deepEqual(r.lastNote(), NOTE);
+    assert.equal(r.st.box.value, PASTED);
+    assert.deepEqual(r.log.sets, []);
+  });
+
+  test('(+) then Claude\'s input reads empty (a capture asked for after that): the sync resumes and the paste is typed once', async () => {
+    const r = rig();
+    r.answer = OK;
+    r.cap(empty());
+    r.input(PASTED, 'insertFromPaste');
+    r.cap(text('abc def', { sig: sig(3) }));
+    await r.advance(PUSH_MS);
+    assert.equal(r.log.puts.length, 0);
+    r.cap(empty({ sig: sig(4) }));
+    await r.advance(2000);
+    assert.equal(r.log.puts.length, 1);
+    assert.deepEqual(r.log.puts[0], { text: PASTED, base: sig(4) });
+    assert.equal(r.ds.partial(), false);
+    assert.equal(r.lastNote(), null);
+  });
+
+  test('(+) Send while it is kept: refused with the same line as a refused paste, nothing is written, the text stays in the box', async () => {
+    const r = rig();
+    r.answer = OK;
+    r.cap(empty());
+    r.input(PASTED, 'insertFromPaste');
+    r.cap(text('abc def', { sig: sig(3) }));
+    await r.advance(PUSH_MS);
+    r.ds.beginSend();
+    const sent = await r.ds.send(PASTED);
+    r.ds.endSend();
+    assert.equal(sent.ok, false);
+    assert.match(sent.message, /^Claude's input has other text\. Clear it in the terminal, then send again\. Nothing was sent\. Your text is kept\.$/);
+    assert.equal(r.log.puts.length, 0);
+    assert.equal(r.st.box.value, PASTED);
+  });
+
+  test('(−) typed, not pasted: the same terminal change is written over as before, with the new sig as base', async () => {
+    const r = rig();
+    r.answer = OK;
+    r.cap(empty());
+    r.type('hello');
+    r.cap(text('abc def', { sig: sig(3) }));
+    await r.advance(PUSH_MS);
+    assert.equal(r.log.puts.length, 1);
+    assert.equal(r.log.puts[0].base, sig(3));
+    assert.equal(r.ds.partial(), false);
+    assert.equal(r.lastNote(), null);
+  });
+
+  test('(−) a paste with no terminal change in between: the push goes out as before, no note', async () => {
+    const r = rig();
+    r.answer = OK;
+    r.cap(empty());
+    r.input(PASTED, 'insertFromPaste');
+    await r.advance(PUSH_MS);
+    assert.equal(r.log.puts.length, 1);
+    assert.deepEqual(r.log.puts[0], { text: PASTED, base: sig(9) });
+    assert.equal(r.ds.partial(), false);
+    assert.equal(r.lastNote(), null);
+  });
+});
+
 describe('REQ7 round 4: shared fixtures', () => {
   test('(+) FRESH_AFTER_MS is 150 and the server keeps a screen for less (src/mirror.js TTL_MS)', () => {
     assert.equal(SYNC.FRESH_AFTER_MS, 150);

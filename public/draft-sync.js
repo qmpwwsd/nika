@@ -545,6 +545,12 @@ export function createDraftSync(io) {
       return;
     }
     if (!D.dirty || D.fails >= 3 || hold || long) return; // nika wins while the user types here; long text goes on Send
+    // REQ7, fix 6 (owner answer REQ7-1): a paste is waiting and the page already saw other text in Claude's input (the terminal changed after the last sync): the same as a refused push; nothing is written over it
+    if (D.pasted && d.state === 'text' && D.seenSig !== null && D.seenSig !== '' && d.sig !== D.seenSig) {
+      enterKept(true);
+      show({ kind: 'partial', reason: 'pasted' });
+      return;
+    }
     const due = Math.max(D.editedAt + PUSH_MS, D.retryAt);
     if (due > now()) { arm(due - now()); return; }
     write(text, d.sig);
@@ -577,6 +583,19 @@ export function createDraftSync(io) {
     io.problem(line ?? (status === 0 ? 'nika did not answer. Your text is kept.' : "nika couldn't copy your text into Claude's input. It is kept here."));
   }
 
+  /** REQ7 (fix 6): the kept state of a paste that Claude's input must not get over its own text: the box stays, nothing is written, the note says "Not copied". */
+  function enterKept(pasted) {
+    D.partial = true;
+    D.dirty = true;
+    D.pasted = pasted; // a part-way stop is nika's own part in Claude's input: only Send puts the text in
+    D.keptPaste = pasted;
+    if (pasted) D.retryAt = now() + 1000; // a screen that keeps changing cannot make the page push, be refused and push again faster than once a second
+    D.mark = io.captureSeq();
+    D.markAt = now();
+    D.waiting = true;
+    D.screen = null; // what Claude's input holds now is not known until a capture asked for from here on
+  }
+
   function settle(r, own = false) {
     const body = r.body && typeof r.body === 'object' && !Array.isArray(r.body) ? r.body : {};
     const code = r.status === 409 && typeof body.error === 'string' ? body.error : '';
@@ -603,17 +622,9 @@ export function createDraftSync(io) {
       D.retryAt = 0;
       D.pasted = D.pasted && D.pastedAt >= D.sentAt; // a paste that came after the request left is not carried by this 200
     } else if (part || pasteKept) { // never adopted: the box stays as the user left it, and the note says it was not copied
-      D.partial = true;
-      D.dirty = true;
-      D.pasted = pasteKept; // a part-way stop is nika's own part in Claude's input: only Send puts the text in
-      D.keptPaste = pasteKept;
-      if (pasteKept) D.retryAt = now() + 1000; // a screen that keeps changing cannot make the page push, be refused and push again faster than once a second
+      enterKept(pasteKept);
       out.kept = true;
       out.partial = pasteKept ? 'pasted' : true;
-      D.mark = io.captureSeq();
-      D.markAt = now();
-      D.waiting = true;
-      D.screen = null; // what Claude's input holds now is not known until a capture asked for from here on
     } else if (ADOPT.has(code) && d) {
       if (!keep) { // the terminal wins: forget the edit; the next step pulls the screen's text
         D.dirty = false;

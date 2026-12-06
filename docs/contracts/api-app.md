@@ -952,7 +952,7 @@ reads an empty input ends the state, so the sync types the text (a second push w
 never pushes `""`: nika typed nothing, so it has no part of its own to clear, and an empty push would clear the terminal's text. After the
 usual 1.5 s of quiet the box takes Claude's text from the first capture that counts, the note goes and the state ends: the terminal wins,
 as for a typed edit. (After a part-way stop, `typed` above `0`, an emptied box is still pushed and clears nika's own part.) Typed edits
-are never marked: the terminal wins there, as in 0.5.
+are never marked: the terminal wins there, as in 0.5. The same kept state also begins, with no refusal, when the page already saw other text in Claude's input (a capture with a new sig) before the push of a paste was due.
 **With `typed` (0.6.0, REQ7)**, a `screen-changed` or `draft-mismatch`, and any refusal with `typed` above
 `0`, never replaces the message box: it keeps the user's text, says it was not copied (the `Not copied` note), types nothing over what
 Claude's input holds, and Send refuses until that input is empty (the text then goes by one paste) or reads like the box. Only a
