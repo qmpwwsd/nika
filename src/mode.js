@@ -95,19 +95,26 @@ export const RULE_ROW = /^\u2500{2,}(?: [^\u2500\p{Cc}\s](?:[^\u2500\p{Cc}]{0,78
 const NUDGE_TITLE = /^Teach auto mode about your environment\?$/;
 const NUDGE_FOOTER = /^Enter to confirm \u00b7 Esc to cancel$/;
 const NUDGE_SPAN = 8; // title to footer: at most this many non-blank rows apart
+// Claude's "Switch model?" confirmation (R8, 0.6.0): the nudge's footer, a dialog above the input box. Title, one explanation row, the sentence naming the model
+// (it wraps), two option rows. The title is within MODEL_SPAN non-blank rows of the footer. A miss here is not harmless: the screen then looks like an idle box,
+// where Send's Enter would confirm "Yes", so the span is generous (at 24 columns a long model name needs about 16 rows; 24 covers a 20-column pane) and recognition
+// asks for the footer above the box and the title only. The rule above the title (a plain rule row, two or more dashes) is checked by the READER (src/dialog.js),
+// so a missing one makes the dialog unreadable and never invisible.
+const MODEL_TITLE = /^Switch model\?$/;
+const MODEL_SPAN = 24;
+const DIALOG_RULE = /^\u2500{2,}$/;
 // A user status line (free content, claude-tui.md section 1) may sit between the box's lower rule and the mode line.
 // shortcut: at most STATUS_ROWS such rows are skipped; a taller status line leaves a real nudge unrecognised. Upgrade when one is seen.
 const STATUS_ROWS = 3;
 const skipBlank = (texts, x) => { let at = x; while (at >= 0 && plain(texts[at]) === '') at -= 1; return at; }; // the non-blank row at or above x, else -1
 const isRule = (texts, x) => typeof texts[x] === 'string' && RULE_ROW.test(texts[x].trimEnd()); // column 0 only: a draft line of dashes has two spaces before it
 /**
- * Index of the nudge's footer row, else -1. The anchor is exact: from the screen's last row (`end`, default the row footerEnd finds
- * after its subagent cut), which must be a mode line, walk up over a status line if any (at most STATUS_ROWS rows) and the input box
- * (RULE_ROW, the box rows, RULE_ROW); the next non-blank
- * row above is the footer, with the title within NUDGE_SPAN non-blank rows above it. The two rows anywhere else (quoted in a message,
- * in a Bash preview, above a prompt or another dialog) are no nudge, so nothing is cut.
+ * Index of the footer row of a dialog drawn ABOVE Claude's input box, else -1 (shared by the nudge and the model switch, which have the same footer). The
+ * anchor is exact: from the screen's last row (`end`, default the row footerEnd finds after its subagent cut), which must be a mode line, walk up over a
+ * status line if any (at most STATUS_ROWS rows) and the input box (RULE_ROW, the box rows, RULE_ROW); the next non-blank row above is the footer, which
+ * must read NUDGE_FOOTER.
  */
-export function nudgeFooterAt(texts, end = blockEnd(texts)) {
+function footerAboveBox(texts, end) {
   let x = skipBlank(texts, Math.min(end, texts.length - 1));
   if (x < 0 || !isModeLine(texts[x])) return -1;
   x = skipBlank(texts, x - 1);
@@ -116,10 +123,38 @@ export function nudgeFooterAt(texts, end = blockEnd(texts)) {
   do x -= 1; while (x >= 0 && !isRule(texts, x)); // the box rows, up to the top rule
   if (x < 0) return -1;
   const foot = skipBlank(texts, x - 1);
-  if (foot < 0 || !NUDGE_FOOTER.test(plain(texts[foot]))) return -1;
+  return foot < 0 || !NUDGE_FOOTER.test(plain(texts[foot])) ? -1 : foot;
+}
+
+/**
+ * Index of the nudge's footer row, else -1: footerAboveBox, with the title within NUDGE_SPAN non-blank rows above it. The two rows anywhere else (quoted
+ * in a message, in a Bash preview, above a prompt or another dialog) are no nudge, so nothing is cut.
+ */
+export function nudgeFooterAt(texts, end = blockEnd(texts)) {
+  const foot = footerAboveBox(texts, end);
+  if (foot < 0) return -1;
   let t = skipBlank(texts, foot - 1);
   for (let seen = 0; t >= 0 && seen < NUDGE_SPAN; seen += 1, t = skipBlank(texts, t - 1)) if (NUDGE_TITLE.test(plain(texts[t]))) return foot;
   return -1;
+}
+
+/**
+ * "Switch model?" (R8, 0.6.0), or null: `{ foot, title, rule }`, the row indexes of its footer, its title and the rule row right above the title (-1 when the
+ * previous non-blank row is not a plain rule). The same anchor as the nudge's (footerAboveBox), and then a row that reads `Switch model?` within MODEL_SPAN
+ * non-blank rows above the footer; the nearest one wins. The rule is NOT part of the recognition: a dialog whose rule is missing is still a dialog (the footer
+ * ends there, every other reader fails closed) and src/dialog.js reads it as unreadable. Whether the dialog is READ (exactly one title on the screen, the rule,
+ * the body, the options) is src/dialog.js's business.
+ */
+export function modelDialogAt(texts, end = blockEnd(texts)) {
+  const foot = footerAboveBox(texts, end);
+  if (foot < 0) return null;
+  let t = skipBlank(texts, foot - 1);
+  for (let seen = 0; t >= 0 && seen < MODEL_SPAN; seen += 1, t = skipBlank(texts, t - 1)) {
+    if (!MODEL_TITLE.test(plain(texts[t]))) continue;
+    const rule = skipBlank(texts, t - 1);
+    return { foot, title: t, rule: rule >= 0 && DIALOG_RULE.test(plain(texts[rule])) ? rule : -1 };
+  }
+  return null;
 }
 
 /** Index of the last row of `texts` that is not a subagent list hanging under a mode line or a dialog end, else the last row (see footerEnd). */
@@ -296,13 +331,14 @@ function blockEnd(texts) {
  * a dialog, a changed layout) stays, so the footer reads `unknown` (fail closed). A mode line cannot be forged by a label: labels
  * live in agent rows only. `main` and the agent rows may start with Claude's hover pointer instead of two spaces, on one row at most
  * (spike D1-S). Claude's task list, or a rule row alone, under the last row of a dialog or of a permission prompt (taskEnd, 0.5 F13) is cut the
- * same way, only when it is exactly one of the captured shapes, never under a mode line. The auto-mode nudge (nudgeFooterAt, an exact anchor) makes
- * its own footer the last row, what hangs under it is cut.
+ * same way, only when it is exactly one of the captured shapes, never under a mode line. The auto-mode nudge (nudgeFooterAt, an exact anchor) and the
+ * "Switch model?" dialog (modelDialogAt) make their own footer the last row, what hangs under it is cut.
  */
 export function footerEnd(texts) {
   const end = blockEnd(texts);
   const nudge = nudgeFooterAt(texts, end);
-  return nudge >= 0 ? nudge : end;
+  if (nudge >= 0) return nudge;
+  return modelDialogAt(texts, end)?.foot ?? end;
 }
 
 /**

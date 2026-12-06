@@ -21,6 +21,7 @@ const TABS_MAX = 8;
 const HEADER_MAX = 40;
 const QUESTION_MAX = 500;
 const LABEL_MAX = 200;
+const TITLE_MAX = 60; // R8: the title of "Switch model?" (the server sends a constant; a longer text is off the contract)
 const DESC_MAX = 500;
 const ANSWER_MAX = 500;
 const TYPED_MAX = 500;
@@ -189,7 +190,13 @@ export function cleanDialog(raw) {
   const head = { state: 'ready', kind, at: raw.at, sig: raw.sig, bypass: raw.bypass === true };
   if (kind === 'plan' && raw.at === 'plan') {
     const options = cleanOptions(raw.options, (o) => (typeof o.text === 'boolean' ? { text: o.text } : null), 9);
-    return options === null ? unreadableOf(kind) : { ...head, options };
+    if (options === null) return unreadableOf(kind);
+    if (raw.title === undefined && raw.paragraphs === undefined) return { ...head, options };
+    // R8 (0.6.0): Claude's "Switch model?" confirmation is a plan with a title, its two paragraphs and exactly two options that are no text option; anything else is off the contract
+    const title = text(raw.title, TITLE_MAX);
+    const paragraphs = Array.isArray(raw.paragraphs) && raw.paragraphs.length === 2 ? raw.paragraphs.map((p) => text(p, QUESTION_MAX)) : null;
+    const two = options.length === 2 && options.every((o, j) => o.n === j + 1 && !o.text);
+    return title && paragraphs !== null && paragraphs.every(Boolean) && two ? { ...head, title, paragraphs, options } : unreadableOf(kind);
   }
   if (kind !== 'ask') return unreadableOf(kind);
   const tabs = cleanTabs(raw.tabs);
@@ -319,6 +326,7 @@ export function reviewModel(d) {
 /** What the polite region says when a step appears (`first`: no form was on screen before). A step that mentions bypass says it is terminal only. */
 export function announcement(d, { name = 'the agent', first = true } = {}) {
   const where = d.bypass ? TERMINAL_NOTE : null;
+  if (d.at === 'plan' && d.title !== undefined) return `${name} asks: ${d.title}${where ? ` ${where}` : ' Above the message box.'}`; // R8: "Switch model?"
   if (d.at === 'plan') return `${name} asks you to approve a plan. ${where ?? 'Read it in the terminal view; choices above the message box.'}`;
   if (d.at === 'review') {
     const m = reviewModel(d);
@@ -373,7 +381,7 @@ function chipEl(key, word) {
   return h('span', { class: 'dlg-chip', 'data-s': key }, c.spin ? h('span', { class: 'spin', 'aria-hidden': 'true' }) : icon(c.icon), word || c.word);
 }
 
-const kindTag = (kind) => h('span', { class: 'dlg-kind', id: 'dlg-kind', 'data-k': kind }, icon(kind === 'plan' ? 'm-plan' : 'dialog'), kind === 'plan' ? 'Plan approval' : 'Question');
+const kindTag = (kind, title) => h('span', { class: 'dlg-kind', id: 'dlg-kind', 'data-k': kind }, icon(kind === 'plan' ? 'm-plan' : 'dialog'), kind === 'plan' ? title ?? 'Plan approval' : 'Question'); // R8: "Switch model?" is a plan card named by its title
 
 function setOff(el, on) {
   if (on) el.setAttribute('aria-disabled', 'true');
@@ -965,7 +973,10 @@ export function createDialogForm(io) {
 
   function planBody(f) {
     const d = f.dialog;
-    const note = h('p', { class: 'dlg-note', tabindex: '-1' }, icon('window'), h('span', { text: 'Read the plan in the terminal view.' }));
+    // R8: "Switch model?" shows its two paragraphs (the dialog's own text); a plan points at the terminal view, where its text is
+    const note = d.title === undefined
+      ? h('p', { class: 'dlg-note', tabindex: '-1' }, icon('window'), h('span', { text: 'Read the plan in the terminal view.' }))
+      : h('div', { class: 'dlg-note', tabindex: '-1' }, icon('info'), h('div', { class: 'dlg-note-body' }, ...d.paragraphs.map((t) => h('p', { text: t }))));
     const choices = [];
     const rows = d.options.map((o) => {
       if (o.text) return h('div', { class: 'pbtn-off' }, h('kbd', { text: String(o.n) }), h('span', { text: `${o.label}: use the terminal` })); // its Enter was never verified live
@@ -1016,7 +1027,7 @@ export function createDialogForm(io) {
       if (dialog.sig !== goneSig) io.clearProblemFrom('dialog-answer'); // the same step back after a lost capture keeps why its answer failed
     }
     F = f;
-    root.replaceChildren(h('div', { class: 'ask-h' }, f.chipHolder, kindTag(dialog.kind), f.reason), f.terminalNote, f.keptNote, f.retryNote, ...f.parts.nodes);
+    root.replaceChildren(h('div', { class: 'ask-h' }, f.chipHolder, kindTag(dialog.kind, dialog.title), f.reason), f.terminalNote, f.keptNote, f.retryNote, ...f.parts.nodes);
     root.setAttribute('aria-labelledby', dialog.kind === 'plan' ? 'dlg-kind' : 'dlg-q');
     root.removeAttribute('aria-label');
     show(true);

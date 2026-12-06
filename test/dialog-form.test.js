@@ -51,6 +51,13 @@ const plan = (over = {}) => ({
   options: [{ n: 1, label: 'Yes, and use auto mode', text: false }, { n: 2, label: 'Yes, manually approve edits', text: false }, { n: 3, label: 'Tell Claude what to change', text: true }], ...over,
 });
 const unreadable = (over = {}) => ({ state: 'unreadable', kind: 'ask', reason: 'wide', ...over });
+// R8 (0.6.0): Claude's "Switch model?" confirmation, a plan with a title and its paragraphs (synthetic model names)
+const SWITCH_LEAD = 'Your next response will be slower and use more tokens';
+const SWITCH_SAID = 'This conversation is cached for the current model. Switching to model-alpha means the full history gets re-read.';
+const switchModel = (over = {}) => ({
+  ...head, kind: 'plan', sig: SIG3, at: 'plan', title: 'Switch model?', paragraphs: [SWITCH_LEAD, SWITCH_SAID],
+  options: [{ n: 1, label: 'Yes, switch to model-alpha', text: false }, { n: 2, label: 'No, go back', text: false }], ...over,
+});
 
 // ---- cleanDialog ----------------------------------------------------------------------------------------------------------------
 
@@ -5409,5 +5416,139 @@ describe('FU-4 (0.6.0, late ok): an ok answer clears the form lines only for its
       assert.deepEqual(lineOf(r), ['', ''], `${how}: A's ok takes A's line down`);
       assert.equal(sentBodies(r).length, 2, how);
     }
+  });
+});
+
+// ---- R8 (0.6.0): the "Switch model?" confirmation: a plan card with a title, two paragraphs and two buttons -----------------------------------
+
+describe('the "Switch model?" confirmation (R8): cleanDialog and the bodies', () => {
+  test('(+) the title, the two paragraphs and the two options come through; a plain plan has none of them', () => {
+    const d = cleanDialog(switchModel());
+    assert.equal(d.state, 'ready');
+    assert.deepEqual([d.kind, d.at, d.sig, d.title, d.paragraphs], ['plan', 'plan', SIG3, 'Switch model?', [SWITCH_LEAD, SWITCH_SAID]]);
+    assert.deepEqual(d.options.map((o) => [o.n, o.label, o.text]), [[1, 'Yes, switch to model-alpha', false], [2, 'No, go back', false]]);
+    assert.equal(cleanDialog(plan()).title, undefined);
+    assert.equal(cleanDialog(plan()).paragraphs, undefined);
+  });
+
+  test('(−) anything off the contract fails closed to an unreadable plan: one of title and paragraphs, other counts, a text option, a third option, long or non-text values', () => {
+    const bad = [
+      switchModel({ title: undefined }), switchModel({ paragraphs: undefined }), switchModel({ title: '' }), switchModel({ title: 7 }), switchModel({ paragraphs: [SWITCH_LEAD] }),
+      switchModel({ paragraphs: [SWITCH_LEAD, SWITCH_SAID, 'a third'] }), switchModel({ paragraphs: [SWITCH_LEAD, ''] }), switchModel({ paragraphs: [SWITCH_LEAD, 5] }), switchModel({ paragraphs: 'text' }),
+      switchModel({ options: [{ n: 1, label: 'Yes', text: false }] }), switchModel({ options: [{ n: 1, label: 'Yes', text: false }, { n: 2, label: 'No', text: true }] }),
+      switchModel({ options: [{ n: 1, label: 'Yes', text: false }, { n: 2, label: 'No', text: false }, { n: 3, label: 'Never', text: false }] }),
+      switchModel({ options: [{ n: 2, label: 'Yes', text: false }, { n: 3, label: 'No', text: false }] }),
+    ];
+    for (const raw of bad) assert.deepEqual(cleanDialog(raw), { state: 'unreadable', kind: 'plan', reason: 'layout' }, JSON.stringify(raw).slice(0, 80));
+  });
+
+  test('(+) a choice is { sig, choice } for 1 and 2, a Decline is { sig, cancel: true }; (−) a choice of 3, a pick and a text are no body', () => {
+    const d = cleanDialog(switchModel());
+    assert.deepEqual(answerBody(d, { choice: 1 }), { sig: SIG3, choice: 1 });
+    assert.deepEqual(answerBody(d, { choice: 2 }), { sig: SIG3, choice: 2 });
+    assert.deepEqual(answerBody(d, { cancel: true }), { sig: SIG3, cancel: true });
+    for (const a of [{ choice: 3 }, { choice: 0 }, { picks: [1] }, { text: 'x' }, { tab: 0 }]) assert.equal(answerBody(d, a), null, JSON.stringify(a));
+  });
+
+  test('(+) the announcement names the question; a dialog that mentions bypass says it is terminal only', () => {
+    assert.equal(announcement(cleanDialog(switchModel()), { name: 'builder-1', first: true }), 'builder-1 asks: Switch model? Above the message box.');
+    assert.match(announcement(cleanDialog(switchModel({ bypass: true })), { name: 'builder-1', first: true }), /^builder-1 asks: Switch model\? .*terminal/);
+    assert.match(announcement(cleanDialog(plan()), { name: 'builder-1', first: true }), /asks you to approve a plan/, 'a plan keeps its wording');
+  });
+});
+
+describe('the "Switch model?" confirmation (R8): the card', () => {
+  test('(+) the title is the card name with the plan\'s icon and colour, the paragraphs are read-only text, the two buttons carry the labels, and Reject (Esc) stays', () => {
+    const r = rig();
+    r.render(switchModel());
+    assert.equal(chip(r.root).textContent, 'Needs you');
+    const kind = one(r.root, 'dlg-kind');
+    assert.equal(kind.textContent, 'Switch model?');
+    assert.deepEqual(hrefs(kind), ['#i-m-plan']);
+    assert.equal(kind.getAttribute('data-k'), 'plan');
+    assert.equal(r.root.getAttribute('aria-labelledby'), 'dlg-kind');
+    const prose = r.root.all((n) => n.tag === 'p' && (n.textContent === SWITCH_LEAD || n.textContent === SWITCH_SAID));
+    assert.deepEqual(prose.map((n) => n.textContent), [SWITCH_LEAD, SWITCH_SAID]);
+    assert.equal(r.root.all((n) => n.tag === 'p' && n.textContent === 'Read the plan in the terminal view.').length, 0, 'no plan wording');
+    const choices = q(r.root, 'pbtn').filter((b) => b.tag === 'button' && !b.className.includes('esc'));
+    assert.deepEqual(choices.map((b) => [b.all((n) => n.tag === 'kbd')[0].textContent, b.textContent.slice(1)]), [['1', 'Yes, switch to model-alpha'], ['2', 'No, go back']]);
+    assert.ok(byText(r.root, 'Reject (Esc)').className.includes('esc'));
+    assert.equal(r.df.live(), true);
+  });
+
+  test('(+) each button sends its own number: 1 and 2', async () => {
+    for (const [at, choice] of [[0, 1], [1, 2]]) {
+      const r = rig({ reply: () => ({ status: 200, body: { done: 'chosen', sent: 1 } }) });
+      r.render(switchModel());
+      q(r.root, 'pbtn').filter((b) => b.tag === 'button' && !b.className.includes('esc'))[at].click();
+      await settle();
+      assert.deepEqual(sentBodies(r), [{ sig: SIG3, choice }]);
+      assert.equal(chip(r.root).textContent, 'Answered');
+    }
+  });
+
+  test('(+) Reject (Esc) is Decline: { sig, cancel: true }', async () => {
+    const r = rig({ reply: () => ({ status: 200, body: { done: 'declined', sent: 1 } }) });
+    r.render(switchModel());
+    byText(r.root, 'Reject (Esc)').click();
+    await settle();
+    assert.deepEqual(sentBodies(r), [{ sig: SIG3, cancel: true }]);
+    assert.equal(chip(r.root).textContent, 'Declined');
+  });
+
+  test('(−) a dialog that mentions bypass: both choices are read-only rows, only Reject (Esc) is live', async () => {
+    const r = rig();
+    r.render(switchModel({ bypass: true }));
+    assert.equal(chip(r.root).textContent, 'Terminal only');
+    assert.equal(q(r.root, 'pbtn').filter((b) => b.tag === 'button' && !b.className.includes('esc')).length, 0);
+    assert.equal(q(r.root, 'pbtn-off').length, 2);
+    assert.equal(off(byText(r.root, 'Reject (Esc)')), false);
+    assert.equal(r.df.live(), false);
+  });
+
+  test('(−) text from the screen is text: markup in the title, a paragraph or a label never becomes an element', () => {
+    const r = rig();
+    r.render(switchModel({ title: 'Switch <b>model</b>?', paragraphs: ['<img src=x onerror=1>', 'a & b'], options: [{ n: 1, label: '<i>Yes</i>', text: false }, { n: 2, label: 'No', text: false }] }));
+    assert.equal(r.root.all((n) => n.tag === 'b' || n.tag === 'img' || n.tag === 'i').length, 0);
+    assert.equal(one(r.root, 'dlg-kind').textContent, 'Switch <b>model</b>?');
+    assert.ok(r.root.all((n) => n.tag === 'p' && n.textContent === '<img src=x onerror=1>')[0]);
+  });
+
+  test('(−) the plan card is unchanged: its note, its tag and its announcement', () => {
+    const r = rig();
+    r.render(plan());
+    assert.equal(one(r.root, 'dlg-kind').textContent, 'Plan approval');
+    assert.ok(r.root.all((n) => n.tag === 'p' && n.textContent === 'Read the plan in the terminal view.')[0]);
+    assert.deepEqual(r.log.announce, ['builder-1 asks you to approve a plan. Read it in the terminal view; choices above the message box.']);
+  });
+
+  test('(+) the card is announced once as the question', () => {
+    const r = rig();
+    r.render(switchModel());
+    r.render(switchModel());
+    assert.deepEqual(r.log.announce, ['builder-1 asks: Switch model? Above the message box.']);
+  });
+});
+
+describe('the "Switch model?" confirmation (R8): the stylesheet', () => {
+  const CSS = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'session.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rule = (selector) => new RegExp(`(?:^|[}{,])\\s*${selector.replace(/[.>*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(CSS)?.[1] ?? null;
+
+  test('(+) the note body stacks its paragraphs, may shrink inside the card and wraps a long model name', () => {
+    const body = rule('.dlg-note-body');
+    assert.ok(body !== null, 'the rule exists');
+    assert.match(body, /display:\s*grid/);
+    assert.match(body, /min-width:\s*0/);
+    assert.match(body, /overflow-wrap:\s*anywhere/);
+    assert.match(rule('.dlg-note-body > p'), /margin:\s*0/);
+  });
+
+  test('(+) the card uses that class once, and (\u2212) the plain plan card does not use it', () => {
+    const r = rig();
+    r.render(switchModel());
+    assert.equal(r.root.all(withClass('dlg-note-body')).length, 1);
+    const p = rig();
+    p.render(plan());
+    assert.equal(p.root.all(withClass('dlg-note-body')).length, 0);
   });
 });

@@ -1575,6 +1575,56 @@ Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questi
   Claude's questions:" with the questions, and in one LC-QPB run none of the four answers already given, nor the note, reached Claude: answers already given may not reach Claude.
 - **Not seen:** a preview step with one tab (the footer rule needs `Tab to switch questions`, so nika reads such a step as `layout`); how the notes field behaves in vim.
 
+### 13.11 The "Switch model?" confirmation (nika 0.6.0, R8)
+
+Claude answers `/model <name>` (nika's Model button sends it) with this dialog on the Claude Code version the owner used; no version number is recorded. It is **not** a full-screen dialog: like the
+auto-mode nudge (section 1) it sits ABOVE Claude's input box, and its footer is not the last row of the screen. The rows and words below are the owner's description of one screen (nika 0.6.0, R8):
+there is no live capture in the record, no indent is recorded (the tests use 2) and nika's tests never answer a real dialog, because confirming one writes the chosen model into the user's own
+settings as the default for new sessions. The model names are made up. Glyphs are written as code points: `RULE` is U+2500 repeated, `PTR` the pointer U+276F, `DOT` U+00B7.
+
+```
+RULE RULE RULE ...                  a plain rule row (the owner saw it orange), directly above the title
+Switch model?                       the title
+Your next response will be slower and use more tokens      one explanation row (a longer one wraps to more rows)
+(blank)
+<the sentence that names the model> it wraps at narrow widths
+(blank)
+PTR 1. Yes, switch to model-alpha   two options; the pointer is on the highlighted one, the other option's row starts at the same column
+    2. No, go back
+(blank)
+Enter to confirm DOT Esc to cancel  the footer, the same text as the nudge's
+RULE RULE RULE ...                  the input box: rule, its rows, rule
+PTR
+RULE RULE RULE ...
+<mode line>                         the screen's last row (up to three status rows may sit above it)
+```
+
+- **Recognised** (`modelDialogAt` in `src/mode.js`): the anchor is the nudge's (the mode line as the last row, up to three status rows, the input box between two rules, then the footer
+  `Enter to confirm DOT Esc to cancel`), and then, within 24 non-blank rows above the footer, a row that reads exactly `Switch model?` (the nearest one wins). That makes it a dialog on screen:
+  `footerEnd` ends the screen at the footer, so every reader that needs a plain input box (mode, draft, prompt, Send, the commands, the mode switch) fails closed, whether or not the dialog can
+  be read. A message that only quotes the title, or only the footer, is no dialog (both are needed, with the box right under the footer).
+- **Not recognised, and then fail-open.** A screen that misses the anchor reads as an idle input box: the mode line reads, the draft box reads, and Send's `Enter` goes out, which would confirm "Yes".
+  This holds for a title more than 24 non-blank rows above the footer, four or more status rows between the box and the mode line (the nudge's own limit, `STATUS_ROWS`), and a title or footer
+  worded differently. The 24-row span is wider than the dialog needs at 24 columns with a long model name (more than 12 rows there); the other two are not covered. Tests pin these limits (`test/dialog.test.js`).
+- **Read** (`readSwitch` in `src/dialog.js`), exactly or not at all. The title reads once on the whole screen. The previous non-blank row above it is a plain rule (two or more U+2500 and nothing
+  else); a dialog without one is on screen and `unreadable` (`layout`), never invisible. Under the title, with no blank row between: the explanation. Then a blank row and the sentence that names the
+  model; each of the two is one paragraph (a wrapped one is several rows, joined with a space, so the identity is over the text and not over the wrapping). Then a blank row and exactly two option
+  rows, `1` and `2`, both starting at the same column, with a pointer on one at most, no row between them and nothing but blank rows down to the footer. The title, both paragraphs and both labels
+  are `clean()`ed text.
+- **Not read** (the dialog is `unreadable`, and, as for the nudge, with `kind: null`, so no plan-only road applies): no plain rule row over the title (`layout`), fewer or more than two paragraphs
+  (`layout`), the title more than once on the screen (`layout`), options that are not exactly `1` and `2` (`numbers`), options at different columns or a duplicate label (`layout`), a row under an
+  option that is not a wrapped label (`wide` right under it, `layout` after a gap), a paragraph row that ends in an ellipsis U+2026 (`clipped`), a row as wide as the pane that the next row does
+  not continue (`wide`), fewer than 20 columns (`wide`), a feedback survey on screen (`survey`). It is **never** `cut`: the dialog is a dozen rows and nothing above the title is read, so the page
+  never grows the pane for it.
+- **The step** is `kind: 'plan'`, `at: 'plan'` with a `title` (`Switch model?`) and the two paragraphs. The `sig` covers the paragraphs, the labels and the title; the focus is not in it. A bypass
+  mention in the dialog's rows or in the 15-row window (a mode line that says `bypass permissions on` is in it) makes the step `bypass`, and the route answers only Decline (`400 terminal-only`),
+  as for any plan: in such a session the card is terminal-only.
+- **The keys** are the plan's (section 13.6): a digit is typed as literal text and, by the owner's description, answers at once (`Enter` is never sent), and Decline is `Escape`. Digit `1` is
+  "Yes, switch to <model>", digit `2` is "No, go back". The digit road needs the pointer on one of the two options (a screen with no pointer is `dialog-focus`, nothing sent). An answer is proven
+  by the dialog being gone; a screen that shows the dialog unreadable afterwards is not gone (409 `dialog-unread`).
+- **Not seen:** what the screen shows after `2`, a title or footer worded differently in another Claude version, an option label that wraps and pushes the title out of the 24-row span, and the
+  dialog in vim mode.
+
 ## 14. Claude's own subagents: their files while they run (0.5, W8)
 
 Claude Code 2.1.325, checked on 2026-11-15 (live check L1, Haiku, two runs, each with one background subagent). Every name and number below is

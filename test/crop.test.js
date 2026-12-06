@@ -36,10 +36,11 @@ describe('the strip texts (3.2)', () => {
       question: "Claude's question · answer it in the form below",
       review: 'Your answers · submit them in the form below',
       plan: 'Plan approval · the plan is above, answer in the form below',
+      model: 'Switch model? \u00b7 answer it in the form below',
       prompt: 'Permission prompt · answer it in the panel below',
       survey: 'Feedback question · answer it in the panel below',
     });
-    assert.equal(new Set([INPUT_TEXT, ...Object.values(CROP_TEXT)]).size, 6, 'colour is never the only signal: six different words');
+    assert.equal(new Set([INPUT_TEXT, ...Object.values(CROP_TEXT)]).size, 7, 'colour is never the only signal: seven different words');
   });
 
   test('(−) the table cannot be changed from outside', () => {
@@ -473,5 +474,59 @@ describe('cropOf: a prompt whose text the server cut gets no crop (RV I3)', () =
     const longQ = asCapture(screen('No', `${text(PROMPT_QUESTION_CUT + 40)} proceed?`));
     assert.equal(longQ.prompt.question.length, PROMPT_QUESTION_CUT, 'the parser cut the question');
     assert.equal(cropOf(longQ, P, OK), null, 'a cut question: no crop');
+  });
+});
+
+// ---- R8 (0.6.0): the "Switch model?" confirmation is a plan dialog with a title; its strip must not say "Plan approval" ----------------------
+describe('R8: the Switch-model variant of the plan dialog gets its own strip (panel kind model)', () => {
+  const TITLE = 'Switch model?';
+  const titled = (over = {}) => DIALOG('plan', { title: TITLE, ...over });
+  const M = { kind: 'model', bypass: false };
+
+  test('(+) the strip text names the question, not a plan', () => {
+    assert.equal(CROP_TEXT.model, 'Switch model? \u00b7 answer it in the form below');
+    assert.doesNotMatch(CROP_TEXT.model, /plan/i);
+  });
+
+  test('(+) panelOf: a ready plan dialog with a title is the model panel; the bypass flag still comes from the dialog', () => {
+    assert.deepEqual(panelOf(withForm('plan', { dialog: titled() })), M);
+    assert.deepEqual(panelOf(withForm('plan', { dialog: titled({ bypass: true }) })), { kind: 'model', bypass: true });
+  });
+
+  test('(−) panelOf: a plan without a title, with an empty or non-text title, stays the plan panel; a question with a title is still a question', () => {
+    assert.deepEqual(panelOf(withForm('plan')), { kind: 'plan', bypass: false });
+    for (const title of ['', undefined, null, 7, {}, ['x']]) assert.deepEqual(panelOf(withForm('plan', { dialog: titled({ title }) })), { kind: 'plan', bypass: false }, JSON.stringify(title));
+    assert.deepEqual(panelOf(withForm('question', { dialog: DIALOG('question', { title: TITLE }) })), { kind: 'question', bypass: false });
+  });
+
+  test('(−) panelOf: not ready, not live and not shown give no panel for the variant either', () => {
+    assert.equal(panelOf(withForm('plan', { dialog: titled({ state: 'unreadable' }) })), null);
+    assert.equal(panelOf(withForm('plan', { dialog: titled(), formLive: false })), null);
+    assert.equal(panelOf(withForm('plan', { dialog: titled(), formShown: false })), null);
+  });
+
+  test('(+) cropOf: the mirror ends at the dialog\'s own row, under the kind model', () => {
+    assert.deepEqual(cropOf(body({ dialog: titled({ top: 9 }) }), M, OK), { top: 9, kind: 'model' });
+  });
+
+  test('(−) cropOf: row 0, a bad sig, bypass, Type into pane and an odd top give no crop; blank rows above are not trimmed (like a plan)', () => {
+    assert.equal(cropOf(body({ dialog: titled({ top: 0 }) }), M, OK), null);
+    assert.equal(cropOf(body({ dialog: titled({ top: 9 }) }), M, { ...OK, dialogSig: 'ffffffffffffffff' }), null);
+    assert.equal(cropOf(body({ dialog: titled({ top: 9, bypass: true }) }), M, OK), null);
+    assert.equal(cropOf(body({ dialog: titled({ top: 9 }) }), { kind: 'model', bypass: true }, OK), null);
+    assert.equal(cropOf(body({ dialog: titled({ top: 9 }) }), M, { ...OK, passOn: true }), null);
+    for (const top of [null, undefined, -1, 1.5, '9', 30, 99]) assert.equal(cropOf(body({ dialog: titled({ top }) }), M, OK), null, String(top));
+    const rows = ROWS.map((r, i) => (i === 2 || i === 3 ? [] : r));
+    assert.deepEqual(cropOf(body({ rows, dialog: titled({ top: 4 }) }), M, OK), { top: 4, kind: 'model' }, 'never trimmed');
+  });
+
+  test('(−) cropOf: the panel and the capture must agree: a model panel over a plain plan or a question, and a plan panel over the variant, give no crop', () => {
+    assert.equal(cropOf(body({ dialog: DIALOG('plan', { top: 9 }) }), M, OK), null);
+    assert.equal(cropOf(body({ dialog: DIALOG('question', { top: 9, title: TITLE }) }), M, OK), null);
+    assert.equal(cropOf(body({ dialog: titled({ top: 9 }) }), { kind: 'plan', bypass: false }, OK), null);
+  });
+
+  test('(+) layoutOf: the model crop keeps the panel layout, like a plan (the conversation above it is not cut away)', () => {
+    assert.equal(layoutOf({ measured: true, panelShown: true, crop: { top: 3, kind: 'model' } }), 'panel');
   });
 });

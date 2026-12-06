@@ -2715,3 +2715,350 @@ describe('FU-4 (0.6.0, I1): a review answer wrapped at the pane width', () => {
     assert.equal(read(review(106, [{ q: Q[0], a: [`pewter${ELL} ${fill(50)}`, REST1] }, { q: Q[1], a: 'two' }]), 106).pairs[0].answer, `pewter${ELL} ${fill(50)} ${REST1}`);
   });
 });
+
+// ---- R8 (0.6.0): Claude's "Switch model?" confirmation, read as a variant of the plan dialog ---------------------------------------------------
+// Synthetic words only (model-alpha, model-beta). The shape is the one the owner described: an orange rule, the title row, one explanation row, a blank
+// row, the sentence (it wraps), a blank row, two numbered options, a blank row and the nudge's footer, with the input box and its mode line drawn under it.
+const SWITCH_TITLE = 'Switch model?';
+const SWITCH_FOOT = 'Enter to confirm \u00b7 Esc to cancel';
+const SWITCH_LEAD = 'Your next response will be slower and use more tokens';
+const switchSentence = (name = 'model-alpha') => `This conversation is cached for the current model. Switching to ${name} means the full history gets re-read.`;
+
+/** The parts of the screen from the rule above the title down to the footer; every part can be replaced or dropped by a test. */
+function switchParts(o = {}) {
+  const { cols = COLS, focus = 1, model = 'model-alpha', wrapW = cols - 4, above = ['\u23fa All done.', ''] } = o;
+  return {
+    above,
+    top: [[span('\u2500'.repeat(cols), ACC)]],
+    title: [[span(`  ${SWITCH_TITLE}`, { b: true, fg: 153 })]],
+    lead: wrapAt(SWITCH_LEAD, wrapW).map((t) => `  ${t}`),
+    gap1: [''],
+    sentence: wrapAt(switchSentence(model), wrapW).map((t) => `  ${t}`),
+    gap2: [''],
+    opts: [`  ${ptr(focus === 1)} 1. Yes, switch to ${model}`, `  ${ptr(focus === 2)} 2. No, go back`],
+    gap3: [''],
+    footer: [[span(`  ${SWITCH_FOOT}`, { fg: 246, i: true })]],
+  };
+}
+/** A capture { rows, cursor, cols }: the parts, then Claude's input box (`box` rows) and its mode line under them. */
+function switchScreen(o = {}, box = 1, parts = switchParts(o)) {
+  const cols = o.cols ?? COLS;
+  const rows = rowsFrom({
+    ...parts,
+    rule1: [[span('\u2500'.repeat(cols), DIM)]],
+    box: ['\u276f', ...Array.from({ length: box - 1 }, (_, i) => `  draft line ${i + 2}`)],
+    rule2: [[span('\u2500'.repeat(cols), DIM)]],
+    status: (o.status ?? []).map((t) => `  ${t}`), // a user status line between the box and the mode line
+    mode: [o.mode ?? '  \u23f5\u23f5 auto mode on (shift+tab to cycle)'],
+  });
+  return { rows, cursor: { x: 2, y: rows.findIndex((r) => text(r) === '\u276f') }, cols };
+}
+const without =(key, o = {}) => { const p = switchParts(o); delete p[key]; return p; };
+
+describe('R8: "Switch model?" is read as a variant of the plan dialog', () => {
+  test('(+) the exact shape reads as a plan with the title and two options, and the screen is a dialog for every other reader (the nudge\'s set)', () => {
+    const s = switchScreen();
+    const S = read(s.rows);
+    assert.equal(S.unreadable, undefined);
+    assert.equal(S.kind, 'plan');
+    assert.equal(S.at, 'plan');
+    assert.equal(S.title, SWITCH_TITLE);
+    assert.deepEqual(S.options, [{ n: 1, label: 'Yes, switch to model-alpha', text: false }, { n: 2, label: 'No, go back', text: false }]);
+    assert.equal(S.textRow, null);
+    assert.equal(S.focus, 1);
+    assert.equal(S.insert, false);
+    assert.equal(S.bypass, false);
+    assert.deepEqual(S.planRows, [SWITCH_LEAD, switchSentence()], 'one string per paragraph');
+    assert.equal(S.top, rowAt(s.rows, (t) => t === '\u2500'.repeat(COLS)), 'the rule above the title');
+    assert.equal(dialogOnScreen(s.rows), true);
+    assert.equal(modeFromRows(s.rows), 'unknown', 'the mode line under the box does not count');
+    assert.equal(readDraft(s), null, 'the box under it is not a plain input box');
+    assert.equal(parseDraft(s.rows, s.cursor, s.cols), null);
+    assert.equal(promptFromRows(s.rows), null, 'no permission prompt: the prompt road never answers it');
+    assert.equal(bypassWindow(s.rows), false);
+    assert.equal(lastNonBlank(s.rows, 1)[0].trim(), SWITCH_FOOT, 'the footer is the last row for every reader of "the footer"');
+  });
+
+  test('(+) the capture field: ready, kind plan, the title, the paragraphs, the options, a sig over them, the rule row as top', () => {
+    const s = switchScreen();
+    const cap = dialogCapture(s.rows, COLS);
+    assert.deepEqual(Object.keys(cap).sort(), ['at', 'bypass', 'kind', 'options', 'paragraphs', 'sig', 'state', 'title', 'top']);
+    assert.equal(cap.state, 'ready');
+    assert.equal(cap.kind, 'plan');
+    assert.equal(cap.at, 'plan');
+    assert.equal(cap.title, SWITCH_TITLE);
+    assert.deepEqual(cap.paragraphs, [SWITCH_LEAD, switchSentence()]);
+    assert.deepEqual(cap.options.map((o) => [o.n, o.label, o.text]), [[1, 'Yes, switch to model-alpha', false], [2, 'No, go back', false]]);
+    assert.equal(cap.sig, sigOf(read(s.rows)));
+    assert.match(cap.sig, /^[0-9a-f]{16}$/);
+    assert.equal(cap.bypass, false);
+    assert.equal(cap.top, rowAt(s.rows, (t) => t === '\u2500'.repeat(COLS)));
+  });
+
+  test('(+) the highlighted option on 1 and on 2 both read; the sig does not move with the focus', () => {
+    const one = read(switchScreen({ focus: 1 }).rows);
+    const two = read(switchScreen({ focus: 2 }).rows);
+    assert.equal(one.focus, 1);
+    assert.equal(two.focus, 2);
+    assert.equal(sigOf(one), sigOf(two));
+    assert.equal(read(switchScreen({ model: 'model-beta' }).rows).options[0].label, 'Yes, switch to model-beta');
+    assert.notEqual(sigOf(read(switchScreen({ model: 'model-beta' }).rows)), sigOf(one), 'another model is another question');
+  });
+
+  test('(+) a sentence wrapped over 1, 2 and 3 rows still reads, and the sig is over the text, not the wrapping', () => {
+    const counts = [];
+    const sigs = new Set();
+    for (const [cols, wrapW] of [[120, 116], [70, 66], [45, 41]]) {
+      const parts = switchParts({ cols, wrapW });
+      counts.push(parts.sentence.length);
+      const s = switchScreen({ cols }, 1, parts);
+      const S = read(s.rows, cols);
+      assert.equal(S.unreadable, undefined, `${cols} columns`);
+      assert.deepEqual(S.planRows, [SWITCH_LEAD, switchSentence()], `${cols} columns`);
+      sigs.add(sigOf(S));
+    }
+    assert.deepEqual(counts, [1, 2, 3], 'the three widths wrap the sentence over 1, 2 and 3 rows');
+    assert.equal(sigs.size, 1);
+  });
+
+  test('(+) above an input box of 1, 6, 10 and 12 rows, and with a subagent list under the mode line, it is still the dialog', () => {
+    for (const box of [1, 6, 10, 12]) {
+      const s = switchScreen({}, box);
+      assert.equal(read(s.rows).options?.length, 2, `box ${box}`);
+      assert.equal(modeFromRows(s.rows), 'unknown', `box ${box}`);
+      assert.equal(readDraft(s), null, `box ${box}`);
+    }
+    const s = switchScreen();
+    assert.equal(read([...s.rows, ...subagentRows({ agents: 2 })]).options?.length, 2);
+  });
+
+  test('(+) a plan and this dialog never share a sig, and the plan, the question and the nudge read exactly as before', () => {
+    assert.notEqual(sigOf(read(switchScreen().rows)), sigOf(read(rowsFrom(planParts()))));
+    const plan = read(rowsFrom(planParts()));
+    assert.equal(plan.title, undefined, 'a plan has no title field');
+    assert.equal(dialogCapture(rowsFrom(planParts()), COLS).title, undefined);
+    assert.deepEqual(read(nudgeScreen().rows), { unreadable: 'layout', kind: null });
+    assert.equal(read(rowsFrom(askParts())).kind, 'ask');
+  });
+
+  test('(−) a missing option 2, a third option or options that do not count 1, 2 are `numbers`; nothing is read', () => {
+    const one = switchParts();
+    one.opts = [one.opts[0]];
+    assert.deepEqual(read(switchScreen({}, 1, one).rows), { unreadable: 'numbers', kind: null });
+    const three = switchParts();
+    three.opts = [...three.opts, "  \u2002 3. Don't ask again".replace('\u2002', ' ')];
+    assert.deepEqual(read(switchScreen({}, 1, three).rows), { unreadable: 'numbers', kind: null });
+    const gap = switchParts();
+    gap.opts = [gap.opts[0].replace('1.', '2.'), gap.opts[1].replace('2.', '3.')];
+    assert.deepEqual(read(switchScreen({}, 1, gap).rows), { unreadable: 'numbers', kind: null });
+    const swapped = switchParts();
+    swapped.opts = [swapped.opts[1], swapped.opts[0]];
+    assert.deepEqual(read(switchScreen({}, 1, swapped).rows), { unreadable: 'numbers', kind: null });
+    const none = switchParts();
+    none.opts = [];
+    assert.deepEqual(read(switchScreen({}, 1, none).rows), { unreadable: 'numbers', kind: null });
+  });
+
+  test('(−) the title twice, quoted above the dialog or far above it, or inside it: `layout`, nothing is read (the dialog is still a dialog on screen)', () => {
+    for (const above of [['\u23fa I saw this:', `  ${SWITCH_TITLE}`, ''], [`  ${SWITCH_TITLE}`, ...Array(20).fill('\u23fa filler'), '']]) {
+      const s = switchScreen({ above });
+      assert.equal(dialogOnScreen(s.rows), true);
+      assert.deepEqual(read(s.rows), { unreadable: 'layout', kind: null });
+    }
+    const inside = switchParts();
+    inside.lead = [`  ${SWITCH_TITLE}`];
+    assert.deepEqual(read(switchScreen({}, 1, inside).rows), { unreadable: 'layout', kind: null });
+    const status = switchScreen({ status: [SWITCH_TITLE] });
+    assert.equal(dialogOnScreen(status.rows), true);
+    assert.deepEqual(read(status.rows), { unreadable: 'layout', kind: null }, 'the title in the status line under the box counts: it is anywhere on screen');
+  });
+
+  test('(−) the title quoted above an idle box is no dialog: the box, the mode and the draft read as on any idle screen', () => {
+    const idle = boxRows({ cols: COLS, lines: ['hello'] });
+    const quoted = [[span('\u23fa I saw this dialog:')], [span(`  ${SWITCH_TITLE}`)], [span('\u23fa Anyway, done.')], []];
+    const seen = { ...idle, rows: [...quoted, ...idle.rows], cursor: { ...idle.cursor, y: idle.cursor.y + quoted.length } };
+    assert.equal(dialogOnScreen(seen.rows), false);
+    assert.equal(read(seen.rows), null);
+    assert.equal(modeFromRows(seen.rows), 'auto');
+    assert.equal(readDraft(seen).text, 'hello');
+    assert.equal(dialogCapture(seen.rows, COLS), null);
+  });
+
+  test('(−) the whole dialog quoted as the last rows of a message above an idle box, with no rule row over the title, is a dialog on screen that is not read (layout): every other reader fails closed', () => {
+    const idle = boxRows({ cols: COLS, lines: [''] });
+    const s = switchParts();
+    delete s.top;
+    delete s.above;
+    const quoted = [[span('\u23fa The dialog reads:')], [], ...rowsFrom(s)];
+    const seen = { ...idle, rows: [...quoted, ...idle.rows], cursor: { ...idle.cursor, y: idle.cursor.y + quoted.length } };
+    assert.equal(dialogOnScreen(seen.rows), true, 'a Send Enter must not go out because a rule row is missing');
+    assert.deepEqual(read(seen.rows), { unreadable: 'layout', kind: null });
+    assert.equal(modeFromRows(seen.rows), 'unknown');
+    assert.equal(readDraft(seen), null);
+  });
+
+  test('(−) a missing title or footer, or another footer, is no dialog to nika: nothing is read, as before', () => {
+    for (const key of ['title', 'footer']) {
+      const s = switchScreen({}, 1, without(key));
+      assert.equal(dialogOnScreen(s.rows), false, `no ${key}`);
+      assert.equal(read(s.rows), null, `no ${key}`);
+      assert.equal(dialogCapture(s.rows, COLS), null, `no ${key}`);
+    }
+    for (const footer of ['Enter to confirm \u00b7 Esc to go back', 'Enter to select \u00b7 Esc to cancel', 'Enter to confirm', 'Esc to cancel']) {
+      const parts = switchParts();
+      parts.footer = [`  ${footer}`];
+      const s = switchScreen({}, 1, parts);
+      assert.equal(dialogOnScreen(s.rows), false, footer);
+      assert.equal(read(s.rows), null, footer);
+    }
+  });
+
+  test('(−) no plain rule row directly over the title (none, a dashed row, a text row, a rule with a label): the dialog is on screen and not read (layout), never missed', () => {
+    const dashed = switchParts();
+    dashed.top = [[span('\u254c'.repeat(COLS))]];
+    const text = switchParts();
+    text.top = [['  Claude says hello']];
+    const labelled = switchParts();
+    labelled.top = [[span(`\u2500\u2500 name ${'\u2500'.repeat(COLS - 8)}`)]];
+    for (const [name, parts] of [['none', without('top')], ['dashed', dashed], ['text', text], ['labelled', labelled]]) {
+      const s = switchScreen({}, 1, parts);
+      assert.equal(dialogOnScreen(s.rows), true, name);
+      assert.deepEqual(read(s.rows), { unreadable: 'layout', kind: null }, name);
+      assert.deepEqual(dialogCapture(s.rows, COLS), { state: 'unreadable', kind: null, reason: 'layout' }, name);
+      assert.equal(modeFromRows(s.rows), 'unknown', name);
+      assert.equal(readDraft(s), null, name);
+    }
+  });
+
+  test('(−) a bidi override, a C1 control and a zero-width character in a paragraph or a label are removed by clean() (rule 9), in the step and in the capture', () => {
+    const parts = switchParts();
+    parts.lead = ['  Your next response will be slow\u202eer and\u0085use more\u200btokens'];
+    parts.sentence = ['  Switching to model-alpha means the hist\u202eory is re\u200b-read\u0085again.'];
+    parts.opts = [`  ${ptr(true)} 1. Yes, switch to mod\u202eel\u200b-alpha`, `    2. No, go\u0085back`];
+    const s = switchScreen({}, 1, parts);
+    const S = read(s.rows);
+    assert.deepEqual(S.planRows, ['Your next response will be slow er and use more tokens', 'Switching to model-alpha means the hist ory is re -read again.'], 'each of the three becomes one space');
+    assert.deepEqual(S.options.map((o) => o.label), ['Yes, switch to mod el -alpha', 'No, go back']);
+    const cap = dialogCapture(s.rows, COLS);
+    assert.deepEqual(cap.paragraphs, S.planRows);
+    assert.deepEqual(cap.options.map((o) => o.label), S.options.map((o) => o.label));
+    for (const t of [...cap.paragraphs, ...cap.options.map((o) => o.label)]) assert.doesNotMatch(t, /[\u202e\u0085\u200b]/);
+  });
+
+  test('(+) the title is part of the sig (SF3): the same screen gives the same sig twice, and the step without its title gives another', () => {
+    const S = read(switchScreen().rows);
+    assert.equal(S.title, SWITCH_TITLE);
+    assert.equal(sigOf(read(switchScreen().rows)), sigOf(S), 'two reads of the same screen');
+    assert.notEqual(sigOf({ ...S, title: undefined }), sigOf(S), 'the title is in the identity');
+    assert.notEqual(sigOf({ ...S, title: 'Switch models?' }), sigOf(S), 'another title is another step');
+  });
+
+  test('(+) the title may sit up to 24 non-blank rows above the footer (a narrow pane, a long model name); one more and it is not recognised (the stated limit)', () => {
+    const lead = (n) => { const p = switchParts(); p.lead = Array(n).fill('  filler row'); return p; };
+    const edge = switchScreen({}, 1, lead(20));
+    assert.equal(dialogOnScreen(edge.rows), true);
+    assert.equal(read(edge.rows).title, SWITCH_TITLE);
+    const past = switchScreen({}, 1, lead(21));
+    assert.equal(dialogOnScreen(past.rows), false, 'beyond the span: not recognised');
+    const narrow = switchScreen({ cols: 24, model: 'model-alpha-with-a-long-name' });
+    const nonBlank = narrow.rows.map((r) => text(r)).filter((t) => t.trim() !== '');
+    const title = nonBlank.findIndex((t) => t.trim() === SWITCH_TITLE);
+    const foot = nonBlank.findIndex((t) => t.trim() === SWITCH_FOOT);
+    assert.ok(foot - title > 12, `the control needs more than 12 rows (it has ${foot - title})`);
+    assert.equal(dialogOnScreen(narrow.rows), true);
+    assert.equal(read(narrow.rows).title, SWITCH_TITLE);
+  });
+
+  test('(−) the stated limits of recognition: up to three status rows under the box are fine, four or more are not (the nudge\'s own anchor); such a screen reads as an idle box', () => {
+    for (const [n, shown] of [[0, true], [1, true], [2, true], [3, true], [4, false], [5, false]]) {
+      const s = switchScreen({ status: Array.from({ length: n }, (_, i) => `status ${i}`) });
+      assert.equal(dialogOnScreen(s.rows), shown, `${n} status rows`);
+      assert.equal(modeFromRows(s.rows) === 'unknown', shown, `${n} status rows: the mode reads unknown only when the dialog is seen`);
+    }
+  });
+
+  test('(−) a mode line that says bypass permissions on: the step reads and carries bypass, so the route answers only Decline (the buttons are never live in such a session)', () => {
+    const s = switchScreen({ mode: '  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)' });
+    const d = read(s.rows);
+    assert.equal(d.title, SWITCH_TITLE);
+    assert.equal(d.bypass, true);
+    assert.equal(dialogCapture(s.rows, COLS).bypass, true);
+    assert.equal(read(switchScreen().rows).bypass, false, 'control: the auto mode line');
+  });
+
+  test('(−) a bypass mention in the option, the sentence or the rows above is a ready step with bypass set (the route refuses to answer it)', () => {
+    const inOption = switchScreen({ model: 'bypass-model' });
+    assert.equal(read(inOption.rows).bypass, true);
+    assert.equal(dialogCapture(inOption.rows, COLS).bypass, true);
+    const inLead = switchParts();
+    inLead.lead = ['  Your next response will bypass the usual checks'];
+    assert.equal(read(switchScreen({}, 1, inLead).rows).bypass, true);
+    assert.equal(read(switchScreen({ above: ['\u23fa Mode: bypass permissions on', ''] }).rows).bypass, true, 'the window of rows above counts as everywhere else');
+    assert.equal(read(switchScreen().rows).bypass, false, 'control');
+  });
+
+  test('(−) a cut or too wide row is `wide`, an ellipsis is `clipped`, a pane under 20 columns is `wide`', () => {
+    const wide = switchParts();
+    wide.opts = [`  \u276f 1. Yes, switch to ${'m'.repeat(COLS)}`.slice(0, COLS), wide.opts[1]];
+    assert.equal(width(text(lineOf(wide.opts[0]))), COLS);
+    assert.deepEqual(read(switchScreen({}, 1, wide).rows), { unreadable: 'wide', kind: null });
+    const clipped = switchParts();
+    clipped.opts = ['  \u276f 1. Yes, switch to model-al\u2026', clipped.opts[1]];
+    assert.deepEqual(read(switchScreen({}, 1, clipped).rows), { unreadable: 'clipped', kind: null });
+    assert.deepEqual(read(switchScreen().rows, 19), { unreadable: 'wide', kind: null });
+    const lastRow = switchParts();
+    lastRow.sentence = [`  ${'w'.repeat(COLS - 2)}`];
+    assert.deepEqual(read(switchScreen({}, 1, lastRow).rows), { unreadable: 'wide', kind: null }, 'the last row of a paragraph as wide as the pane may be cut');
+    const wrapped = switchParts();
+    wrapped.sentence = [`  ${'w'.repeat(COLS - 2)}`, '  rest of it'];
+    assert.equal(read(switchScreen({}, 1, wrapped).rows).unreadable, undefined, 'a full row that the next row continues was wrapped, not cut');
+  });
+
+  test('(−) a row under an option (a wrapped label, a description) is `wide`; any other row between the options and the footer, a blank row between the options: `layout`', () => {
+    const under = switchParts();
+    under.opts = [...under.opts, '      because the reasons'];
+    assert.deepEqual(read(switchScreen({}, 1, under).rows), { unreadable: 'wide', kind: null });
+    const apart = switchParts();
+    apart.gap3 = ['', '  Some other row', ''];
+    assert.deepEqual(read(switchScreen({}, 1, apart).rows), { unreadable: 'layout', kind: null });
+    const between = switchParts();
+    between.opts = [between.opts[0], '', between.opts[1]];
+    assert.deepEqual(read(switchScreen({}, 1, between).rows), { unreadable: 'layout', kind: null });
+    const ragged = switchParts();
+    ragged.opts = [ragged.opts[0], ragged.opts[1].replace(/^ {2}/, '    ')];
+    assert.deepEqual(read(switchScreen({}, 1, ragged).rows), { unreadable: 'layout', kind: null }, 'the two option rows start at one column');
+  });
+
+  test('(−) not two paragraphs, equal labels or two pointers: `layout`; a pointer on neither option still reads, with no focus', () => {
+    const one = switchParts();
+    one.gap1 = [];
+    assert.deepEqual(read(switchScreen({}, 1, one).rows), { unreadable: 'layout', kind: null }, 'one paragraph');
+    const three = switchParts();
+    three.gap2 = ['', '  And a third paragraph', ''];
+    assert.deepEqual(read(switchScreen({}, 1, three).rows), { unreadable: 'layout', kind: null }, 'three paragraphs');
+    const noGap = switchParts();
+    noGap.gap2 = [];
+    assert.deepEqual(read(switchScreen({}, 1, noGap).rows), { unreadable: 'layout', kind: null }, 'no blank row above the options');
+    const same = switchParts();
+    same.opts = ['  \u276f 1. Yes', '    2. Yes'];
+    assert.deepEqual(read(switchScreen({}, 1, same).rows), { unreadable: 'layout', kind: null });
+    const both = switchParts();
+    both.opts = ['  \u276f 1. Yes, switch to model-alpha', '  \u276f 2. No, go back'];
+    assert.deepEqual(read(switchScreen({}, 1, both).rows), { unreadable: 'layout', kind: null });
+    const none = switchParts();
+    none.opts = ['    1. Yes, switch to model-alpha', '    2. No, go back'];
+    assert.equal(read(switchScreen({}, 1, none).rows).focus, null);
+  });
+
+  test('(−) the footer of the nudge with the nudge\'s title is still the nudge: the model variant does not take it', () => {
+    const s = switchParts();
+    s.title = [[span('  Teach auto mode about your environment?', { b: true })]];
+    const rows = switchScreen({}, 1, s).rows;
+    assert.deepEqual(read(rows), { unreadable: 'layout', kind: null });
+    assert.equal(dialogCapture(rows, COLS).state, 'unreadable');
+  });
+
+  test('(−) src/mode.js and src/dialog.js stay ASCII after the R8 additions', () => {
+    for (const f of ['../src/mode.js', '../src/dialog.js']) assert.equal(/[^\x00-\x7f]/.test(fs.readFileSync(new URL(f, import.meta.url), 'utf8')), false, f);
+  });
+});

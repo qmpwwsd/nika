@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { clean, cleanBlock } from './text.js';
 import { RULE_ROW, width } from './draft.js';
-import { ASK_FOOTER, PLAN_FOOTER, REVIEW_END, askFooterRows, bypassWindow, footerEnd, mentionsBypass, nudgeFooterAt, promptFromRows, rowText, surveyOrFollowUpShown } from './mode.js';
+import { ASK_FOOTER, PLAN_FOOTER, REVIEW_END, askFooterRows, bypassWindow, footerEnd, mentionsBypass, modelDialogAt, nudgeFooterAt, promptFromRows, rowText, surveyOrFollowUpShown } from './mode.js';
 
 export const TABS_MAX = 8; // strip tokens; more is garbage
 export const NUMBER_MAX = 9; // a digit answers without Enter, so an option number above 9 is unsupported (k <= 7)
@@ -41,6 +41,11 @@ const PLAN_INTRO = "Here is Claude's plan:";
 const PLAN_PROMPT = 'Claude has written up a plan and is ready to execute. Would you like to proceed?';
 const PLAN_HINT = 'shift+tab to approve with this feedback';
 const EXIT_TITLE = 'Exit plan mode?';
+// R8 (0.6.0): Claude's "Switch model?" confirmation, read as a variant of the plan dialog (kind 'plan', at 'plan', a `title`). Its option rows start with any indent, the
+// pointer or a space, a space, the number, a dot and the label; both rows start at one column.
+const SWITCH_TITLE = 'Switch model?';
+const SWITCH_OPTION = /^( *)(\u276f| ) (\d+)\. (.*)$/;
+const SWITCH_PARAS = 2; // the explanation row and the sentence naming the model, each one paragraph (a wrapped paragraph is several rows)
 
 // Rows (rtrimmed, no-break spaces read as spaces). An option row is two characters (the pointer or a space, then a space), the number, a dot.
 // Any number matches so that a `10.` is seen and refused (numbers) instead of being glued to the row above.
@@ -103,7 +108,9 @@ function cellSlice(t, from, to = Infinity) {
  *   plan     the plan approval: the footer is PLAN_FOOTER and `Ready to code?` is above it (the reader wants exactly one such row)
  *   exit     "Exit plan mode?": two options, no footer (spike W1-T0b 3.9)
  *   nudge    "Teach auto mode about your environment?": digit options, its footer is not the last row (src/mode.js nudgeFooterAt)
- * The last two are recognised so that everything that needs a plain input box fails closed; they are never read as a form.
+ *   plan, `variant: 'model'`  "Switch model?" (R8, 0.6.0): the nudge's footer above the input box and, a few rows above it, the title with a rule row over it
+ *            (src/mode.js modelDialogAt); `model` is { foot, title, rule }. It is read by readSwitch, not readPlan.
+ * The exit and nudge shapes are recognised so that everything that needs a plain input box fails closed; they are never read as a form.
  */
 function shapeOf(rows) {
   if (!Array.isArray(rows)) return null;
@@ -117,6 +124,8 @@ function shapeOf(rows) {
   const T = (x) => texts[x].trim();
   const base = { texts, nb };
   if (nudgeFooterAt(raw) === last) return { ...base, kind: 'nudge', foot: [last] };
+  const model = modelDialogAt(raw);
+  if (model !== null && model.foot === last) return { ...base, kind: 'plan', variant: 'model', model, foot: [last] };
   if (nb.length >= 3 && /^(?:\u276f )?2\. No$/.test(T(last)) && /^(?:\u276f )?1\. Yes\b/.test(T(nb.at(-2))) && nb.slice(-6, -2).some((x) => T(x) === EXIT_TITLE)) {
     return { ...base, kind: 'exit', foot: [last] };
   }
@@ -656,6 +665,65 @@ function readPlan(shape, rows, cols) {
 }
 
 /**
+ * "Switch model?" (R8, 0.6.0), read exactly or not at all: the title once on the whole screen, one blank-free row under it, a blank row, the sentence, a blank row, two
+ * numbered options (1 and 2, no row between them) and only blank rows down to the footer. The title row, the two paragraphs and the labels are clean()ed text. Never
+ * `cut` (the dialog is a dozen rows and nothing above the title is read), so the page never grows the pane for it. A bypass mention is not unreadable: the step is
+ * ready with `bypass` set, as for any plan, and the answer route sends it to the terminal.
+ */
+function readSwitch(shape, rows, cols) {
+  const { texts, foot, model } = shape;
+  const bad = new Set();
+  const stop = foot[0];
+  if (!Number.isInteger(cols) || cols < MIN_COLS) bad.add('wide');
+  if (texts.filter((t) => t.trim() === SWITCH_TITLE).length !== 1) bad.add('layout'); // the title twice (quoted above, in a status line, inside the dialog): the dialog is not told apart
+  if (model.rule < 0) bad.add('layout'); // no plain rule row right over the title (Claude draws one): not this dialog as read, though still a dialog on screen
+  if (!texts[model.title + 1]?.trim()) bad.add('layout'); // the explanation row follows the title directly
+  const groups = []; // the paragraphs: lists of rows
+  const items = [];
+  const exempt = new Set(); // rows as wide as the pane that the next row continues (wrapped, not cut)
+  let inOptions = false;
+  let prevBlank = true;
+  for (let x = model.title + 1; x < stop; x += 1) {
+    const t = texts[x];
+    if (!t.trim()) {
+      if (inOptions && items.length === 1) bad.add('layout'); // a blank row between the two options
+      prevBlank = true;
+      continue;
+    }
+    const m = SWITCH_OPTION.exec(t);
+    if (m !== null) {
+      if (!inOptions && prevBlank !== true) bad.add('layout'); // no blank row above option 1
+      inOptions = true;
+      items.push({ focus: m[2] === '\u276f', n: Number(m[3]), body: m[4], col: m[1].length });
+    } else if (inOptions) {
+      bad.add(prevBlank ? 'layout' : 'wide'); // a row right under an option may be the rest of a wrapped label; after a gap it is something else
+    } else {
+      if (prevBlank) groups.push([]);
+      groups.at(-1).push(x);
+      if (t.trimEnd().endsWith(ELLIPSIS)) bad.add('clipped');
+    }
+    prevBlank = false;
+  }
+  if (items.length !== 2 || items.some((it, j) => it.n !== j + 1)) bad.add('numbers');
+  if (groups.length !== SWITCH_PARAS) bad.add('layout');
+  if (items.length > 0 && items.some((it) => it.col !== items[0].col)) bad.add('layout');
+  for (const g of groups) for (const x of g.slice(0, -1)) exempt.add(x);
+  if (reachesCols(texts, model.title, stop, cols, exempt)) bad.add('wide');
+  if (bad.size > 0) return { bad, S: null };
+  const paragraphs = groups.map((g) => take(bad, g.map((x) => texts[x].trim()).join(' '), 500, false));
+  const labels = items.map((it) => take(bad, it.body, LABEL_MAX));
+  if (new Set(labels).size !== labels.length) bad.add('layout');
+  const marks = items.filter((it) => it.focus).map((it) => it.n);
+  if (marks.length > 1) bad.add('layout');
+  if (bad.size > 0) return { bad, S: null };
+  const S = {
+    kind: 'plan', at: 'plan', title: SWITCH_TITLE, options: items.map((it, j) => ({ n: it.n, label: labels[j], text: false })), textRow: null, planRows: paragraphs,
+    focus: marks.length === 1 ? marks[0] : null, top: model.rule, insert: false, bypass: mentionsBypass(texts.slice(model.title, stop + 1).join(' ')) || bypassWindow(rows),
+  };
+  return { bad, S };
+}
+
+/**
  * Reads the dialog at the bottom of a capture (`rows` are the span rows, `cols` the pane width). Returns
  *   null                                  no dialog is on screen (dialogOnScreen is false)
  *   { unreadable, kind }                  a dialog is there but not read exactly: `unreadable` is one of REASONS, `kind` 'ask', 'plan' or null
@@ -667,6 +735,8 @@ function readPlan(shape, rows, cols) {
  *               button 'Next' | 'Submit' | null
  *     review:   tabs, warn, pairs [{ question, answer }]
  *     plan:     options [{ n, label, text }], textRow { n, value|null } | null, planRows (the visible plan, only for the identity)
+ *     plan, "Switch model?" (R8): the same step with `title` ('Switch model?'), planRows the two paragraphs (one string each, the wrapping joined with spaces: they are
+ *               also the capture's `paragraphs`), `textRow` null and `top` the rule row above the title; unreadable it is `{ unreadable, kind: null }` (never `cut`)
  *   `top` (0.5.1, E; display only, in no identity or sig): the screen row a crop of the terminal view starts at. Question and review: the rule row
  *   directly above the tab strip. Plan: the single plain rule row under the plan's closing dashed rule (the plan text stays above it).
  * Strings are clean()ed and bounded. A dialog is unreadable when it is cut off at the top (`cut`), has a text Claude shortened with an
@@ -678,6 +748,12 @@ export function readDialogScreen(rows, cols) {
   const shape = shapeOf(rows);
   if (shape === null) return null;
   if (shape.kind === 'nudge' || shape.kind === 'exit') return { unreadable: 'layout', kind: null };
+  if (shape.variant === 'model') { // R8: "Switch model?" is a plan with a title; what it cannot read it reports with no kind, as the nudge does, so no plan-only road (a grown pane, the plan wording) applies
+    const { bad, S } = readSwitch(shape, rows, cols);
+    if (surveyOrFollowUpShown(rows)) bad.add('survey');
+    const reason = REASONS.find((r) => bad.has(r));
+    return reason === undefined && S !== null ? S : { unreadable: reason ?? 'layout', kind: null };
+  }
   const plan = shape.kind === 'plan';
   const { bad, S } = plan ? readPlan(shape, rows, cols) : readAsk(shape, rows, cols);
   if (surveyOrFollowUpShown(rows)) bad.add('survey'); // also Claude's post-rating row (M1): a digit typed for an option could reach its `1`
@@ -754,7 +830,7 @@ export function identityOf(S) {
     ? ['question', S.tabs.map((t) => t.header), S.i, S.question, S.multi, S.options.map((o) => [o.label, o.description]), ...(S.preview === undefined ? [] : [{ preview: true }])]
     : S.at === 'review'
       ? ['review', S.tabs.map((t) => t.header), S.warn, S.pairs.map((p) => [p.question, p.answer])]
-      : ['plan', S.planRows, S.options.map((o) => [o.label, o.text])];
+      : ['plan', S.planRows, S.options.map((o) => [o.label, o.text]), ...(S.title === undefined ? [] : [S.title])]; // R8: "Switch model?" has a title, a plan does not
   return JSON.stringify([S.kind, id]);
 }
 
@@ -783,7 +859,7 @@ export function dialogCapture(rows, cols) {
   if (S.unreadable !== undefined) return { state: 'unreadable', kind: S.kind, reason: S.unreadable };
   const head = { state: 'ready', kind: S.kind, at: S.at, sig: sigOf(S), bypass: S.bypass, top: S.top };
   if (S.at === 'review') return { ...head, tabs: S.tabs, warn: S.warn, pairs: S.pairs };
-  if (S.at === 'plan') return { ...head, options: S.options };
+  if (S.at === 'plan') return { ...head, ...(S.title === undefined ? {} : { title: S.title, paragraphs: S.planRows }), options: S.options };
   return {
     ...head, tabs: S.tabs, current: S.i, final: S.single && !S.multi, question: S.question, multi: S.multi, other: otherAllowed(S),
     ...(S.preview === undefined ? {} : { focus: S.focus, preview: { ...S.preview, rows: [...S.preview.rows], view: viewOf(S) }, notes: { ...S.notes } }),

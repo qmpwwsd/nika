@@ -1497,7 +1497,7 @@ export function createSessionControl({
 
       const same = (S2) => S2 !== null && S2.unreadable === undefined && identityOf(S2) === id0; // still this step, readable
       const drift = (seen, S) => lost(seen, S) ?? (identityOf(S) === id0 ? null : 'dialog-changed');
-      const gone = (S2, kind) => S2 === null || S2.kind !== kind; // the dialog of that kind is no longer on screen
+      const gone = (S2, kind) => S2 === null || (S2.kind !== kind && !(S0.title !== undefined && S2.unreadable !== undefined)); // the dialog of that kind is no longer on screen; an unreadable "Switch model?" is still up
       const tabs = (S) => JSON.stringify(S.tabs.map((t) => t.header));
       // where a question step goes once its tab is answered: a one-question single-select form is done, the others show the review or the next tab.
       // 0.5.4 (QP, O3): the move is proven by the strip alone (stripOf reads it on every step nika can find, a step with a preview or a clipped option included): the
