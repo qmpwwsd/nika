@@ -4921,10 +4921,11 @@ describe('0.5.4 P2: the chip looks fill, term-set and off-set have their own tok
     assert.doesNotMatch(rule('blocked'), /background:/, 'blocked has no ground of its own');
   });
 
-  test('(+) the eight looks have eight different text colours (every look its own colour, never colour alone: icon and words differ too)', () => {
-    const colours = ['fitted', 'zoomed', 'blocked', 'other', 'terminal', 'fill', 'term-set', 'off-set'].map((k) => /(?:^|[\s;])color:\s*(var\(--[a-z-]+\))/.exec(rule(k))?.[1]);
+  // 0.6.0 (FITB) (requirement change): a ninth look, app, with a colour of its own
+  test('(+) the nine looks have nine different text colours (every look its own colour, never colour alone: icon and words differ too)', () => {
+    const colours = ['fitted', 'zoomed', 'blocked', 'other', 'terminal', 'fill', 'term-set', 'off-set', 'app'].map((k) => /(?:^|[\s;])color:\s*(var\(--[a-z-]+\))/.exec(rule(k))?.[1]);
     assert.ok(colours.every(Boolean), `${colours}`);
-    assert.equal(new Set(colours).size, 8, colours.join(' '));
+    assert.equal(new Set(colours).size, 9, colours.join(' '));
   });
 
   test('(\u2212) the earlier five looks keep their colours', () => {
@@ -5457,7 +5458,8 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     const css = strip(CSS);
     // 0.5.4 P2 (requirement change, design-052d 2.4): the three looks that name the Fit mode (fill, term-set, off-set) have rules of their own, after the five of F9 (the pattern takes a hyphen now)
     const rules = [...css.matchAll(/(?:^|[\s}])\.fit\[data-k="([a-z-]+)"\]\s*\{/g)].map((m) => m[1]);
-    assert.deepEqual(rules, ['fitted', 'zoomed', 'blocked', 'other', 'terminal', 'fill', 'term-set', 'off-set'], 'the chip rules: the five states of F9, then the three looks of 0.5.4 P2');
+    // 0.6.0 (FITB) (requirement change): one new rule, for the state app, after other
+    assert.deepEqual(rules, ['fitted', 'zoomed', 'blocked', 'other', 'app', 'terminal', 'fill', 'term-set', 'off-set'], 'the chip rules: the five states of F9, app of 0.6.0, then the three looks of 0.5.4 P2');
     for (const b of [{ state: 'fitted', reason: 'terminal' }, { state: 'terminal', reason: 'switching', panes: 1 }, { state: 'terminal', reason: null, panes: 3 }]) {
       const v = chipViewReal({ fit: b });
       assert.ok(rules.includes(v.state), `${v.key}: its state has a rule`);
@@ -6317,8 +6319,17 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     assert.equal(r.popHint.hidden, false);
     const code = r.popHint.all((n) => n.tag === 'code');
     assert.equal(code.length, 1);
-    assert.equal(code[0].textContent, 'tmux set-option -wu @nika-fit');
-    assert.match(r.popHint.textContent, /^If no other nika runs, clear the mark in that tmux window, then nika fits it by itself:tmux set-option -wu @nika-fit$/);
+    // 0.6.0 (FITB) (requirement change, design 4.3): the command clears the mark and the size setting, for this page's pane
+    const cmd = 'tmux set-option -wu -t %12 @nika-fit \\; set-option -wu -t %12 window-size';
+    assert.equal(code[0].textContent, cmd);
+    assert.equal(r.popHint.textContent, `If no other nika app runs, clear this mark and the size setting nika left on that tmux window; nika then fits it by itself:${cmd}`);
+  });
+
+  test('(\u2212) FITB: a page without a pane id puts none into the command', () => {
+    const r = rig({ pane: null });
+    r.ctx.FIT.view = chipViewReal(answer('blocked', 'foreign-tag').body);
+    r.drawFitPop();
+    assert.equal(r.popHint.all((n) => n.tag === 'code')[0].textContent, 'tmux set-option -wu @nika-fit \\; set-option -wu window-size');
   });
 
   // ---- F4 (design F4 3.5 to 3.7): the state `terminal` in the page ----
@@ -8521,7 +8532,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     assert.match(fnOf('function fitScale()'), /scaleRows\(\{ paneRows: M\.rows, G: GR, fitted: FIT\.state === 'fitted', baseRows: FIT\.base\?\.rows, d: FIT\.d, hide: FIT\.hide \}\)/);
     assert.match(fnOf('function fitScale()'), /FIT\.scaledAt = \{ cols: M\.cols, rows: M\.rows \};/, 'the record keeps the real pane size');
     assert.match(fnOf('function fitSized(pane)'), /const cutBefore = GR\.phase === 'stepping' && growWanted\(M\.body\.dialog\);\s*HOLD\.start\(\{ want: \{ cols: pane\.cols, rows: pane\.rows \}, plainBefore, modeBefore, cutBefore \}\);/);
-    assert.match(fnOf('function drawFitPop()'), /fitPanelView\(FIT\.view, \{ \.\.\.FIT\.ui, room: FIT\.room, grow: GR\.phase === 'stepping' \|\| GR\.phase === 'held' \}\)/);
+    assert.match(fnOf('function drawFitPop()'), /fitPanelView\(FIT\.view, \{ \.\.\.FIT\.ui, room: FIT\.room, grow: GR\.phase === 'stepping' \|\| GR\.phase === 'held', pane: paneId \}\)/);
     assert.match(fnOf('function fitCaptured()'), /growTick\(\);\s*\}/);
     assert.match(fnOf('function handleCapture(r)'), /if \(r\.status === 304\) \{\s*recovered\(\);\s*try \{\s*growTick\(\);\s*\} catch \{[^}]*\}\s*try \{\s*DS\.tick\(\);\s*\} catch \{[^}]*\}\s*return;\s*\}/); // LTF MF-1 (requirement change): the 304 branch ends with the sync's tick in its own try block
     assert.match(fnOf('function setGone()'), /M\.gone = true;\s*GR = GROW_IDLE;/);
@@ -8747,6 +8758,20 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     }
   });
 
+  // 0.6.0 (FITB): the window another nika app holds is not this page's to size
+  test('(\u2212) FX2: the chip says another nika app: no commit and no PUT when the panel closes', async () => {
+    const { r, w } = await focusedUnder('dialog-form');
+    r.ctx.FIT.state = 'app';
+    const puts = rowsOfPuts(r);
+    closePanel(r, 'dialog-form');
+    r.term.clientHeight = 20 + 18 * 40; // a taller box than the base: a commit now would ask for 40 rows
+    r.growTick();
+    await r.clk.advance(300);
+    assert.deepEqual(rowsOfPuts(r), puts);
+    assert.equal(w.n, 1);
+    assert.equal(r.ctx.FIT.short, false, 'the flag ends anyway');
+  });
+
   test('(−) FX2: no commit with no planner, a gone or lost pane, or while a panel is still shown', async () => {
     const a = await focusedUnder('dialog-form');
     closePanel(a.r, 'dialog-form');
@@ -8774,7 +8799,8 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     assert.match(fnOf('function growTick()'), /if \(!FIT\.planner \|\| !FIT\.base \|\| M\.gone \|\| M\.fatal\) return;\s*fitPanelClosed\(\);\s*const was = /);
     assert.match(fnOf('function fitCommit()'), /if \(!frame\) return;\s*FIT\.short = held \|\| boxShortened\(\);/); // 0.5.2 R2: a commit taken under a panel's layout is short too, whatever the panels say now
     // 0.5.4 P2 (requirement change, design-052d 2.3 step 5): the guard also stops when nika does not resize the window (fitResizes: the mode terminal or off, or the state off)
-    assert.match(fnOf('function fitPanelClosed()'), /if \(!FIT\.short \|\| boxShortened\(\)\) return;\s*FIT\.short = false;\s*if \(!FIT\.planner \|\| FIT\.state === null \|\| FIT\.state === 'blocked' \|\| !fitResizes\(\) \|\| !fitFocused\(\)\) return;\s*fitCommit\(\);/);
+    // 0.6.0 (FITB) (requirement change): the guard stops for the state app too, where another nika app holds the window
+    assert.match(fnOf('function fitPanelClosed()'), /if \(!FIT\.short \|\| boxShortened\(\)\) return;\s*FIT\.short = false;\s*if \(!FIT\.planner \|\| FIT\.state === null \|\| FIT\.state === 'blocked' \|\| FIT\.state === 'app' \|\| !fitResizes\(\) \|\| !fitFocused\(\)\) return;\s*fitCommit\(\);/);
     const body = code(fnOf('function fitPanelClosed()') + fnOf('function boxShortened()'));
     assert.doesNotMatch(body, /setTimeout|addEventListener|ResizeObserver|call\(|fetch\(|document\.|innerHTML/);
     assert.deepEqual(findSinks(body), []);
@@ -9194,6 +9220,19 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     }
   });
 
+  // 0.6.0 (FITB)
+  test('(\u2212) FX3: the chip says another nika app: no fresh base and no PUT with other rows when the question closes', async () => {
+    const r = await grownThenShort();
+    r.term.clientHeight = FULL_H;
+    r.ctx.FIT.state = 'app';
+    const frame = r.ctx.FIT.frame;
+    const puts = rowsOfPuts(r);
+    await closeQuestion(r);
+    assert.deepEqual(norm(r.ctx.FIT.base), { cols: 100, rows: 16 });
+    assert.equal(r.ctx.FIT.frame, frame, 'the held frame is not measured again');
+    assert.ok(!rowsOfPuts(r).slice(puts.length).includes(30), JSON.stringify(rowsOfPuts(r)));
+  });
+
   test('(−) FX3: fitBaseFresh alone, with no base, no planner or nothing to measure (a hidden tab), throws nothing and changes nothing (growTick\'s caller swallows a throw, so it is looked at here)', async () => {
     for (const lose of [(r) => { r.ctx.FIT.base = null; }, (r) => { r.ctx.FIT.planner = null; }, (r) => { r.term.clientWidth = 0; r.term.clientHeight = 0; }]) {
       const r = await grownThenShort();
@@ -9437,8 +9476,9 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     assert.match(fnOf('function holdTimeout(pending, ctx)'), /if \(pending && frame && fitResizes\(\) && roomStep\(\{/);
     assert.match(fnOf('function growTick()'), /const resizes = fitResizes\(\);/);
     assert.match(fnOf('function growTick()'), /fitted: FIT\.state === 'fitted' && resizes,/); // round 4: one call, used for the input and for the guard below
-    assert.match(fnOf('function fitBaseFresh()'), /FIT\.state === 'blocked' \|\| !fitResizes\(\) \|\| !fitFocused\(\) \|\| boxShortened\(\)\) return;/);
-    assert.match(fnOf('function fitPanelClosed()'), /FIT\.state === 'blocked' \|\| !fitResizes\(\) \|\| !fitFocused\(\)\) return;/);
+    // 0.6.0 (FITB) (requirement change): both guards stop for the state app too
+    assert.match(fnOf('function fitBaseFresh()'), /FIT\.state === 'blocked' \|\| FIT\.state === 'app' \|\| !fitResizes\(\) \|\| !fitFocused\(\) \|\| boxShortened\(\)\) return;/);
+    assert.match(fnOf('function fitPanelClosed()'), /FIT\.state === 'blocked' \|\| FIT\.state === 'app' \|\| !fitResizes\(\) \|\| !fitFocused\(\)\) return;/);
     assert.equal([...SRC.matchAll(/\bfitResizes\(\)/g)].length, 6, 'the declaration, growing() (0.5.4 QPF F6) and the four places');
     assert.doesNotMatch(fnOf('function fitResizes()'), /setTimeout|addEventListener|call\(|fetch\(|document\.|innerHTML/);
   });
@@ -15589,5 +15629,50 @@ describe('0.6.0 (NAV): the session sidebar and the column split rule', () => {
     assert.match(src, /import \{[^}]*\bnavKey\b[^}]*\} from '\.\/shortcuts\.js';/);
     assert.match(src, /import \{[^}]*\bgo\b[^}]*\} from '\.\/nav\.js';/);
     assert.match(src, /import \{[^}]*\bjoinGroups\b[^}]*\} from '\.\/dash-model\.js';/);
+  });
+});
+
+// ---- 0.6.0 (FITB): the colour of the chip for "another nika app" -----------------------------------------------------------
+describe('FITB: the app chip has its own colour (the --rm tokens)', () => {
+  const css = strip(CSS);
+  const { THEME, ratio, dE, MIN_DE } = colourKit();
+  const rule = (k) => new RegExp(`\\.fit\\[data-k="${k}"\\]\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+  const OTHERS = ['fitted', 'zoomed', 'blocked', 'other', 'terminal', 'fill', 'term-set', 'off-set'];
+
+  test('(+) .fit[data-k="app"] reads --rm for text, fill and edge, with a solid edge', () => {
+    const r = rule('app');
+    assert.match(r, /(^|[\s;])color:\s*var\(--rm\)/);
+    assert.match(r, /background:\s*var\(--rm-soft\)/);
+    assert.match(r, /border-color:\s*var\(--rm-line\)/);
+    assert.doesNotMatch(r, /dashed/);
+  });
+
+  for (const name of Object.keys(THEME)) {
+    test(`(+) contrast (${name}): the chip text is 4.5:1 on its soft fill and on the surfaces it can sit on; the edge is 3:1`, () => {
+      const v = THEME[name];
+      for (const ground of ['--rm-soft', '--surface', '--bg', '--surface-2', '--surface-3', '--attn-row']) {
+        assert.ok(ratio(v['--rm'], v[ground]) >= 4.5, `text on ${ground}: ${ratio(v['--rm'], v[ground]).toFixed(2)}`);
+      }
+      for (const ground of ['--bg', '--surface', '--surface-2']) assert.ok(ratio(v['--rm-line'], v[ground]) >= 3, `edge on ${ground}: ${ratio(v['--rm-line'], v[ground]).toFixed(2)}`);
+    });
+
+    test(`(+) distinct (${name}): at least ${MIN_DE} OKLab from the text colour of every other chip look`, () => {
+      const v = THEME[name];
+      for (const k of OTHERS) {
+        const token = /(?:^|[\s;])color:\s*var\((--[a-z-]+)\)/.exec(rule(k))?.[1];
+        assert.ok(dE(v['--rm'], v[token]) >= MIN_DE, `${k} ${token}: ${dE(v['--rm'], v[token]).toFixed(3)}`);
+      }
+    });
+  }
+
+  test('(\u2212) no other chip look uses a --rm token', () => {
+    for (const k of OTHERS) assert.doesNotMatch(rule(k), /var\(--rm/, k);
+    assert.equal(css.split('\n').filter((l) => /var\(--rm/.test(l)).length, 1, 'one line of session.css reads them');
+  });
+
+  test('(+) the chip draws the nika mark, which the sprite has', () => {
+    const v = chipViewReal({ fit: { state: 'app', reason: null } });
+    assert.equal(v?.icon, 'logo');
+    assert.match(HTML, /<symbol id="i-logo" viewBox="0 0 24 24">/);
   });
 });

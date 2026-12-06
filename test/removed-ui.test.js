@@ -934,10 +934,10 @@ describe('app.css: the 0.5.4 RM block', () => {
     assert.match(rule('.rm-name'), /text-overflow:\s*ellipsis/);
   });
 
-  test('(\u2212) the new tokens are used by this block only, and the block has no colour literal', () => {
+  test('(\u2212) the new tokens are used by this block and the \'another nika app\' chip only, and the block has no colour literal', () => {
     const users = ['app.css', 'session.css', 'tokens.css'].flatMap((f) => (read(f).match(/var\(--rm[a-z-]*\)/g) ?? []).map((u) => `${f} ${u}`));
     assert.ok(users.length >= 1);
-    assert.ok(users.every((u) => u.startsWith('app.css')), users.join(', '));
+    assert.deepEqual(users.filter((u) => !u.startsWith('app.css')), ['session.css var(--rm)', 'session.css var(--rm-soft)', 'session.css var(--rm-line)'], users.join(', ')); // 0.6.0 (FITB): the one rule of the 'another nika app' chip
     const block = APP_CSS.slice(APP_CSS.indexOf('/* 0.5.4 RM'));
     const end = block.indexOf('\n/* ', 10);
     const mine = strip(end > 0 ? block.slice(0, end) : block);

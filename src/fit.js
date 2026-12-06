@@ -3,7 +3,8 @@
 // (public/session.js) only call it; this module owns every tmux argv of the fit (api-app.md section 8).
 //
 // Where the truth lives (design-W7 section 3): server memory (`leases`), a 0600 lease file in nika's state dir (crash
-// recovery) and the window tag `@nika-fit <nonce>` (proof that the window is the same one and ours). Every tmux target and
+// recovery) and the window tag `@nika-fit <nonce>.<seconds>` (proof that the window is the same one and ours, and when its
+// holder last wrote it). Every tmux target and
 // every stored value comes from tmux's own listing in the same call; the request contributes only `cols`, `rows`, `open` and (F9)
 // the boolean `focus`.
 //
@@ -27,6 +28,15 @@
 // `auto` is everything above. `fill` makes every request count as focused. `terminal` makes every window count as one a terminal shows and no request as
 // focused: nothing is ever resized, a window with several panes is zoomed. `off` holds no lease: the leases held are released when the mode becomes `off`, and a
 // request is answered `off` with no tmux call. No new tmux argv: the mode only picks among the moves above. `lease.focus` stays the page's own value.
+// 0.6.0 (FITB): one nika app at a time fits a tmux window. The holder writes its tag again every TAG_BEAT_MS. On a window whose mark it does not hold, nika
+// changes nothing (state `app`) until it judges the mark stale: STALE_S old, and the same value at looks that span CONFIRM_MS, none more than GAP_MS apart.
+// Then it takes the window over: by the restore of its own lease file of that nonce, or, with none, by taking the mark and the window-size off the window.
+// A lease file goes only once its mark is off the window, or a tmux that answers shows the window gone or marked otherwise: a failed untag and a tmux that does
+// not answer ('no server' included) keep it for a later look or start.
+// 0.6.0 (FITBGAP): every change of a fit is the one change of a fenced tmux call (`if-shell -F`, see IF, DO and ARGV.fenced): tmux checks the mark and changes the
+// window in one step, so an app whose mark is no longer on the window changes nothing. A takeover claims the mark first (`is(R)`, R the value judged stale), decides
+// what to restore from a listing taken after the claim, and fences each later change on the claim's nonce, so the old holder's late writes miss. There is no
+// limit per nonce: a takeover that did not finish is tried again at the next look.
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -39,6 +49,12 @@ export const LAPSE_MS = 15000; // no heartbeat for this long: the page is gone, 
 export const WATCH_MS = 1000; // server tick while any lease is held
 export const GROW_MS = 30000; // F4: a terminal lease is sized to the panel again only after no terminal showed its window for this long
 export const RELEASE_ALL_MS = 3000; // bound of releaseAll() and recover()
+export const TAG_BEAT_MS = 5000; // 0.6.0 (FITB): the holder of a window writes its tag again this often
+export const STALE_S = 15; // 0.6.0 (FITB): a mark whose seconds are this old may be stale
+export const CONFIRM_MS = 5000; // 0.6.0 (FITB): ...once this run saw the very same value at looks that span this long
+export const GAP_MS = 15000; // 0.6.0 (FITB): ...none more than this apart: after a sleep or a hidden page the looks start over
+export const RECOVER_STALE_S = 30; // 0.6.0 (FITB): the one look at start takes a mark of this nika's format only when it is this old
+const BEATS_MAX = 64; // 0.6.0 (FITB): windows remembered by `beats` (the oldest is dropped first)
 export const LEASE_FILE_MAX = 16 * 1024;
 export const LEASE_FILES_MAX = 20;
 export const FIT_RATE = 4; // requests per second per pane for each method (PUT and DELETE have separate buckets); enforced by the route
@@ -51,7 +67,9 @@ const NOTES_MAX = 64;
 
 const SIZE_OPTIONS = new Set(['latest', 'largest', 'smallest', 'manual']);
 const LAYOUT = /^[\x20-\x7e]{1,8192}$/; // tmux's own `#{window_layout}`: printable ASCII; `#` is refused separately
-const FILE_NAME = /^fit-([0-9a-f]{16})\.json$/;
+const FILE_NAME = /^fit2-([0-9a-f]{16})\.json$/;
+const LEGACY_NAME = /^fit-([0-9a-f]{16})\.json$/; // 0.6.0 (FITB): an older nika's file: only read and removed, never written
+const FIT_TAG = /^([0-9a-f]{16})(?:\.(\d{1,12}))?$/; // 0.6.0 (FITB): nika's mark: the nonce, a dot and the unix seconds of the holder's last write (an older nika wrote the nonce alone)
 const FIT_FORMAT = ['#{pane_id}', '#{window_id}', '#{window_panes}', '#{window_zoomed_flag}', '#{pane_active}', '#{window_width}', '#{window_height}',
   '#{pane_width}', '#{pane_height}', '#{pane_current_command}', '#{@nika-fit}', '#{@nika-role}', '#{window_active_clients}'].join('\t');
 /** The `@nika-role` values of the panes nika's own spawn puts into a fitted window (F2). Since 0.5.4 (P1) a spawn does not split a fitted window: it happens only through a race (the lease was taken after the spawn's listing) or a forged listing. Never `orchestrator`; any other text is no role. */
@@ -88,15 +106,19 @@ export function checkFitBody(body) {
   return ok ? { value: { cols: body.cols, rows: body.rows, open: body.open, focus: body.focus === true } } : { error: BODY_MESSAGE };
 }
 
-/** `list-panes -a` text → Map pane id → row; a row that does not parse is dropped. A tag that is not a nonce reads `?` (foreign), never trusted. */
+/** `list-panes -a` text -> Map pane id -> row; a row that does not parse is dropped. A tag that is not in nika's format reads `?` (foreign), never trusted. */
 function parseRows(stdout) {
   const rows = new Map();
   for (const line of String(stdout).split('\n')) {
     const f = line.split('\t');
     if (f.length !== 13) continue;
+    const mark = FIT_TAG.exec(f[10]);
     const row = {
       pane: f[0], window: f[1], panes: digits(f[2], 1, 999), zoomed: bit(f[3]), active: bit(f[4]), winW: digits(f[5], 1, 10000), winH: digits(f[6], 1, 10000),
-      paneW: digits(f[7], 1, 10000), paneH: digits(f[8], 1, 10000), command: f[9], tag: f[10] === '' || FIT_NONCE.test(f[10]) ? f[10] : '?',
+      paneW: digits(f[7], 1, 10000), paneH: digits(f[8], 1, 10000), command: f[9],
+      tag: f[10] === '' ? '' : mark ? mark[1] : '?', // 0.6.0 (FITB): the nonce of the mark
+      beat: mark?.[2] === undefined ? null : Number(mark[2]), // the unix seconds of its holder's last write; null: none (an older nika)
+      raw: mark ? f[10] : '', // the whole value, compared only with an earlier look and with a listing inside the lock; never logged
       role: f[11], // exact text; compared only with NIKA_PANES
       clients: digits(f[12], 0, 9999), // F4: the window's terminals; compared only with 0
     };
@@ -118,19 +140,48 @@ const nonce_ = (n) => { if (!matches(FIT_NONCE, n)) throw new TypeError('fit: ba
 const dim_ = (n) => { if (!isInt(n, 1, 10000)) throw new TypeError('fit: bad size'); return String(n); };
 const opt_ = (v) => { if (!SIZE_OPTIONS.has(v)) throw new TypeError('fit: bad window-size'); return v; };
 const layout_ = (l) => { if (!validLayout(l)) throw new TypeError('fit: bad layout'); return l; };
-const ARGV = {
+const secs_ = (s) => { if (!isInt(s, 0, 999999999999)) throw new TypeError('fit: bad time'); return String(s); };
+const mark_ = (v) => { if (v !== '' && !matches(FIT_TAG, v)) throw new TypeError('fit: bad mark'); return v; };
+const quoted_ = (l) => { if (l.includes("'")) throw new TypeError('fit: bad layout'); return l; };
+// 0.6.0 (FITBGAP): the two answers of a fenced call (constants, no `#`, no `%`) and its two conditions. Each condition ends in the constant operand `,1`: tmux 3.7c
+// and 3.8 cut a format off after 100 ms, and a format that was cut off is false, so it can only make a false miss, never a false hit.
+const HIT = 'nika-fit-hit';
+const MISS = 'nika-fit-miss';
+export const IF = Object.freeze({
+  own: (n) => `#{&&:#{m:${nonce_(n)}.*,#{@nika-fit}},1}`, // the mark starts with the nonce and a dot: nika's own mark of that nonce
+  is: (v) => `#{&&:#{==:#{@nika-fit},${mark_(v)}},1}`, // the mark is exactly v ('' = no mark)
+});
+// The one change of a fenced call, as text for tmux's command parser (an if-shell command is parsed, not format-expanded). Each value passes the validator it
+// always had; a layout is the only text in single quotes, and a layout with one is refused.
+export const DO = Object.freeze({
+  tag: (w, n, s) => `set-option -w -t ${win_(w)} @nika-fit ${nonce_(n)}.${secs_(s)}`,
+  untag: (w) => `set-option -wu -t ${win_(w)} @nika-fit`,
+  zoom: (p) => `resize-pane -Z -t ${pane_(p)}`,
+  size: (w, x, y) => `resize-window -t ${win_(w)} -x ${dim_(x)} -y ${dim_(y)}`,
+  optUnset: (w) => `set-option -wu -t ${win_(w)} window-size`,
+  optSet: (w, v) => `set-option -w -t ${win_(w)} window-size ${opt_(v)}`,
+  select: (w, l) => `select-layout -t ${win_(w)} -- '${quoted_(layout_(l))}'`,
+  focus: (p) => `select-pane -t ${pane_(p)}`,
+});
+const PANE_CHANGES = new Set(['zoom', 'focus']);
+export const ARGV = Object.freeze({
   list: () => ['list-panes', '-a', '-F', FIT_FORMAT],
   layout: (w) => ['display-message', '-p', '-t', win_(w), '-F', '#{window_layout}'],
   option: (w) => ['show-options', '-w', '-t', win_(w), 'window-size'],
-  tag: (w, n) => ['set-option', '-w', '-t', win_(w), '@nika-fit', nonce_(n)],
-  untag: (w) => ['set-option', '-wu', '-t', win_(w), '@nika-fit'],
-  zoom: (p) => ['resize-pane', '-Z', '-t', pane_(p)],
-  size: (w, x, y) => ['resize-window', '-t', win_(w), '-x', dim_(x), '-y', dim_(y)],
-  optUnset: (w) => ['set-option', '-wu', '-t', win_(w), 'window-size'],
-  optSet: (w, v) => ['set-option', '-w', '-t', win_(w), 'window-size', opt_(v)],
-  select: (w, l) => ['select-layout', '-t', win_(w), '--', layout_(l)],
-  focus: (p) => ['select-pane', '-t', pane_(p)],
-};
+  /**
+   * The only way to change a window: `if-shell -F -t @W <condition> '<one change> ; display-message -p nika-fit-hit' 'display-message -p nika-fit-miss'`.
+   * `fence` = ['own', nonce] or ['is', mark], `change` = [name of DO, ...its arguments]. One change per call: a user hook that waits after a set-option, resize or
+   * select-layout would let another client in between two. A change of a window names the window of the if-shell.
+   */
+  fenced: (w, fence, change) => {
+    const [kind, value] = Array.isArray(fence) ? fence : [];
+    const [name, ...args] = Array.isArray(change) ? change : [];
+    if (kind !== 'own' && kind !== 'is') throw new TypeError('fit: bad fence');
+    if (typeof name !== 'string' || !Object.hasOwn(DO, name) || args.length !== DO[name].length) throw new TypeError('fit: bad change');
+    if (!PANE_CHANGES.has(name) && args[0] !== w) throw new TypeError('fit: change outside the fenced window');
+    return ['if-shell', '-F', '-t', win_(w), IF[kind](value), `${DO[name](...args)} ; display-message -p ${HIT}`, `display-message -p ${MISS}`];
+  },
+});
 
 /** Shape-checks the content of a lease file; returns the lease (memory shape) or null. Only the known keys are copied. */
 function parseLease(text, nonce, at) {
@@ -151,11 +202,12 @@ function parseLease(text, nonce, at) {
   // F4: a lease read from a file may have resized its window before the crash, so its restore sends the resize back (`sized`); `awayAt` is memory only.
   // F9: `focus` and `viewed` are memory only too (a lease from a file is only released, never moved)
   // F15: `layoutT` is memory only too (a crash recovery puts layout0 back)
-  return { ...lease, lastBeat: at, state: null, reason: null, seen: null, done: false, known: null, waitAt: null, sized: true, awayAt: null, focus: false, viewed: false, layoutT: null };
+  return { ...lease, lastBeat: at, state: null, reason: null, seen: null, done: false, known: null, waitAt: null, sized: true, awayAt: null, focus: false, viewed: false, layoutT: null, beatAt: 0, beatLog: null, legacy: false };
 }
 const fileOf = (l) => Object.fromEntries(FILE_KEYS.map((k) => [k, l[k]]));
 const leaseText = (l) => JSON.stringify(fileOf(l));
-const leaseName = (nonce) => `fit-${nonce_(nonce)}.json`;
+const leaseName = (nonce) => `fit2-${nonce_(nonce)}.json`; // 0.6.0 (FITB): a new name, so an older nika never lists, reads or removes it
+const legacyName = (nonce) => `fit-${nonce_(nonce)}.json`;
 /** The window size nika expects while it holds the lease: the panel's after a resize, else the original. */
 const expOf = (l) => (l.resized ? [l.cols, l.rows] : [l.width0, l.height0]);
 /**
@@ -202,10 +254,11 @@ export function createFit({
   if (typeof stateDir !== 'string' || !path.isAbsolute(stateDir)) throw new TypeError('stateDir must be an absolute path');
   const dir = path.join(stateDir, 'fit');
   const leases = new Map(); // @W → lease
-  const queues = new Map(); // @W → { tail, ops: [{ pane }] }: one acquire, renew or release at a time per window
+  const queues = new Map(); // @W -> { tail, ops: [{ pane, beat }] }: one acquire, renew or release at a time per window
   const marks = new Map(); // @W → 'user-change' | 'changed': the window stays off until the page sends open:true
   const notes = new Map(); // @W → time of the page's own DELETE (M1): a late heartbeat of the closed page must not fit the window again
   const takes = new Map(); // F9: @W → times of the last focus takes that sent resize-window (memory only, TAKES_MAX windows)
+  const beats = new Map(); // 0.6.0 (FITB): @W -> { raw, first, last }: the looks at a mark this run does not hold (memory only, BEATS_MAX windows)
   let finished = 0; // queued operations finished so far: a listing taken across a change is stale
   let cancel = null;
   let ticking = false;
@@ -214,6 +267,13 @@ export function createFit({
   // hands the decision back to the page at once. `row` is a listing row: in terminal mode every window counts as one a terminal shows.
   const focusOf = (l) => (mode === 'fill' ? true : mode === 'terminal' ? false : l.focus);
   const shown = (row) => mode === 'terminal' || row.clients > 0;
+  const secsNow = () => Math.floor(now() / 1000);
+  /** Sets `key` as the newest entry of a map of at most `max`; the oldest is dropped first. */
+  const bounded = (map, key, value, max) => {
+    map.delete(key);
+    map.set(key, value);
+    if (map.size > max) map.delete(map.keys().next().value);
+  };
 
   const tmux = async (argv) => {
     try {
@@ -224,9 +284,40 @@ export function createFit({
   };
   const fail = (l, step, e) => log(`nika: fit ${l.window} ${l.pane} ${step} failed (${codeOf(e)})`);
   const within = (p, ms) => Promise.race([p.catch(() => {}), sleep(ms)]);
+  /**
+   * 0.6.0 (FITBGAP): a fenced call. true = hit (the condition held and the change was made), false = miss (nothing was changed). Anything else is unknown: the
+   * call threw (a timeout, no server), or tmux answered with text that is neither (EFENCE).
+   */
+  async function fence(argv) {
+    const text = String((await tmux(argv)).stdout);
+    if (text === `${HIT}\n`) return true;
+    if (text === `${MISS}\n`) return false;
+    throw Object.assign(new Error('fit: unexpected answer to a fenced call'), { code: 'EFENCE', tmux: true });
+  }
+  const fenced = (w, f, change) => fence(ARGV.fenced(w, f, change));
 
   async function listing() {
     return parseRows((await tmux(ARGV.list())).stdout);
+  }
+  /** After a miss of `own(nonce)`: does the window, in a listing that answers, still carry a mark of the nonce (a false miss)? Throws when the listing fails. */
+  async function carries(w, nonce) {
+    const win = rowsOf(await listing(), w);
+    return win.length > 0 && win[0].raw.startsWith(`${nonce}.`);
+  }
+  /**
+   * A change of a request site (acquire, renew, take, give), fenced `own(lease.nonce)`, in the pane lock. -> 'hit' | 'still' (a miss, and one listing shows the
+   * lease's mark: a false miss, nothing was changed, the lease and its file stay) | 'lost' (a miss, and a listing that answers shows no mark of the lease). A
+   * listing that fails throws: the site's caller gives the window back (releaseNow lists in the lock and decides).
+   */
+  async function change(lease, c) {
+    if (await fenced(lease.window, ['own', lease.nonce], c)) return 'hit';
+    return (await carries(lease.window, lease.nonce)) ? 'still' : 'lost';
+  }
+  /** The answer of a request whose change missed (Q1): `blocked / changed`; a lost lease is dropped (its mark is another app's), a kept one goes on like any lease. */
+  async function missed(lease, how, row, step) {
+    log(`nika: fit ${lease.window} ${lease.pane} ${step} missed (${how})`);
+    if (how === 'lost') await dropLease(lease);
+    return fromRow('blocked', 'changed', row);
   }
   /** The window's layout, or null when it is not one nika may keep and apply later. */
   async function readLayout(w) {
@@ -265,16 +356,17 @@ export function createFit({
     await ensureDir(dir, 0o700);
     await writeAtomic(dir, leaseName(l.nonce), text, { mode: 0o600 });
   }
-  async function unlinkLease(nonce) {
+  async function unlinkLease(nonce, legacy) {
     try {
-      await removeOwnFile(dir, leaseName(nonce)); // rule 11: a fit folder or a file swapped for a link, or shared, is refused, never followed
+      await removeOwnFile(dir, legacy ? legacyName(nonce) : leaseName(nonce)); // rule 11: a fit folder or a file swapped for a link, or shared, is refused, never followed
     } catch (e) {
       if (e?.code !== 'ENOENT') log(`nika: fit lease file unlink failed (${codeOf(e)})`);
     }
   }
   /** → { lease } | { invalid: true } (nika's own file with bad content: unlinked) | { skip: true } (missing, a symlink or not a plain user-owned file: left alone). */
   async function readLeaseFile(name) {
-    const nonce = FILE_NAME.exec(name)[1];
+    const legacy = LEGACY_NAME.test(name); // 0.6.0 (FITB): either name; the lease remembers which, so that its own file is the one removed
+    const nonce = (legacy ? LEGACY_NAME : FILE_NAME).exec(name)[1];
     let opened;
     try {
       if (!(await isRealDir(dir))) return { skip: true };
@@ -288,21 +380,21 @@ export function createFit({
     } finally {
       await opened.handle.close();
     }
-    if (lease) return { lease };
-    await unlinkLease(nonce);
+    if (lease) return { lease: Object.assign(lease, { legacy }) };
+    await unlinkLease(nonce, legacy);
     return { invalid: true };
   }
 
   // ---- the window queue ---------------------------------------------------------------------------------------------------
   /** Runs fn(waited) after the operations queued before it on the window. `exclusive`: a request for another pane while one is running is refused (409). */
-  function enqueue(w, pane, exclusive, fn) {
+  function enqueue(w, pane, exclusive, fn, beat = false) {
     let q = queues.get(w);
     if (q && exclusive && q.ops.some((o) => o.pane !== pane)) return Promise.resolve(BUSY);
     if (!q) {
       q = { tail: Promise.resolve(), ops: [] };
       queues.set(w, q);
     }
-    const op = { pane };
+    const op = { pane, beat }; // 0.6.0 (FITB): beat: the holder's own rewrite of its tag, not a request
     const waited = q.ops.length > 0;
     q.ops.push(op);
     const run = q.tail.then(() => fn(waited)).finally(() => {
@@ -313,14 +405,44 @@ export function createFit({
     q.tail = run.catch(() => {});
     return run;
   }
-  const releaseQueued = (lease, mark) => enqueue(lease.window, lease.pane, false, () => (lease.done ? 'dropped' : releaseNow(lease, mark)));
+  const releaseQueued = (lease, mark, guard, opts) => enqueue(lease.window, lease.pane, false, () => (lease.done ? 'dropped' : releaseNow(lease, mark, guard, opts)));
+  /**
+   * 0.6.0 (FITB): the holder writes its mark again, with the time of now. It changes no size, zoom, layout or screen, so it does not take the pane lock (a
+   * control action would meet 409 `busy-switching` every few seconds); it runs in the window queue, in order with this run's acquire, renew and release of the
+   * window, and never once the release began (releaseNow unregisters the lease before its first await). A write that fails is tried again at the next tick;
+   * the first failure of each run of failures of a lease and the first success after it are logged, nothing more.
+   */
+  const beatQueued = (l) => enqueue(l.window, l.pane, false, async () => {
+    if (leases.get(l.window) !== l || l.done) return;
+    try {
+      // 0.6.0 (FITBGAP): fenced on the lease's own nonce. A miss is read once more: a window that still shows the nonce was a false miss and a listing that fails
+      // proves nothing (both: a failed beat, the lease stays and the next tick writes again); only a listing that answers without it ends the lease
+      if (await fenced(l.window, ['own', l.nonce], ['tag', l.window, l.nonce, secsNow()])) {
+        l.beatAt = now();
+        if (l.beatLog === 'failed') {
+          log(`nika: fit ${l.window} ${l.pane} beat recovered`);
+          l.beatLog = 'recovered';
+        }
+      } else if (await carries(l.window, l.nonce)) {
+        throw Object.assign(new Error('fit: the rewrite missed'), { code: 'EMISS' });
+      } else if (leases.get(l.window) === l && !l.done) {
+        log(`nika: fit ${l.window} ${l.pane} beat: mark changed`); // never the value
+        await dropLease(l);
+      }
+    } catch (e) {
+      if (l.beatLog !== 'failed') {
+        fail(l, 'beat', e); // window, pane, step and error code: never the value
+        l.beatLog = 'failed';
+      }
+    }
+  }, true);
   /**
    * F2: nika's own agent panes came or went. Give the window back (no mark) and fit it again at once with the size the page asked for last,
    * through the same decision table as a page request (a mark, a fresh note of the page's DELETE, a foreign tag or a refusal still wins).
    * The new lease keeps the old heartbeat: only the page's own request keeps a lease alive, so a page that went away still lapses on time.
    */
   const refitQueued = (lease) => enqueue(lease.window, lease.pane, false, async () => {
-    if (lease.done) return 'dropped';
+    if (lease.done || leases.get(lease.window) !== lease) return 'dropped'; // 0.6.0 (FITBGAP): a beat that ran first and dropped the lease wins
     const stay = holdsTerminal(lease, now(), focusOf(lease)); // F4: a refit (an agent's split, say) never ends the GROW_MS grace early: it takes the window again without a resize
     const out = await releaseNow(lease);
     if (out !== 'released') return out;
@@ -418,7 +540,7 @@ export function createFit({
   async function dropLease(l) {
     unregister(l);
     l.done = true;
-    await unlinkLease(l.nonce);
+    await unlinkLease(l.nonce, l.legacy);
   }
   async function tick() {
     if (ticking || leases.size === 0) return;
@@ -428,15 +550,23 @@ export function createFit({
       let snap;
       try {
         snap = await listing();
-      } catch (e) {
-        // no server: the windows are gone with it. Any other error says nothing; the next tick looks again.
-        if (isNoServer(e)) for (const l of [...leases.values()]) if (!queues.has(l.window)) await dropLease(l);
+      } catch {
+        // 0.6.0 (FITB): a listing that fails says nothing, 'no server' too (a refused connect does not prove that the windows are gone): the leases and
+        // their files stay, and the next tick looks again
         return;
       }
       if (finished !== f0) return; // an operation finished meanwhile: this listing may show half of it
+      // 0.6.0 (FITB): every due rewrite is queued first, from this listing, and only then come the verdicts. A verdict can wait seconds for a busy pane lock, and
+      // after such a wait another app may hold a window whose mark this listing still shows as nika's. The mark is written when it is due (or the clock went back),
+      // whatever the verdict, and only while this listing shows its nonce; a window whose request is still running is left to that request.
+      const written = [];
+      for (const lease of leases.values()) {
+        if (queues.has(lease.window) || snap.get(lease.pane)?.tag !== lease.nonce) continue;
+        if (now() - lease.beatAt >= TAG_BEAT_MS || now() < lease.beatAt) written.push(beatQueued(lease));
+      }
       for (const lease of [...leases.values()]) {
-        // a window whose request is still running is left to that request
-        if (queues.has(lease.window) || leases.get(lease.window) !== lease) continue;
+        // a window whose request is still running is left to that request; this tick's own rewrite is no request, and a release or a move below runs after it
+        if (queues.get(lease.window)?.ops.some((o) => !o.beat) || leases.get(lease.window) !== lease) continue;
         const row = snap.get(lease.pane);
         if (row) lease.viewed = shown(row); // F9: the answer of a heartbeat says `terminal` for a fitted window a terminal shows; it reads this
         // P2, mode `off`: nothing is held, so the watch only gives back a lease that outlived the switch (a hold that was already running, a release that found the pane lock busy): no mark, no note
@@ -464,6 +594,7 @@ export function createFit({
         else if (verdict.act === 'give' || verdict.act === 'take') await moveQueued(lease, verdict.act);
         else await releaseQueued(lease, verdict.mark).catch((e) => fail(lease, 'watch', e));
       }
+      await Promise.all(written);
     } finally {
       ticking = false;
     }
@@ -501,28 +632,54 @@ export function createFit({
     return reply('blocked', reason, size, panes, zoom);
   }
 
-  // ---- RELEASE (design 4, R0-R9): idempotent, inside the window queue; → 'released' | 'dropped' -------------------------------
-  async function releaseNow(lease, mark) {
-    const { window: w, pane: p, nonce } = lease;
+  // ---- RELEASE (design 4, R0-R9): idempotent, inside the window queue; -> 'released' | 'dropped' | 'held' | 'kept' | 'failed' ---------
+  /**
+   * 0.6.0 (FITB): `guard` looks at the window's row in the listing inside the lock, once its nonce matched: false -> 'held', nothing is changed or removed
+   * (another app writes that mark). 'kept': no tmux server, so nothing is changed and the lease file stays for a later look or start.
+   * 0.6.0 (FITBGAP): every change is fenced on the lease's nonce (`own`), so a release that is no longer the window's holder changes nothing: a miss is read once
+   * (a listing that still shows the nonce was a false miss, the step is skipped as a failed one; a listing that answers without it ends the release: 'dropped').
+   * `claim`: the lease is another app's (a takeover, or recover): first the mark is claimed (`is(R)`, R the value the listing in this lock shows) under a new nonce C
+   * with a copy of the record as the claim's file, then one more listing decides every restore step, and each change is fenced on C: the old holder's late
+   * changes miss. 'held': the claim missed or the window did not show it (nothing was changed); 'failed': the claim's call did not answer and the window still shows R
+   * (the claim file stays: the call may still land, and a stale claim is taken over from it). `strict` (a takeover from a request, with `claim`): the untag that did
+   * not land is 'failed' too, so the request answers `blocked / foreign-tag` once; the claim's mark and its file stay, and a look after the claim is stale takes it over.
+   */
+  async function releaseNow(lease, mark, guard = null, { claim = false, strict = false } = {}) {
+    const { window: w, pane: p } = lease;
     const held = leases.get(w) === lease;
     if (held) unregister(lease); // from here a heartbeat no longer finds it
     const gone = async () => {
-      await unlinkLease(nonce);
+      await unlinkLease(lease.nonce, lease.legacy); // the nonce now: the claim's, once the claim landed
       lease.done = true;
       return 'dropped';
     };
     let dropped = false;
+    let noServer = false;
+    let holds = false;
+    let failed = false;
+    let lost = false;
+    let untagged = false;
     let undone = false;
     let step = 'R0';
-    const run = async (name, build) => {
+    const run = async (name, c) => {
       step = name;
       try {
-        await tmux(build());
-        return true;
+        if (await fenced(w, ['own', lease.nonce], c)) return true;
       } catch (e) {
         fail(lease, name, e);
         return false;
       }
+      try { // a miss changed nothing: one listing says whether the window is still ours
+        if (!(await carries(w, lease.nonce))) {
+          lost = true;
+          return false;
+        }
+      } catch (e) {
+        fail(lease, name, e); // the listing failed: as an unknown answer
+        return false;
+      }
+      fail(lease, name, Object.assign(new Error('fit: the step missed'), { code: 'EMISS' })); // a false miss: the step did not land
+      return false;
     };
     try {
       // Everything that decides a zoom toggle is read inside the pane lock (review I1): the lock can wait behind a draft write,
@@ -532,16 +689,61 @@ export function createFit({
         try {
           snap = await listing(); // R0
         } catch (e) {
-          if (isNoServer(e)) {
+          if (isNoServer(e)) { // 0.6.0 (FITB): not proof that the window is gone: the file stays
             dropped = true;
+            noServer = true;
             return;
           }
           throw e;
         }
-        const win = rowsOf(snap, w);
-        if (win.length === 0 || win[0].tag !== nonce) { // not our window (any more): touch nothing, and mark nothing (M4)
+        let win = rowsOf(snap, w);
+        if (win.length === 0 || win[0].tag !== lease.nonce) { // not our window (any more): touch nothing, and mark nothing (M4)
           dropped = true;
           return;
+        }
+        if (guard && !guard(win[0])) { // 0.6.0 (FITB): the mark is not the one the caller judged: its holder is writing it
+          holds = true;
+          return;
+        }
+        if (claim) {
+          const old = { nonce: lease.nonce, legacy: lease.legacy };
+          const R = win[0].raw;
+          const C = randomBytes(8).toString('hex');
+          await writeLease({ nonce: C }, leaseText({ ...lease, nonce: C })); // the record under the claim's nonce, before the claim
+          let hit;
+          let listed = false;
+          try {
+            hit = await fenced(w, ['is', R], ['tag', w, C, secsNow()]);
+          } catch (e) {
+            fail(lease, 'claim', e);
+            win = rowsOf(await listing(), w); // the call may or may not have landed: a listing in this lock says (it throws: the claim file stays)
+            if (win.length > 0 && win[0].raw.startsWith(`${C}.`)) {
+              hit = true;
+              listed = true; // taken after the claim landed: it is the listing below
+            } else if (win.length > 0 && win[0].raw === R) {
+              failed = true; // the claim file stays: the call may still land, and a stale claim is then taken over from it
+              return;
+            } else {
+              await unlinkLease(C, false);
+              holds = true;
+              return;
+            }
+          }
+          if (!hit) {
+            await unlinkLease(C, false);
+            holds = true;
+            return;
+          }
+          await unlinkLease(old.nonce, old.legacy);
+          lease.nonce = C;
+          lease.legacy = false;
+          // the listing that decides every restore step: the old holder's own changes can land until the claim, and a zoom toggle read before it could toggle twice
+          if (!listed) win = rowsOf(await listing(), w);
+          if (win.length === 0 || !win[0].raw.startsWith(`${C}.`)) {
+            await unlinkLease(C, false);
+            holds = true;
+            return;
+          }
         }
         if (mark) setMark(w, mark);
         const zoomedNow = win[0].zoomed === 1;
@@ -557,22 +759,44 @@ export function createFit({
         let unzoomed = !zoomedNow;
         // R2: only a zoom nika made, and only while it still sits on the mirrored pane
         if (lease.zoomed0 === 0 && lease.panes > 1 && zoomedNow && activeNow === p) {
-          unzoomed = await run('R2', () => ARGV.zoom(p));
+          unzoomed = await run('R2', ['zoom', p]);
           undone = unzoomed;
+          if (lost) return;
         }
         // R3 (F4): the resize back only for a size nika set (or may have set, before a crash): a terminal lease's window follows its terminal
-        if (lease.sized && (win[0].winW !== lease.width0 || win[0].winH !== lease.height0)) await run('R3', () => ARGV.size(w, lease.width0, lease.height0));
-        await run('R4', () => (lease.size0 === null ? ARGV.optUnset(w) : ARGV.optSet(w, lease.size0)));
-        if (unchanged && unzoomed) await run('R5', () => ARGV.select(w, strip(lease.layout0)));
-        if (lease.active0 !== p && activeNow === p && win.some((r) => r.pane === lease.active0)) await run('R6', () => ARGV.focus(lease.active0));
-        await run('R8', () => ARGV.untag(w));
+        if (lease.sized && (win[0].winW !== lease.width0 || win[0].winH !== lease.height0)) {
+          await run('R3', ['size', w, lease.width0, lease.height0]);
+          if (lost) return;
+        }
+        await run('R4', lease.size0 === null ? ['optUnset', w] : ['optSet', w, lease.size0]);
+        if (lost) return;
+        if (unchanged && unzoomed) {
+          await run('R5', ['select', w, strip(lease.layout0)]);
+          if (lost) return;
+        }
+        if (lease.active0 !== p && activeNow === p && win.some((r) => r.pane === lease.active0)) {
+          await run('R6', ['focus', lease.active0]);
+          if (lost) return;
+        }
+        untagged = await run('R8', ['untag', w]);
       });
     } catch (e) {
       if (held) register(lease);
       throw e;
     }
-    if (dropped) return gone();
-    await gone();
+    if (holds) {
+      if (held) register(lease);
+      return 'held';
+    }
+    if (failed) return 'failed';
+    if (noServer) {
+      lease.done = true;
+      return 'kept';
+    }
+    if (dropped || lost) return gone();
+    // 0.6.0 (FITB): the file goes only once the mark is off the window; a mark that stayed keeps it for a later look or the next start
+    if (untagged) await gone();
+    else lease.done = true;
     try { // R9: look once, log a difference, never retry
       const after = rowsOf(await listing(), w);
       // R9 (F4): the size is compared only for a lease nika resized, and not while a terminal shows the window (it follows that terminal now)
@@ -583,7 +807,7 @@ export function createFit({
     } catch (e) {
       fail(lease, 'R9', e);
     }
-    return 'released';
+    return strict && claim && !untagged ? 'failed' : 'released';
   }
 
   // ---- ACQUIRE (design 2.1 rows 6-12, 4 A1-A5) ----------------------------------------------------------------------------
@@ -648,6 +872,7 @@ export function createFit({
       return answer(lease);
     }
     let out = 'skip';
+    let row = null; // the pane's row of the listing that decided the move (the answer of a change that missed)
     await lock(lease.pane, async () => {
       const snap = await listing();
       const v = observe(lease, snap, now());
@@ -661,6 +886,7 @@ export function createFit({
         return;
       }
       const m = snap.get(lease.pane);
+      row = m;
       adopt();
       if (!lease.sized) { // the window's own size now (it followed its terminal): the restore's R3 target. A size nika set is not the window's own.
         lease.width0 = m.winW;
@@ -684,9 +910,15 @@ export function createFit({
       }
       Object.assign(lease, { state, reason, awayAt: null, resized: target[0] !== lease.width0 || target[1] !== lease.height0 });
       if (target[0] !== m.winW || target[1] !== m.winH) {
+        const sized0 = lease.sized;
         lease.sized = true; // set before the call, as in A4: a call that failed may still have resized the window
         if (focusOf(lease)) noteTake(w, now());
-        await tmux(ARGV.size(w, target[0], target[1]));
+        const how = await change(lease, ['size', w, target[0], target[1]]); // 0.6.0 (FITBGAP): a miss changed nothing
+        if (how !== 'hit') {
+          lease.sized = sized0;
+          out = how;
+          return;
+        }
       }
       out = 'done';
     });
@@ -694,6 +926,7 @@ export function createFit({
       await releaseNow(lease, 'user-change');
       return restored(lease, 'user-change');
     }
+    if (out === 'still' || out === 'lost') return missed(lease, out, row, 'take');
     return out === 'done' ? verify(lease) : answer(lease);
   }
   /**
@@ -707,25 +940,34 @@ export function createFit({
     const w = lease.window;
     let out = 'skip';
     let back = null; // F15: the layout put back
+    let row = null; // the pane's row of the listing that decided the move (the answer of a change that missed)
     await lock(lease.pane, async () => {
       const snap = await listing();
-      const row = snap.get(lease.pane);
-      if (row) lease.viewed = shown(row); // the terminal may have left since the verdict: the answer below must not say it still shows the window
+      const seen = snap.get(lease.pane);
+      if (seen) lease.viewed = shown(seen); // the terminal may have left since the verdict: the answer below must not say it still shows the window
       const v = observe(lease, snap, now());
       if (v?.act !== 'give') {
         out = v?.act === 'release' && v.mark ? 'user' : 'skip';
         return;
       }
       const m = snap.get(lease.pane);
-      if (lease.sized && (m.winW !== lease.width0 || m.winH !== lease.height0)) await tmux(ARGV.size(w, lease.width0, lease.height0)); // R3
-      await tmux(lease.size0 === null ? ARGV.optUnset(w) : ARGV.optSet(w, lease.size0)); // R4: the window follows its terminal again
+      row = m;
+      // 0.6.0 (FITBGAP): each change is fenced on the lease; a miss ends the move (the lease stays as it was, and the watch decides again, or it is lost)
+      const move = async (c) => {
+        const how = await change(lease, c);
+        if (how === 'hit') return true;
+        out = how;
+        return false;
+      };
+      if (lease.sized && (m.winW !== lease.width0 || m.winH !== lease.height0) && !(await move(['size', w, lease.width0, lease.height0]))) return; // R3
+      if (!(await move(lease.size0 === null ? ['optUnset', w] : ['optSet', w, lease.size0]))) return; // R4: the window follows its terminal again
       const alone = !lease.viewed && squeezes(lease.panes, [lease.cols, lease.rows], lease.width0, lease.height0); // F15: squeezed, and nobody else shows the window
       if (lease.layoutT !== null) {
-        await tmux(ARGV.select(w, lease.layoutT)); // F15: the layout from before the squeeze; tmux unzooms the window (spike S10)
+        if (!(await move(['select', w, lease.layoutT]))) return; // F15: the layout from before the squeeze; tmux unzooms the window (spike S10)
         // toggle the zoom only on a window that shows unzoomed now, never one that is still (or again) zoomed or whose pane left. P2: never in `off` (the mode
         // is read right before the call, with no await in between): the window stays unzoomed, as the release leaves it
         const after = (await listing()).get(lease.pane);
-        if (mode !== 'off' && after?.window === w && after.zoomed === 0) await tmux(ARGV.zoom(lease.pane));
+        if (mode !== 'off' && after?.window === w && after.zoomed === 0 && !(await move(['zoom', lease.pane]))) return;
         back = lease.layoutT;
       }
       lease.resized = false;
@@ -743,6 +985,7 @@ export function createFit({
       await releaseNow(lease, 'user-change');
       return restored(lease, 'user-change');
     }
+    if (out === 'still' || out === 'lost') return missed(lease, out, row, 'give');
     if (out === 'done' && mode === 'off') return offRelease(lease, true, back); // P2: the switch to `off` came during the give: release, no mark
     return out === 'done' ? verify(lease, back) : answer(lease);
   }
@@ -783,6 +1026,8 @@ export function createFit({
       size0: o0, layout0, layout1: layout0, cols: C, rows: R, resized: target[0] !== me.winW || target[1] !== me.winH, userZoom: me.zoomed === 1, at: now(), lastBeat: now(),
       state, reason, seen: [me.paneW, me.paneH], pre: [me.paneW, me.paneH], done: false, known: null, waitAt: null, sized: false, awayAt: null,
       focus, viewed: shown(me), layoutT: null, // F9 and F15: memory only
+      beatAt: 0, // 0.6.0 (FITB): memory only: when nika last wrote the tag
+      beatLog: null, // 0.6.0 (FITB): memory only: null, 'failed' or 'recovered', what was logged about rewrites
     };
     const text = leaseText(lease);
     if (Buffer.byteLength(text) > LEASE_FILE_MAX) return fromRow('blocked', 'changed', me);
@@ -790,6 +1035,7 @@ export function createFit({
     register(lease);
     let entered = false;
     let refusal = null;
+    let early = null; // 0.6.0 (FITBGAP): the answer of a change that missed while the window still showed the lease's mark: the lease and its file stay
     try {
       await lock(id, async () => {
         entered = true;
@@ -823,8 +1069,27 @@ export function createFit({
           refusal = OFF();
           return;
         }
-        await tmux(ARGV.tag(w, lease.nonce)); // A2
-        if (mode !== 'off' && me.panes > 1 && me.zoomed === 0) await tmux(ARGV.zoom(id)); // A3: only a window nobody has zoomed
+        // A2: nika's mark, with the time of this write (0.6.0 (FITB)). 0.6.0 (FITBGAP): written only on a window with no mark: a miss means another app marked it
+        // after the listing above, and this request changes nothing
+        if (!(await fenced(w, ['is', ''], ['tag', w, lease.nonce, secsNow()]))) {
+          refusal = fromRow('blocked', 'changed', m);
+          return;
+        }
+        lease.beatAt = now();
+        // A3 and A4 are fenced on the lease: a miss changed nothing, and no step of this request goes on after it. A window that still shows the mark was a false
+        // miss (the lease stays and the watch decides); a listing that answers without it means the lease was lost
+        const stop = (how) => {
+          log(`nika: fit ${w} ${id} acquire missed (${how})`);
+          if (how === 'lost') refusal = fromRow('blocked', 'changed', m);
+          else early = fromRow('blocked', 'changed', m);
+        };
+        if (mode !== 'off' && me.panes > 1 && me.zoomed === 0) { // A3: only a window nobody has zoomed
+          const how = await change(lease, ['zoom', id]);
+          if (how !== 'hit') {
+            stop(how);
+            return;
+          }
+        }
         // F4: a terminal came during the wait (the window still has the size nika planned on) and the page has no focus: no resize. P2: read here, right before A4
         // (the squeeze above planned on the old mode, so its layout is dropped too); a switch to `off` during A2 or A3 resizes nothing, the release below ends it
         if (mode === 'off' || (shown(m) && !focusOf({ focus }))) {
@@ -834,7 +1099,11 @@ export function createFit({
         }
         if (lease.resized) { // A4
           lease.sized = true; // set before the call: a call that failed may still have resized the window
-          await tmux(ARGV.size(w, target[0], target[1]));
+          const how = await change(lease, ['size', w, target[0], target[1]]);
+          if (how !== 'hit') {
+            lease.sized = false; // a miss changed nothing
+            stop(how);
+          }
         }
       });
     } catch (e) {
@@ -849,6 +1118,7 @@ export function createFit({
       await dropLease(lease);
       return refusal;
     }
+    if (early) return early;
     // P2: the mode switched inside the lock: give back what was done, with no mark. A switch during the A4 resize: the layout that resize made is nika's (SF-1)
     if (mode === 'off') return offRelease(lease, lease.sized);
     try {
@@ -889,7 +1159,7 @@ export function createFit({
     const m0 = mode; // P2: the mode this plan is made under; read again right before the resize
     const { state, reason, target } = plan(lease.panes, C, R, lease.width0, lease.height0, false, focusOf(lease));
     const [ew, eh] = expOf(lease);
-    const kept = { cols: lease.cols, rows: lease.rows, state: lease.state, reason: lease.reason, resized: lease.resized, layoutT: lease.layoutT };
+    const kept = { cols: lease.cols, rows: lease.rows, state: lease.state, reason: lease.reason, resized: lease.resized, layoutT: lease.layoutT, sized: lease.sized };
     Object.assign(lease, { cols: C, rows: R, state, reason });
     if (target[0] === ew && target[1] === eh) {
       lease.seen = [me.paneW, me.paneH];
@@ -904,6 +1174,7 @@ export function createFit({
       let move = null; // F9: 'give' | 'take'
       let bare = false; // F15: the window is to be squeezed, but its layout cannot be kept: nothing is resized
       let stale = false; // P2: the mode changed since the plan was made: nothing is resized
+      let miss = null; // 0.6.0 (FITBGAP): 'still' | 'lost': the resize missed
       await lock(lease.pane, async () => {
         // N1: `snap` is older than the lock wait; a window the user changed meanwhile is released, never resized over. Judged against
         // the size nika holds (`kept`), not the one it is about to set. Nika's own agent split or exit (F2) is never resized over either,
@@ -931,8 +1202,13 @@ export function createFit({
           return;
         }
         lease.sized = true; // set before the call, as in A4
-        await tmux(ARGV.size(lease.window, target[0], target[1]));
+        const how = await change(lease, ['size', lease.window, target[0], target[1]]);
+        if (how !== 'hit') miss = how; // a miss changed nothing
       });
+      if (miss) { // the lease goes on as it was (a false miss), or is dropped (its mark is another app's); the request answers blocked / changed
+        Object.assign(lease, kept);
+        return await missed(lease, miss, me, 'renew');
+      }
       if (stale) { // nothing was resized: the lease goes on as it was, and the watch (or the next request) decides again under the mode in force
         Object.assign(lease, kept);
         return answer(lease);
@@ -976,6 +1252,109 @@ export function createFit({
     }
   }
 
+  // ---- another nika app: 0.6.0 (FITB) ------------------------------------------------------------------------------------
+  /**
+   * A look at a mark this run does not hold: true when it is stale. Its seconds are STALE_S old or more, and this run saw the very same value at looks that
+   * span CONFIRM_MS, none more than GAP_MS apart. Another value, a longer gap or a clock that went back start over.
+   */
+  function stale(w, row) {
+    const t = now();
+    let seen = beats.get(w);
+    if (!seen || seen.raw !== row.raw || t - seen.last > GAP_MS || t < seen.last) {
+      seen = { raw: row.raw, first: t, last: t };
+      bounded(beats, w, seen, BEATS_MAX);
+    } else seen.last = t;
+    return Math.floor(t / 1000) - row.beat >= STALE_S && t - seen.first >= CONFIRM_MS;
+  }
+  /**
+   * A stale mark with no lease file here: the window's own size is not known, so the mark and the window-size nika's resize left are taken off, inside the
+   * pane lock, right after a listing in the lock shows exactly the value judged stale. 0.6.0 (FITBGAP): the mark is claimed first (`is(raw)`, a new nonce C, no claim
+   * file: there is no record to restore), then the window-size is read and unset only when it reads `manual` (while nika holds a size it set, the option reads
+   * `manual`; any other value is the user's, put back by the old holder or set after it), then the mark is taken off, both fenced on C.
+   * -> 'taken' | 'held' (the value changed, or a fenced call missed) | 'kept' (no server) | 'gone' (the window is not listed) | 'failed' (the claim's call did not
+   * answer and the window still shows the old mark, or the untag failed: a claim left on the window goes stale in about 20 s and is taken over like any mark).
+   */
+  async function takeOver(id, w, raw) {
+    const at = { window: w, pane: id };
+    let how = 'taken';
+    await lock(id, async () => {
+      let win;
+      try {
+        win = rowsOf(await listing(), w);
+      } catch (e) {
+        if (!isNoServer(e)) throw e;
+        how = 'kept';
+        return;
+      }
+      if (win.length === 0 || win[0].raw !== raw) {
+        how = win.length === 0 ? 'gone' : 'held';
+        return;
+      }
+      const C = randomBytes(8).toString('hex');
+      let hit;
+      try {
+        hit = await fenced(w, ['is', raw], ['tag', w, C, secsNow()]);
+      } catch (e) {
+        fail(at, 'takeover', e);
+        win = rowsOf(await listing(), w); // the call may or may not have landed: a listing in this lock says (it throws: the claim goes stale and is taken over)
+        if (win.length > 0 && win[0].raw.startsWith(`${C}.`)) hit = true;
+        else {
+          how = win.length > 0 && win[0].raw === raw ? 'failed' : 'held';
+          return;
+        }
+      }
+      if (!hit) {
+        how = 'held';
+        return;
+      }
+      let option;
+      try {
+        option = await readOption(w);
+      } catch (e) {
+        fail(at, 'takeover', e);
+      }
+      if (option === undefined) log(`nika: fit ${w} ${id} takeover left the window-size as it is`);
+      if (option === 'manual') {
+        try {
+          if (!(await fenced(w, ['own', C], ['optUnset', w]))) {
+            how = 'held';
+            return;
+          }
+        } catch (e) {
+          fail(at, 'takeover', e); // the mark is still ours: the takeover goes on
+        }
+      }
+      try {
+        if (!(await fenced(w, ['own', C], ['untag', w]))) how = 'held';
+      } catch (e) {
+        fail(at, 'takeover', e);
+        how = 'failed';
+      }
+    });
+    return how;
+  }
+  /**
+   * Row 2: the window carries a mark this run does not hold (`me` = the pane's row). Every unsure case keeps the hands off.
+   * -> the answer, or null once a stale mark was dealt with: the caller looks at the window again.
+   */
+  async function otherMark(id, me) {
+    const { window: w, tag: nonce, raw } = me;
+    const blocked = () => fromRow('blocked', 'foreign-tag', me);
+    const app = (reason) => fromRow('app', reason, me);
+    if (nonce === '?') return blocked(); // not in nika's format
+    if (me.beat === null) { // an older nika's mark: that app holds the window if its lease file for it is here
+      return (await readLeaseFile(legacyName(nonce))).lease?.window === w ? app('older') : blocked();
+    }
+    if (!stale(w, me)) return app(null);
+    const { lease: rec } = await readLeaseFile(leaseName(nonce));
+    if (rec && rec.window !== w) return blocked(); // a file of this mark for another window: unsure
+    // 0.6.0 (FITBGAP): claim first, then restore (releaseNow with `claim`) or take the mark and the window-size off (takeOver); no limit per nonce: a takeover that
+    // did not finish is tried again at the next look
+    const how = rec ? await releaseNow(rec, undefined, (row) => row.raw === raw, { claim: true, strict: true }) : await takeOver(id, w, raw);
+    if (how === 'held' || how === 'kept' || how === 'dropped') return app(null);
+    return how === 'failed' ? blocked() : null;
+  }
+
   /** Inside the window queue, with a listing that is fresh enough: the decision table of design 2.1, first matching row wins. */
   async function decide(id, C, R, open, focus, snap0, me0, noResize = false) {
     let snap = snap0;
@@ -991,16 +1370,12 @@ export function createFit({
       await dropLease(lease);
       lease = undefined;
     }
-    if (!lease && me.tag !== '') { // row 2: a tag nika does not hold
-      let rec = null;
-      if (FIT_NONCE.test(me.tag)) {
-        const read = await readLeaseFile(leaseName(me.tag));
-        if (read.lease?.window === w) rec = read.lease;
-      }
-      if (!rec) return fromRow('blocked', 'foreign-tag', me);
-      await releaseNow(rec); // a crash left it: give the window back, then go on
+    if (!lease && me.tag !== '') { // row 2: a tag nika does not hold; 0.6.0 (FITB): otherMark
+      const refusal = await otherMark(id, me);
+      if (refusal) return refusal;
       if (!(await look())) return NOT_FOUND;
-      if (me.tag !== '') return fromRow('blocked', 'foreign-tag', me);
+      // 0.6.0 (FITBGAP): a mark at the look after a takeover is another app's fresh mark (nika's format with its seconds): that app holds the window; any other value is foreign
+      if (me.tag !== '') return me.tag !== '?' && me.beat !== null ? fromRow('app', null, me) : fromRow('blocked', 'foreign-tag', me);
     }
     if (lease && lease.pane !== id) { // rows 3-4: the window belongs to another pane's page
       if (!open) return fromRow('other', null, me);
@@ -1115,15 +1490,19 @@ export function createFit({
     const out = { released: 0, dropped: 0 };
     const work = (async () => {
       if (!(await isRealDir(dir))) return;
-      const found = (await fs.readdir(dir)).filter((n) => FILE_NAME.test(n)).sort();
+      const found = (await fs.readdir(dir)).filter((n) => FILE_NAME.test(n) || LEGACY_NAME.test(n)).sort();
       if (found.length > LEASE_FILES_MAX) log(`nika: fit recover read ${LEASE_FILES_MAX} of ${found.length} lease files`); // counts only, never names (M3)
       const names = found.slice(0, LEASE_FILES_MAX);
       for (const name of names) {
         const read = await readLeaseFile(name);
         if (read.invalid) out.dropped += 1;
         if (!read.lease) continue;
+        // 0.6.0 (FITB): an older nika's file gives its window back while the mark is the nonce alone. This nika's own only when the mark's seconds are
+        // RECOVER_STALE_S old: a fresher mark is a running app's. A window left as it is ('held', 'kept') counts as neither.
+        const guard = read.lease.legacy ? (row) => row.beat === null : (row) => row.beat !== null && secsNow() - row.beat >= RECOVER_STALE_S;
         try {
-          out[(await releaseQueued(read.lease)) === 'released' ? 'released' : 'dropped'] += 1;
+          const how = await releaseQueued(read.lease, undefined, guard, { claim: true }); // 0.6.0 (FITBGAP): claim first
+          if (how === 'released' || how === 'dropped') out[how] += 1;
         } catch (e) {
           fail(read.lease, 'recover', e);
         }

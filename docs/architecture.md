@@ -158,7 +158,8 @@ The session window measures its terminal panel and the app tier makes the mirror
    `fit.js`.
 3. `fit.js` reads tmux's own listing and decides: zoom a window with several panes, resize it to the panel when the panel is at least as big as
    the window or, since F15, whenever the session window has focus (it reads the window's layout first, keeps it in memory, and puts it back when the
-   window loses focus); without focus a smaller panel only zooms. It takes a lease on the window (memory, `<state>/fit/fit-<nonce>.json`, the window option `@nika-fit`); a 1 s watch, a
+   window loses focus); without focus a smaller panel only zooms. It takes a lease on the window (memory, `<state>/fit/fit2-<nonce>.json`, the window option
+   `@nika-fit`; 0.6.0, FITB: an older nika's `fit-<nonce>.json` is only read and removed); a 1 s watch, a
    15 s lapse, `DELETE`, quit and the next start give the window back, and a change by the user ends the lease for good until the
    session window is opened again or the user presses Fit again. A split or an exit of one of nika's own agent panes (the pane tag
    `@nika-role`, the 12th field of the fit's listing, is `agent` or `sub-orchestrator`) is not a change of the user's (F2): the watch
@@ -484,7 +485,7 @@ nika's own files follow XDG ([ADR 0008](adr/0008-xdg-config-state.md)). Folders 
 | `${NIKA_CONFIG_DIR or XDG_CONFIG_HOME or ~/.config}/nika/config.json` | Settings, the project registry and each project's own settings (`perProject`: its plugins, models and saved orchestrator). Validated on load; garbage falls back to defaults with a warning. |
 | `…/nika/templates/<name>.md` | Rule templates you imported locally. |
 | `${XDG_STATE_HOME or ~/.local/state}/nika/projects/<key>/reports/` | Per spawned agent: brief, settings, session id, pane, exit code, report. |
-| `${XDG_STATE_HOME or ~/.local/state}/nika/fit/fit-<nonce>.json` | The fit's lease while a window is held (0.5): written before the first tmux change, removed on release, read back at the app tier's start to restore what a crash left. |
+| `${XDG_STATE_HOME or ~/.local/state}/nika/fit/fit2-<nonce>.json` | The fit's lease while a window is held (0.5): written before the first tmux change, removed only once its mark is off the window, or a tmux that answers shows the window gone or with another nonce (0.6.0, FITB), read back at the app tier's start and when a mark has gone stale, to restore what a crash left. An older nika's `fit-<nonce>.json` is only read and removed. |
 | `…/nika/hidden.json` (in the state dir, like the rows above) | What the user removed from the lists (0.5.4): session ids, folder keys and times only, no name or path. Written by the app tier through `fwrite.js`; read by both tiers and the CLI. Entries expire after 90 days; at most 500. |
 | `…/nika/attachments/<key>/<id>.<ext>` (in the state dir) | The files attached in the session window (0.5, 0600 in 0700 folders), until the user removes them, their session ends, or they expire (`attachments.keepDays` in `config.json`, 1 to 30, default 7) or the store passes 256 MiB or 500 files. Served back only as the thumbnail of an unsent image to its own pane's page (0.5.1, [ADR 0020](adr/0020-images-in-the-app-tier.md)). |
 | `${XDG_STATE_HOME or ~/.local/state}/nika/backups/<key>/<ISO>/` | Byte-for-byte copies taken before "apply rules" overwrites a file; the last 10 folders per project are kept. Never inside a repo. |

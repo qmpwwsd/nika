@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createFit, checkFitBody, LAPSE_MS, WATCH_MS, GROW_MS, RELEASE_ALL_MS, LEASE_FILE_MAX, LEASE_FILES_MAX } from '../src/fit.js';
+import * as fitModule from '../src/fit.js'; // 0.6.0 (FITB): the argv table, read as a property so a file without it fails one test, not all
 import { FIT_NONCE, WINDOW_ID, FIT_MODES } from '../src/ids.js';
 import { createSessionControl } from '../src/session-control.js';
 
@@ -19,13 +20,13 @@ const MUTATING = new Set(['tag', 'untag', 'zoom', 'size', 'optUnset', 'optSet', 
 const strip = (s) => s.replace(/,"(a|l)":(true|\d+)/g, '');
 const tmuxErr = (stderr, code = 1) => Object.assign(new Error(stderr), { code, stderr: `${stderr}\n` });
 
-/** Name of a design §4 argv shape (argv without the leading -u), or null for anything else. */
-function shape(a) {
+/** Name of a design §4 argv shape of a plain (unfenced) call (argv without the leading -u), or null for anything else. */
+function plainShape(a) {
   const eq = (...x) => a.length === x.length && x.every((v, i) => (v instanceof RegExp ? v.test(a[i]) : v === a[i]));
   if (eq('list-panes', '-a', '-F', FMT)) return 'list';
   if (eq('display-message', '-p', '-t', WIN, '-F', '#{window_layout}')) return 'layout';
   if (eq('show-options', '-w', '-t', WIN, 'window-size')) return 'option';
-  if (eq('set-option', '-w', '-t', WIN, '@nika-fit', /^[0-9a-f]{16}$/)) return 'tag';
+  if (eq('set-option', '-w', '-t', WIN, '@nika-fit', /^[0-9a-f]{16}\.\d{1,12}$/)) return 'tag'; // 0.6.0 (FITB): the nonce, a dot, the unix time
   if (eq('set-option', '-wu', '-t', WIN, '@nika-fit')) return 'untag';
   if (eq('resize-pane', '-Z', '-t', PANE)) return 'zoom';
   if (eq('resize-window', '-t', WIN, '-x', /^\d{1,5}$/, '-y', /^\d{1,5}$/)) return 'size';
@@ -35,6 +36,44 @@ function shape(a) {
   if (eq('select-pane', '-t', PANE)) return 'focus';
   return null;
 }
+
+// 0.6.0 (FITBGAP): every change of the fit is the one change of a fenced call, `if-shell -F -t @W <cond> '<change> ; display-message -p nika-fit-hit'
+// 'display-message -p nika-fit-miss'`. The two condition forms and the two tokens are spelled out here on purpose: a change of them in src/fit.js
+// must fail this file. Any other condition (the forms without the constant operand `,1` included) is not the fenced shape.
+const HIT = 'nika-fit-hit';
+const MISS = 'nika-fit-miss';
+const COND_OWN = /^#\{&&:#\{m:([0-9a-f]{16})\.\*,#\{@nika-fit\}\},1\}$/;
+const COND_IS = /^#\{&&:#\{==:#\{@nika-fit\},((?:[0-9a-f]{16}(?:\.\d{1,12})?)?)\},1\}$/;
+const condOwn = (n) => `#{&&:#{m:${n}.*,#{@nika-fit}},1}`;
+const condIs = (v) => `#{&&:#{==:#{@nika-fit},${v}},1}`;
+/** The fenced argv (without the leading -u) for window `w`, a condition and the change as text. */
+const fencedArgv = (w, cond, change) => ['if-shell', '-F', '-t', w, cond, `${change} ; display-message -p ${HIT}`, `display-message -p ${MISS}`];
+/** The fenced call of the holder of `nonce`. */
+const FO = (w, nonce, change) => fencedArgv(w, condOwn(nonce), change);
+/** The fenced call on exactly the mark `v` ('' = no mark). */
+const FI = (w, v, change) => fencedArgv(w, condIs(v), change);
+
+/**
+ * The fenced shape of design 3.1, or null: { win, fence: 'own' | 'is', arg, inner: the change as an argv, name: its name, change: its text }.
+ * The change is split into argv by spaces, plus one final `'...'` for `select-layout`; it must be a MUTATING shape.
+ */
+function fencedOf(a) {
+  if (a.length !== 7 || a[0] !== 'if-shell' || a[1] !== '-F' || a[2] !== '-t' || !WIN.test(a[3]) || a[6] !== `display-message -p ${MISS}`) return null;
+  const own = COND_OWN.exec(a[4]);
+  const is = own ? null : COND_IS.exec(a[4]);
+  const tail = ` ; display-message -p ${HIT}`;
+  if ((!own && !is) || !a[5].endsWith(tail)) return null;
+  const change = a[5].slice(0, -tail.length);
+  const q = /^(select-layout -t @\d{1,6} --) '([^']*)'$/.exec(change);
+  const inner = q ? [...q[1].split(' '), q[2]] : change.split(' ');
+  const name = plainShape(inner);
+  if (!MUTATING.has(name)) return null;
+  return { win: a[3], fence: own ? 'own' : 'is', arg: (own ?? is)[1], inner, name, change };
+}
+/** The window or pane a change of `name` names (its argv without -u). */
+const targetOf = (name, inner) => (name === 'size' || name === 'select' || name === 'focus' ? inner[2] : inner[3]);
+/** A fenced call is recognised under the name of its change, so `names()` and `changes()` keep their meaning. */
+const shape = (a) => fencedOf(a)?.name ?? plainShape(a);
 
 function makeWorld() {
   const wins = new Map();
@@ -135,23 +174,80 @@ function makeWorld() {
     }
   }
 
+  // 0.6.0 (FITBGAP): `world.late` models a killed client whose command a stalled server runs later: the changes wait here and land right after the next list-panes answered
+  const lateQueue = [];
+  const holds = (f) => {
+    const w = wins.get(f.win);
+    if (!w) throw tmuxErr(`can't find window: ${f.win}`);
+    return f.fence === 'own' ? w.tag.startsWith(`${f.arg}.`) : w.tag === f.arg;
+  };
+  /**
+   * A fenced call (design 3.1, 4.1): the condition is evaluated and the one change applied in this one step, with nothing of another app in between. A
+   * plain mutating argv is recorded in `bad` as `unfenced` and still applied, so a test of today's code can see what it does. The hooks (`fail`, `block`,
+   * `after`, `late`, `lost`, `falseMiss`) get the change as an argv (as they always did), and `{ fence, arg }` as a third argument for a fenced call.
+   */
   world.exec = async (cmd, args) => {
     const a = args.slice(1);
-    const name = cmd === TMUX && args[0] === '-u' ? shape(a) : null;
-    world.calls.push({ name, argv: a, locked: world.locked });
+    const f = cmd === TMUX && args[0] === '-u' ? fencedOf(a) : null;
+    const name = f ? f.name : cmd === TMUX && args[0] === '-u' ? plainShape(a) : null;
+    const inner = f ? f.inner : a;
+    const meta = f ? { fence: f.fence, arg: f.arg } : null;
+    const call = { name, argv: a, inner, locked: world.locked, fence: f?.fence ?? null, arg: f?.arg ?? null, outcome: null };
+    world.calls.push(call);
     if (!name) {
       world.bad.push(args);
       throw new Error(`unexpected tmux argv: ${args.join(' ')}`);
     }
-    if (MUTATING.has(name) && world.locked === 0) world.bad.push(['outside the pane lock', ...a]);
+    if (f) {
+      // a change goes only to the window of the if-shell, and a pane only of that window (design 4.1, N2)
+      const target = targetOf(name, inner);
+      const ok = name === 'zoom' || name === 'focus' ? wins.get(f.win)?.panes.some((p) => p.id === target) : target === f.win;
+      if (!ok) {
+        world.bad.push(['cross-window', ...a]);
+        throw new Error(`unexpected tmux argv: ${args.join(' ')}`);
+      }
+    }
+    if (MUTATING.has(name) && !f) {
+      world.bad.push(['unfenced', ...a]);
+      // the one change outside the lock a plain call may make was the holder's rewrite
+      const rewrite = name === 'tag' && wins.get(a[3])?.tag.split('.')[0] === a[5].split('.')[0];
+      if (world.locked === 0 && !rewrite) world.bad.push(['outside the pane lock', ...a]);
+    }
+    // the only fenced change outside the pane lock is the holder's rewrite of its own mark: an own-nonce tag of that same nonce
+    if (f && world.locked === 0 && !(f.fence === 'own' && name === 'tag' && inner[5].split('.')[0] === f.arg)) world.bad.push(['outside the pane lock', ...a]);
     if (world.enoent) throw Object.assign(new Error('spawn tmux ENOENT'), { code: 'ENOENT' });
     if (world.noServer) throw tmuxErr('no server running on /tmp/tmux-1/default');
-    if (world.fail?.(name, a)) throw tmuxErr(`${name} failed`);
-    const gate = world.block?.(name, a);
+    const failed = world.fail?.(name, inner, meta);
+    if (failed) throw failed instanceof Error ? failed : tmuxErr(`${name} failed`);
+    const gate = world.block?.(name, inner, meta);
     if (gate) await gate;
-    const out = apply(name, a);
-    world.after?.(name, a);
-    return { stdout: out, stderr: '' };
+    if (f && world.falseMiss?.(name, inner, meta)) { // a condition tmux 3.7c or 3.8 cut off: false, so a miss, with nothing changed
+      call.outcome = 'miss';
+      return { stdout: `${MISS}\n`, stderr: '' };
+    }
+    if (f && world.garble?.(name, inner, meta)) { // 0.6.0 (FITBGAP): an answer that is neither hit nor miss (exit 0); nothing is applied
+      call.outcome = 'garbled';
+      return { stdout: 'nika-fit-hitx\n', stderr: '' };
+    }
+    if (f && !holds(f)) {
+      call.outcome = 'miss';
+      return { stdout: `${MISS}\n`, stderr: '' };
+    }
+    if (f && world.late?.(name, inner, meta)) {
+      lateQueue.push(f);
+      call.outcome = 'late';
+      throw tmuxErr('timed out');
+    }
+    const out = apply(name, inner);
+    if (name === 'list') {
+      for (const l of lateQueue.splice(0)) {
+        try { if (holds(l)) apply(l.name, l.inner); } catch { /* the window is gone: the late change fails */ }
+      }
+    }
+    call.outcome = f ? 'hit' : null;
+    world.after?.(name, inner, meta);
+    if (f && world.lost?.(name, inner, meta)) throw tmuxErr(`${name} failed after it landed`); // the change landed, the call failed
+    return { stdout: f ? `${HIT}\n` : out, stderr: '' };
   };
   return world;
 }
@@ -168,23 +264,27 @@ function rig(setup) {
   const logs = [];
   const sched = { fn: null, ms: null, on: false, starts: 0 };
   const sleepers = [];
-  const make = () => createFit({
-    exec: world.exec,
+  // 0.6.0 (FITB): a second app of the same test passes its own exec, state dir, lock or timer; without them it is the same app restarted
+  const make = ({ exec = world.exec, stateDir = dir, lock = world.lock, timer = sched } = {}) => createFit({
+    exec,
     tmuxBin: TMUX,
     now: () => clock.t,
-    stateDir: dir,
-    lock: world.lock,
+    stateDir,
+    lock,
     log: (m) => logs.push(m),
-    schedule: (fn, ms) => { sched.fn = fn; sched.ms = ms; sched.on = true; sched.starts += 1; return () => { sched.on = false; }; },
+    schedule: (fn, ms) => { timer.fn = fn; timer.ms = ms; timer.on = true; timer.starts += 1; return () => { timer.on = false; }; },
     sleep: (ms) => new Promise((res) => { sleepers.push({ ms, res }); }),
   });
   const fitDir = path.join(dir, 'fit');
   const r = {
-    world, dir, clock, logs, sched, sleepers, make, fitDir, fit: make(),
-    file: (nonce) => path.join(fitDir, `fit-${nonce}.json`),
-    lease: (nonce) => JSON.parse(fs.readFileSync(path.join(fitDir, `fit-${nonce}.json`), 'utf8')),
+    world, dir, clock, logs, sched, sleepers, make, fitDir, fit: make(), dirs: [],
+    file: (nonce) => path.join(fitDir, `fit2-${nonce}.json`),
+    legacy: (nonce) => path.join(fitDir, `fit-${nonce}.json`), // 0.6.0 (FITB): an older nika's file
+    lease: (nonce) => JSON.parse(fs.readFileSync(path.join(fitDir, `fit2-${nonce}.json`), 'utf8')),
     files: () => (fs.existsSync(fitDir) ? fs.readdirSync(fitDir).sort() : []),
-    tag: (w = '@1') => world.wins.get(w).tag,
+    // the nonce of the window's tag (nika's tag carries the time of its last write after a dot); any other value as it is
+    tag: (w = '@1') => { const v = world.wins.get(w).tag; return /^([0-9a-f]{16})\.\d+$/.exec(v)?.[1] ?? v; },
+    raw: (w = '@1') => world.wins.get(w).tag,
     tick: () => sched.fn(),
     put: (id, cols, rows, open = true, fit = r.fit) => fit.hold(id, { cols, rows, open }),
     /** F9: the page's request with its `focus` (`put` sends no focus key, which the controller reads as false). */
@@ -193,6 +293,8 @@ function rig(setup) {
     at: () => world.calls.length,
     names: (from = 0) => world.calls.slice(from).map((c) => c.name),
     argv: (from = 0) => world.calls.slice(from).map((c) => c.argv),
+    /** 0.6.0 (FITBGAP): the calls as argv of the change itself (a fenced call without its if-shell: `argv` keeps the whole fenced call). */
+    inner: (from = 0) => world.calls.slice(from).map((c) => c.inner),
     plant: (name, content, mode = 0o600) => {
       fs.mkdirSync(fitDir, { recursive: true, mode: 0o700 });
       fs.chmodSync(fitDir, 0o700);
@@ -205,7 +307,7 @@ function rig(setup) {
 
 afterEach(() => {
   const all = rigs.splice(0);
-  for (const r of all) fs.rmSync(r.dir, { recursive: true, force: true });
+  for (const r of all) for (const d of [r.dir, ...r.dirs]) fs.rmSync(d, { recursive: true, force: true });
   for (const r of all) assert.deepEqual(r.world.bad, [], 'tmux argv outside design section 4 or a mutation outside the lock');
 });
 
@@ -226,6 +328,10 @@ const goodFile = (over = {}) => ({
   layout0: '{"w":200,"h":50}', layout1: '{"w":220,"h":60}', cols: 220, rows: 60, resized: true, userZoom: false, at: 1_000_000, ...over,
 });
 const REL_FULL = ['list', 'layout', 'zoom', 'size', 'optUnset', 'select', 'focus', 'untag', 'list'];
+/** 0.6.0 (FITB): the calls of a watch tick at which the holder's tag is due: its listing, the rewrite of its own tag, then the rest. */
+const BEAT = ([list, ...rest]) => [list, 'tag', ...rest];
+/** 0.6.0 (FITB): the tag value this nika writes, read as it stands on the window. */
+const TAG_VALUE = /^[0-9a-f]{16}\.\d{1,12}$/;
 
 const BODY_MSG = 'cols must be an integer 40–400, rows 10–200, open a boolean, focus a boolean when present';
 
@@ -278,7 +384,7 @@ describe('acquire', () => {
     const res = await r.put('%2', 220, 60);
     assert.deepEqual(res, ans('fitted', null, 220, 60, 3));
     const nonce = r.tag();
-    assert.match(nonce, /^[0-9a-f]{16}$/);
+    assert.match(r.raw(), TAG_VALUE);
     assert.deepEqual(r.argv(), [
       ['list-panes', '-a', '-F', FMT],
       ['show-options', '-w', '-t', '@1', 'window-size'],
@@ -286,9 +392,9 @@ describe('acquire', () => {
       ['list-panes', '-a', '-F', FMT], // read again inside the pane lock, which may have waited (review I1) ...
       ['display-message', '-p', '-t', '@1', '-F', '#{window_layout}'], // ... with the layout and window-size that a restore will put back (fix round 2)
       ['show-options', '-w', '-t', '@1', 'window-size'],
-      ['set-option', '-w', '-t', '@1', '@nika-fit', nonce],
-      ['resize-pane', '-Z', '-t', '%2'],
-      ['resize-window', '-t', '@1', '-x', '220', '-y', '60'],
+      FI('@1', '', `set-option -w -t @1 @nika-fit ${nonce}.1000`), // 0.6.0 (FITB): the nonce, a dot, the unix seconds; 0.6.0 (FITBGAP): only on a window with no mark
+      FO('@1', nonce, 'resize-pane -Z -t %2'),
+      FO('@1', nonce, 'resize-window -t @1 -x 220 -y 60'),
       ['list-panes', '-a', '-F', FMT],
       ['display-message', '-p', '-t', '@1', '-F', '#{window_layout}'],
     ]);
@@ -307,7 +413,7 @@ describe('acquire', () => {
     let seen = null;
     r.world.after = (name) => { if (name === 'tag' && seen === null) seen = r.files(); };
     await r.put('%2', 220, 60);
-    assert.deepEqual(seen, [`fit-${r.tag()}.json`]);
+    assert.deepEqual(seen, [`fit2-${r.tag()}.json`]);
   });
 
   test('(+) single-pane window: no zoom, a resize to the panel, bigger or smaller; equal size runs no resize', async () => {
@@ -497,7 +603,7 @@ describe('renew', () => {
     assert.deepEqual(r.argv(at), [
       ['list-panes', '-a', '-F', FMT],
       ['list-panes', '-a', '-F', FMT], // read again inside the pane lock, which may have waited (N1)
-      ['resize-window', '-t', '@1', '-x', '240', '-y', '70'],
+      FO('@1', nonce, 'resize-window -t @1 -x 240 -y 70'), // 0.6.0 (FITBGAP): fenced on the lease's nonce
       ['list-panes', '-a', '-F', FMT],
       ['display-message', '-p', '-t', '@1', '-F', '#{window_layout}'],
     ]);
@@ -514,7 +620,8 @@ describe('renew', () => {
     const nonce = r.tag();
     const at = r.at();
     assert.deepEqual(await r.put('%2', 100, 30, false), ans('zoomed', 'panel-smaller', 200, 50, 3));
-    assert.deepEqual(r.argv(at)[2], ['resize-window', '-t', '@1', '-x', '200', '-y', '50']);
+    assert.deepEqual(r.inner(at)[2], ['resize-window', '-t', '@1', '-x', '200', '-y', '50']);
+    assert.deepEqual(r.argv(at)[2], FO('@1', nonce, 'resize-window -t @1 -x 200 -y 50'), '0.6.0 (FITBGAP): fenced on the lease');
     assert.equal(r.lease(nonce).resized, false);
     await r.tick();
     assert.equal(r.fit.size(), 1, 'the window is at the size nika expects now');
@@ -549,7 +656,7 @@ describe('renew', () => {
     assert.equal(res.body.fit.reason, 'user-change');
     assert.deepEqual(r.names(at), ['list', 'list', 'layout', 'size', 'optUnset', 'select', 'focus', 'untag', 'list', 'list'], 'the last list is the one the answer is built from');
     assert.deepEqual(res, ans('blocked', 'user-change', 66, 50, 3));
-    assert.deepEqual(r.argv(at)[3], ['resize-window', '-t', '@1', '-x', '200', '-y', '50'], 'the only resize is the restore, not the 240x70 asked for');
+    assert.deepEqual(r.inner(at)[3], ['resize-window', '-t', '@1', '-x', '200', '-y', '50'], 'the only resize is the restore, not the 240x70 asked for');
     assert.deepEqual(r.world.wins.get('@1').width, 200);
     assert.equal(r.fit.size(), 0);
   });
@@ -587,7 +694,7 @@ describe('other lease holders', () => {
     assert.deepEqual(res, ans('fitted', null, 230, 55, 3));
     assert.deepEqual(r.names(at), ['list', ...REL_FULL, 'list', 'option', 'layout', 'list', 'layout', 'option', 'tag', 'zoom', 'size', 'list', 'layout']);
     assert.notEqual(r.tag(), first);
-    assert.deepEqual(r.files(), [`fit-${r.tag()}.json`]);
+    assert.deepEqual(r.files(), [`fit2-${r.tag()}.json`]);
     assert.equal(r.lease(r.tag()).pane, '%3');
     assert.equal(r.world.wins.get('@1').active, '%3');
     await r.fit.release('%3');
@@ -638,18 +745,21 @@ describe('other lease holders', () => {
     assert.deepEqual(r.names(), ['list']);
   });
 
-  test('(+) a tag that a lease file of ours explains (a crash left it) is released first, then the window is fitted', async () => {
+  test('(+) a tag that a lease file of ours explains (a crash left it) is released first once it is stale, then the window is fitted', async () => {
     const r = rig();
     const before = r.world.snap('@1');
     await r.put('%2', 220, 60);
     const old = r.tag();
     const again = r.make(); // the server restarted: no memory of the lease
+    r.clock.t += 10_000;
+    assert.equal((await r.put('%2', 220, 60, true, again)).body.fit.state, 'app'); // 0.6.0 (FITB): not yet judged stale: left alone
+    r.clock.t += 5000;
     const at = r.at();
     const res = await r.put('%2', 220, 60, true, again);
     assert.equal(res.body.fit.state, 'fitted');
     assert.notEqual(r.tag(), old);
-    assert.deepEqual(r.files(), [`fit-${r.tag()}.json`]);
-    assert.deepEqual(r.names(at).slice(0, 10), ['list', ...REL_FULL]);
+    assert.deepEqual(r.files(), [`fit2-${r.tag()}.json`]);
+    assert.deepEqual(r.names(at).slice(0, 12), ['list', 'list', 'tag', ...REL_FULL], '0.6.0 (FITBGAP): the look, the lock listing, the claim, the listing after the claim, then the restore'); // was ['list', ...REL_FULL]
     await again.release('%2');
     assert.deepEqual(r.world.snap('@1'), before);
   });
@@ -663,7 +773,7 @@ describe('other lease holders', () => {
     const res = await r.put('%2', 250, 70, false);
     assert.equal(res.body.fit.state, 'fitted');
     assert.deepEqual(r.names(at).slice(0, 7), ['list', 'option', 'layout', 'list', 'layout', 'option', 'tag']);
-    assert.ok(!r.files().includes(`fit-${old}.json`));
+    assert.ok(!r.files().includes(`fit2-${old}.json`));
   });
 });
 
@@ -691,12 +801,12 @@ describe('release', () => {
     assert.deepEqual(r.argv(at), [
       ['list-panes', '-a', '-F', FMT],
       ['display-message', '-p', '-t', '@1', '-F', '#{window_layout}'],
-      ['resize-pane', '-Z', '-t', '%2'],
-      ['resize-window', '-t', '@1', '-x', '200', '-y', '50'],
-      ['set-option', '-wu', '-t', '@1', 'window-size'],
-      ['select-layout', '-t', '@1', '--', strip(L0)],
-      ['select-pane', '-t', '%1'],
-      ['set-option', '-wu', '-t', '@1', '@nika-fit'],
+      FO('@1', nonce, 'resize-pane -Z -t %2'), // 0.6.0 (FITBGAP): each change fenced on the lease's nonce
+      FO('@1', nonce, 'resize-window -t @1 -x 200 -y 50'),
+      FO('@1', nonce, 'set-option -wu -t @1 window-size'),
+      FO('@1', nonce, `select-layout -t @1 -- '${strip(L0)}'`),
+      FO('@1', nonce, 'select-pane -t %1'),
+      FO('@1', nonce, 'set-option -wu -t @1 @nika-fit'),
       ['list-panes', '-a', '-F', FMT],
     ]);
     assert.deepEqual(r.world.snap('@1'), before);
@@ -713,7 +823,7 @@ describe('release', () => {
     await r.put('%2', 220, 60);
     const at = r.at();
     await r.fit.release('%2');
-    assert.deepEqual(r.argv(at)[4], ['set-option', '-w', '-t', '@1', 'window-size', 'smallest']);
+    assert.deepEqual(r.inner(at)[4], ['set-option', '-w', '-t', '@1', 'window-size', 'smallest']);
     assert.deepEqual(r.world.snap('@1'), before);
   });
 
@@ -726,7 +836,7 @@ describe('release', () => {
     await r.put('%2', 220, 60);
     const at = r.at();
     await r.fit.release('%2');
-    const sel = r.argv(at).find((a) => a[0] === 'select-layout');
+    const sel = r.inner(at).find((a) => a[0] === 'select-layout');
     assert.equal(sel[3], '--');
     assert.doesNotMatch(sel[4], /"(a|l)":/);
     assert.equal(sel[4], strip(L0m));
@@ -888,13 +998,16 @@ describe('release', () => {
     assert.deepEqual(r.files(), []);
   });
 
-  test('(−) no tmux server any more: the lease is dropped without mutation', async () => {
+  test('(\u2212) no tmux server at the release: no mutation, the lease leaves memory and its file is kept', async () => {
     const r = rig();
     await r.put('%2', 220, 60);
+    const nonce = r.tag();
     r.world.noServer = true;
+    const at = r.at();
     assert.equal((await r.fit.release('%2')).body.released, true);
-    assert.deepEqual(r.files(), []);
+    assert.deepEqual(r.files(), [`fit2-${nonce}.json`]); // 0.6.0 (FITB): no server is not proof that the window is gone
     assert.equal(r.fit.size(), 0);
+    assert.deepEqual(r.names(at).filter((n) => MUTATING.has(n)), []);
   });
 
   test('(+) a mismatch after the restore is logged once with the window id and no retry', async () => {
@@ -1035,7 +1148,7 @@ describe('the pane lock is busy (EPANEBUSY from withPaneLock, W7-T2 ruling 2)', 
     gate.busy = true;
     assert.deepEqual(await fit.hold('%3', { cols: 230, rows: 55, open: true }), BUSY);
     assert.equal(fit.size(), 1);
-    assert.equal(r.world.wins.get('@1').tag.length, 16);
+    assert.match(r.world.wins.get('@1').tag, TAG_VALUE);
   });
 
   test('(+) a lock that fails for another reason is not a 409: the error still reaches the caller', async () => {
@@ -1183,7 +1296,7 @@ describe('the watch', () => {
     r.clock.t += LAPSE_MS;
     let at = r.at();
     await r.tick();
-    assert.deepEqual(r.names(at), ['list']);
+    assert.deepEqual(r.names(at), ['list', 'tag']);
     r.clock.t += 1;
     at = r.at();
     await r.tick();
@@ -1309,17 +1422,18 @@ describe('the watch', () => {
     }
   });
 
-  test('(−) no tmux server: every lease is dropped; another listing error keeps the leases for the next tick', async () => {
+  test('(\u2212) no tmux server, like any other listing error, keeps the leases and their files for the next tick', async () => {
     const r = rig();
     await r.put('%2', 220, 60);
+    const nonce = r.tag();
     r.world.fail = (name) => name === 'list';
     await r.tick();
     assert.equal(r.fit.size(), 1);
     r.world.fail = null;
     r.world.noServer = true;
     await r.tick();
-    assert.equal(r.fit.size(), 0);
-    assert.deepEqual(r.files(), []);
+    assert.equal(r.fit.size(), 1); // 0.6.0 (FITB): no server is not proof that the window is gone
+    assert.deepEqual(r.files(), [`fit2-${nonce}.json`]);
   });
 
   test('(−) a tick does not touch a window whose request is still running (no drop between the tag and the lease)', async () => {
@@ -1393,9 +1507,10 @@ describe('releaseAll and recover', () => {
     const before = r.world.snap('@1');
     await r.put('%2', 220, 60);
     const again = r.make(); // the new server process
+    r.clock.t += 30_000; // 0.6.0 (FITB): at start only a mark 30 s old is taken
     const at = r.at();
     assert.deepEqual(await again.recover(), { released: 1, dropped: 0 });
-    assert.deepEqual(r.names(at), REL_FULL);
+    assert.deepEqual(r.names(at), ['list', 'tag', ...REL_FULL], '0.6.0 (FITBGAP): the listing, the claim, the listing after the claim, then the restore'); // was REL_FULL
     assert.deepEqual(r.world.snap('@1'), before);
     assert.deepEqual(r.files(), []);
     assert.equal(again.size(), 0);
@@ -1413,13 +1528,16 @@ describe('releaseAll and recover', () => {
     assert.equal(r.tag(), 'ffffffffffffffff');
   });
 
-  test('(+) recover after the tmux server died (no server): the files are dropped and no mutation is attempted', async () => {
+  test('(\u2212) recover with no tmux server: the files are kept and no mutation is attempted', async () => {
     const r = rig();
     await r.put('%2', 220, 60);
+    const nonce = r.tag();
     r.world.noServer = true;
     const again = r.make();
-    assert.deepEqual(await again.recover(), { released: 0, dropped: 1 });
-    assert.deepEqual(r.files(), []);
+    const at = r.at();
+    assert.deepEqual(await again.recover(), { released: 0, dropped: 0 }); // 0.6.0 (FITB): a later start with a server decides
+    assert.deepEqual(r.files(), [`fit2-${nonce}.json`]);
+    assert.deepEqual(r.names(at).filter((n) => MUTATING.has(n)), []);
   });
 
   test('(−) recover with tmux missing keeps the file for the next start and registers nothing', async () => {
@@ -2228,7 +2346,7 @@ describe('fix round 4 (N1): a renew resizes only a window that is still as nika 
     g.open();
     return { r, fit, res: await done, at };
   }
-  const resizes = (r, at) => r.argv(at).filter((a) => a[0] === 'resize-window').map((a) => a.slice(3).join(' '));
+  const resizes = (r, at) => r.inner(at).filter((a) => a[0] === 'resize-window').map((a) => a.slice(3).join(' '));
 
   const FLIPS = {
     'the user resized the window': (w) => { w.width = 150; },
@@ -2337,7 +2455,7 @@ describe('F2: a split or an exit of nika\'s own agent panes is not a user change
     w.zoomed = false;
   }
   const withRole = (id, role) => (w) => { w.wins.get('@1').panes.find((p) => p.id === id).role = role; };
-  const resizes = (r, at) => r.argv(at).filter((a) => a[0] === 'resize-window').map((a) => a.slice(3).join(' '));
+  const resizes = (r, at) => r.inner(at).filter((a) => a[0] === 'resize-window').map((a) => a.slice(3).join(' '));
   /** All tmux calls of one tick that refits: its own list, a release without zoom, select or focus (the window is unzoomed, the pane count changed), a list, then an acquire. */
   const REFIT = ['list', 'list', 'layout', 'size', 'optUnset', 'untag', 'list', 'list', 'option', 'layout', 'list', 'layout', 'option', 'tag', 'zoom', 'size', 'list', 'layout'];
   /** All tmux calls of one tick that only gives the window back (a user change or a lapse): its own list, then the same release, no acquire. */
@@ -2355,9 +2473,9 @@ describe('F2: a split or an exit of nika\'s own agent panes is not a user change
       await r.tick();
       assert.deepEqual(r.names(at), REFIT);
       const second = r.tag();
-      assert.match(second, /^[0-9a-f]{16}$/);
+      assert.match(r.raw(), TAG_VALUE);
       assert.notEqual(second, first, 'a new lease');
-      assert.deepEqual(r.files(), [`fit-${second}.json`], 'the old file is gone');
+      assert.deepEqual(r.files(), [`fit2-${second}.json`], 'the old file is gone');
       assert.equal(r.fit.size(), 1);
       assert.deepEqual(resizes(r, at), ['-x 200 -y 50', '-x 220 -y 60'], 'the restore first, then the fit with the size the page asked for');
       const w = win(r);
@@ -2684,8 +2802,8 @@ describe('F2: a split or an exit of nika\'s own agent panes is not a user change
       split(r);
       const at = r.at();
       await r.tick();
-      assert.deepEqual(r.names(at), GIVE_BACK);
-      assert.ok(!r.names(at).includes('tag'));
+      assert.deepEqual(r.names(at), BEAT(GIVE_BACK));
+      assert.equal(r.names(at).lastIndexOf('tag'), 1, 'the only tag write is the holder\'s rewrite: no acquire');
       assert.equal(r.fit.size(), 0);
       assert.equal(r.tag(), '');
       assert.equal((await r.put('%2', 220, 60, false)).body.fit.state, 'fitted', 'a lapse is not a user change: no mark');
@@ -2712,7 +2830,7 @@ describe('F2: a split or an exit of nika\'s own agent panes is not a user change
       r.clock.t = t0 + LAPSE_MS;
       const at = r.at();
       await r.tick();
-      assert.deepEqual(r.names(at), ['list'], '15 s after the last heartbeat: not lapsed yet');
+      assert.deepEqual(r.names(at), ['list', 'tag'], '15 s after the last heartbeat: not lapsed yet');
       r.clock.t += 1;
       await r.tick();
       assert.equal(r.fit.size(), 0, 'lapsed 15 s + 1 ms after the page\'s last heartbeat, not after the refit');
@@ -2877,7 +2995,7 @@ describe('F4: nika never resizes a tmux window that a terminal shows', () => {
   const ACQ1 = ['list', 'option', 'layout', 'list', 'layout', 'option', 'tag', 'list', 'layout'];
   /** three panes: the same with the zoom */
   const ACQ3 = ['list', 'option', 'layout', 'list', 'layout', 'option', 'tag', 'zoom', 'list', 'layout'];
-  const sizesOf = (r, at) => r.argv(at).filter((a) => a[0] === 'resize-window').map((a) => a.slice(3).join(' '));
+  const sizesOf = (r, at) => r.inner(at).filter((a) => a[0] === 'resize-window').map((a) => a.slice(3).join(' '));
   const KEYS = ['v', 'nonce', 'window', 'pane', 'panes', 'zoomed0', 'active0', 'width0', 'height0', 'size0', 'layout0', 'layout1', 'cols', 'rows', 'resized', 'userZoom', 'at'];
   /** What tmux does for `split-window` (without -Z) in a fitted window: the new pane joins it, the zoom ends and the new pane is active. */
   function split(r, id = '%9', role = 'agent') {
@@ -3161,9 +3279,9 @@ describe('F4: nika never resizes a tmux window that a terminal shows', () => {
       await termLease(r);
       r.world.view('@1', 0);
       assert.deepEqual(await step(r, 1000), ['list'], 'awayAt = now');
-      assert.deepEqual(await step(r, 10_000), ['list']);
-      assert.deepEqual(await step(r, 10_000), ['list']);
-      assert.deepEqual(await step(r, GROW_MS - 1 - 20_000), ['list'], 'GROW_MS - 1 ms after awayAt');
+      assert.deepEqual(await step(r, 10_000), ['list', 'tag']);
+      assert.deepEqual(await step(r, 10_000), ['list', 'tag']);
+      assert.deepEqual(await step(r, GROW_MS - 1 - 20_000), ['list', 'tag'], 'GROW_MS - 1 ms after awayAt');
       assert.deepEqual(await step(r, 1), GROW_TICK, 'GROW_MS after awayAt');
       assert.deepEqual([win(r).width, win(r).height], [220, 60]);
       assert.deepEqual(await r.put('%2', 220, 60, false), ans('fitted', null, 220, 60, 3));
@@ -3180,9 +3298,9 @@ describe('F4: nika never resizes a tmux window that a terminal shows', () => {
       assert.deepEqual(await step(r, 100), ['list'], 'back: awayAt cleared');
       r.world.view('@1', 0);
       assert.deepEqual(await step(r, 100), ['list'], 'gone again: awayAt = A + 20.2 s');
-      assert.deepEqual(await step(r, 9_900), ['list'], 'A + 30.1 s: the first leave\'s 30 s are over, the new ones are not');
-      assert.deepEqual(await step(r, 10_000), ['list']);
-      assert.deepEqual(await step(r, 9_900), ['list'], 'the new awayAt + 29.8 s');
+      assert.deepEqual(await step(r, 9_900), ['list', 'tag'], 'A + 30.1 s: the first leave\'s 30 s are over, the new ones are not');
+      assert.deepEqual(await step(r, 10_000), ['list', 'tag']);
+      assert.deepEqual(await step(r, 9_900), ['list', 'tag'], 'the new awayAt + 29.8 s');
       assert.deepEqual(await step(r, 200), GROW_TICK, 'the new awayAt + GROW_MS');
     });
 
@@ -3230,7 +3348,7 @@ describe('F4: nika never resizes a tmux window that a terminal shows', () => {
       await r.tick();
       assert.deepEqual(sizesOf(r, at), [], 'the refit did not end the grace early');
       assert.deepEqual(await r.put('%2', 220, 60, false), ans('terminal', null, 200, 50, 4));
-      assert.deepEqual(await step(r, 10_999), ['list'], 'A + 29.999 s');
+      assert.deepEqual(await step(r, 10_999), ['list', 'tag'], 'A + 29.999 s');
       const grow = await step(r, 1); // A + 30 s: the same awayAt as before the refit
       assert.ok(grow.includes('size'), 'GROW_MS after the first leave');
       assert.deepEqual(await r.put('%2', 220, 60, false), ans('fitted', null, 220, 60, 4));
@@ -3278,7 +3396,8 @@ describe('F4: nika never resizes a tmux window that a terminal shows', () => {
         const at = x.at();
         await x.tick();
         assert.ok(x.names(at).includes('untag'), name);
-        assert.ok(!x.names(at).includes('tag'), name);
+        assert.deepEqual(x.names(at).filter((n) => n === 'tag' || n === 'option'), ['tag'], `${name}: the holder's rewrite only, no acquire and no take`);
+        assert.ok(x.names(at).indexOf('tag') < x.names(at).indexOf('untag'), name);
         assert.equal(x.fit.size(), 0, name);
       }
       const grow = rig(); // GROW: the grace is over but the page has been silent for more than LAPSE_MS
@@ -3289,7 +3408,8 @@ describe('F4: nika never resizes a tmux window that a terminal shows', () => {
       const at = grow.at();
       await grow.tick();
       assert.ok(grow.names(at).includes('untag'));
-      assert.ok(!grow.names(at).includes('tag'));
+      assert.deepEqual(grow.names(at).filter((n) => n === 'tag' || n === 'option'), ['tag'], 'the holder\'s rewrite only, no take');
+      assert.ok(grow.names(at).indexOf('tag') < grow.names(at).indexOf('untag'));
       assert.equal(grow.fit.size(), 0);
       grow.world.view('@1', 0);
       assert.equal((await grow.put('%2', 220, 60, false)).body.fit.state, 'fitted', 'a lapse sets no mark');
@@ -3366,7 +3486,7 @@ describe('F4: nika never resizes a tmux window that a terminal shows', () => {
       await step(r, 1000, '%2', 240, 70);
       const grow = await step(r, GROW_MS, '%2', 240, 70);
       assert.deepEqual(sizesOf(r, 0).slice(-1), ['-x 240 -y 70'], 'the grow uses the newest panel');
-      assert.deepEqual(grow, GROW_TICK, 'F9 (requirement changed, Q2): the grow is a take in place, not a release and a new acquire (no tag)');
+      assert.deepEqual(grow, BEAT(GROW_TICK), 'F9 (requirement changed, Q2): the grow is a take in place, not a release and a new acquire; the one tag write is the holder\'s rewrite (0.6.0 (FITB))');
     });
 
     test('(+) a terminal lease, the terminal is away within the grace: a request with a new size is answered terminal, nothing resized', async () => {
@@ -3550,7 +3670,7 @@ describe('F4: nika never resizes a tmux window that a terminal shows', () => {
 // (`resize-window` to the panel). The lease, the tag and the zoom stay. `r.put(...)` sends no focus (= false); `r.putf(...)` sends it.
 describe('F9: the focused window wins the pane\'s size (give and take in place)', () => {
   const win = (r, id = '@1') => r.world.wins.get(id);
-  const sizesOf = (r, at) => r.argv(at).filter((a) => a[0] === 'resize-window').map((a) => a.slice(3).join(' '));
+  const sizesOf = (r, at) => r.inner(at).filter((a) => a[0] === 'resize-window').map((a) => a.slice(3).join(' '));
   const KEYS = ['v', 'nonce', 'window', 'pane', 'panes', 'zoomed0', 'active0', 'width0', 'height0', 'size0', 'layout0', 'layout1', 'cols', 'rows', 'resized', 'userZoom', 'at'];
   const FORBIDDEN = ['zoom', 'select', 'focus', 'untag', 'tag'];
   /** nothing that unzooms, zooms, relays out, moves focus or changes the tag */
@@ -3663,7 +3783,8 @@ describe('F9: the focused window wins the pane\'s size (give and take in place)'
       const at = r.at();
       assert.deepEqual(await r.putf('%4', 100, 30, false), ans('terminal', null, 80, 24, 1));
       assert.deepEqual(r.names(at), GIVE);
-      assert.deepEqual(r.argv(at).slice(2, 4), [['resize-window', '-t', '@2', '-x', '80', '-y', '24'], ['set-option', '-wu', '-t', '@2', 'window-size']]);
+      assert.deepEqual(r.inner(at).slice(2, 4), [['resize-window', '-t', '@2', '-x', '80', '-y', '24'], ['set-option', '-wu', '-t', '@2', 'window-size']]);
+      assert.deepEqual(r.argv(at).slice(2, 4), [FO('@2', nonce, 'resize-window -t @2 -x 80 -y 24'), FO('@2', nonce, 'set-option -wu -t @2 window-size')], '0.6.0 (FITBGAP): fenced on the lease');
       assert.equal(r.tag('@2'), nonce, 'the lease and the tag stay');
       assert.equal(r.fit.size(), 1);
       assert.equal(r.lease(nonce).resized, false);
@@ -3892,7 +4013,7 @@ describe('F9: the focused window wins the pane\'s size (give and take in place)'
         await r.putf('%4', 100, 30, true, false); // the heartbeat keeps the lease
         const mark = r.at();
         await r.tick();
-        assert.deepEqual(r.names(mark), ['list'], `the watch waits at ${t - first} ms after the first take`);
+        assert.deepEqual(r.names(mark), ['list', 'tag'], `the watch waits at ${t - first} ms after the first take`);
       }
       assert.deepEqual(await r.putf('%4', 100, 30, true, false), ans('terminal', 'switching', 80, 24, 1), 'a heartbeat says why');
       r.clock.t = first + 60000;
@@ -3936,7 +4057,7 @@ describe('F9: the focused window wins the pane\'s size (give and take in place)'
         g.world.view('@2', 0);
         await step(g, 1000); // away
         const grow = await step(g, GROW_MS);
-        assert.deepEqual(grow, TAKE, `grow ${i + 1}`);
+        assert.deepEqual(grow, BEAT(TAKE), `grow ${i + 1}`);
       }
       g.world.view('@2', 1, [80, 24]);
       await step(g, 1000); // give
@@ -3997,7 +4118,7 @@ describe('F9: the focused window wins the pane\'s size (give and take in place)'
       await r.putf('%4', 100, 30, false); // give
       r.world.view('@2', 0);
       await step(r, 1000); // away
-      assert.deepEqual(await step(r, GROW_MS), TAKE, 'the unfocused grow resizes (at 54 s)');
+      assert.deepEqual(await step(r, GROW_MS), BEAT(TAKE), 'the unfocused grow resizes (at 54 s)');
       r.world.view('@2', 1, [80, 24]);
       assert.deepEqual(await step(r, 1000), GIVE);
       assert.deepEqual(await r.putf('%4', 100, 30, true), ans('fitted', 'terminal', 100, 30, 1), 'the 12th focus take: the grow did not count');
@@ -4039,7 +4160,7 @@ describe('F9: the focused window wins the pane\'s size (give and take in place)'
       await r.putf('%4', 120, 40, true, false); // the heartbeat at the newest size: nothing to ask tmux
       const at = r.at();
       await r.tick();
-      assert.deepEqual(r.names(at), TAKE);
+      assert.deepEqual(r.names(at), BEAT(TAKE));
       assert.deepEqual(sizesOf(r, at), ['-x 120 -y 40']);
     });
 
@@ -4054,7 +4175,7 @@ describe('F9: the focused window wins the pane\'s size (give and take in place)'
       r.world.fail = null;
       const at = r.at();
       await r.tick();
-      assert.deepEqual(r.names(at), ['list'], 'capped: no resize, no lock');
+      assert.deepEqual(r.names(at), ['list', 'tag'], 'capped: no resize, no lock');
       assert.deepEqual(await r.putf('%4', 100, 30, true, false), ans('terminal', 'switching', 80, 24, 1));
     });
   });
@@ -4100,7 +4221,7 @@ describe('F9: the focused window wins the pane\'s size (give and take in place)'
       const nonce = r.tag();
       r.world.view('@1', 0);
       assert.deepEqual(await step(r, 1000, false, '%2', 220, 60), ['list']);
-      assert.deepEqual(await step(r, GROW_MS - 1, false, '%2', 220, 60), ['list']);
+      assert.deepEqual(await step(r, GROW_MS - 1, false, '%2', 220, 60), ['list', 'tag']);
       const grow = await step(r, 1, false, '%2', 220, 60);
       assert.deepEqual(grow, TAKE);
       assert.ok(!grow.some((n) => FORBIDDEN.includes(n)));
@@ -4111,7 +4232,7 @@ describe('F9: the focused window wins the pane\'s size (give and take in place)'
 
     test('(−) a focused fitted (resized) lease with a terminal: no tmux call but the listing for ten ticks', async () => {
       const r = await three();
-      for (let i = 0; i < 10; i += 1) assert.deepEqual(await step(r, 1000, true, '%2', 220, 60), ['list'], `tick ${i + 1}`);
+      for (let i = 0; i < 10; i += 1) assert.deepEqual(await step(r, 1000, true, '%2', 220, 60), (i + 1) % 5 === 0 ? ['list', 'tag'] : ['list'], `tick ${i + 1}`); // 0.6.0 (FITB): and its own tag every 5 s
       assert.deepEqual(await r.putf('%2', 220, 60, true, false), ans('fitted', 'terminal', 220, 60, 3));
     });
 
@@ -4468,12 +4589,12 @@ describe('F9: the focused window wins the pane\'s size (give and take in place)'
 
 describe('F15: any pane may be squeezed while the session window has focus; the blur gives size and layout back (design F13 section 3 as changed by the addendum)', () => {
   const win = (r, id = '@1') => r.world.wins.get(id);
-  const sizesOf = (r, at) => r.argv(at).filter((a) => a[0] === 'resize-window').map((a) => a.slice(3).join(' '));
+  const sizesOf = (r, at) => r.inner(at).filter((a) => a[0] === 'resize-window').map((a) => a.slice(3).join(' '));
   const count = (r, name, at = 0) => r.names(at).filter((n) => n === name).length;
   const KEYS = ['v', 'nonce', 'window', 'pane', 'panes', 'zoomed0', 'active0', 'width0', 'height0', 'size0', 'layout0', 'layout1', 'cols', 'rows', 'resized', 'userZoom', 'at'];
   const CHANGES = new Set(['size', 'optUnset', 'optSet', 'select', 'zoom', 'tag', 'untag', 'focus']);
   /** every tmux change of a stretch of the call log, in order, as argv */
-  const changes = (r, at = 0) => r.world.calls.slice(at).filter((c) => CHANGES.has(c.name)).map((c) => c.argv);
+  const changes = (r, at = 0) => r.world.calls.slice(at).filter((c) => CHANGES.has(c.name)).map((c) => c.inner); // 0.6.0 (FITBGAP): the change of a fenced call
   /** a take of a squeezed window: its own listing, the in-lock listing, the option check, the layout (the one to put back), the resize, the read-back */
   const TAKE_SQ = ['list', 'list', 'option', 'layout', 'size', 'list', 'layout'];
   /** a give of a squeezed window: its own listing, the in-lock listing, R3, R4, the layout, a look at the zoom, the zoom, the read-back */
@@ -4624,7 +4745,7 @@ describe('F15: any pane may be squeezed while the session window has focus; the 
         await r.putf('%2', 100, 30, true, false); // the heartbeat keeps the lease
         const mark = r.at();
         await r.tick();
-        assert.deepEqual(r.names(mark), ['list'], `the watch waits at ${t - first} ms after the first take`);
+        assert.deepEqual(r.names(mark), ['list', 'tag'], `the watch waits at ${t - first} ms after the first take`);
       }
       r.clock.t = first + 60000;
       await r.putf('%2', 100, 30, true, false);
@@ -4779,9 +4900,10 @@ describe('F15: any pane may be squeezed while the session window has focus; the 
     test('(+) a crash while squeezed: recover puts the window back with layout0 (the layout of the take is memory only)', async () => {
       const { r, before } = await squeezed();
       const fresh = r.make();
+      r.clock.t += 30_000; // 0.6.0 (FITB): at start only a mark 30 s old is taken
       const at = r.at();
       assert.deepEqual(await fresh.recover(), { released: 1, dropped: 0 });
-      assert.deepEqual(r.names(at), REL_FULL);
+      assert.deepEqual(r.names(at), ['list', 'tag', ...REL_FULL], '0.6.0 (FITBGAP): the claim and the listing after it come first'); // was REL_FULL
       assert.deepEqual(changes(r, at).find((a) => a[0] === 'select-layout'), ['select-layout', '-t', '@1', '--', before.layout]);
       assert.deepEqual(r.world.snap('@1'), before);
     });
@@ -4913,7 +5035,7 @@ describe('F15: any pane may be squeezed while the session window has focus; the 
 // `terminal` makes every window count as one a terminal shows and no request as focused, `off` holds no lease. No new tmux argv.
 describe('P2: the Fit mode (auto, fill, terminal, off)', () => {
   const win = (r, id = '@1') => r.world.wins.get(id);
-  const sizesOf = (r, at) => r.argv(at).filter((a) => a[0] === 'resize-window').map((a) => a.slice(1).join(' '));
+  const sizesOf = (r, at) => r.inner(at).filter((a) => a[0] === 'resize-window').map((a) => a.slice(1).join(' '));
   const MUTATIONS = ['size', 'optUnset', 'optSet', 'select', 'zoom', 'tag', 'untag', 'focus'];
   const mutated = (r, at) => r.names(at).filter((n) => MUTATIONS.includes(n));
   /** a give / take from the watch: its own listing, the in-lock listing, [the option check,] the resize (back), the read-back */
@@ -4939,7 +5061,7 @@ describe('P2: the Fit mode (auto, fill, terminal, off)', () => {
     const r = shown3();
     r.fit.setMode('fill');
     assert.deepEqual(await r.putf('%7', 120, 40, false), modeAns('fill', 'fitted', 'terminal', 120, 40, 1));
-    assert.deepEqual(r.argv().filter((a) => a[0] === 'resize-window'), [['resize-window', '-t', '@3', '-x', '120', '-y', '40']]);
+    assert.deepEqual(r.inner().filter((a) => a[0] === 'resize-window'), [['resize-window', '-t', '@3', '-x', '120', '-y', '40']]);
     assert.deepEqual([win(r, '@3').width, win(r, '@3').height, win(r, '@3').sizeOpt], [120, 40, 'manual']);
     assert.equal(r.lease(r.tag('@3')).resized, true);
   });
@@ -4994,7 +5116,8 @@ describe('P2: the Fit mode (auto, fill, terminal, off)', () => {
     const at = r.at();
     await r.tick();
     assert.deepEqual(r.names(at), GIVE);
-    assert.deepEqual(r.argv(at).slice(2, 4), [['resize-window', '-t', '@2', '-x', '80', '-y', '24'], ['set-option', '-wu', '-t', '@2', 'window-size']]);
+    assert.deepEqual(r.inner(at).slice(2, 4), [['resize-window', '-t', '@2', '-x', '80', '-y', '24'], ['set-option', '-wu', '-t', '@2', 'window-size']]);
+    assert.deepEqual(r.argv(at).slice(2, 4), [FO('@2', nonce, 'resize-window -t @2 -x 80 -y 24'), FO('@2', nonce, 'set-option -wu -t @2 window-size')], '0.6.0 (FITBGAP): fenced on the lease');
     assert.deepEqual([win(r, '@2').width, win(r, '@2').height, win(r, '@2').sizeOpt], [80, 24, null]);
     assert.equal(r.tag('@2'), nonce, 'the lease and the tag stay');
     assert.equal(r.lease(nonce).resized, false);
@@ -5015,7 +5138,8 @@ describe('P2: the Fit mode (auto, fill, terminal, off)', () => {
       await r.putf('%4', 100, 30, true, false);
       await r.tick();
     }
-    assert.deepEqual(mutated(r, at), []);
+    const nonce = win(r, '@2').tag.split('.')[0];
+    assert.deepEqual(r.world.calls.slice(at).filter((c) => MUTATIONS.includes(c.name) && !(c.name === 'tag' && !c.locked && c.inner.at(-1).startsWith(`${nonce}.`))), []); // 0.6.0 (FITB): only the holder's rewrite of its own tag
     assert.deepEqual([win(r, '@2').width, win(r, '@2').height], [80, 24]);
   });
 
@@ -5104,7 +5228,7 @@ describe('P2: the Fit mode (auto, fill, terminal, off)', () => {
     assert.equal(r.fit.size(), 2);
     const at = r.at();
     await r.fit.setMode('off');
-    const lines = r.argv(at).map((a) => a.join(' '));
+    const lines = r.inner(at).map((a) => a.join(' '));
     for (const want of [
       'resize-pane -Z -t %2', 'resize-window -t @1 -x 200 -y 50', 'set-option -wu -t @1 window-size', 'set-option -wu -t @1 @nika-fit',
       'resize-window -t @2 -x 80 -y 24', 'set-option -wu -t @2 window-size', 'set-option -wu -t @2 @nika-fit',
@@ -5181,9 +5305,10 @@ describe('P2: the Fit mode (auto, fill, terminal, off)', () => {
     await r.put('%2', 220, 60);
     const again = r.make(); // the new server process
     again.setMode('off');
+    r.clock.t += 30_000; // 0.6.0 (FITB): at start only a mark 30 s old is taken
     const at = r.at();
     assert.deepEqual(await again.recover(), { released: 1, dropped: 0 });
-    assert.deepEqual(r.names(at), REL_FULL);
+    assert.deepEqual(r.names(at), ['list', 'tag', ...REL_FULL], '0.6.0 (FITBGAP): the claim and the listing after it come first'); // was REL_FULL
     assert.deepEqual(r.world.snap('@1'), before);
     assert.deepEqual(r.files(), []);
   });
@@ -5253,38 +5378,39 @@ describe('P2: the Fit mode (auto, fill, terminal, off)', () => {
     assert.deepEqual(await r.putf('%7', 120, 40, false), ans('terminal', null, 200, 50, 1), 'Auto leaves the window to the terminal');
     const t0 = r.clock.t;
     const beat = () => r.putf('%7', 120, 40, false, false); // at the held size: answered from memory, the watch does the moves
+    const due = (list) => ((r.clock.t - t0) % 5000 === 0 ? BEAT(list) : list); // 0.6.0 (FITB): a tick a second, so the tag is written at every fifth
     for (let i = 0; i < 12; i += 1) {
       r.clock.t = t0 + 1000 * (2 * i + 1);
       await beat();
       r.fit.setMode('fill');
       let at = r.at();
       await r.tick();
-      assert.deepEqual(r.names(at), TAKE, `take ${i + 1}`);
+      assert.deepEqual(r.names(at), due(TAKE), `take ${i + 1}`);
       assert.deepEqual(await beat(), modeAns('fill', 'fitted', 'terminal', 120, 40, 1), `take ${i + 1}`);
       r.clock.t = t0 + 1000 * (2 * i + 2);
       await beat();
       r.fit.setMode('auto'); // the page's own focus (false) decides again: the size goes back
       at = r.at();
       await r.tick();
-      assert.deepEqual(r.names(at), GIVE, `give ${i + 1}`);
+      assert.deepEqual(r.names(at), due(GIVE), `give ${i + 1}`);
     }
     r.clock.t = t0 + 25000;
     await beat();
     r.fit.setMode('fill');
     let at = r.at();
     await r.tick();
-    assert.deepEqual(r.names(at), ['list'], 'the 13th take waits: no lock, no resize');
+    assert.deepEqual(r.names(at), ['list', 'tag'], 'the 13th take waits: no lock, no resize');
     assert.deepEqual(await beat(), modeAns('fill', 'terminal', 'switching', 200, 50, 1));
     r.clock.t = t0 + 40000;
     await beat();
     at = r.at();
     await r.tick();
-    assert.deepEqual(r.names(at), ['list'], 'the watch waits too');
+    assert.deepEqual(r.names(at), ['list', 'tag'], 'the watch waits too');
     r.clock.t = t0 + 1000 + 60000; // a minute after the first take
     await beat();
     at = r.at();
     await r.tick();
-    assert.deepEqual(r.names(at), TAKE, 'the minute is free: taken');
+    assert.deepEqual(r.names(at), BEAT(TAKE), 'the minute is free: taken');
     assert.deepEqual(await beat(), modeAns('fill', 'fitted', 'terminal', 120, 40, 1));
   });
 
@@ -6226,4 +6352,1952 @@ describe('P2: the Fit mode (auto, fill, terminal, off)', () => {
     assert.deepEqual([fit.size(), r.tag(), r.files()], [0, '', []], 'the off tick gave the window back');
     assert.deepEqual([win(r).width, win(r).height, win(r).sizeOpt, win(r).zoomed, win(r).active], [200, 50, null, false, '%1']);
   });
+});
+
+// ---- 0.6.0 (FITB): one nika app at a time fits a tmux window ---------------------------------------------------------------
+const X_SIZE = { cols: 220, rows: 60 };
+const Y_SIZE = { cols: 230, rows: 65 }; // at least as big as X's window, which a takeover with no lease file leaves at X's size
+const NONCE = '0123456789abcdef';
+const secs = (t) => Math.floor(t / 1000);
+const refused = () => tmuxErr('error connecting to /tmp/tmux-1/default (Connection refused)');
+const ask = (fit, size, open = false) => fit.hold('%2', { ...size, open });
+const said = (res) => `${res.body.fit?.state}/${res.body.fit?.reason}`;
+
+/** Two app runs over one tmux world: X is `r.fit` with the rig's timer; Y has its own timer, and with `other` its own state dir. */
+function pair({ setup, other = false } = {}) {
+  const r = rig(setup);
+  const timer = { fn: null, ms: null, on: false, starts: 0 };
+  const p = { r, x: r.fit, timer, calls: [], before: null, busy: 0, dir: r.dir };
+  const exec = async (cmd, args) => {
+    const name = shape(args.slice(1));
+    p.calls.push(name);
+    const err = p.before?.(name, args.slice(1)); // what Y's tmux call meets: an error to throw, or a change of the world just before it
+    if (err) throw err;
+    const held = p.gate?.(name, args.slice(1)); // 0.6.0 (FITBGAP): a promise holds Y's call until it settles (what another app does meanwhile)
+    if (held) await held;
+    return r.world.exec(cmd, args);
+  };
+  const lock = async (id, fn) => {
+    if (p.busy > 0) {
+      p.busy -= 1;
+      throw Object.assign(new Error('pane busy'), { code: 'EPANEBUSY' });
+    }
+    return r.world.lock(id, fn);
+  };
+  if (other) {
+    p.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nika-fit-'));
+    r.dirs.push(p.dir);
+  }
+  p.y = r.make({ exec, lock, timer, stateDir: p.dir });
+  p.files = () => (fs.existsSync(path.join(p.dir, 'fit')) ? fs.readdirSync(path.join(p.dir, 'fit')).sort() : []);
+  /** Y's calls that change tmux, since index `from` of its calls. */
+  p.changes = (from = 0) => p.calls.slice(from).filter((n) => MUTATING.has(n));
+  return p;
+}
+
+/** `n` seconds of running apps: each 1 s watch fires, and each page beats its app every 5 s. `x` / `y` = the page's size, null when that app is gone. Returns Y's answers. */
+async function seconds(p, n, { x = null, y = null } = {}) {
+  const answers = [];
+  for (let s = 1; s <= n; s += 1) {
+    p.r.clock.t += 1000;
+    if (x && p.r.sched.on) await p.r.sched.fn();
+    if (y && p.timer.on) await p.timer.fn();
+    if (s % 5 === 0) {
+      if (x) await ask(p.x, x);
+      if (y) answers.push(said(await ask(p.y, y)));
+    }
+  }
+  return answers;
+}
+
+/** X fits @1 and is killed (its timer and page are never driven again); Y's page looks 10 s and 15 s later. Returns the two answers. */
+async function crashThenLook(p) {
+  await ask(p.x, X_SIZE, true);
+  p.r.clock.t += 10_000;
+  const first = await ask(p.y, Y_SIZE, true);
+  p.r.clock.t += 5000;
+  return [first, await ask(p.y, Y_SIZE)];
+}
+
+/** An older nika's hold of @1 (0.5.x, and 0.6.0 before this fix): a tag of 16 hex alone and its `fit-` file in this state dir. */
+async function older(r) {
+  await r.put('%2', X_SIZE.cols, X_SIZE.rows);
+  const nonce = r.tag();
+  fs.renameSync(path.join(r.fitDir, r.files()[0]), r.legacy(nonce));
+  r.world.wins.get('@1').tag = nonce;
+  return nonce;
+}
+
+describe('FITB: one nika app per tmux window', () => {
+  const holds = (r, nonce) => [`fit2-${nonce}.json`];
+  const win = (r) => r.world.wins.get('@1');
+
+  describe('the tag carries the time of the holder\'s last write', () => {
+    test('(+) the first tag is the nonce, a dot and the unix seconds of the write, and the holder reads that value as its own window', async () => {
+      const r = rig();
+      r.clock.t = 1_234_567_890;
+      await r.put('%2', 220, 60);
+      const nonce = r.tag();
+      assert.equal(r.raw(), `${nonce}.1234567`);
+      assert.deepEqual(r.inner().find((a) => a[0] === 'set-option' && a.includes('@nika-fit')), ['set-option', '-w', '-t', '@1', '@nika-fit', `${nonce}.1234567`]);
+      assert.deepEqual(r.argv().find((a) => a[0] === 'if-shell' && a[5].includes('@nika-fit')), FI('@1', '', `set-option -w -t @1 @nika-fit ${nonce}.1234567`), '0.6.0 (FITBGAP): the first mark is written only onto a window with no mark');
+      assert.equal(said(await r.put('%2', 230, 60, false)), 'fitted/null');
+      assert.equal(r.tag(), nonce, 'the same lease');
+    });
+
+    test('(+) a tag of another app in that format, up to 12 digits, is read as a nika mark: app, not a foreign tag', async () => {
+      for (const beat of [1000, 999_999_999_999]) {
+        const r = rig((w) => { w.wins.get('@1').tag = `${NONCE}.${beat}`; });
+        assert.equal(said(await r.put('%2', 220, 60)), 'app/null', String(beat));
+        assert.deepEqual(r.names(), ['list']);
+        assert.equal(r.raw(), `${NONCE}.${beat}`);
+      }
+    });
+
+    test('(\u2212) a value that is not the nonce alone, or the nonce, a dot and 1 to 12 digits, is foreign: nothing is changed', async () => {
+      for (const tag of [`${NONCE}.`, `${NONCE}.1234567890123`, `${NONCE.toUpperCase()}.1000`, `${NONCE}.1000x`, `${NONCE}.10.5`, `${NONCE} 1000`, `${NONCE}.-1`, `x${NONCE}.1000`]) {
+        const r = rig((w) => { w.wins.get('@1').tag = tag; });
+        assert.deepEqual(await r.put('%2', 220, 60), ans('blocked', 'foreign-tag', 66, 50, 3), tag);
+        assert.deepEqual(r.names(), ['list'], tag);
+        assert.equal(r.raw(), tag);
+      }
+    });
+
+    test('(\u2212) the tag builder refuses a time that is not an integer from 0 to 999999999999', () => {
+      // 0.6.0 (FITBGAP): the builder is DO.tag, the change as text for a fenced call (was ARGV.tag, a plain argv)
+      assert.equal(fitModule.DO.tag('@1', NONCE, 0), `set-option -w -t @1 @nika-fit ${NONCE}.0`);
+      assert.equal(fitModule.DO.tag('@1', NONCE, 999_999_999_999).endsWith(` ${NONCE}.999999999999`), true);
+      for (const bad of [-1, 1.5, 1e12, Number.NaN, '5', undefined, null]) assert.throws(() => fitModule.DO.tag('@1', NONCE, bad), TypeError, String(bad));
+      assert.throws(() => fitModule.DO.tag('@1', `${NONCE}.1`, 5), TypeError);
+    });
+  });
+
+  describe('the holder writes its tag again', () => {
+    test('(+) every 5 s from the watch, not at every tick, outside the pane lock, and it stays the holder', async () => {
+      const r = rig();
+      const before = r.world.snap('@1');
+      await r.put('%2', 220, 60);
+      const nonce = r.tag();
+      const at = r.at();
+      const locks = r.world.lockIds.length;
+      const written = () => r.world.calls.slice(at).filter((c) => c.name === 'tag');
+      for (let s = 1; s <= 12; s += 1) {
+        r.clock.t += 1000;
+        await r.tick();
+        assert.equal(written().length, Math.floor(s / 5), `after ${s} s`);
+        if (s % 5 === 0) assert.equal(said(await r.put('%2', 220, 60, false)), 'fitted/null');
+      }
+      assert.deepEqual(written().map((c) => [c.inner.at(-1), c.locked]), [[`${nonce}.1005`, 0], [`${nonce}.1010`, 0]]);
+      assert.equal(r.world.lockIds.length, locks, 'no pane lock was taken');
+      assert.deepEqual([r.fit.size(), r.raw(), r.logs], [1, `${nonce}.1010`, []]);
+      await r.fit.release('%2');
+      assert.deepEqual(r.world.snap('@1'), before);
+    });
+
+    test('(+) a clock that went back: the next tick writes the tag at once', async () => {
+      const r = rig();
+      await r.put('%2', 220, 60);
+      const nonce = r.tag();
+      r.clock.t -= 60_000;
+      await r.tick();
+      assert.equal(r.raw(), `${nonce}.940`);
+      assert.equal(r.fit.size(), 1);
+    });
+
+    test('(\u2212) a tick that lists another nonce writes nothing: the lease is dropped and the other tag is left alone', async () => {
+      const r = rig();
+      await r.put('%2', 220, 60);
+      win(r).tag = `${NONCE}.1000`;
+      r.clock.t += 6000;
+      const at = r.at();
+      await r.tick();
+      assert.deepEqual(r.names(at), ['list']);
+      assert.deepEqual([r.fit.size(), r.raw()], [0, `${NONCE}.1000`]);
+    });
+
+    test('(\u2212) a DELETE that waits behind a running resize while a rewrite is due: nothing is written after the untag', async () => {
+      const r = rig();
+      await r.put('%2', 220, 60);
+      let open;
+      const gate = new Promise((res) => { open = res; });
+      r.world.block = (name) => (name === 'size' ? gate : undefined);
+      const renew = r.put('%2', 230, 60, false);
+      await until(() => r.names().at(-1) === 'size');
+      const del = r.fit.release('%2');
+      r.clock.t += 6000;
+      await r.tick();
+      r.world.block = null;
+      open();
+      await renew;
+      await del;
+      await r.tick();
+      const names = r.names();
+      assert.ok(names.lastIndexOf('tag') < names.lastIndexOf('untag'), names.join(' '));
+      assert.deepEqual([r.fit.size(), r.raw()], [0, '']);
+    });
+
+    test('(\u2212) a rewrite that is under way when the DELETE comes finishes first: the untag is the last change of the tag', async () => {
+      const r = rig();
+      await r.put('%2', 220, 60);
+      const at = r.at();
+      let open;
+      const gate = new Promise((res) => { open = res; });
+      r.world.block = (name) => (name === 'tag' ? gate : undefined);
+      r.clock.t += 6000;
+      const tick = r.tick();
+      await until(() => r.names(at).includes('tag'));
+      const del = r.fit.release('%2');
+      await new Promise((res) => setImmediate(res));
+      assert.ok(!r.names(at).includes('untag'), 'the release waits for the rewrite');
+      r.world.block = null;
+      open();
+      await tick;
+      await del;
+      const names = r.names(at);
+      assert.ok(names.indexOf('tag') < names.indexOf('untag'));
+      assert.equal(names.lastIndexOf('tag'), names.indexOf('tag'));
+      assert.equal(r.raw(), '');
+    });
+
+    test('(\u2212) a failed rewrite is logged as step beat without the value, changes nothing else, and the next tick tries again', async () => {
+      const r = rig();
+      await r.put('%2', 220, 60);
+      const nonce = r.tag();
+      r.clock.t += 5000;
+      r.world.fail = (name) => name === 'tag';
+      await r.tick();
+      assert.deepEqual(r.logs, ['nika: fit @1 %2 beat failed (1)']);
+      assert.deepEqual([r.fit.size(), r.raw(), r.files()], [1, `${nonce}.1000`, holds(r, nonce)]);
+      r.world.fail = null;
+      r.clock.t += 1000;
+      await r.tick();
+      assert.equal(r.raw(), `${nonce}.1006`);
+    });
+
+    test('(+) a rewrite that keeps failing is logged once for each run of failures, and its recovery once', async () => {
+      const r = rig();
+      await r.put('%2', 220, 60);
+      await r.put('%4', 100, 30);
+      /** `n` seconds of the watch, with both pages beating every 5 s. */
+      const run = async (n) => {
+        for (let s = 0; s < n; s += 1) {
+          r.clock.t += 1000;
+          await r.tick();
+          if (r.clock.t % 5000 === 0) { await r.put('%2', 220, 60, false); await r.put('%4', 100, 30, false); }
+        }
+      };
+      const tries = () => r.world.calls.filter((c) => c.name === 'tag').length;
+      r.world.fail = (name) => name === 'tag';
+      const before = tries();
+      await run(8);
+      assert.equal(tries() - before, 8, 'each lease tried at 4 ticks');
+      const failed = ['nika: fit @1 %2 beat failed (1)', 'nika: fit @2 %4 beat failed (1)'];
+      assert.deepEqual(r.logs, failed);
+      r.world.fail = null;
+      await run(1);
+      const both = [...failed, 'nika: fit @1 %2 beat recovered', 'nika: fit @2 %4 beat recovered'];
+      assert.deepEqual(r.logs, both);
+      r.world.fail = (name) => name === 'tag';
+      await run(6);
+      r.world.fail = null;
+      await run(6);
+      assert.deepEqual(r.logs, [...both, ...both], 'a later run of failures of the same leases is logged again, and its end'); // 0.6.0 (FITB): for each run
+      assert.equal(r.fit.size(), 2);
+    });
+
+    test('(+) a second run of failed rewrites of one lease is logged again: failed, recovered, failed, recovered', async () => {
+      const r = rig();
+      await r.put('%2', 220, 60);
+      /** `n` seconds of the watch, with the page beating every 5 s; answers how many rewrites were tried. */
+      const run = async (n) => {
+        const tries = () => r.world.calls.filter((c) => c.name === 'tag').length;
+        const before = tries();
+        for (let s = 0; s < n; s += 1) {
+          r.clock.t += 1000;
+          await r.tick();
+          if (r.clock.t % 5000 === 0) await r.put('%2', 220, 60, false);
+        }
+        return tries() - before;
+      };
+      const failed = 'nika: fit @1 %2 beat failed (1)';
+      const recovered = 'nika: fit @1 %2 beat recovered';
+      for (const logs of [[failed, recovered], [failed, recovered, failed, recovered]]) {
+        r.world.fail = (name) => name === 'tag';
+        assert.equal(await run(6), 2, 'two writes failed'); // 0.6.0 (FITB): due 5 s after the last write that worked
+        assert.deepEqual(r.logs, logs.slice(0, -1), 'one line for the two of them');
+        r.world.fail = null;
+        assert.equal(await run(1), 1, 'one write worked');
+        assert.deepEqual(r.logs, logs);
+      }
+      assert.equal(await run(6), 1, 'a later write that works');
+      assert.equal(r.logs.length, 4, 'and it adds no line');
+      assert.equal(r.fit.size(), 1);
+    });
+  });
+
+  describe('a watch tick that waits for busy pane locks', () => {
+    /**
+     * X holds `busy` windows that get a user change and, last in the watch's order, @1. Each of their pane locks is busy for 5 s and then gives
+     * up (session-control.js), so one tick releases them back to back. X's mark of @1 is `age` s old when that tick starts; Y looks at @1 every 5 s,
+     * with the same panel size as X.
+     */
+    async function stalledTick({ busy, age }) {
+      const panes = ['%4', '%5', '%6', '%7'].slice(0, busy);
+      const windows = panes.map((_, i) => `@${i + 2}`);
+      const r = rig((w) => { for (let i = 1; i < busy; i += 1) w.add(windows[i], [[panes[i], 'claude']], 80, 24); });
+      const stuck = new Set();
+      const gates = []; // one per pane lock now being waited for: calling it ends that wait
+      const lock = async (id, fn) => {
+        if (!stuck.has(id)) return r.world.lock(id, fn);
+        await new Promise((res) => gates.push(res));
+        throw Object.assign(new Error('pane busy'), { code: 'EPANEBUSY' });
+      };
+      const x = r.make({ lock });
+      const timer = { fn: null, ms: null, on: false, starts: 0 };
+      const y = r.make({ timer });
+      for (const pane of [...panes, '%2']) assert.equal(said(await x.hold(pane, { ...X_SIZE, open: true })), 'fitted/null', pane);
+      const mine = r.tag();
+      for (const [i, pane] of panes.entries()) {
+        stuck.add(pane);
+        r.world.wins.get(windows[i]).width = 150; // a size change is the user's: this tick releases the window
+      }
+      r.clock.t += age * 1000;
+      let ended = false;
+      const tick = r.sched.fn().then(() => { ended = true; });
+      await until(() => gates.length === 1);
+      const looks = [];
+      let theirs = null;
+      for (let s = 1; !ended; s += 1) {
+        assert.ok(s <= 5 * busy, 'the tick ends once every lock has given up');
+        r.clock.t += 1000;
+        if (timer.on) await timer.fn();
+        if (s % 5 !== 0) continue;
+        // X's page beats @1 (a heartbeat at the held size asks tmux nothing, so it does not tell X who holds the window), then Y looks
+        await x.hold('%2', { ...X_SIZE, open: false });
+        looks.push(said(await y.hold('%2', { ...X_SIZE, open: looks.length === 0 })));
+        if (!theirs && r.tag() !== mine) theirs = r.tag();
+        gates.shift()();
+        await until(() => ended || gates.length === 1);
+      }
+      await tick;
+      stuck.clear(); // the locks are free again: one more second of both watches, Y's first, then both pages ask
+      r.clock.t += 1000;
+      if (timer.on) await timer.fn();
+      await r.sched.fn();
+      const pages = [said(await x.hold('%2', { ...X_SIZE, open: false })), said(await y.hold('%2', { ...X_SIZE, open: false }))];
+      const files = r.files().filter((f) => JSON.parse(fs.readFileSync(path.join(r.fitDir, f), 'utf8')).window === '@1');
+      return { mine, theirs, looks, end: { bad: r.world.bad, tag: r.tag(), pages, files } };
+    }
+    const keeps = ({ mine, theirs, looks, end }) => {
+      assert.deepEqual(end, { bad: [], tag: mine, pages: ['fitted/null', 'app/null'], files: [`fit2-${mine}.json`] });
+      assert.deepEqual([theirs, looks.filter((l) => l !== 'app/null')], [null, []]);
+    };
+    const handsOver = ({ theirs, looks, end }) => {
+      assert.ok(theirs && looks.includes('fitted/null'), `the other app took @1 over: ${looks.join(' ')}`);
+      assert.deepEqual(end, { bad: [], tag: theirs, pages: ['app/null', 'fitted/null'], files: [`fit2-${theirs}.json`] });
+    };
+
+    test('(\u2212) another nonce on a window the tick reaches after a release: nothing is written over it', async () => {
+      const r = rig();
+      await r.put('%4', 100, 30); // @2, first in the watch's order
+      await r.put('%2', 220, 60); // @1
+      r.world.wins.get('@2').width = 150; // the user's change: this tick releases @2 and waits for that
+      win(r).tag = `${NONCE}.1000`;
+      r.clock.t += 6000;
+      await r.tick();
+      assert.deepEqual([r.world.bad, r.raw(), r.fit.size()], [[], `${NONCE}.1000`, 0]);
+    });
+
+    test('(\u2212) no rewrite is queued behind a request that is still running: it would be written after that request, from an old listing', async () => {
+      const r = rig();
+      let giveUp = null; // set while a pane lock is waited for: calling it ends that wait
+      let busy = false;
+      const x = r.make({ lock: async (id, fn) => {
+        if (!busy) return r.world.lock(id, fn);
+        await new Promise((res) => { giveUp = res; });
+        throw Object.assign(new Error('pane busy'), { code: 'EPANEBUSY' });
+      } });
+      await x.hold('%2', { ...X_SIZE, open: true });
+      busy = true;
+      const renew = x.hold('%2', { cols: 230, rows: 60, open: false });
+      await until(() => giveUp !== null);
+      r.clock.t += 6000; // the rewrite is due while the request waits
+      await r.sched.fn();
+      win(r).tag = `${NONCE}.1006`; // another app's mark by the time the request gives up
+      giveUp();
+      await renew;
+      await new Promise((res) => setImmediate(res));
+      assert.deepEqual([r.world.bad, r.raw()], [[], `${NONCE}.1006`]);
+    });
+
+    test('(+) one busy lock: the holder writes its mark in time and keeps the window', async () => {
+      keeps(await stalledTick({ busy: 1, age: 1 }));
+    });
+
+    test('(+) one busy lock, the rewrite due as the tick starts: the holder keeps the window', async () => {
+      keeps(await stalledTick({ busy: 1, age: 5 }));
+    });
+
+    test('(+) two busy locks, the rewrite due as the tick starts: it is written before the waits and the holder keeps the window', async () => {
+      keeps(await stalledTick({ busy: 2, age: 5 }));
+    });
+
+    test('(\u2212) three busy locks: another app takes over, and the late holder writes nothing over its mark', async () => {
+      handsOver(await stalledTick({ busy: 3, age: 1 }));
+    });
+
+    test('(\u2212) four busy locks: another app takes over, and the late holder writes nothing over its mark', async () => {
+      handsOver(await stalledTick({ busy: 4, age: 1 }));
+    });
+  });
+
+  describe('a mark that is fresh', () => {
+    test('(+) the second app answers app, only lists, reads and removes no file, and the holder keeps fitting for 60 s', async () => {
+      const p = pair();
+      await ask(p.x, X_SIZE, true);
+      const nonce = p.r.tag();
+      const first = p.r.raw();
+      fs.writeFileSync(p.r.file(nonce), 'garbage'); // a file that is read and does not parse is removed: it stays, so it is not read
+      assert.deepEqual(await ask(p.y, Y_SIZE, true), ans('app', null, 220, 60, 3, true));
+      const answers = await seconds(p, 60, { x: X_SIZE, y: Y_SIZE });
+      assert.deepEqual(answers, Array(12).fill('app/null'));
+      assert.deepEqual([...new Set(p.calls)], ['list']);
+      assert.deepEqual([p.r.tag(), p.y.size(), p.x.size()], [nonce, 0, 1]);
+      assert.notEqual(p.r.raw(), first, 'the holder\'s time moved');
+      assert.equal(fs.readFileSync(p.r.file(nonce), 'utf8'), 'garbage');
+      assert.equal(said(await ask(p.x, X_SIZE)), 'fitted/null');
+      assert.deepEqual([win(p.r).width, win(p.r).height], [220, 60]);
+    });
+
+    test('(+) it says app in the modes fill and terminal too, with the mode; mode off still answers off', async () => {
+      for (const mode of ['fill', 'terminal']) {
+        const p = pair();
+        await ask(p.x, X_SIZE, true);
+        await p.y.setMode(mode);
+        assert.deepEqual(await ask(p.y, Y_SIZE, true), ans('app', null, 220, 60, 3, true, mode), mode);
+        assert.deepEqual(p.calls, ['list'], mode);
+        await p.y.setMode('off');
+        assert.equal(said(await ask(p.y, Y_SIZE, true)), 'off/null', mode);
+        assert.deepEqual(p.calls, ['list'], mode);
+      }
+    });
+
+    test('(\u2212) Fit again (open: true) does not override it: still app, nothing changed', async () => {
+      const p = pair();
+      await ask(p.x, X_SIZE, true);
+      const raw = p.r.raw();
+      for (let i = 0; i < 3; i += 1) assert.equal(said(await ask(p.y, Y_SIZE, true)), 'app/null');
+      assert.deepEqual(p.changes(), []);
+      assert.equal(p.r.raw(), raw);
+    });
+
+    test('(+) the holder releases its window: the second app fits it at its next beat', async () => {
+      const p = pair();
+      await ask(p.x, X_SIZE, true);
+      assert.equal(said(await ask(p.y, Y_SIZE, true)), 'app/null');
+      await p.x.release('%2');
+      assert.deepEqual(await seconds(p, 5, { y: Y_SIZE }), ['fitted/null']);
+      assert.deepEqual([win(p.r).width, win(p.r).height], [230, 65]);
+    });
+  });
+
+  describe('a mark that is stale', () => {
+    test('(+) a killed holder, its file here: taken over once the mark is 15 s old and was seen unchanged 5 s earlier, by the exact restore', async () => {
+      const p = pair();
+      const before = p.r.world.snap('@1');
+      await ask(p.x, X_SIZE, true);
+      const old = p.r.tag();
+      p.r.clock.t += 10_000;
+      assert.equal(said(await ask(p.y, Y_SIZE, true)), 'app/null');
+      p.r.clock.t += 5000;
+      const at = p.calls.length;
+      assert.deepEqual(await ask(p.y, Y_SIZE), ans('fitted', null, 230, 65, 3));
+      assert.deepEqual(p.calls.slice(at, at + 12), ['list', 'list', 'tag', ...REL_FULL], '0.6.0 (FITBGAP): the look, the lock listing, the claim, the listing after the claim, the restore'); // was ['list', ...REL_FULL]
+      const now_ = p.r.tag();
+      assert.notEqual(now_, old);
+      assert.deepEqual(p.r.files(), holds(p.r, now_), 'the old file is gone');
+      await p.y.release('%2');
+      assert.deepEqual(p.r.world.snap('@1'), before, 'the restore from the file left no trace');
+    });
+
+    test('(+) as seen by two apps: app until the takeover beat, then fitted', async () => {
+      const p = pair();
+      await ask(p.x, X_SIZE, true);
+      assert.deepEqual(await seconds(p, 60, { x: X_SIZE, y: Y_SIZE }), Array(12).fill('app/null'));
+      assert.deepEqual(await seconds(p, 25, { y: Y_SIZE }), ['app/null', 'app/null', 'fitted/null', 'fitted/null', 'fitted/null']);
+      assert.deepEqual(p.r.logs, []);
+    });
+
+    test('(+) a killed holder on another state dir: its tag and window-size are unset inside the pane lock, then the window is fitted', async () => {
+      const p = pair({ other: true });
+      await ask(p.x, X_SIZE, true);
+      const old = p.r.tag();
+      p.r.clock.t += 10_000;
+      assert.equal(said(await ask(p.y, Y_SIZE, true)), 'app/null');
+      p.r.clock.t += 5000;
+      const at = p.calls.length;
+      const wat = p.r.at();
+      assert.deepEqual(await ask(p.y, Y_SIZE), ans('fitted', null, 230, 65, 3, true));
+      // 0.6.0 (FITBGAP): the look, the lock listing, the claim, the window-size read (manual: nika's resize left it), its unset, the untag; then the fit starts
+      assert.deepEqual(p.calls.slice(at, at + 8), ['list', 'list', 'tag', 'option', 'optUnset', 'untag', 'list', 'option']); // was ['list', 'list', 'untag', 'optUnset', 'list', 'option']
+      assert.deepEqual(p.r.world.calls.slice(wat + 1, wat + 6).map((c) => [c.name, c.locked]), [['list', 1], ['tag', 1], ['option', 1], ['optUnset', 1], ['untag', 1]]); // was [list, untag, optUnset]
+      assert.notEqual(p.r.tag(), old);
+      assert.deepEqual(p.files(), holds(p.r, p.r.tag()));
+      assert.deepEqual(p.r.files(), holds(p.r, old), 'the dead app\'s file stays in its own dir');
+    });
+
+    test('(\u2212) with no file here a panel smaller than the dead app\'s window does not resize it: the pane stays zoomed at that size', async () => {
+      const p = pair({ other: true });
+      await ask(p.x, X_SIZE, true);
+      p.r.clock.t += 10_000;
+      await ask(p.y, { cols: 230, rows: 55 }, true);
+      p.r.clock.t += 5000;
+      assert.deepEqual(await ask(p.y, { cols: 230, rows: 55 }), ans('zoomed', 'panel-smaller', 220, 60, 3, true));
+      assert.deepEqual(p.changes(), ['tag', 'optUnset', 'untag', 'tag'], '0.6.0 (FITBGAP): the claim first, then the unset, the untag and the new mark'); // was ['untag', 'optUnset', 'tag']
+      assert.deepEqual([win(p.r).width, win(p.r).height, win(p.r).sizeOpt], [220, 60, null]);
+    });
+
+    test('(+) a window-size that cannot be unset is logged, and the window is still fitted', async () => {
+      const p = pair({ other: true });
+      p.before = (name) => (name === 'optUnset' ? tmuxErr('set-option failed') : undefined);
+      const [, taken] = await crashThenLook(p);
+      assert.equal(said(taken), 'fitted/null');
+      assert.deepEqual(p.r.logs, ['nika: fit @1 %2 takeover failed (1)']);
+    });
+
+    test('(+) a holder that stopped writing and wakes after a takeover drops its lease and answers app: a handover, not a fight', async () => {
+      const p = pair();
+      await crashThenLook(p);
+      const taken = p.r.tag();
+      const at = p.r.at();
+      await p.r.sched.fn();
+      assert.deepEqual(p.r.names(at), ['list']);
+      assert.equal(p.x.size(), 0);
+      assert.equal(said(await ask(p.x, X_SIZE)), 'app/null');
+      assert.deepEqual([p.r.tag(), p.y.size()], [taken, 1]);
+    });
+
+    test('(\u2212) 15 s old at the first look is not enough, and nor is a look 4 s after the first', async () => {
+      const p = pair();
+      await ask(p.x, X_SIZE, true);
+      p.r.clock.t += 15_000;
+      assert.equal(said(await ask(p.y, Y_SIZE, true)), 'app/null');
+      p.r.clock.t += 4000;
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'app/null');
+      assert.deepEqual(p.changes(), []);
+      p.r.clock.t += 1000;
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'fitted/null');
+    });
+
+    test('(\u2212) a mark 14 s old is fresh however long this app has been looking', async () => {
+      const p = pair();
+      await ask(p.x, X_SIZE, true);
+      assert.equal(said(await ask(p.y, Y_SIZE, true)), 'app/null');
+      for (const step of [7000, 7000]) {
+        p.r.clock.t += step;
+        assert.equal(said(await ask(p.y, Y_SIZE)), 'app/null');
+      }
+      assert.deepEqual(p.changes(), []);
+    });
+
+    test('(\u2212) after a gap of more than 15 s the looks start over: an hour asleep and the mark is not taken at once', async () => {
+      const p = pair();
+      await ask(p.x, X_SIZE, true);
+      assert.equal(said(await ask(p.y, Y_SIZE, true)), 'app/null');
+      p.r.clock.t += 3_600_000;
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'app/null');
+      assert.deepEqual(p.changes(), []);
+      p.r.clock.t += 5000;
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'fitted/null', 'nobody wrote the mark since: two looks later it is taken');
+    });
+
+    test('(\u2212) a time in the future (the clock went back) is fresh', async () => {
+      const p = pair({ setup: (w) => { w.wins.get('@1').tag = `${NONCE}.2000`; } });
+      for (let i = 0; i < 6; i += 1) {
+        assert.equal(said(await ask(p.y, Y_SIZE, i === 0)), 'app/null', String(i));
+        p.r.clock.t += 5000;
+      }
+      assert.deepEqual(p.changes(), []);
+    });
+
+    test('(\u2212) a value that changed since the last look is not stale, however old its time is', async () => {
+      const p = pair();
+      for (let i = 0; i < 6; i += 1) {
+        win(p.r).tag = `${NONCE}.${secs(p.r.clock.t) - 20}`;
+        assert.equal(said(await ask(p.y, Y_SIZE, i === 0)), 'app/null', String(i));
+        p.r.clock.t += 5000;
+      }
+      assert.deepEqual(p.changes(), []);
+    });
+
+    test('(\u2212) the holder writes between the decision and the first read of the restore: app, nothing changed, the file stays', async () => {
+      const p = pair();
+      await ask(p.x, X_SIZE, true);
+      const nonce = p.r.tag();
+      const held = p.r.world.snap('@1');
+      p.r.clock.t += 10_000;
+      await ask(p.y, Y_SIZE, true);
+      p.r.clock.t += 5000;
+      let lists = 0;
+      p.before = (name) => { if (name === 'list' && ++lists === 2) win(p.r).tag = `${nonce}.${secs(p.r.clock.t)}`; };
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'app/null');
+      assert.equal(lists, 2);
+      assert.deepEqual(p.changes(), []);
+      assert.deepEqual({ ...p.r.world.snap('@1'), tag: '' }, { ...held, tag: '' });
+      assert.deepEqual(p.r.files(), holds(p.r, nonce));
+    });
+
+    test('(\u2212) a file here and another mark at the listing inside the lock: app, nothing changed, and the try does not count', async () => {
+      const p = pair();
+      await ask(p.x, X_SIZE, true);
+      const nonce = p.r.tag();
+      p.r.clock.t += 10_000;
+      await ask(p.y, Y_SIZE, true);
+      p.r.clock.t += 5000;
+      let lists = 0;
+      p.before = (name) => { if (name === 'list' && ++lists === 2) win(p.r).tag = `${NONCE}.${secs(p.r.clock.t)}`; };
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'app/null'); // 0.6.0 (FITB): another app holds it now
+      assert.equal(lists, 2);
+      assert.deepEqual(p.changes(), []);
+      assert.deepEqual([p.r.tag(), p.y.size(), p.r.files()], [NONCE, 0, []]);
+      // the first mark is on the window again, long unwritten: the try above did not count, so it is taken over, not blocked
+      p.before = null;
+      win(p.r).tag = `${nonce}.${secs(p.r.clock.t) - 20}`;
+      p.r.clock.t += 5000;
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'app/null', 'the first look at this value');
+      p.r.clock.t += 5000;
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'fitted/null');
+    });
+
+    test('(\u2212) a file here and the window gone at the listing inside the lock: one app answer, then 404, nothing changed', async () => {
+      const p = pair();
+      await ask(p.x, X_SIZE, true);
+      p.r.clock.t += 10_000;
+      await ask(p.y, Y_SIZE, true);
+      p.r.clock.t += 5000;
+      let lists = 0;
+      p.before = (name) => { if (name === 'list' && ++lists === 2) p.r.world.wins.delete('@1'); };
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'app/null'); // 0.6.0 (FITB): nothing was taken over
+      assert.equal(lists, 2);
+      assert.equal((await ask(p.y, Y_SIZE)).status, 404);
+      assert.deepEqual(p.changes(), []);
+      assert.deepEqual([p.y.size(), p.r.files()], [0, []]);
+    });
+
+    test('(\u2212) a file here and the mark off the window at the listing inside the lock: one app answer, then the next look fits', async () => {
+      const p = pair();
+      await ask(p.x, X_SIZE, true);
+      p.r.clock.t += 10_000;
+      await ask(p.y, Y_SIZE, true);
+      p.r.clock.t += 5000;
+      let lists = 0;
+      p.before = (name) => { if (name === 'list' && ++lists === 2) win(p.r).tag = ''; };
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'app/null'); // 0.6.0 (FITB): nothing was taken over
+      assert.equal(lists, 2);
+      assert.deepEqual(p.changes(), []);
+      assert.deepEqual([p.y.size(), p.r.files()], [0, []]);
+      p.before = null;
+      p.r.clock.t += 5000;
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'fitted/null');
+    });
+
+    test('(\u2212) no file here and the value changed in the listing inside the lock: app, nothing changed', async () => {
+      const p = pair({ other: true });
+      await ask(p.x, X_SIZE, true);
+      const nonce = p.r.tag();
+      p.r.clock.t += 10_000;
+      await ask(p.y, Y_SIZE, true);
+      p.r.clock.t += 5000;
+      let lists = 0;
+      p.before = (name) => { if (name === 'list' && ++lists === 2) win(p.r).tag = `${nonce}.${secs(p.r.clock.t)}`; };
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'app/null');
+      assert.equal(lists, 2);
+      assert.deepEqual(p.changes(), []);
+      assert.deepEqual([win(p.r).sizeOpt, p.r.tag()], ['manual', nonce]);
+    });
+
+    test('(\u2212) a mark of 16 hex alone, or a foreign value, is never taken over however long it stays', async () => {
+      for (const tag of [NONCE, 'not-a-nonce']) {
+        const p = pair({ setup: (w) => { w.wins.get('@1').tag = tag; } });
+        for (let i = 0; i < 6; i += 1) {
+          assert.equal(said(await ask(p.y, Y_SIZE, i === 0)), 'blocked/foreign-tag', tag);
+          p.r.clock.t += 5000;
+        }
+        assert.deepEqual(p.changes(), []);
+        assert.equal(p.r.raw(), tag);
+      }
+    });
+
+    test('(\u2212) a file here that names another window is not applied and nothing is changed: blocked / foreign-tag', async () => {
+      const r = rig((w) => { w.wins.get('@1').tag = `${NONCE}.900`; });
+      r.plant(`fit2-${NONCE}.json`, goodFile({ window: '@2', pane: '%4', panes: 1, active0: '%4' }));
+      assert.equal(said(await r.put('%2', 220, 60)), 'app/null');
+      r.clock.t += 5000;
+      assert.equal(said(await r.put('%2', 220, 60, false)), 'blocked/foreign-tag');
+      assert.deepEqual(r.names(), ['list', 'list']);
+      assert.deepEqual(r.files(), [`fit2-${NONCE}.json`]);
+    });
+  });
+
+  describe('every stale mark is taken over, through a claim', () => { // 0.6.0 (FITBGAP): was 'at most one takeover of a mark'
+    for (const other of [false, true]) {
+      const where = other ? 'no file here' : 'its file here';
+
+      test(`(+) a refused connect inside the takeover (${where}) answers app, keeps the file, and the next look takes over`, async () => {
+        const p = pair({ other });
+        await ask(p.x, X_SIZE, true);
+        const nonce = p.r.tag();
+        p.r.clock.t += 10_000;
+        await ask(p.y, Y_SIZE, true);
+        p.r.clock.t += 5000;
+        let lists = 0;
+        p.before = (name) => (name === 'list' && ++lists === 2 ? refused() : undefined);
+        assert.equal(said(await ask(p.y, Y_SIZE)), 'app/null');
+        assert.equal(lists, 2);
+        assert.deepEqual(p.changes(), []);
+        assert.deepEqual(p.r.files(), holds(p.r, nonce));
+        p.r.clock.t += 5000;
+        assert.equal(said(await ask(p.y, Y_SIZE)), 'fitted/null');
+      });
+
+      test(`(+) a pane lock that is busy for the takeover (${where}) is 409 busy, and the next look takes over`, async () => {
+        const p = pair({ other });
+        await ask(p.x, X_SIZE, true);
+        p.r.clock.t += 10_000;
+        await ask(p.y, Y_SIZE, true);
+        p.r.clock.t += 5000;
+        p.busy = 1;
+        assert.deepEqual(await ask(p.y, Y_SIZE), BUSY);
+        assert.deepEqual(p.changes(), []);
+        p.r.clock.t += 5000;
+        assert.equal(said(await ask(p.y, Y_SIZE)), 'fitted/null');
+      });
+
+      test(`(\u2212) a listing that fails inside the takeover (${where}) passes the error through, changes nothing, and does not count`, async () => {
+        const p = pair({ other });
+        await ask(p.x, X_SIZE, true);
+        p.r.clock.t += 10_000;
+        await ask(p.y, Y_SIZE, true);
+        p.r.clock.t += 5000;
+        let lists = 0;
+        p.before = (name) => (name === 'list' && ++lists === 2 ? tmuxErr('list failed') : undefined);
+        assert.equal((await ask(p.y, Y_SIZE)).status, 502);
+        assert.deepEqual(p.changes(), []);
+        p.r.clock.t += 5000;
+        assert.equal(said(await ask(p.y, Y_SIZE)), 'fitted/null');
+      });
+
+      test(`(\u2212) after a takeover whose untag failed (${where}) the claim stays, on the window and (with a file) in its claim file: blocked / foreign-tag once, then app while the claim is fresh, then the next look takes it over`, async () => {
+        const p = pair({ other });
+        const before = p.r.world.snap('@1');
+        await ask(p.x, X_SIZE, true);
+        const nonce = p.r.tag();
+        p.r.clock.t += 10_000;
+        await ask(p.y, Y_SIZE, true);
+        p.r.clock.t += 5000;
+        p.before = (name) => (name === 'untag' ? tmuxErr('set-option failed') : undefined);
+        // 0.6.0 (FITBGAP): a takeover that fails at its untag leaves the claim's mark (and, with a file here, the claim file): blocked / foreign-tag once, as before
+        assert.equal(said(await ask(p.y, Y_SIZE)), 'blocked/foreign-tag');
+        assert.equal(p.changes().filter((n) => n === 'untag').length, 1);
+        const claim = p.r.tag();
+        assert.notEqual(claim, nonce, 'the claim of this run is on the window, not the old holder\'s mark'); // was: the same mark
+        assert.match(p.r.raw(), TAG_VALUE);
+        assert.deepEqual(other ? p.r.files() : p.files(), other ? holds(p.r, nonce) : holds(p.r, claim), other ? 'the old holder\'s file stays in its own dir; no claim file for 5h' : 'the claim file replaced the old holder\'s file');
+        p.before = null;
+        const at = p.calls.length;
+        for (const open of [false, true]) {
+          p.r.clock.t += 5000;
+          assert.equal(said(await ask(p.y, Y_SIZE, open)), 'app/null', 'the claim is fresh: a running app\'s mark'); // was blocked / foreign-tag
+        }
+        assert.deepEqual(p.calls.slice(at), ['list', 'list'], 'nothing is changed while the claim is fresh');
+        assert.equal(p.r.tag(), claim);
+        p.r.clock.t += 5000;
+        assert.equal(said(await ask(p.y, Y_SIZE)), 'fitted/null', 'the claim is 15 s old and was seen 10 s ago: taken over at this look'); // new: no limit per nonce
+        assert.notEqual(p.r.tag(), claim);
+        if (!other) {
+          assert.deepEqual(await p.y.release('%2'), { status: 200, body: { released: true } });
+          assert.deepEqual(p.r.world.snap('@1'), before, 'the restore from the claim file left no trace');
+          assert.deepEqual(p.r.files(), []);
+        }
+      });
+    }
+  });
+
+  describe('an older nika (a mark of 16 hex alone)', () => {
+    test('(+) with its fit- file here: app / older, nothing changed, the file untouched, also on Fit again', async () => {
+      const p = pair();
+      const nonce = await older(p.r);
+      const bytes = fs.readFileSync(p.r.legacy(nonce), 'utf8');
+      const at = p.r.at();
+      assert.deepEqual(await ask(p.y, Y_SIZE, true), ans('app', 'older', 220, 60, 3, true));
+      for (const open of [false, true, false]) {
+        p.r.clock.t += 60_000;
+        assert.equal(said(await ask(p.y, Y_SIZE, open)), 'app/older');
+      }
+      assert.deepEqual(p.r.names(at), ['list', 'list', 'list', 'list']);
+      assert.equal(p.r.tag(), nonce);
+      assert.deepEqual(p.r.files(), [`fit-${nonce}.json`]);
+      assert.equal(fs.readFileSync(p.r.legacy(nonce), 'utf8'), bytes);
+    });
+
+    test('(+) at this app\'s start its window is given back', async () => {
+      const r = rig();
+      const before = r.world.snap('@1');
+      await older(r);
+      const again = r.make();
+      assert.deepEqual(await again.recover(), { released: 1, dropped: 0 });
+      assert.deepEqual(r.world.snap('@1'), before);
+      assert.deepEqual(r.files(), []);
+    });
+
+    test('(\u2212) with no file here it is blocked / foreign-tag, and so is one whose only file here is a fit2- file', async () => {
+      for (const planted of [null, `fit2-${NONCE}.json`]) {
+        const r = rig((w) => { w.wins.get('@1').tag = NONCE; });
+        if (planted) r.plant(planted, goodFile());
+        assert.equal(said(await r.put('%2', 220, 60)), 'blocked/foreign-tag', String(planted));
+        assert.deepEqual(r.names(), ['list']);
+        assert.deepEqual(r.files(), planted ? [planted] : []);
+      }
+    });
+
+    test('(\u2212) its fit- file beside a mark that carries a time is left to the app that writes the mark: counted as neither', async () => {
+      const r = rig();
+      const nonce = await older(r);
+      win(r).tag = `${nonce}.100`;
+      const at = r.at();
+      assert.deepEqual(await r.make().recover(), { released: 0, dropped: 0 });
+      assert.deepEqual(r.names(at), ['list']);
+      assert.deepEqual([r.raw(), r.files()], [`${nonce}.100`, [`fit-${nonce}.json`]]);
+    });
+  });
+
+  describe('start-up recover of a fit2- file', () => {
+    test('(+) a mark 30 s old is released', async () => {
+      const r = rig();
+      const before = r.world.snap('@1');
+      await r.put('%2', 220, 60);
+      r.clock.t += 30_000;
+      assert.deepEqual(await r.make().recover(), { released: 1, dropped: 0 });
+      assert.deepEqual(r.world.snap('@1'), before);
+      assert.deepEqual(r.files(), []);
+    });
+
+    test('(\u2212) a mark 29 s old, one from the future and one with no time are held: nothing changed, the file kept, counted as neither', async () => {
+      const cases = { '29 s': (n) => `${n}.971`, future: (n) => `${n}.2000`, 'no time': (n) => n };
+      for (const [name, value] of Object.entries(cases)) {
+        const r = rig();
+        await r.put('%2', 220, 60);
+        const nonce = r.tag();
+        win(r).tag = value(nonce); // the clock stands at 1000 s
+        const at = r.at();
+        const again = r.make();
+        assert.deepEqual(await again.recover(), { released: 0, dropped: 0 }, name);
+        assert.deepEqual(r.names(at), ['list'], name);
+        assert.deepEqual([r.raw(), r.files(), again.size()], [value(nonce), holds(r, nonce), 0], name);
+      }
+    });
+
+    test('(\u2212) both names count toward the 20 files that are read', async () => {
+      const r = rig();
+      assert.equal(LEASE_FILES_MAX, 20);
+      for (let i = 0; i < 15; i += 1) {
+        r.plant(`fit-${String(i).padStart(16, '0')}.json`, '{}');
+        r.plant(`fit2-${String(i).padStart(16, '0')}.json`, '{}');
+      }
+      assert.deepEqual(await r.make().recover(), { released: 0, dropped: 20 });
+      assert.equal(r.files().length, 10);
+      assert.deepEqual(r.logs, ['nika: fit recover read 20 of 30 lease files']);
+    });
+  });
+
+  describe('a lease file is kept until the mark is off the window', () => {
+    test('(+) an untag that fails keeps the file; the lease leaves memory; the next start restores and removes it', async () => {
+      const r = rig();
+      const before = r.world.snap('@1');
+      await r.put('%2', 220, 60);
+      const nonce = r.tag();
+      r.world.fail = (name) => name === 'untag';
+      assert.equal((await r.fit.release('%2')).body.released, true);
+      assert.deepEqual([r.fit.size(), r.tag(), r.files()], [0, nonce, holds(r, nonce)]);
+      r.world.fail = null;
+      r.clock.t += 30_000;
+      assert.deepEqual(await r.make().recover(), { released: 1, dropped: 0 });
+      assert.deepEqual(r.world.snap('@1'), before);
+      assert.deepEqual(r.files(), []);
+    });
+
+    test('(\u2212) the file is still there when the untag is sent, and goes only after it succeeded', async () => {
+      const r = rig();
+      await r.put('%2', 220, 60);
+      const nonce = r.tag();
+      const seen = [];
+      r.world.after = (name) => { if (name === 'untag') seen.push(fs.existsSync(r.file(nonce))); };
+      await r.fit.release('%2');
+      assert.deepEqual(seen, [true]);
+      assert.deepEqual(r.files(), []);
+    });
+  });
+
+  describe('no tmux server is not proof that a window is gone', () => {
+    test('(+) a tick keeps the leases and their files; a later listing that works without the window drops them', async () => {
+      const r = rig();
+      await r.put('%2', 220, 60);
+      const nonce = r.tag();
+      r.world.noServer = true;
+      await r.tick();
+      assert.deepEqual([r.fit.size(), r.files()], [1, holds(r, nonce)]);
+      r.world.noServer = false;
+      r.world.wins.delete('@1');
+      await r.tick();
+      assert.deepEqual([r.fit.size(), r.files()], [0, []]);
+    });
+
+    test('(+) a DELETE that meets no server at its first read keeps the file for the next start', async () => {
+      const r = rig();
+      const before = r.world.snap('@1');
+      await r.put('%2', 220, 60);
+      const nonce = r.tag();
+      r.world.noServer = true;
+      assert.equal((await r.fit.release('%2')).body.released, true);
+      assert.deepEqual([r.fit.size(), r.files()], [0, holds(r, nonce)]);
+      r.world.noServer = false;
+      r.clock.t += 30_000;
+      assert.deepEqual(await r.make().recover(), { released: 1, dropped: 0 });
+      assert.deepEqual(r.world.snap('@1'), before);
+    });
+
+    test('(\u2212) recover with no server removes nothing; with a server that answers without the window it removes the file', async () => {
+      const r = rig();
+      await r.put('%2', 220, 60);
+      const nonce = r.tag();
+      r.world.noServer = true;
+      assert.deepEqual(await r.make().recover(), { released: 0, dropped: 0 });
+      assert.deepEqual(r.files(), holds(r, nonce));
+      r.world.noServer = false;
+      r.world.wins.delete('@1');
+      assert.deepEqual(await r.make().recover(), { released: 0, dropped: 1 });
+      assert.deepEqual(r.files(), []);
+    });
+  });
+
+  describe('the two ways a live app lost its file are closed', () => {
+    // each names the files by what follows the dash, so that the chain reads the same on any file name
+    const tails = (r) => r.files().map((f) => f.slice(f.indexOf('-') + 1));
+
+    test('(+) chain (e): a refused connect where the second app would have taken over leaves the holder its file; no mark is orphaned', async () => {
+      const p = pair();
+      const before = p.r.world.snap('@1');
+      await ask(p.x, X_SIZE, true);
+      const nonce = p.r.tag();
+      let lists = 0;
+      p.before = (name) => (name === 'list' && ++lists === 2 ? refused() : undefined);
+      const answer = said(await ask(p.y, Y_SIZE, true));
+      assert.deepEqual(tails(p.r), [`${nonce}.json`], 'the holder keeps its lease file');
+      assert.equal(answer, 'app/null');
+      assert.equal(said(await ask(p.x, X_SIZE)), 'fitted/null');
+      p.before = null;
+      assert.deepEqual(await seconds(p, 25, { y: Y_SIZE }), ['app/null', 'app/null', 'fitted/null', 'fitted/null', 'fitted/null'], 'the holder is killed: taken over, never foreign');
+      await p.y.release('%2');
+      assert.deepEqual(p.r.world.snap('@1'), before);
+      assert.deepEqual(p.r.files(), []);
+    });
+
+    test('(+) chain (d): every change the second app tries times out and the holder keeps its file and its window', async () => {
+      const p = pair();
+      const before = p.r.world.snap('@1');
+      await ask(p.x, X_SIZE, true);
+      const nonce = p.r.tag();
+      const held = p.r.world.snap('@1');
+      p.before = (name) => (MUTATING.has(name) ? tmuxErr(`${name} timed out`) : undefined);
+      const answer = said(await ask(p.y, Y_SIZE, true));
+      assert.deepEqual(tails(p.r), [`${nonce}.json`], 'the holder keeps its lease file');
+      assert.equal(answer, 'app/null');
+      assert.deepEqual(p.changes(), []);
+      assert.deepEqual(p.r.world.snap('@1'), held);
+      p.r.clock.t += 31_000; // the holder is killed; the next start of an app on this dir
+      assert.deepEqual(await p.r.make().recover(), { released: 1, dropped: 0 });
+      assert.deepEqual(p.r.world.snap('@1'), before);
+    });
+  });
+
+  describe('lease file names', () => {
+    test('(+) this nika writes fit2-<nonce>.json, also after a resize, and nothing named fit-', async () => {
+      const r = rig();
+      await r.put('%2', 220, 60);
+      const nonce = r.tag();
+      assert.deepEqual(r.files(), [`fit2-${nonce}.json`]);
+      await r.put('%2', 230, 60, false);
+      assert.deepEqual(r.files(), [`fit2-${nonce}.json`]);
+      assert.equal(r.lease(nonce).cols, 230);
+      assert.equal(r.lease(nonce).v, 1);
+    });
+
+    test('(\u2212) a fit- file is read and removed, never written', async () => {
+      const r = rig();
+      const nonce = await older(r);
+      const bytes = fs.readFileSync(r.legacy(nonce), 'utf8');
+      const again = r.make();
+      await again.hold('%2', { cols: 150, rows: 45, open: true });
+      assert.equal(fs.readFileSync(r.legacy(nonce), 'utf8'), bytes);
+      r.world.fail = (name) => name === 'untag';
+      await again.recover();
+      // 0.6.0 (FITBGAP): the claim of the restore replaced the fit- file by a claim file under the claim's nonce (the old holder's name is unlinked once the claim
+      // hit); the fit- file was never written. Was: the fit- file kept as it was for the next start.
+      assert.equal(fs.existsSync(r.legacy(nonce)), false, 'the fit- file is gone: its record lives on in the claim file');
+      assert.match(r.files().join(','), /^fit2-[0-9a-f]{16}\.json$/);
+      r.world.fail = null;
+      r.clock.t += 30_000; // the claim's mark is a fresh nika mark: the next start takes it once it is 30 s old
+      await r.make().recover();
+      assert.deepEqual(r.files(), []);
+    });
+  });
+});
+
+// ---- 0.6.0 (FITBGAP): every fit change is the one change of a fenced call -------------------------------------------------------
+describe('FITBGAP: fenced fit changes', () => {
+  const win = (r, id = '@1') => r.world.wins.get(id);
+  const fileOf = (n) => `fit2-${n}.json`;
+  const THIRD = 'abababababababab';
+  /** Holds the first call `pick(name, a, meta)` selects (before the fake evaluates it) until `open()`. `hit` resolves once it waits. */
+  const holdAt = (world, pick) => {
+    let open;
+    const gate = new Promise((res) => { open = res; });
+    let reached;
+    const hit = new Promise((res) => { reached = res; });
+    let armed = true;
+    world.block = (name, a, meta) => {
+      if (!armed || !pick(name, a, meta)) return undefined;
+      armed = false;
+      reached();
+      return gate;
+    };
+    return { hit, open: () => open() };
+  };
+  /** Holds the first `n` calls `pick` selects, each on its own gate; `all` resolves once `n` wait. */
+  const holdMany = (world, pick, n) => {
+    const opens = [];
+    let reached;
+    const all = new Promise((res) => { reached = res; });
+    world.block = (name, a, meta) => {
+      if (opens.length >= n || !pick(name, a, meta)) return undefined;
+      let open;
+      const gate = new Promise((res) => { open = res; });
+      opens.push(open);
+      if (opens.length === n) reached();
+      return gate;
+    };
+    return { all, open: (i) => opens[i]() };
+  };
+  /** Holds Y's call `pick(name, a)` selects (the pair's own hook); `hit` resolves once it waits. */
+  const holdY = (p, pick) => {
+    let open;
+    const gate = new Promise((res) => { open = res; });
+    let reached;
+    const hit = new Promise((res) => { reached = res; });
+    p.gate = (name, a) => {
+      if (!pick(name, a)) return undefined;
+      p.gate = null;
+      reached();
+      return gate;
+    };
+    return { hit, open: () => open() };
+  };
+  const xBeat = (nonce) => (name, a, meta) => name === 'tag' && meta?.fence === 'own' && meta.arg === nonce;
+  const claimCall = (name, a) => name === 'tag' && a[0] === 'if-shell' && COND_IS.test(a[4]) && !a[4].endsWith(',,1}') && COND_IS.exec(a[4])[1] !== '';
+  /** X fits @1 and its page keeps beating for 15 s while its watch does not run (a stalled process); Y looks at 10 s; now it is 16 s: X's mark is 16 s old. -> X's nonce. */
+  async function stalled(p) {
+    await ask(p.x, X_SIZE, true);
+    const nonce = p.r.tag();
+    for (const s of [5, 10, 15]) {
+      p.r.clock.t += 5000;
+      await ask(p.x, X_SIZE);
+      if (s === 10) await ask(p.y, Y_SIZE, true);
+    }
+    p.r.clock.t += 1000;
+    return nonce;
+  }
+  const hits = (r, name, at = 0) => r.world.calls.slice(at).filter((c) => c.name === name && c.outcome === 'hit').length;
+
+  for (const other of [false, true]) {
+    const where = other ? 'separate state dirs' : 'one state dir';
+
+    test(`(+) PROBE-4 (${where}): X's rewrite, held across Y's whole takeover and fit, misses; X lists once, drops its lease and changes nothing`, async () => {
+      const p = pair({ other });
+      const nx = await stalled(p);
+      const g = holdAt(p.r.world, xBeat(nx));
+      const tick = p.r.tick();
+      await g.hit;
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'fitted/null', 'Y took the window over and fitted it inside X\'s gap');
+      const ny = p.r.tag();
+      assert.notEqual(ny, nx);
+      const snap = p.r.world.snap('@1');
+      const at = p.r.at();
+      g.open();
+      await tick;
+      assert.deepEqual(p.r.names(at), ['list'], 'X: the rewrite missed, then one listing');
+      assert.equal(p.r.world.calls.find((c) => c.fence === 'own' && c.arg === nx && c.name === 'tag').outcome, 'miss');
+      assert.deepEqual(p.r.world.snap('@1'), snap, 'X changed nothing');
+      assert.deepEqual([p.x.size(), p.y.size()], [0, 1]);
+      assert.deepEqual(p.files(), [fileOf(ny)]);
+      assert.equal(p.r.files().includes(fileOf(nx)), false, 'no file of X is left');
+    });
+
+    test(`(+) PROBE-4S (${where}): X's rewrite lands while Y's takeover is half done (Y's claim is on the window): it misses, Y is never blocked / foreign-tag`, async () => {
+      const p = pair({ other });
+      const nx = await stalled(p);
+      const g = holdAt(p.r.world, xBeat(nx));
+      const tick = p.r.tick();
+      await g.hit;
+      const y = holdY(p, (name) => name === 'untag');
+      const ya = ask(p.y, Y_SIZE);
+      await y.hit;
+      assert.match(p.r.raw(), /^[0-9a-f]{16}\.\d+$/);
+      assert.notEqual(p.r.tag(), nx, 'the claim is on the window');
+      const at = p.r.at();
+      g.open();
+      await tick;
+      assert.deepEqual(p.r.names(at), ['list']);
+      assert.equal(p.x.size(), 0);
+      y.open();
+      assert.equal(said(await ya), 'fitted/null');
+      assert.notEqual(win(p.r).sizeOpt, null, 'window-size is as Y set it');
+      assert.equal(p.y.size(), 1);
+    });
+
+    test(`(+) PROBE-4T (${where}): only Y's untag of the claim inside X's gap: X's rewrite misses, Y is fitted, X is app; and when X is gone Y stays fitted (GAP)`, async () => {
+      const p = pair({ other });
+      const nx = await stalled(p);
+      const g = holdAt(p.r.world, xBeat(nx));
+      const tick = p.r.tick();
+      await g.hit;
+      let untagged = false;
+      const y = holdY(p, (name) => { if (name === 'untag') untagged = true; else if (untagged) return true; return false; });
+      const ya = ask(p.y, Y_SIZE);
+      await y.hit;
+      assert.equal(p.r.raw(), '', 'Y\'s untag landed: no mark');
+      g.open();
+      await tick;
+      assert.equal(p.x.size(), 0);
+      assert.equal(p.r.raw(), '', 'X\'s rewrite did not come back');
+      y.open();
+      assert.equal(said(await ya), 'fitted/null');
+      assert.equal(said(await ask(p.x, X_SIZE)), 'app/null');
+      assert.deepEqual(await seconds(p, 20, { y: Y_SIZE }), ['fitted/null', 'fitted/null', 'fitted/null', 'fitted/null'], 'X is killed: Y stays fitted, never blocked / foreign-tag');
+    });
+
+    test(`(−) GAP-fail (${where}): a claim that fails once is blocked / foreign-tag once; the next look takes over (no limit per nonce)`, async () => {
+      const p = pair({ other });
+      await ask(p.x, X_SIZE, true);
+      p.r.clock.t += 10_000;
+      await ask(p.y, Y_SIZE, true);
+      p.r.clock.t += 5000;
+      let failed = 0;
+      p.r.world.fail = (name, a, meta) => (name === 'tag' && meta?.fence === 'is' && meta.arg !== '' && ++failed === 1 ? tmuxErr('set-option failed') : undefined);
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'blocked/foreign-tag');
+      assert.equal(failed, 1);
+      p.r.clock.t += 5000;
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'fitted/null', 'taken over at the very next look, not never');
+    });
+
+    test(`(+) PROBE-7 (${where}): another fresh nika mark lands (a) at the claim, (b) after the claim, (c) after Y's untag: app, never blocked / foreign-tag`, async () => {
+      const third = (p) => { win(p.r).tag = `${THIRD}.${secs(p.r.clock.t)}`; };
+      for (const when of ['claim', 'after the claim', 'after the untag']) {
+        const p = pair({ other });
+        await ask(p.x, X_SIZE, true);
+        p.r.clock.t += 10_000;
+        await ask(p.y, Y_SIZE, true);
+        p.r.clock.t += 5000;
+        let claimed = false;
+        let untagged = false;
+        let done = false;
+        p.before = (name, a) => {
+          if (done) return undefined;
+          if (when === 'claim' && claimCall(name, a)) { done = true; third(p); }
+          if (when === 'after the claim' && claimed && (name === 'list' || name === 'option')) { done = true; third(p); }
+          if (when === 'after the untag' && untagged && name === 'list') { done = true; third(p); }
+          if (claimCall(name, a)) claimed = true;
+          if (name === 'untag') untagged = true;
+          return undefined;
+        };
+        assert.equal(said(await ask(p.y, Y_SIZE)), 'app/null', `${when} (${where})`);
+        assert.equal(done, true, when);
+        assert.equal(win(p.r).tag, `${THIRD}.${secs(p.r.clock.t)}`, 'the third app\'s mark is never touched after it landed');
+      }
+    });
+
+    test(`(+) PROBE-G1 release (${where}): X blocked at R1 while Y claims and refits: X's next step misses, X lists once and returns dropped; Y's mark and window are untouched`, async () => {
+      const p = pair({ other });
+      await stalled(p);
+      const g = holdAt(p.r.world, (name) => name === 'layout');
+      const xr = p.x.release('%2');
+      await g.hit;
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'fitted/null');
+      const snap = p.r.world.snap('@1');
+      const at = p.r.at();
+      g.open();
+      assert.deepEqual(await xr, { status: 200, body: { released: true } });
+      assert.deepEqual(p.r.names(at), ['zoom', 'list'], 'R2 missed, one listing, then nothing');
+      assert.deepEqual(p.r.world.snap('@1'), snap);
+      assert.equal(p.y.size(), 1);
+      assert.equal(p.files().includes(fileOf(snap.tag.split('.')[0])), true, 'Y\'s file is still there');
+    });
+
+    test(`(+) PROBE-G1 renew (${where}): X blocked inside its renew before the resize while Y takes over: the resize misses, X lists once, its lease is lost (blocked / changed), Y is untouched`, async () => {
+      const p = pair({ other });
+      await stalled(p);
+      const g = holdAt(p.r.world, (name) => name === 'size' && p.r.world.calls.at(-1).fence === 'own');
+      const xr = ask(p.x, { cols: 210, rows: 58 });
+      await g.hit;
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'fitted/null');
+      const snap = p.r.world.snap('@1');
+      const at = p.r.at();
+      g.open();
+      assert.equal(said(await xr), 'blocked/changed');
+      assert.deepEqual(p.r.names(at), ['list']);
+      assert.deepEqual(p.r.world.snap('@1'), snap);
+      assert.deepEqual([p.x.size(), p.y.size()], [0, 1]);
+    });
+  }
+
+  test('(+) fresh-fresh: two apps fit one free window in the same instant: one marks it, the other changes nothing and answers blocked / changed, then app', async () => {
+    const p = pair();
+    const g = holdMany(p.r.world, (name, a, meta) => name === 'tag' && meta?.fence === 'is' && meta.arg === '', 2);
+    const px = ask(p.x, X_SIZE, true);
+    const py = ask(p.y, Y_SIZE, true);
+    await g.all;
+    g.open(0);
+    await until(() => p.r.world.calls.some((c) => c.name === 'size'));
+    g.open(1);
+    const [ax, ay] = await Promise.all([px, py]);
+    assert.deepEqual([said(ax), said(ay)].sort(), ['blocked/changed', 'fitted/null']);
+    const a2 = p.r.world.calls.filter((c) => c.name === 'tag' && c.fence === 'is').map((c) => c.outcome).sort();
+    assert.deepEqual(a2, ['hit', 'miss']);
+    assert.equal(hits(p.r, 'zoom'), 1, 'the zoom is toggled once');
+    assert.equal(hits(p.r, 'size'), 1, 'one resize');
+    assert.equal(p.x.size() + p.y.size(), 1);
+    const [loser, size] = said(ax) === 'blocked/changed' ? [p.x, X_SIZE] : [p.y, Y_SIZE];
+    assert.equal(said(await ask(loser, size)), 'app/null');
+  });
+
+  test('(−) claim-lost: the claim lands but its call fails: a listing sees the claim, so the takeover goes on, the window is restored and no mark is left', async () => {
+    const p = pair();
+    const before = p.r.world.snap('@1');
+    await ask(p.x, X_SIZE, true);
+    p.r.clock.t += 10_000;
+    await ask(p.y, Y_SIZE, true);
+    p.r.clock.t += 5000;
+    let n = 0;
+    p.r.world.lost = (name, a, meta) => name === 'tag' && meta?.fence === 'is' && meta.arg !== '' && ++n === 1;
+    assert.equal(said(await ask(p.y, Y_SIZE)), 'fitted/null');
+    assert.equal(n, 1);
+    assert.equal(p.y.size(), 1);
+    assert.deepEqual(await p.y.release('%2'), { status: 200, body: { released: true } });
+    assert.deepEqual(p.r.world.snap('@1'), before, 'exactly as before X');
+    assert.deepEqual(p.files(), []);
+  });
+
+  test('(+) crash-after-claim (one state dir): Y stops after its claim, before R2; the next start\'s recover restores the window exactly from the claim file and removes the claim mark', async () => {
+    const p = pair();
+    const before = p.r.world.snap('@1');
+    await ask(p.x, X_SIZE, true);
+    p.r.clock.t += 10_000;
+    await ask(p.y, Y_SIZE, true);
+    p.r.clock.t += 5000;
+    let claimed = false;
+    p.before = (name, a) => { if (name === 'list' && claimed) return tmuxErr('server exited'); if (claimCall(name, a)) claimed = true; return undefined; };
+    assert.notEqual((await ask(p.y, Y_SIZE)).status, 200, 'Y\'s listing after its claim failed: Y stops there');
+    const c = p.r.tag();
+    assert.equal(p.files().length, 1);
+    assert.equal(p.files()[0], fileOf(c), 'the claim file is the only file: the old one went when the claim landed');
+    p.before = null;
+    p.r.clock.t += 30_000;
+    assert.deepEqual(await p.r.make().recover(), { released: 1, dropped: 0 });
+    assert.deepEqual(p.r.world.snap('@1'), before);
+    assert.deepEqual(p.r.files(), []);
+  });
+
+  test('(+) recover-recover (one state dir): two recover() on one file at once: one claim hits, the zoom is toggled once, the window is restored once', async () => {
+    const r = rig();
+    const before = r.world.snap('@1');
+    await r.put('%2', 220, 60);
+    r.clock.t += 30_000;
+    const outs = await Promise.all([r.make().recover(), r.make().recover()]);
+    assert.equal(outs[0].released + outs[1].released, 1);
+    assert.equal(hits(r, 'zoom') - 1, 1, 'X\'s own zoom and one restoring toggle');
+    assert.deepEqual(r.world.snap('@1'), before);
+    assert.deepEqual(r.files(), []);
+  });
+
+  test('(−) quote: a lease file whose layout holds a single quote is never applied: no select-layout call, the restore goes on', async () => {
+    const r = rig();
+    const layout = r.world.layoutOf(win(r, '@2'));
+    win(r, '@2').tag = `${NONCE}.1`;
+    r.plant(`fit2-${NONCE}.json`, goodFile({ window: '@2', pane: '%4', panes: 1, active0: '%4', width0: 80, height0: 24, layout0: `${strip(layout)}'x`, layout1: strip(layout), cols: 80, rows: 24, resized: false }));
+    assert.deepEqual(await r.make().recover(), { released: 1, dropped: 0 });
+    assert.equal(r.names().includes('select'), false);
+    assert.equal(win(r, '@2').tag, '');
+    assert.equal(r.logs.some((l) => l.includes('R5 failed')), true, 'the refusal is logged');
+    assert.throws(() => fitModule.DO.select('@1', "a'b"), TypeError);
+    assert.throws(() => fitModule.ARGV.fenced('@1', ['own', NONCE], ['select', '@1', "a'b"]), TypeError);
+  });
+
+  test('(−) hand-clear: the user clears the mark while X holds: X\'s rewrite misses, X lists once, sees no mark and drops its lease; the mark is not written back', async () => {
+    const r = rig();
+    await r.put('%2', 220, 60);
+    const nonce = r.tag();
+    r.clock.t += 5000;
+    const g = holdAt(r.world, xBeat(nonce));
+    const tick = r.tick();
+    await g.hit;
+    win(r).tag = '';
+    const at = r.at();
+    g.open();
+    await tick;
+    assert.deepEqual(r.names(at), ['list']);
+    assert.deepEqual([r.raw(), r.fit.size(), r.files()], ['', 0, []]);
+    assert.equal(r.logs.some((l) => l.includes('beat: mark changed')), true);
+  });
+
+  describe('the fenced argv', () => {
+    test('(+) the builders give exactly the strings of the design: the two conditions end in the constant operand 1', () => {
+      const { IF, DO, ARGV } = fitModule;
+      assert.equal(IF.own('0123456789abcdef'), '#{&&:#{m:0123456789abcdef.*,#{@nika-fit}},1}');
+      assert.equal(IF.is(''), '#{&&:#{==:#{@nika-fit},},1}');
+      assert.equal(IF.is('0123456789abcdef.1764950000'), '#{&&:#{==:#{@nika-fit},0123456789abcdef.1764950000},1}');
+      assert.equal(DO.tag('@1', NONCE, 5), `set-option -w -t @1 @nika-fit ${NONCE}.5`);
+      assert.equal(DO.untag('@1'), 'set-option -wu -t @1 @nika-fit');
+      assert.equal(DO.zoom('%2'), 'resize-pane -Z -t %2');
+      assert.equal(DO.size('@1', 220, 60), 'resize-window -t @1 -x 220 -y 60');
+      assert.equal(DO.optUnset('@1'), 'set-option -wu -t @1 window-size');
+      assert.equal(DO.optSet('@1', 'smallest'), 'set-option -w -t @1 window-size smallest');
+      assert.equal(DO.select('@1', '{"w":200}'), 'select-layout -t @1 -- \'{"w":200}\'');
+      assert.equal(DO.focus('%1'), 'select-pane -t %1');
+      assert.deepEqual(ARGV.fenced('@1', ['own', NONCE], ['zoom', '%2']), FO('@1', NONCE, 'resize-pane -Z -t %2'));
+      assert.deepEqual(ARGV.fenced('@1', ['is', ''], ['tag', '@1', NONCE, 7]), FI('@1', '', `set-option -w -t @1 @nika-fit ${NONCE}.7`));
+    });
+
+    test('(−) a value that is not a nonce, a mark, a window, a pane or a layout is refused; no plain mutating builder is left in ARGV', () => {
+      const { IF, DO, ARGV } = fitModule;
+      for (const bad of ['', 'x', `${NONCE}0`, `${NONCE}.5`, NONCE.toUpperCase()]) assert.throws(() => IF.own(bad), TypeError, bad);
+      for (const bad of ['x', `${NONCE}.`, `${NONCE}.1234567890123`, `${NONCE}x`, '#{x}', `${NONCE}.5,1`]) assert.throws(() => IF.is(bad), TypeError, bad);
+      assert.throws(() => DO.zoom('@1'), TypeError);
+      assert.throws(() => DO.size('%1', 1, 1), TypeError);
+      assert.throws(() => ARGV.fenced('%1', ['own', NONCE], ['zoom', '%2']), TypeError);
+      assert.throws(() => ARGV.fenced('@1', ['any', NONCE], ['zoom', '%2']), TypeError);
+      assert.throws(() => ARGV.fenced('@1', ['own', NONCE], ['kill-pane', '%2']), TypeError);
+      assert.throws(() => ARGV.fenced('@1', ['own', NONCE], ['zoom', '%2', 'extra', 'x']), TypeError, 'a change takes exactly its own arguments: no way to give two');
+      assert.throws(() => ARGV.fenced('@1', ['own', NONCE], ['untag', '@2']), TypeError, 'a change names the window of its if-shell');
+      assert.equal(ARGV.fenced('@1', ['own', NONCE], ['zoom', '%2']).length, 7);
+      for (const name of ['tag', 'untag', 'zoom', 'size', 'optUnset', 'optSet', 'select', 'focus']) assert.equal(Object.hasOwn(ARGV, name), false, name);
+      assert.deepEqual(Object.keys(ARGV).sort(), ['fenced', 'layout', 'list', 'option']);
+    });
+
+    test('(+) every fenced call of a fit, a takeover with a file, a takeover without one and a restore: 7 elements, -F, no -b, the constants, no # and one change', async () => {
+      const calls = [];
+      const grab = (r) => calls.push(...r.world.calls.filter((c) => c.fence));
+      { // a window-size the user set, a fit with a release: optSet and every other change
+        const r = rig((w) => { w.wins.get('@1').sizeOpt = 'smallest'; });
+        await r.put('%2', 220, 60);
+        await r.put('%2', 210, 58, false);
+        await r.fit.release('%2');
+        grab(r);
+      }
+      for (const other of [false, true]) { // a takeover with the file here, and with none
+        const p = pair({ other });
+        await ask(p.x, X_SIZE, true);
+        p.r.clock.t += 10_000;
+        await ask(p.y, Y_SIZE, true);
+        p.r.clock.t += 5000;
+        await ask(p.y, Y_SIZE);
+        grab(p.r);
+      }
+      const names = new Set(calls.map((c) => c.name));
+      for (const n of ['tag', 'untag', 'zoom', 'size', 'optUnset', 'optSet', 'select', 'focus']) assert.equal(names.has(n), true, `${n} was exercised`);
+      assert.ok(calls.length > 25);
+      for (const { argv: a } of calls) {
+        const text = a.join(' ');
+        assert.equal(a.length, 7, text);
+        assert.deepEqual([a[0], a[1], a[2]], ['if-shell', '-F', '-t'], text);
+        assert.equal(a.includes('-b'), false, text);
+        assert.equal(COND_OWN.test(a[4]) !== COND_IS.test(a[4]), true, text);
+        assert.equal(a[4].endsWith('},1}'), true, text);
+        const layout = /'[^']*'/.exec(a[5])?.[0] ?? '';
+        const plain = a[5].replace(layout, '');
+        assert.equal(plain.endsWith(` ; display-message -p ${HIT}`), true, text);
+        assert.equal(plain.split(' ; ').length, 2, `exactly one change: ${text}`);
+        assert.equal(a[6], `display-message -p ${MISS}`);
+        assert.equal(a[4].replace(/#\{/g, '').includes('#'), false, `no # in a condition but the format openers: ${text}`);
+        assert.equal(`${a[5]} ${a[6]}`.includes('#'), false, `no # in a command: ${text}`);
+        assert.equal(`${plain} ${a[6]}`.replace(/%\d+/g, '').includes('%'), false, 'a % only in a pane id');
+        assert.equal(a[5].includes("'") ? name_(a) === 'select' : true, true, text);
+      }
+      function name_(a) { return fencedOf(a)?.name; }
+    });
+  });
+
+  test('(+) PROBE-G2 (one state dir): X\'s R2 (and, in the variant, R2 to R5) land between Y\'s in-lock listing and Y\'s claim: the zoom is toggled once, Y decides from its listing after the claim, the window ends as the original', async () => {
+    for (const holdName of ['size', 'focus']) { // X stops after R2 (before R3), or after R2 to R5 (before R6)
+      const p = pair();
+      const before = p.r.world.snap('@1');
+      await stalled(p);
+      const y = holdY(p, claimCall);
+      const ya = ask(p.y, Y_SIZE);
+      await y.hit;
+      const g = holdAt(p.r.world, (name) => name === holdName);
+      const xr = p.x.release('%2');
+      await g.hit;
+      assert.equal(win(p.r).zoomed, false, 'X\'s R2 landed');
+      const at = p.r.at();
+      y.open();
+      await until(() => p.r.world.calls.some((c) => c.fence === 'is' && c.arg !== '' && c.outcome === 'hit') && p.r.world.calls.filter((c) => c.name === 'list').length >= 5);
+      g.open();
+      await xr;
+      assert.equal(said(await ya), 'fitted/null');
+      assert.equal(hits(p.r, 'zoom', at), 1, `${holdName}: after X's R2 only Y's own fit zooms: its takeover decided from the listing after the claim and toggled nothing`);
+      assert.equal(p.r.world.calls.filter((c) => c.name === 'zoom' && c.outcome === 'miss').length, 0, 'nothing of X was refused as a zoom, or Y made no R2');
+      assert.deepEqual(await p.y.release('%2'), { status: 200, body: { released: true } });
+      assert.deepEqual(p.r.world.snap('@1'), before, holdName);
+    }
+  });
+
+  test('(+) 5h-size (separate dirs): X restores the window-size it found between Y\'s listing and Y\'s claim: Y reads it and does not unset it; with no write of X, the option reads manual and Y unsets it', async () => {
+    for (const x of [true, false]) {
+      const p = pair({ other: true, setup: (w) => { w.wins.get('@1').sizeOpt = 'smallest'; } });
+      await stalled(p);
+      const y = holdY(p, claimCall);
+      const ya = ask(p.y, Y_SIZE);
+      await y.hit;
+      let xr = null;
+      let g = null;
+      if (x) {
+        g = holdAt(p.r.world, (name) => name === 'untag');
+        xr = p.x.release('%2');
+        await g.hit;
+        assert.equal(win(p.r).sizeOpt, 'smallest', 'X\'s R4 landed');
+      }
+      const at = p.r.at();
+      y.open();
+      if (x) await until(() => p.r.world.calls.slice(at).some((c) => c.name === 'untag' && c.fence === 'own'));
+      else await ya;
+      assert.equal(p.r.world.calls.slice(at).some((c) => c.name === 'optUnset'), !x ? true : false, x ? 'no unset: the option reads smallest' : 'manual is unset');
+      if (x) { g.open(); await xr; await ya; }
+      if (x) assert.equal(win(p.r).sizeOpt === 'manual' || win(p.r).sizeOpt === 'smallest', true);
+    }
+  });
+
+  test('(+) claim-late (one state dir): a claim that times out and lands only after Y\'s listing keeps its file, blocked / foreign-tag once; once it is stale a look takes it over from the file and restores exactly', async () => {
+    const p = pair();
+    const before = p.r.world.snap('@1');
+    await ask(p.x, X_SIZE, true);
+    const nx = p.r.tag();
+    p.r.clock.t += 10_000;
+    await ask(p.y, Y_SIZE, true);
+    p.r.clock.t += 5000;
+    p.r.world.late = (name, a, meta) => name === 'tag' && meta?.fence === 'is' && meta.arg !== '' && (p.r.world.late = null, true);
+    assert.equal(said(await ask(p.y, Y_SIZE)), 'blocked/foreign-tag');
+    const c = p.r.tag();
+    assert.notEqual(c, nx, 'the claim landed after the listing');
+    assert.deepEqual(p.files(), [fileOf(c), fileOf(nx)].sort(), 'the claim file and the old one are both kept');
+    p.r.clock.t += 15_000;
+    assert.equal(said(await ask(p.y, Y_SIZE)), 'app/null', 'the first look at the new mark');
+    p.r.clock.t += 5000;
+    assert.equal(said(await ask(p.y, Y_SIZE)), 'fitted/null', 'stale: taken over through its file');
+    assert.deepEqual(await p.y.release('%2'), { status: 200, body: { released: true } });
+    assert.deepEqual(p.r.world.snap('@1'), before);
+  });
+
+  test('(−) claim-late twin: a claim that never lands leaves its file; the next start\'s recover drops it, because the window does not carry it', async () => {
+    const p = pair();
+    const before = p.r.world.snap('@1');
+    await ask(p.x, X_SIZE, true);
+    const nx = p.r.tag();
+    p.r.clock.t += 10_000;
+    await ask(p.y, Y_SIZE, true);
+    p.r.clock.t += 5000;
+    let n = 0;
+    p.r.world.fail = (name, a, meta) => (name === 'tag' && meta?.fence === 'is' && meta.arg !== '' && ++n === 1 ? tmuxErr('timed out') : undefined);
+    assert.equal(said(await ask(p.y, Y_SIZE)), 'blocked/foreign-tag');
+    assert.equal(p.files().length, 2, 'X\'s file and the claim file');
+    p.r.world.fail = null;
+    p.r.clock.t += 31_000;
+    const out = await p.r.make().recover();
+    assert.deepEqual([out.released, out.dropped], [1, 1], 'X\'s file restores, the claim file is dropped');
+    assert.deepEqual(p.r.world.snap('@1'), before);
+    assert.deepEqual(p.files(), []);
+    assert.notEqual(nx, '');
+  });
+
+  describe('a miss that a listing proves was a false one (tmux 3.7c and 3.8 cut a condition off after 100 ms)', () => {
+    const falseOnce = (pick) => { let used = false; return (name, a, meta) => (!used && meta && pick(name, a, meta) && (used = true)); };
+
+    test('(a) X\'s beat: X lists once, sees its nonce, keeps its lease and its file, and the next tick writes', async () => {
+      const r = rig();
+      await r.put('%2', 220, 60);
+      const nonce = r.tag();
+      const raw = r.raw();
+      r.world.falseMiss = falseOnce((name) => name === 'tag');
+      r.clock.t += 5000;
+      const at = r.at();
+      await r.tick();
+      assert.deepEqual(r.names(at), ['list', 'tag', 'list']);
+      assert.deepEqual([r.fit.size(), r.raw(), r.files()], [1, raw, [fileOf(nonce)]]);
+      assert.equal(r.logs.filter((l) => l.includes('beat failed')).length, 1);
+      r.clock.t += 1000;
+      await r.tick();
+      assert.equal(r.raw(), `${nonce}.1006`);
+    });
+
+    test('(b) X\'s R3 in a release: X lists once, sees its nonce, logs R3 and goes on: R4 to R8 hit, the file goes at R8, released', async () => {
+      const r = rig();
+      await r.put('%2', 220, 60);
+      const nonce = r.tag();
+      r.world.falseMiss = falseOnce((name) => name === 'size');
+      const at = r.at();
+      assert.deepEqual(await r.fit.release('%2'), { status: 200, body: { released: true } });
+      assert.deepEqual(r.names(at), ['list', 'layout', 'zoom', 'size', 'list', 'optUnset', 'select', 'focus', 'untag', 'list']);
+      assert.equal(r.logs.some((l) => l.includes('R3 failed')), true);
+      assert.deepEqual([r.raw(), r.files(), r.fit.size()], ['', [], 0]);
+      assert.notEqual(nonce, '');
+    });
+
+    test('(c) X\'s R8: the mark and the file stay, released; about 20 s later a look takes the window over from that file', async () => {
+      const p = pair();
+      const before = p.r.world.snap('@1');
+      await ask(p.x, X_SIZE, true);
+      const nx = p.r.tag();
+      p.r.world.falseMiss = falseOnce((name) => name === 'untag');
+      await p.x.release('%2');
+      assert.deepEqual([p.r.tag(), p.r.files()], [nx, [fileOf(nx)]]);
+      p.r.clock.t += 5000;
+      assert.equal(said(await ask(p.y, Y_SIZE, true)), 'app/null');
+      p.r.clock.t += 15_000;
+      assert.equal(said(await ask(p.y, Y_SIZE)), 'fitted/null', 'the mark is 20 s old and Y saw it 15 s ago: stale, taken over from X\'s file');
+      assert.deepEqual(await p.y.release('%2'), { status: 200, body: { released: true } });
+      assert.deepEqual(p.r.world.snap('@1'), before);
+    });
+
+    test('(d) the listing after a false miss fails: the beat and R3 read it as unknown: the lease and its file stay, the release goes on', async () => {
+      const r = rig();
+      await r.put('%2', 220, 60);
+      const nonce = r.tag();
+      let failList = false;
+      r.world.falseMiss = falseOnce((name) => name === 'tag' && (failList = true));
+      r.world.fail = (name) => (name === 'list' && failList && !(failList = false) ? tmuxErr('list failed') : undefined);
+      r.clock.t += 5000;
+      await r.tick();
+      assert.deepEqual([r.fit.size(), r.files()], [1, [fileOf(nonce)]], 'the beat: the lease stays');
+      r.world.falseMiss = falseOnce((name) => name === 'size' && (failList = true));
+      assert.deepEqual(await r.fit.release('%2'), { status: 200, body: { released: true } });
+      assert.deepEqual([r.raw(), r.files(), r.fit.size()], ['', [], 0], 'R3: the release went on and ended');
+    });
+
+    test('(e) acquire (A3) and renew (the resize): the request lists once in the lock, keeps its lease and file, answers blocked / changed and changes nothing more; the unknown cell releases', async () => {
+      { // acquire: the zoom of a window with several panes
+        const r = rig();
+        const before = r.world.snap('@1');
+        r.world.falseMiss = falseOnce((name) => name === 'zoom');
+        const at = r.at();
+        assert.equal(said(await r.put('%2', 220, 60)), 'blocked/changed');
+        assert.deepEqual(r.names(at), ['list', 'option', 'layout', 'list', 'layout', 'option', 'tag', 'zoom', 'list']);
+        assert.equal(r.fit.size(), 1);
+        assert.equal(r.files().length, 1);
+        r.clock.t += 1000;
+        await r.tick();
+        assert.deepEqual([r.fit.size(), r.files()], [0, []], 'the watch reads a user change: a fenced, exact release');
+        assert.deepEqual(r.world.snap('@1'), before);
+      }
+      { // renew
+        const r = rig();
+        await r.put('%2', 220, 60);
+        r.world.falseMiss = falseOnce((name) => name === 'size');
+        assert.equal(said(await r.put('%2', 210, 58, false)), 'blocked/changed');
+        assert.deepEqual([win(r).width, win(r).height, r.fit.size()], [220, 60, 1]);
+        assert.equal(said(await r.put('%2', 210, 58, false)), 'fitted/null');
+        assert.deepEqual([win(r).width, win(r).height], [210, 58]);
+      }
+      { // the listing after the miss fails: the request throws, releaseNow restores the window
+        const r = rig();
+        const before = r.world.snap('@1');
+        let failList = false;
+        r.world.falseMiss = falseOnce((name) => name === 'zoom' && (failList = true));
+        r.world.fail = (name) => (name === 'list' && failList && !(failList = false) ? tmuxErr('list failed') : undefined);
+        assert.equal((await r.put('%2', 220, 60)).status, 502);
+        assert.deepEqual([r.fit.size(), r.files()], [0, []]);
+        assert.deepEqual(r.world.snap('@1'), before);
+      }
+    });
+
+    // (f), (g), (h) (0.6.0 FITBGAP, review SF1): the take, give and acquire misses, and an answer that is neither hit nor miss
+    const OTHER_TAG = 'fedcba9876543210.1000'; // another app's mark: 16 hex and a time
+    /** the first fenced call that `pick` takes is a false miss (nothing changed); with `other`, another app's mark is on the window at that moment */
+    const missOnce = (r, pick, other = false, w = '@2') => {
+      let used = false;
+      r.world.falseMiss = (name, a, meta) => {
+        if (used || !meta || !pick(name, a, meta)) return false;
+        used = true;
+        if (other) r.world.wins.get(w).tag = OTHER_TAG;
+        return true;
+      };
+    };
+    /** a fitted lease on @2 (one pane, a terminal shows it, focus true: 100x30) */
+    async function fitted() {
+      const r = rig((w) => w.view('@2', 1, [80, 24]));
+      assert.deepEqual(await r.putf('%4', 100, 30, true), ans('fitted', 'terminal', 100, 30, 1));
+      return r;
+    }
+    /** the same lease, given back by the page's focus loss: the window is 80x24 again, the lease stays */
+    async function givenBack() {
+      const r = await fitted();
+      assert.deepEqual(await r.putf('%4', 100, 30, false), ans('terminal', null, 80, 24, 1));
+      return r;
+    }
+
+    test('(f) take, false miss on size, (i) the re-list shows the lease\'s own mark: the lease and its file stay, blocked / changed, no further change in that request, the window as it was', async () => {
+      const r = await givenBack();
+      const nonce = r.tag('@2');
+      missOnce(r, (name) => name === 'size');
+      const at = r.at();
+      assert.equal(said(await r.putf('%4', 100, 30, true)), 'blocked/changed');
+      assert.deepEqual(r.names(at), ['list', 'list', 'option', 'size', 'list'], 'the miss ends the take: no further change call');
+      assert.deepEqual([r.fit.size(), r.files()], [1, [fileOf(nonce)]]);
+      assert.deepEqual([win(r, '@2').width, win(r, '@2').height, win(r, '@2').sizeOpt], [80, 24, null]);
+      assert.equal(r.tag('@2'), nonce);
+    });
+
+    test('(f) take, false miss on size, (ii) the re-list shows another mark: the lease is dropped with its file, the other mark is untouched, blocked / changed', async () => {
+      const r = await givenBack();
+      missOnce(r, (name) => name === 'size', true);
+      assert.equal(said(await r.putf('%4', 100, 30, true)), 'blocked/changed');
+      assert.deepEqual([r.fit.size(), r.files()], [0, []]);
+      assert.equal(r.raw('@2'), OTHER_TAG, 'the other app\'s mark is untouched');
+      assert.deepEqual([win(r, '@2').width, win(r, '@2').height], [80, 24]);
+    });
+
+    test('(f) give, false miss on size (R3), (i) the re-list shows the lease\'s own mark: the lease and its file stay, blocked / changed, no R4 and no later step', async () => {
+      const r = await fitted();
+      const nonce = r.tag('@2');
+      missOnce(r, (name) => name === 'size');
+      const at = r.at();
+      assert.equal(said(await r.putf('%4', 100, 30, false)), 'blocked/changed');
+      assert.deepEqual(r.names(at), ['list', 'list', 'size', 'list'], 'R3 missed: no R4, select, zoom or untag');
+      assert.deepEqual([r.fit.size(), r.files()], [1, [fileOf(nonce)]]);
+      assert.deepEqual([win(r, '@2').width, win(r, '@2').height, win(r, '@2').sizeOpt], [100, 30, 'manual']);
+    });
+
+    test('(f) give, false miss on size (R3), (ii) another mark on the window: the lease is dropped with its file, the other mark is untouched', async () => {
+      const r = await fitted();
+      missOnce(r, (name) => name === 'size', true);
+      assert.equal(said(await r.putf('%4', 100, 30, false)), 'blocked/changed');
+      assert.deepEqual([r.fit.size(), r.files()], [0, []]);
+      assert.equal(r.raw('@2'), OTHER_TAG);
+      assert.deepEqual([win(r, '@2').width, win(r, '@2').height], [100, 30]);
+    });
+
+    test('(f) give, false miss on optUnset (R4), (i) the re-list shows the lease\'s own mark: the lease and its file stay, blocked / changed, no later step; the R3 resize that hit stays', async () => {
+      const r = await fitted();
+      const nonce = r.tag('@2');
+      missOnce(r, (name) => name === 'optUnset');
+      const at = r.at();
+      assert.equal(said(await r.putf('%4', 100, 30, false)), 'blocked/changed');
+      assert.deepEqual(r.names(at), ['list', 'list', 'size', 'optUnset', 'list'], 'R4 missed: no select, zoom or untag');
+      assert.deepEqual([r.fit.size(), r.files()], [1, [fileOf(nonce)]]);
+      assert.deepEqual([win(r, '@2').width, win(r, '@2').height, win(r, '@2').sizeOpt], [80, 24, 'manual'], 'R4 changed nothing: the option is still manual');
+    });
+
+    test('(f) give, false miss on optUnset (R4), (ii) another mark on the window: the lease is dropped with its file, the other mark is untouched', async () => {
+      const r = await fitted();
+      missOnce(r, (name) => name === 'optUnset', true);
+      assert.equal(said(await r.putf('%4', 100, 30, false)), 'blocked/changed');
+      assert.deepEqual([r.fit.size(), r.files()], [0, []]);
+      assert.equal(r.raw('@2'), OTHER_TAG);
+      assert.equal(win(r, '@2').sizeOpt, 'manual', 'the other app\'s window keeps the option nika set');
+    });
+
+    test('(g) A4 (the acquire\'s own resize), false miss, (i) the re-list shows L: acquire missed (still), blocked / changed, the lease and file stay, sized is false (the next request resizes, not back)', async () => {
+      const r = rig((w) => w.view('@2', 1, [80, 24]));
+      missOnce(r, (name) => name === 'size');
+      assert.equal(said(await r.putf('%4', 100, 30, true)), 'blocked/changed');
+      assert.equal(r.logs.some((l) => l.includes('acquire missed (still)')), true);
+      assert.deepEqual([r.fit.size(), r.files().length], [1, 1]);
+      assert.deepEqual([win(r, '@2').width, win(r, '@2').height], [80, 24]);
+      // sized is false: the watch's next tick makes no resize back; the window is at its own size (80x24) and nothing else changes
+      r.clock.t += 1000;
+      const at = r.at();
+      await r.tick();
+      assert.equal(r.names(at).includes('size'), false, 'no resize back');
+      assert.deepEqual([win(r, '@2').width, win(r, '@2').height], [80, 24]);
+    });
+
+    test('(g) A4 (the acquire\'s own resize), false miss, (ii) another mark: acquire missed (lost), blocked / changed as a refusal, no lease and no file; the other mark is untouched', async () => {
+      const r = rig((w) => w.view('@2', 1, [80, 24]));
+      missOnce(r, (name) => name === 'size', true);
+      assert.equal(said(await r.putf('%4', 100, 30, true)), 'blocked/changed');
+      assert.equal(r.logs.some((l) => l.includes('acquire missed (lost)')), true);
+      assert.deepEqual([r.fit.size(), r.files()], [0, []]);
+      assert.equal(r.raw('@2'), OTHER_TAG);
+      assert.deepEqual([win(r, '@2').width, win(r, '@2').height], [80, 24]);
+    });
+
+    test('(h) EFENCE on a beat (a fenced tag answered with neither hit nor miss): read as unknown, never as a miss: the lease and its file stay, the log says EFENCE, the next tick writes', async () => {
+      const r = await fitted();
+      const nonce = r.tag('@2');
+      const raw = r.raw('@2');
+      r.world.garble = falseOnce((name) => name === 'tag');
+      r.clock.t += 5000;
+      await r.tick();
+      assert.equal(r.logs.some((l) => l.includes('beat failed (EFENCE)')), true);
+      assert.equal(r.logs.some((l) => l.includes('mark changed')), false, 'not read as a changed mark');
+      assert.deepEqual([r.fit.size(), r.files(), r.raw('@2')], [1, [fileOf(nonce)], raw]);
+      r.clock.t += 1000;
+      await r.tick();
+      assert.equal(r.raw('@2'), `${nonce}.1006`);
+    });
+
+    test('(h) EFENCE on R3 of a release (a fenced size answered with neither): read as a failed step (R3 failed (EFENCE)), the release goes on to R4 to R8 and ends: released, file gone', async () => {
+      const r = await fitted();
+      r.world.garble = falseOnce((name) => name === 'size');
+      const at = r.at();
+      assert.deepEqual(await r.fit.release('%4'), { status: 200, body: { released: true } });
+      assert.equal(r.logs.some((l) => l.includes('R3 failed (EFENCE)')), true);
+      assert.deepEqual(r.names(at).filter((n) => n === 'optUnset' || n === 'untag'), ['optUnset', 'untag'], 'R4 and R8 still ran after the failed R3');
+      assert.deepEqual([r.raw('@2'), r.files(), r.fit.size()], ['', [], 0]);
+    });
+  });
+});
+
+// ---- 0.6.0 (FITBGAP): every order of the tmux calls of two apps ----------------------------------------------------------------
+// A DFS with replay over the pending tmux calls of two apps (the full set, NIKA_DFS_FULL=1, run in CI) or seeded random walks over the same tree
+// (the reduced set, `npm test`). Gating starts at each app's first listing inside the pane lock (the beat: at the tick's listing): a call before it is
+// a read that the in-lock listing checks again. File reads and writes are not gated (docs/adr/0017-fit-lease.md, 0.6.0 FITBGAP).
+const DFS_FULL = process.env.NIKA_DFS_FULL === '1';
+const READS = new Set(['list', 'layout', 'option']);
+
+/** A small deterministic PRNG (mulberry32) for the walks of the reduced set. */
+const prng = (seed) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
+/**
+ * Runs `setup()` once per schedule. `setup` returns `{ apps: { X: fn, Y: fn }, wait(app, name) -> Promise, gating, check() }`; every tmux call of a gated app is
+ * `await env.wait(app, name)`, which parks it until the explorer picks it. `walks > 0`: that many seeded random schedules; else a DFS to the end (`max` = the
+ * failure cap, `reduce` = sleep sets over the reads, which commute). Fails with the count when `max` or `budgetMs` is exceeded.
+ */
+async function interleave(setup, { max = 100000, budgetMs = 60000, walks = 0, seed = 1, reduce = false } = {}) {
+  const stack = [{ keys: [] }];
+  const results = [];
+  let pruned = 0;
+  const t0 = Date.now();
+  let walk = 0;
+  while (walks > 0 ? walk < walks : stack.length > 0) {
+    if (results.length >= max) throw new Error(`too many schedules: ${results.length} (cap ${max})`);
+    if (Date.now() - t0 > budgetMs) throw new Error(`budget: ${results.length} schedules in ${Date.now() - t0} ms`);
+    const rand = walks > 0 ? prng(seed * 100003 + walk) : null;
+    walk += 1;
+    const prefix = walks > 0 ? [] : stack.pop().keys;
+    const env = await setup();
+    const pending = [];
+    const done = {};
+    const counts = {};
+    env.wait = (app, name) => { counts[app] = (counts[app] ?? 0) + 1; return new Promise((res) => { pending.push({ app, name, key: `${app}#${counts[app]}`, res }); }); };
+    env.gating = true;
+    const runs = Object.entries(env.apps).map(([name, fn]) => fn().then((v) => { done[name] = { v }; }, (e) => { done[name] = { e: String(e?.message || e) }; }));
+    const trace = [];
+    const chosen = [];
+    // 500 turns of the event loop, then up to 2 s of 5 ms timer waits: an app that writes a lease file (the acquire's A1) waits for real file I/O, which
+    // setImmediate alone does not outlast
+    const quiet = async () => {
+      for (let i = 0; i < 900; i += 1) {
+        const busy = Object.keys(env.apps).filter((a) => !done[a] && !pending.some((q) => q.app === a));
+        if (busy.length === 0) return;
+        await new Promise((res) => (i < 500 ? setImmediate(res) : setTimeout(res, 5)));
+      }
+      throw new Error(`no quiescence: trace=${trace.join(' ')}`);
+    };
+    let sleep = new Set();
+    let cut = false;
+    for (let step = 0; ; step += 1) {
+      await quiet();
+      if (pending.length === 0) break;
+      pending.sort((a, b) => (a.key < b.key ? -1 : 1));
+      const open = pending.filter((q) => !sleep.has(q.key));
+      if (open.length === 0) { cut = true; break; } // every call that could go next was explored first in another order
+      let at = 0;
+      if (rand) at = Math.floor(rand() * open.length);
+      else if (step < prefix.length) {
+        at = open.findIndex((q) => q.key === prefix[step]);
+        if (at < 0) throw new Error(`replay lost ${prefix[step]}: trace=${trace.join(' ')}`);
+      } else for (let k = open.length - 1; k > 0; k -= 1) stack.push({ keys: [...chosen, open[k].key] });
+      const q = open[at];
+      if (reduce) { // sleep sets (sound for reads, which commute): the calls tried before this one stay asleep while only reads independent of them go by
+        const before = new Set([...sleep, ...open.slice(0, at).map((o) => o.key)]);
+        const name = (key) => pending.find((o) => o.key === key)?.name;
+        sleep = new Set([...before].filter((key) => READS.has(name(key)) && READS.has(q.name)));
+      }
+      chosen.push(q.key);
+      pending.splice(pending.indexOf(q), 1);
+      trace.push(`${q.app}:${q.name}`);
+      q.res();
+    }
+    env.gating = false;
+    if (cut) {
+      pruned += 1;
+      for (const q of pending.splice(0)) q.res(); // let the parked calls end so the run settles
+    }
+    await Promise.all(runs);
+    if (!cut) results.push({ trace, done, end: await env.check() });
+    else await env.drop();
+  }
+  results.pruned = pruned;
+  return results;
+}
+
+describe('FITBGAP: exhaustive and random interleavings of two apps\' tmux calls', () => {
+  const NAMES = { beat: 'X\'s watch tick (listing and rewrite) against Y\'s takeover of the stale mark', fresh: 'X and Y fit one free window', release: 'X\'s release at its lapse against Y\'s takeover', recover: 'two recover() runs on one lease file' };
+  /** What one schedule of a scenario sets up: X, Y and what each does; `check()` reports the end state. */
+  const dfsSetup = (scenario, other) => async () => {
+    const r = rig();
+    const orig = r.world.snap('@1');
+    const env = { gating: false, started: { X: false, Y: false }, locked: { X: 0, Y: 0 }, apps: {} };
+    // gating starts at each app's first listing inside its own pane lock; the beat's X starts at the tick's listing, which is before the lock
+    const from = { X: scenario === 'beat', Y: false };
+    const wrap = (app) => async (cmd, args) => {
+      const name = shape(args.slice(1)) ?? '?';
+      if (env.gating) {
+        if (!env.started[app] && name === 'list' && (from[app] || env.locked[app] > 0)) env.started[app] = true;
+        if (env.started[app]) await env.wait(app, name);
+      }
+      // 0.6.0 (FITBGAP, SF2): the record of this call is the one world.exec pushes before its first await, so it is tagged with its app right here
+      const i = r.world.calls.length;
+      const pending = r.world.exec(cmd, args);
+      r.world.calls[i].app = app;
+      return pending;
+    };
+    const lockOf = (app) => (id, fn) => r.world.lock(id, async () => {
+      env.locked[app] += 1;
+      try { return await fn(); } finally { env.locked[app] -= 1; }
+    });
+    const tX = { fn: null, ms: null, on: false, starts: 0 };
+    const tY = { fn: null, ms: null, on: false, starts: 0 };
+    const dirY = other ? fs.mkdtempSync(path.join(os.tmpdir(), 'nika-fit-')) : r.dir;
+    if (other) r.dirs.push(dirY);
+    const x = r.make({ exec: wrap('X'), lock: lockOf('X'), timer: tX });
+    const y = r.make({ exec: wrap('Y'), lock: lockOf('Y'), timer: tY, stateDir: dirY });
+    const filesOf = (dir) => (fs.existsSync(path.join(dir, 'fit')) ? fs.readdirSync(path.join(dir, 'fit')).sort() : []);
+    const nonceOf = (v) => /^([0-9a-f]{16})(?:\.\d{1,12})?$/.exec(v)?.[1] ?? null;
+    if (scenario === 'beat') {
+      await ask(x, X_SIZE, true);
+      for (const s of [5, 10, 15]) {
+        r.clock.t += 5000;
+        await ask(x, X_SIZE);
+        if (s === 10) await ask(y, Y_SIZE, true);
+      }
+      env.apps = { X: () => tX.fn(), Y: () => ask(y, Y_SIZE) };
+    } else if (scenario === 'release') {
+      await ask(x, X_SIZE, true);
+      r.clock.t += 10_000;
+      await ask(y, Y_SIZE, true);
+      r.clock.t += 6000; // X's page beat nothing for 16 s: the mark is 16 s old
+      // X's release is the page's DELETE: the watch's lapse release is always preceded in its tick by the holder's rewrite, which makes the mark fresh, so Y's
+      // takeover would never start (measured: Y made one call in each of the 10 schedules)
+      env.apps = { X: () => x.release('%2'), Y: () => ask(y, Y_SIZE) };
+    } else if (scenario === 'fresh') {
+      env.apps = { X: () => ask(x, X_SIZE, true), Y: () => ask(y, Y_SIZE, true) };
+    } else { // recover: a crashed app left its lease file and its mark; two new runs of the app start
+      await ask(x, X_SIZE, true);
+      r.clock.t += 30_000;
+      env.apps = { X: () => r.make({ exec: wrap('X'), lock: lockOf('X') }).recover(), Y: () => r.make({ exec: wrap('Y'), lock: lockOf('Y') }).recover() };
+    }
+    const w = () => r.world.wins.get('@1');
+    const finish = () => {
+      const at = rigs.indexOf(r);
+      if (at >= 0) rigs.splice(at, 1);
+      for (const d of [r.dir, ...r.dirs]) fs.rmSync(d, { recursive: true, force: true });
+    };
+    env.drop = async () => finish();
+    /** Checked once per schedule: E1 to E5 of design 4.2. Returns the list of broken ones (empty: none). */
+    env.check = async () => {
+      const broken = [];
+      let checks = 0;
+      const chk = (ok, msg) => { checks += 1; if (!ok) broken.push(msg); };
+      for (let i = 0; i < 50; i += 1) await new Promise((res) => setImmediate(res)); // a call that outlived its app's answer ends first
+      const bad = r.world.bad.filter((b) => b[0] !== 'unfenced');
+      const unfenced = r.world.bad.some((b) => b[0] === 'unfenced');
+      chk(bad.length === 0, `E3 ${bad.map((b) => b[0]).join(',')}`); // a change outside its caller's condition, outside the lock, or in another window
+      // 0.6.0 (FITBGAP, SF2; design 4.1 item 4, 4.2 E3): the nonces an app created are the nonces of the values it wrote under is() (A2 with '' and its
+      // claims), per the records the wrap tagged with the app. An own(n) hit needs n in that set; an is(v) hit is A2 (v = '') or a claim that writes a nonce
+      // of that app other than the one it replaces. The claim half only checks what the records show (the write is the app's own), not the claim's reasoning.
+      const created = { X: new Set(), Y: new Set() };
+      const hits = r.world.calls.filter((c) => c.app && c.name === 'tag' && c.outcome === 'hit' && (c.fence === 'own' || c.fence === 'is'));
+      for (const c of hits) if (c.fence === 'is') created[c.app].add(nonceOf(c.inner[5]));
+      for (const c of hits) {
+        if (c.fence === 'own') chk(created[c.app].has(c.arg), `E3 own by ${c.app} with a nonce it did not create`);
+        if (c.fence === 'is') chk(c.arg === '' || (created[c.app].has(nonceOf(c.inner[5])) && nonceOf(c.inner[5]) !== nonceOf(c.arg)), `E3 is by ${c.app} is not its A2 or its claim`);
+      }
+      if (scenario === 'recover') {
+        chk(JSON.stringify(r.world.snap('@1')) === JSON.stringify(orig), 'E5 the window is not as before');
+        chk(filesOf(r.dir).length === 0, 'E2 a lease file is left');
+        finish();
+        return { broken, unfenced, checks };
+      }
+      r.clock.t += 1000;
+      if (tX.on) await tX.fn();
+      if (tY.on) await tY.fn();
+      const mark = w().tag;
+      const files = [...new Set([...filesOf(r.dir), ...(other ? filesOf(dirY) : [])])].map((f) => /fit2?-([0-9a-f]{16})\.json/.exec(f)?.[1]);
+      const holders = [['X', x], ['Y', y]].filter(([, a]) => a.size() > 0);
+      chk(holders.length <= 1, 'E1 both apps hold the window');
+      if (holders.length === 1 && nonceOf(mark) !== null) {
+        const own = filesOf(holders[0][0] === 'X' ? r.dir : dirY).map((f) => /fit2?-([0-9a-f]{16})\.json/.exec(f)?.[1]);
+        chk(own.includes(nonceOf(mark)), `E1 the mark is not ${holders[0][0]}'s`);
+      }
+      chk(nonceOf(mark) === null || holders.length > 0 || files.includes(nonceOf(mark)), 'E2 a mark that nobody explains');
+      // X stops (no ticks, no pages); Y's page looks every 5 s for 40 s
+      const looks = [];
+      for (let s = 5; s <= 40; s += 5) {
+        r.clock.t += 5000;
+        if (tY.on) await tY.fn();
+        looks.push(said(await ask(y, Y_SIZE)));
+      }
+      chk(looks.at(-1).startsWith('fitted/'), `E4 stuck: ${looks.at(-1)}`);
+      if (!other && looks.at(-1).startsWith('fitted/')) {
+        await y.release('%2');
+        chk(JSON.stringify(r.world.snap('@1')) === JSON.stringify(orig), 'E5 the window is not as before');
+      }
+      finish();
+      return { broken, unfenced, checks };
+    };
+    return env;
+  };
+
+  // The measured schedule counts (full set, NIKA_DFS_FULL=1: beat 486 / 227, fresh 626 / 68 reduced, release 9416 / 1117 reduced, recover 60) and the walks
+  // (reduced set) of each scenario. A cap is 1.5 x the measured count, rounded up; a count over it fails. `reduce` (sleep sets over the reads) is used only
+  // with separate state dirs, where two reads commute; with one state dir a read's continuation may touch the shared lease file, so those run unreduced.
+  const SCEN = [
+    { scenario: 'beat', other: false, cap: 729, walks: 200, reduce: false },
+    { scenario: 'beat', other: true, cap: 341, walks: 200, reduce: false },
+    { scenario: 'fresh', other: false, cap: 939, walks: 200, reduce: false },
+    { scenario: 'fresh', other: true, cap: 102, walks: 200, reduce: true },
+    { scenario: 'release', other: false, cap: 14124, walks: 200, reduce: false },
+    { scenario: 'release', other: true, cap: 1676, walks: 200, reduce: true },
+    { scenario: 'recover', other: false, cap: 90, walks: 200, reduce: false },
+  ];
+  for (const s of SCEN) {
+    const where = s.other ? 'separate state dirs' : 'one state dir';
+    test(`(+) ${s.scenario} (${where}), ${DFS_FULL ? 'every order' : `${s.walks} seeded walks`}: E1 to E5 hold in every schedule (${NAMES[s.scenario]})`, async () => {
+      const t0 = Date.now();
+      const opts = DFS_FULL ? { max: s.cap, budgetMs: 900000, reduce: s.reduce } : { walks: s.walks, seed: 7, budgetMs: 60000 };
+      const res = await interleave(dfsSetup(s.scenario, s.other), opts);
+      const broken = res.filter((o) => o.end.broken.length > 0);
+      const kinds = {};
+      for (const o of broken) for (const b of o.end.broken) kinds[b.split(' ')[0]] = (kinds[b.split(' ')[0]] ?? 0) + 1;
+      const calls = res.map((o) => o.trace.length);
+      console.log(`DFS ${DFS_FULL ? 'full' : 'reduced'} ${s.scenario} ${where}: schedules=${res.length} pruned=${res.pruned} checks=${res.reduce((n, o) => n + o.end.checks, 0)} calls=${Math.min(...calls)}-${Math.max(...calls)} ms=${Date.now() - t0} broken=${broken.length} ${JSON.stringify(kinds)} unfenced=${res.filter((o) => o.end.unfenced).length}`);
+      if (broken[0]) console.log(`  e.g. ${broken[0].end.broken.join('; ')} <- ${broken[0].trace.join(' ')}`);
+      assert.deepEqual(broken.map((o) => `${o.end.broken.join('; ')} <- ${o.trace.join(' ')}`).slice(0, 3), [], `${broken.length} of ${res.length} schedules break E1 to E5`);
+      assert.equal(res.filter((o) => o.end.unfenced).length, 0, 'no change outside a fenced call');
+    });
+  }
 });

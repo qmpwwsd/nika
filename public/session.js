@@ -2044,13 +2044,13 @@ function renderLayout() {
  * FX2: a commit taken while such a panel was shown (FIT.short, set by fitCommit; a focus is a commit point, F9) measured the short box, so FIT.base dropped and
  * the pane stayed below the panel after the panel closed, until the next commit. growTick looks here after every drawn capture and every 304, before the grow
  * asks the size back, so that the size back counts from the new base. Once no panel is shown the flag ends; and when the window still has focus and the fit is
- * on (a chip other than "off"), the panel is measured again, once. This is no commit point of its own (F10: a height change alone is never one): it needs a
+ * on (a chip other than "off" or "another nika app"), the panel is measured again, once. This is no commit point of its own (F10: a height change alone is never one): it needs a
  * commit that was measured short, and a panel that closed while the window was blurred waits for the focus commit.
  */
 function fitPanelClosed() {
   if (!FIT.short || boxShortened()) return;
   FIT.short = false;
-  if (!FIT.planner || FIT.state === null || FIT.state === 'blocked' || !fitResizes() || !fitFocused()) return;
+  if (!FIT.planner || FIT.state === null || FIT.state === 'blocked' || FIT.state === 'app' || !fitResizes() || !fitFocused()) return;
   fitCommit();
 }
 
@@ -2063,7 +2063,7 @@ function fitPanelClosed() {
  * this moment, not a new commit.
  */
 function fitBaseFresh() {
-  if (!FIT.base || !FIT.planner || FIT.state === null || FIT.state === 'blocked' || !fitResizes() || !fitFocused() || boxShortened()) return;
+  if (!FIT.base || !FIT.planner || FIT.state === null || FIT.state === 'blocked' || FIT.state === 'app' || !fitResizes() || !fitFocused() || boxShortened()) return;
   const next = fitProbe();
   if (!next) return;
   const ask = fillSize(next, FIT.room, FIT.d, FIT.hide, FIT.strip);
@@ -2260,7 +2260,7 @@ function holdTimeout(pending, ctx) {
 }
 
 /**
- * The fit chip, a button (F1): hidden until the server has answered, then one of eight looks, each with its own colour (data-k), icon and
+ * The fit chip, a button (F1): hidden until the server has answered, then one of nine looks, each with its own colour (data-k), icon and
  * words; the reason is the title and the announcement. The button is named by the label alone (the words and the chevron are decoration).
  * Called on a change of state, so it is announced once (not when `opts.quiet` is true: the planner says so for a change that followed a change of the
  * window's focus, F9; the chip, its title and its name still change); an open panel is drawn again in place. With no view the wrapper hides, the panel
@@ -2296,7 +2296,7 @@ function renderFit(view, opts) {
  * placed); a button with no action is hidden and empty, so no "Fitting..." stays in it.
  */
 function drawFitPop() {
-  const v = fitPanelView(FIT.view, { ...FIT.ui, room: FIT.room, grow: GR.phase === 'stepping' || GR.phase === 'held' });
+  const v = fitPanelView(FIT.view, { ...FIT.ui, room: FIT.room, grow: GR.phase === 'stepping' || GR.phase === 'held', pane: paneId }); // 0.6.0 (FITB): the pane for the foreign-tag command
   if (!v) return;
   const again = $('fit-again');
   const held = document.activeElement === again;
