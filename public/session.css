@@ -584,13 +584,13 @@ dialog.dlg-img::backdrop { background: var(--scrim); }
 .where dd.unknown { color: var(--text-muted); }
 /* 0.6.0 (FU-5): the model chip with no model yet: its own look (muted words, a dashed strong edge, no fill) beside its icon and words. */
 .model[data-st="unknown"] { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; background: none; color: var(--text-muted); border: 1px dashed var(--line-strong); font-weight: 400; }
-/* 0.5.2 R2: while nika's panel or note is up, the terminal box holds only what the mirror draws and the panel takes the rest; the space left over sits
-   between the panel and the message box. The Fit never measures this box (session.js fitCommit, fit-ui.js panelFrame). */
+/* 0.5.2 R2: while nika's panel or note is up, the terminal box holds only what the mirror draws and the panel sits right under it. 0.6.0 R11: the composer takes
+   no free space either, so the card and the message box sit right under the rows and the space left over is under the message box. The Fit never measures this box
+   (session.js fitCommit, fit-ui.js panelFrame). */
 .termcol[data-lay] > .termbox { flex: 0 1000 auto; min-height: 120px; }
 .termcol[data-lay="crop"] > .termbox { min-height: calc(var(--fs-small) * 1.35 + 32px); }   /* the strip alone: 10 + 6 + 1 + 4 px around one small line, 10 px under it */
 .termcol[data-lay] #term { flex: 0 1 auto; }   /* by id: the padding test of fit-ui.js reads the one .term rule */
-.termcol[data-lay] > .composer { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }   /* no overflow here: the palette opens upward out of .inbox */
+.termcol[data-lay] > .composer { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }   /* no overflow here: the palette opens upward out of .inbox */
 .termcol[data-lay] > .composer > * { flex: none; min-width: 0; }
-.termcol[data-lay] > .composer > .ask:not([hidden]) { position: relative; flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin-bottom: auto; }
-.termcol[data-lay] > .composer > .attn-note:not([hidden]) { margin-bottom: auto; }
+.termcol[data-lay] > .composer > .ask:not([hidden]) { position: relative; flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .termcol[data-lay="crop"] > .composer > .ask.dlg { max-height: none; }

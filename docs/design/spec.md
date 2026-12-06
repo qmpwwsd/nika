@@ -3212,8 +3212,9 @@ terminal column `#sess-term` carries `data-lay`, set and removed in the same tas
 | `panel` | any other shown panel or note: the prompt buttons, the plan form, a form with no crop (bypass, Type into pane, unreadable, Reading), a survey panel without a crop, the attention note | hugs the mirror's rows, 120 px at least | takes the rest; the form keeps its cap (the mirror matters here) |
 
 "A panel or note" is the FX2 list: `#prompt-btns`, `#dialog-form`, `#survey-panel`, `#attn-note`. Who gives way, in order: (1) when both fit, the terminal box is as tall as its rows and
-the panel sits right under the strip, and the space left over sits **between the panel and the message box**, which stays at the bottom where it always is (owner decision Q1,
-2026-11-17: the form's card is not stretched); (2) when the panel is too tall (a long review, many options) the terminal box shrinks first, down to its floor (the strip in `crop`, 120 px
+the panel sits right under the strip, the message box right under the panel, and the space left over sits **under the message box** (0.6.0, R11, owner request 11, "Move up": the card
+and the message box move up with the rows, and move down again as rows arrive; when the content is taller than the window (2) and (3) below still apply; before 0.6.0 the left-over sat between the
+panel and the message box, which stayed at the bottom; the form's card is still not stretched, owner decision Q1, 2026-11-17); (2) when the panel is too tall (a long review, many options) the terminal box shrinks first, down to its floor (the strip in `crop`, 120 px
 in `panel`), pinned to the bottom, and then the panel scrolls inside itself (the review keeps Submit visible, §9.16); (3) when the mirror is too tall (no crop, Type into pane, the
 F16 grow) the box gets what the panel leaves and scrolls, pinned to the bottom, which is the layout before 0.5.2. The composer has no `overflow` of its own, so the slash palette
 (`.pal`, absolute inside `.inbox`) still opens upward over the panel. When the panel closes `data-lay` goes at once and the layout is the old one again; the box gets taller by a

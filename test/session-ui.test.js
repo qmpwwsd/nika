@@ -13319,7 +13319,7 @@ describe('0.5.2 R2: the column layout (stylesheet)', () => {
   test('(+) the rules sit at the end of session.css under their own heading, once, and every var() in them is an existing token', () => {
     assert.ok(START > CSS.indexOf(NEW_CSS_MARK), 'after the 0.5.1 block');
     assert.equal(CSS.indexOf(MARK, START + 1), -1, 'one heading');
-    assert.equal(RULES.length, 8);
+    assert.equal(RULES.length, 7);   // R11: the attention note's own rule went with the card's margin
     const defined = new Set([...TOKENS.matchAll(/(--[a-z0-9-]+)\s*:/g)].map((m) => m[1]));
     assert.deepEqual([...new Set([...BLOCK.matchAll(/var\((--[a-z0-9-]+)/g)].map((m) => m[1]))].filter((n) => !defined.has(n)), []);
   });
@@ -13330,11 +13330,17 @@ describe('0.5.2 R2: the column layout (stylesheet)', () => {
     assert.equal(rule('.termcol[data-lay] #term'), 'flex: 0 1 auto;');
   });
 
-  test('(+) the composer takes the rest as a column; its children keep their size; the panel scrolls inside itself and the left-over sits under it, above the message box (Q1)', () => {
-    assert.equal(rule('.termcol[data-lay] > .composer'), 'flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;');
+  test('(+) R11: the composer is a column that takes no free space (it may shrink); its children keep their size; the panel scrolls inside itself and the left-over sits under the message box, not between the panel and it', () => {
+    assert.equal(rule('.termcol[data-lay] > .composer'), 'flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column;');
     assert.equal(rule('.termcol[data-lay] > .composer > *'), 'flex: none; min-width: 0;');
-    assert.equal(rule('.termcol[data-lay] > .composer > .ask:not([hidden])'), 'position: relative; flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin-bottom: auto;');
-    assert.equal(rule('.termcol[data-lay] > .composer > .attn-note:not([hidden])'), 'margin-bottom: auto;');
+    assert.equal(rule('.termcol[data-lay] > .composer > .ask:not([hidden])'), 'position: relative; flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;');
+    assert.equal(rule('.termcol[data-lay] > .composer > .attn-note:not([hidden])'), undefined, 'the note has no rule of its own any more');
+  });
+
+  test('(−) R11: nothing in the block pushes the message box down: no margin of the panel or the note, no grow on the composer, no auto margin at all', () => {
+    assert.doesNotMatch(BLOCK, /margin(?:-[a-z]+)?\s*:/, 'no margin in the block');
+    assert.match(rule('.termcol[data-lay] > .composer'), /^flex: 0 1 auto;/, 'the composer does not grow: grow 0');
+    assert.doesNotMatch(BLOCK, /flex-grow|:\s*1 1 auto/, 'no other way to grow');
   });
 
   test('(+) only a crop lifts the form\'s height cap; the other layout keeps min(45vh, 420px)', () => {
