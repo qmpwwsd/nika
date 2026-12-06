@@ -942,7 +942,7 @@ describe('spawn', () => {
       { env: w.cliEnv, cwd: w.root, exec, stdin: input(brief) });
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(reportsDir(w.project.key, w.env), 'planner.agent.json'), 'utf8')),
-      { model: 'opus', permissionMode: 'plan', rc: 'team-planner', role: 'agent', parent: null, depth: 1, compact: { window: 400000, pct: '84.2106' } });
+      { model: 'opus', permissionMode: 'plan', rc: 'team-planner', role: 'agent', parent: null, depth: 1, compact: { window: 400000, pct: '84.2106' }, parentName: null, run: null, kind: 'agent' });
     assert.equal(exec.tmux.of('split-window')[0][3], '%1'); // 0.5.4 P1: the active pane of the session's current window (was `=My-App:`)
   });
 
@@ -1133,7 +1133,9 @@ describe('spawn --kind (0.5, W9)', () => {
     assert.equal(lines[3], 'kind: tester');
     assert.equal(lines[4], `report: ${path.join(reportsDir(w.project.key, w.env), 'builder-1.md')}`);
     assert.equal(lines.length, 5);
-    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(reportsDir(w.project.key, w.env), 'builder-1.agent.json'), 'utf8'))).sort(), ['compact', 'depth', 'model', 'parent', 'permissionMode', 'rc', 'role'], 'the kind is not stored for claude');
+    const saved = JSON.parse(fs.readFileSync(path.join(reportsDir(w.project.key, w.env), 'builder-1.agent.json'), 'utf8'));
+    assert.deepEqual(Object.keys(saved).sort(), ['compact', 'depth', 'kind', 'model', 'parent', 'parentName', 'permissionMode', 'rc', 'role', 'run'], '0.6.0 (RES): the record keeps what a resume needs');
+    assert.equal(saved.kind, 'tester');
   });
 
   test('(+) without --kind the output names the kind nika derived from the model: coder for the Builder model, agent for an alias', async () => {
@@ -1533,7 +1535,7 @@ describe('spawn: nesting from $TMUX_PANE and --role (0.4)', () => {
     const exec = tmuxExec([main(w)]);
     const r = await cli(['spawn', 'planner', 'opus', '-', '--role', 'orchestrator'], at(w, '%1', { exec }));
     assert.equal(r.code, 0, r.err);
-    assert.deepEqual(stored(w, 'planner'), { model: 'opus', permissionMode: 'default', rc: '', role: 'sub-orchestrator', parent: '%1', depth: 2, compact: { window: 400000, pct: '84.2106' } });
+    assert.deepEqual(stored(w, 'planner'), { model: 'opus', permissionMode: 'default', rc: '', role: 'sub-orchestrator', parent: '%1', depth: 2, compact: { window: 400000, pct: '84.2106' }, parentName: 'orchestrator', run: null, kind: null });
     const p = exec.tmux.panes.find((x) => x.id === '%20');
     assert.deepEqual([p.role, p.depth, p.parent], ['sub-orchestrator', '2', '%1']);
   });
@@ -1691,5 +1693,36 @@ describe('_run-agent', () => {
     assert.notEqual(missing.code, 0, 'no stored brief, nothing runs');
     assert.equal((await cli(['_run-agent', w.project.key], { env: w.cliEnv })).code, 2);
     assert.equal((await cli(['_run-agent'], { env: w.cliEnv })).code, 2);
+  });
+
+  const RID = '44444444-4444-4444-8444-444444444444';
+  const spawned = async (w) => {
+    const made = await cli(['spawn', 'builder-1', 'sonnet', '-'], { env: { ...w.cliEnv, TMUX: 'x' }, cwd: w.nested, exec: tmuxExec(), stdin: input('Do the thing.\n') });
+    assert.equal(made.code, 0, made.err);
+  };
+
+  test('(+) 0.6.0 (RES): `--resume <id>` after the name hands the id to runAgent: claude resumes it and gets no brief', async () => {
+    const w = await world();
+    await spawned(w);
+    const spawn = spawnLog(7);
+    const r = await cli(['_run-agent', w.project.key, 'builder-1', '--resume', RID], { env: { ...w.cliEnv, TMUX_PANE: '%5' }, spawn });
+    assert.equal(r.code, 7, r.err);
+    const { args } = spawn.calls[0];
+    assert.deepEqual(args.slice(0, 2), ['--resume', RID]);
+    assert.equal(args.includes('--'), false);
+    assert.equal(args.includes('Do the thing.\n'), false);
+    assert.equal(fs.readFileSync(path.join(reportsDir(w.project.key, w.env), 'builder-1.session'), 'utf8'), `${RID}\n`);
+  });
+
+  test('(-) 0.6.0 (RES): any other form after the name is a usage error (2) and claude is never run', async () => {
+    const w = await world();
+    await spawned(w);
+    for (const rest of [['--resume'], [RID], ['--resume', 'x'], ['--resume', ''], ['--resume', `${RID} `], ['--resume', RID.toUpperCase().replace('4', 'A')], ['--session-id', RID], [`--resume=${RID}`], ['--resume', RID, 'x'], [RID, '--resume']]) {
+      const spawn = spawnLog();
+      const r = await cli(['_run-agent', w.project.key, 'builder-1', ...rest], { env: w.cliEnv, spawn });
+      assert.equal(r.code, 2, rest.join(' '));
+      assert.equal(spawn.calls.length, 0, rest.join(' '));
+    }
+    assert.equal(fs.existsSync(path.join(reportsDir(w.project.key, w.env), 'builder-1.session')), false);
   });
 });

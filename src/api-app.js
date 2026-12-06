@@ -403,7 +403,8 @@ export function createAppApi({ secret, ctx, deps }) {
       const child = hit?.agent.hostId === id && hit.agent.live && inProject(hit.group, p) ? hit.agent.id : null;
       if (child) {
         try {
-          if ((await getOrchestrator(p.key, ctx.env)) === id) await setOrchestrator(p.key, child, ctx.env);
+          // 0.6.0 (RES): the conversation is the same one, so the run stays and its child sessions can still be brought back
+          if ((await getOrchestrator(p.key, ctx.env)) === id) await setOrchestrator(p.key, child, ctx.env, { keepRun: true });
         } catch {
           // nothing changes and nothing is shown; the next poll tries again
         }

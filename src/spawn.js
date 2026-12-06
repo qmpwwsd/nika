@@ -8,7 +8,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn as nodeSpawn } from 'node:child_process';
-import { loadConfig, effectiveAgents, effectiveModels } from './store.js';
+import { loadConfig, effectiveAgents, effectiveModels, ensureRun } from './store.js';
 import { reportsDir } from './paths.js';
 import { ensureDir, writeAtomic } from './fwrite.js';
 import { openRegular, readAt, readHead } from './fsafe.js';
@@ -17,7 +17,7 @@ import { clean } from './text.js';
 import { NO_TMUX_SERVER } from './tmuxerr.js';
 import { compactLaunch, compactEnv, PCT_ENV } from './compact.js';
 import { isKind, kindFromModel } from './labels.js';
-import { PROJECT_KEY, AGENT_NAME, parseAgentTag, MODEL_ID, TMUX_SESSION, PANE_ID, RC_PREFIX, RC_NAME, PERMISSION_MODES } from './ids.js';
+import { PROJECT_KEY, AGENT_NAME, parseAgentTag, MODEL_ID, TMUX_SESSION, PANE_ID, RC_PREFIX, RC_NAME, PERMISSION_MODES, UUID, RUN_ID } from './ids.js';
 import { AGENTS_WINDOW, MIN_COLS, MIN_ROWS, PLACE_FORMAT, parsePlaceRows, readPlaceListing, isStrictPaneListing, parentTags, isAgentsWindow, place } from './place.js';
 import { fail, binsMissing, tmux, tmuxFail, tagPane, earlyExit, sessionNameFor, reduceRc, permissionFlags, launchMode, tmuxLiteral } from './orchestrate.js';
 
@@ -34,6 +34,9 @@ const DENIED_TOOLS = ['Bash(nika:*)', 'Bash(tmux:*)', 'Bash(claude:*)', 'Bash(gi
 const SUB_ALLOWED = new Set(['spawn', 'status']);
 const SUB_ROLE = 'sub-orchestrator';
 const MAX_DEPTH = 3;
+// `<name>.agent.json`: the keys it has had since 0.4, and with the three a resume needs (0.6.0, RES); sorted, as they are compared
+const LEGACY_KEYS = 'compact,depth,model,parent,permissionMode,rc,role';
+const RECORD_KEYS = 'compact,depth,kind,model,parent,parentName,permissionMode,rc,role,run';
 
 /**
  * The `--disallowedTools` of a role. An agent keeps the whole list. A sub-orchestrator keeps it except `Bash(nika:*)`, which becomes
@@ -85,8 +88,9 @@ function parseRequest(req) {
 
 // Spawns of one project run one at a time, so the caps count the pane the previous spawn just created (a CLI process and the app
 // server each have their own queue: they can still race by one pane, T36).
+// 0.6.0 (RES): the launch of a resumed child runs in the same queue.
 const queues = new Map();
-function serial(key, fn) {
+export function serial(key, fn) {
   const run = (queues.get(key) ?? Promise.resolve()).then(fn);
   const tail = run.catch(() => {}).then(() => {
     if (queues.get(key) === tail) queues.delete(key);
@@ -145,8 +149,11 @@ function kindOf(t, project) {
       const main = t.agent === `${project.key}/orchestrator` || (t.agent === '' && t.session === sessionNameFor(project) && t.window === 'orchestrator');
       return main && (t.depth === '' || t.depth === '1') ? 'main' : null;
     }
-    case SUB_ROLE:
-      return parseAgentTag(t.agent)?.[0] === project.key && t.depth === '2' ? 'sub' : null;
+    case SUB_ROLE: {
+      // 0.6.0 (RES): the name `orchestrator` is the main orchestrator's alone, so a sub-orchestrator tagged with it contradicts itself
+      const tag = parseAgentTag(t.agent);
+      return tag?.[0] === project.key && tag[1] !== 'orchestrator' && t.depth === '2' ? 'sub' : null;
+    }
     default:
       return null;
   }
@@ -162,12 +169,18 @@ const LEVELS = 'nika allows three levels (orchestrator, sub-orchestrators, their
  * Any other pane that carries a nika role and is not this project's orchestrator or sub-orchestrator is 409 `depth`: an agent can't
  * parent, and neither can anything of another project or with a tag that does not agree. A sub-orchestrator is started only under
  * the main orchestrator.
+ * 0.6.0 (RES): the answer also has `parentName`, what the new pane's record calls its parent: 'orchestrator', the name in the parent
+ * sub-orchestrator's tag, or null for "you". `strictParent` ignores `ctx.lenientParent`: a named parent that tmux does not list is 404.
  */
-function resolveParent(v, project, tags, ctx) {
+export function resolveParent(v, project, tags, ctx, { strictParent = false } = {}) {
   const t = v.parent ? tags.get(v.parent) : undefined;
-  if (v.parent && !t && !ctx.lenientParent) return { failure: fail(404, 'not_found', 'The parent session is no longer running, so nothing was started.') };
+  if (v.parent && !t && (strictParent || !ctx.lenientParent)) return { failure: fail(404, 'not_found', 'The parent session is no longer running, so nothing was started.') };
   const kind = t && t.role !== '' ? kindOf(t, project) : null;
-  const who = () => clean(parseAgentTag(t.agent)?.[1], 48) ?? v.parent;
+  // 0.6.0 (RES): a sub-orchestrator tagged with the main orchestrator's name is named by its pane id, never by that word
+  const who = () => {
+    const name = parseAgentTag(t.agent)?.[1];
+    return (t.role === SUB_ROLE && name === 'orchestrator' ? null : clean(name, 48)) ?? v.parent;
+  };
   if (t && t.role !== '' && !kind) {
     return { failure: fail(409, 'depth', `${who()} can't start agents for this project: only this project's orchestrator and its sub-orchestrators can. Nothing was started.`) };
   }
@@ -177,7 +190,8 @@ function resolveParent(v, project, tags, ctx) {
   }
   const depth = kind === 'main' ? 2 : kind === 'sub' ? 3 : 1;
   if (v.role === 'orchestrator' && depth !== 2) return { failure: fail(409, 'depth', `That session can't start a sub-orchestrator. Only the main orchestrator can: ${LEVELS}`) };
-  return { parent: kind ? v.parent : null, depth };
+  const parentName = kind === 'main' ? 'orchestrator' : kind === 'sub' ? parseAgentTag(t.agent)[1] : null;
+  return { parent: kind ? v.parent : null, depth, parentName };
 }
 
 const limitFail = (scope, running, max, message) => ({ status: 409, body: { error: 'limit', message, scope, running, max } });
@@ -214,7 +228,26 @@ async function lastPane(dir) {
   return id && PANE_ID.test(id) ? id : null;
 }
 
-async function doSpawn(v, project, config, ctx) {
+/**
+ * The one path that starts a child's pane, for a spawn and (0.6.0, RES) for the resume of a child: listing, parent, caps, placement,
+ * `<name>.agent.json`, split, tag, tile, early exit, title. The caller runs it inside serial(project.key). It refuses by itself
+ * (400 `invalid`, before any tmux call or write) a name that is not AGENT_NAME or is `orchestrator`, `bypassPermissions`, a role that
+ * is neither `agent` nor `sub-orchestrator`, and a resume id that is not a UUID.
+ * @param {object} v { name, model, permissionMode, rc, role: 'agent'|'sub-orchestrator', kind (null for a sub-orchestrator),
+ *   parent?: pane id|null, under?, session?, strictParent?, depth?: refused (409 depth) when the parent gives another,
+ *   resume?: the session id the wrapper resumes instead of starting one, prepare?: async (reportsDir) => run|null, called once, after
+ *   every check that can refuse and before `<name>.agent.json` is written; its answer is the `run` of the record }
+ * @returns {Promise<{ status: number, body: object }>}
+ */
+export async function launchPane(v, project, config, ctx) {
+  // 0.6.0 (RES): every caller's pane starts here, so these are refused here too: the name goes into the file names and tmux argv
+  // (`select-pane -T` expands formats), the mode into claude's argv, the role into the record and the pane's tag
+  if (typeof v.name !== 'string' || !AGENT_NAME.test(v.name)) return fail(400, 'invalid', 'invalid agent name');
+  if (v.name === 'orchestrator') return fail(400, 'invalid', 'orchestrator is reserved');
+  if (v.permissionMode === 'bypassPermissions') return fail(400, 'invalid', 'bypassPermissions is never allowed');
+  if (v.role !== 'agent' && v.role !== SUB_ROLE) return fail(400, 'invalid', 'invalid role');
+  // the id becomes an argument of the wrapper: refused before any tmux call
+  if (v.resume !== undefined && !(typeof v.resume === 'string' && UUID.test(v.resume))) return fail(400, 'invalid', 'invalid session id');
   // The same `-a` read gives the collector's map and, for check (c), the text it was parsed from (no second tmux call).
   let paneRead = '';
   const recording = async (...call) => {
@@ -253,8 +286,10 @@ async function doSpawn(v, project, config, ctx) {
       return tmuxFail(err);
     }
   }
-  const who = resolveParent(v, project, tags, ctx);
+  const asked = { parent: v.parent, role: v.role === SUB_ROLE ? 'orchestrator' : 'agent' };
+  const who = resolveParent(asked, project, tags, ctx, { strictParent: v.strictParent });
   if (who.failure) return who.failure;
+  if (v.depth !== undefined && who.depth !== v.depth) return fail(409, 'depth', 'That session is no longer where it was in the tree, so nothing was started.');
   // With nothing asked for, the agent opens beside its parent, so an orchestrator adopted from the user's own tmux session keeps its
   // children with it; a parent session name that is not a valid TMUX_SESSION is not used (today's rule: the project's session).
   const parentSession = who.parent ? tags.get(who.parent)?.session : undefined;
@@ -265,7 +300,7 @@ async function doSpawn(v, project, config, ctx) {
   const live = liveAgents(ctx, project.key, tags, panes);
   if (live.some((e) => e.name === v.name)) return fail(409, 'conflict', `agent ${v.name} is already running`);
   // the project's cap first, then the parent's own: sub-orchestrators and agents count the same
-  const { maxAgents: max, panePlacement, permissionMode: defaultMode } = effectiveAgents(config, project.key);
+  const { maxAgents: max, panePlacement } = effectiveAgents(config, project.key);
   const cap = Math.min(3 * max, 24);
   const own = live.filter((e) => e.parent === who.parent).length;
   const name = clean(project.name, 60) ?? 'This project';
@@ -302,24 +337,18 @@ async function doSpawn(v, project, config, ctx) {
     if (plan.op === 'split' && (!isStrictPaneListing(paneRead) || panes.get(plan.target)?.session !== session)) plan = v.under ? { op: 'window', placement: 'window', moved: true } : { op: 'window', placement: 'window' };
   }
 
-  // Remote Control name: <prefix>-<name>; prefix = req.rc, else the setting, else the project's session name (≤ 20 chars)
-  const prefix = v.rc === 'off' ? null : (v.rc ?? (config.remoteControl.enabled ? config.remoteControl.prefix || sessionNameFor(project) : null));
-  const rc = prefix ? reduceRc(`${reduceRc(prefix, project.key)}-${v.name}`, '', true) : '';
   await ensureDir(dir);
-  await writeAtomic(dir, `${v.name}.brief.md`, v.brief);
-  const permissionMode = v.permissionMode ?? defaultMode;
-  const role = v.role === 'orchestrator' ? SUB_ROLE : 'agent';
-  // the label (0.5, W9): the request's kind, else the one this spawn's own model names among the project's role models; a sub-orchestrator has none.
-  // It only labels the row: it is not stored in agent.json and never reaches claude.
-  const kind = role === 'agent' ? (v.kind ?? kindFromModel(v.model, effectiveModels(config, project.key))) : null;
-  // auto-compact (ADR 0014): decided now from this spawn's own model; _run-agent re-checks it and turns it into the env of claude
+  const run = (await v.prepare?.(dir)) ?? null; // nothing refuses from here on but tmux itself: spawn writes its brief and finds its run here
+  const { role, kind } = v;
+  // auto-compact (ADR 0014): decided now from this pane's own model; _run-agent re-checks it and turns it into the env of claude
   const launch = compactLaunch(v.model, config.compaction);
   const compact = launch ? { window: launch.window, pct: launch.env[PCT_ENV] } : null;
-  await writeAtomic(dir, `${v.name}.agent.json`, `${JSON.stringify({ model: v.model, permissionMode, rc, role, parent: who.parent, depth: who.depth, compact })}\n`);
+  const record = { model: v.model, permissionMode: v.permissionMode, rc: v.rc, role, parent: who.parent, depth: who.depth, compact, parentName: who.parentName, run, kind };
+  await writeAtomic(dir, `${v.name}.agent.json`, `${JSON.stringify(record)}\n`);
 
   let pane;
   try {
-    const wrapper = ['-P', '-F', '#{pane_id}', '--', ...ctx.nikaArgv, '_run-agent', project.key, v.name];
+    const wrapper = ['-P', '-F', '#{pane_id}', '--', ...ctx.nikaArgv, '_run-agent', project.key, v.name, ...(v.resume ? ['--resume', v.resume] : [])];
     const cwd = ['-c', tmuxLiteral(project.dir)];
     const argv = plan.op === 'split' ? ['split-window', plan.dir, '-t', plan.target, ...cwd, ...wrapper]
       : plan.op === 'window' ? ['new-window', '-d', '-t', `=${session}:`, '-n', AGENTS_WINDOW, ...cwd, ...wrapper]
@@ -330,10 +359,10 @@ async function doSpawn(v, project, config, ctx) {
     return tmuxFail(err);
   }
   if (!PANE_ID.test(pane)) return fail(502, 'tmux_failed', 'tmux did not return a pane id');
-  ctx.started?.set(pane, { key: project.key, name: v.name, sessionId: null, role, parent: who.parent, depth: who.depth, mode: launchMode(permissionMode) });
+  ctx.started?.set(pane, { key: project.key, name: v.name, sessionId: v.resume ?? null, role, parent: who.parent, depth: who.depth, mode: launchMode(v.permissionMode) });
   await tagPane(ctx, pane, role, `${project.key}/${v.name}`, who.depth, who.parent, kind);
   if (plan.tile) await tileAgents(ctx, project.key, plan.tile, pane);
-  const exited = await earlyExit(ctx, pane);
+  const exited = await earlyExit(ctx, pane, v.resume);
   if (exited) {
     ctx.started?.delete(pane);
     return exited;
@@ -343,8 +372,30 @@ async function doSpawn(v, project, config, ctx) {
   await tmux(ctx, 'select-pane', '-t', pane, '-T', `[${pane}] ${v.name}`).catch(() => {});
   return {
     status: 200,
-    body: { pane, session, sessionId: null, kind, placement: plan.placement, ...(plan.moved ? { moved: 'under' } : {}), reports: { dir, session: `${v.name}.session`, report: `${v.name}.md`, rc: `${v.name}.rc`, remote: `${v.name}.remote` } },
+    body: { pane, session, sessionId: v.resume ?? null, kind, placement: plan.placement, ...(plan.moved ? { moved: 'under' } : {}), reports: { dir, session: `${v.name}.session`, report: `${v.name}.md`, rc: `${v.name}.rc`, remote: `${v.name}.remote` } },
   };
+}
+
+/**
+ * What launchPane needs of a spawn request, in the record's own words, plus `prepare`: the brief, then (0.6.0, RES) the run of the
+ * saved orchestrator, so that a resume of it can bring this child back.
+ */
+function spawnSpec(v, project, config, ctx) {
+  // Remote Control name: <prefix>-<name>; prefix = req.rc, else the setting, else the project's session name (<= 20 chars)
+  const prefix = v.rc === 'off' ? null : (v.rc ?? (config.remoteControl.enabled ? config.remoteControl.prefix || sessionNameFor(project) : null));
+  const rc = prefix ? reduceRc(`${reduceRc(prefix, project.key)}-${v.name}`, '', true) : '';
+  const role = v.role === 'orchestrator' ? SUB_ROLE : 'agent';
+  // the label (0.5, W9): the request's kind, else the one this spawn's own model names among the project's role models; a sub-orchestrator
+  // has none. It labels the row and, 0.6.0 (RES), is kept in agent.json for a resume; it never reaches claude.
+  const kind = role === 'agent' ? (v.kind ?? kindFromModel(v.model, effectiveModels(config, project.key))) : null;
+  const permissionMode = v.permissionMode ?? effectiveAgents(config, project.key).permissionMode;
+  // the pick as this spawn read it: ensureRun answers null when another one, or none, is saved by now
+  const pick = config.perProject[project.key]?.orchestratorSessionId;
+  const prepare = async (dir) => {
+    await writeAtomic(dir, `${v.name}.brief.md`, v.brief);
+    return pick ? ensureRun(project.key, pick, ctx.env).catch(() => null) : null; // a run that cannot be saved only costs a later resume, never this spawn
+  };
+  return { name: v.name, model: v.model, permissionMode, rc, role, kind, parent: v.parent, under: v.under, session: v.session, prepare };
 }
 
 /**
@@ -365,7 +416,7 @@ export async function spawnAgent(req, ctx) {
   if (!project) return fail(404, 'not_found', 'project is not registered');
   if (effectiveAgents(config, project.key).permissionMode === 'bypassPermissions') return fail(400, 'invalid', 'bypassPermissions is never allowed');
   try {
-    return await serial(project.key, () => doSpawn(parsed.value, project, config, ctx));
+    return await serial(project.key, () => launchPane(spawnSpec(parsed.value, project, config, ctx), project, config, ctx));
   } catch (err) {
     return fail(500, 'internal', `${err.code ?? 'error'}: ${clean(err.message, 200) ?? 'failed'}`);
   }
@@ -391,11 +442,13 @@ async function readBrief(file) {
 }
 
 /**
- * `<name>.agent.json` → { model, permissionMode, rc, role, parent, depth, compact }; every field is checked again, extra keys are
- * refused. The values must agree: depth 1 is a root (no parent), anything deeper has a parent pane, and a sub-orchestrator is depth 2.
- * `compact` is null (auto-compact off) or exactly { window, pct } with the checks of src/compact.js; it comes back as the env to add.
+ * `<name>.agent.json` -> { model, permissionMode, rc, role, parent, depth, compact, parentName, run, kind, legacy }; every field is
+ * checked again and exactly one of two key sets is accepted. The values must agree: depth 1 is a root (no parent), anything deeper has
+ * a parent pane, and a sub-orchestrator is depth 2. `compact` is null (auto-compact off) or exactly { window, pct } with the checks of
+ * src/compact.js; it comes back as the env to add. 0.6.0 (RES): the older seven keys come back `legacy: true` with `parentName`, `run`
+ * and `kind` null. Throws EREFUSED, or the code of fsafe.
  */
-async function readAgentJson(file) {
+export async function readAgentJson(file) {
   const { handle, st } = await openRegular(file);
   let raw;
   try {
@@ -410,7 +463,9 @@ async function readAgentJson(file) {
   } catch {
     throw refusal('agent.json is not valid JSON');
   }
-  if (!isPlainObject(j) || Object.keys(j).sort().join() !== 'compact,depth,model,parent,permissionMode,rc,role') throw refusal('agent.json has unexpected fields');
+  const keys = isPlainObject(j) ? Object.keys(j).sort().join() : '';
+  const legacy = keys === LEGACY_KEYS;
+  if (!legacy && keys !== RECORD_KEYS) throw refusal('agent.json has unexpected fields');
   if (typeof j.model !== 'string' || !MODEL_ID.test(j.model)) throw refusal('agent.json: invalid model');
   if (j.permissionMode === 'bypassPermissions') throw refusal('bypassPermissions is never allowed');
   if (!PERMISSION_MODES.includes(j.permissionMode)) throw refusal('agent.json: invalid permissionMode');
@@ -419,7 +474,19 @@ async function readAgentJson(file) {
   if (!Number.isInteger(j.depth) || j.depth < 1 || j.depth > MAX_DEPTH) throw refusal('agent.json: invalid depth');
   if (j.parent !== null && (typeof j.parent !== 'string' || !PANE_ID.test(j.parent))) throw refusal('agent.json: invalid parent');
   if ((j.parent === null) !== (j.depth === 1) || (j.role === SUB_ROLE && j.depth !== 2)) throw refusal('agent.json: role, parent and depth do not agree');
-  return { model: j.model, permissionMode: j.permissionMode, rc: j.rc, role: j.role, parent: j.parent, depth: j.depth, compact: compactOf(j.compact) };
+  const added = legacy ? { parentName: null, run: null, kind: null } : addedFields(j);
+  return { model: j.model, permissionMode: j.permissionMode, rc: j.rc, role: j.role, parent: j.parent, depth: j.depth, compact: compactOf(j.compact), ...added, legacy };
+}
+
+/** 0.6.0 (RES): the three fields beside the older seven; each must fit the record's role and depth (checked before this runs). */
+function addedFields({ role, depth, parentName, run, kind }) {
+  const named = depth === 1 ? parentName === null
+    : depth === 2 ? parentName === 'orchestrator'
+      : typeof parentName === 'string' && AGENT_NAME.test(parentName) && parentName !== 'orchestrator';
+  if (!named) throw refusal('agent.json: invalid parentName');
+  if (run !== null && !(typeof run === 'string' && RUN_ID.test(run))) throw refusal('agent.json: invalid run');
+  if (role === SUB_ROLE ? kind !== null : !isKind(kind)) throw refusal('agent.json: invalid kind');
+  return { parentName, run, kind };
 }
 
 /** The `compact` field of agent.json → the env to add (`null` when off); refuses anything but null or exactly { window, pct } that compactEnv accepts. */
@@ -464,6 +531,8 @@ function runChild(spawnFn, bin, argv, env, say) {
  * The hidden pane wrapper `nika _run-agent <key> <name>` (contract §8).
  * @param {object} ctx { env, claudeBin, commands?, stderr?, spawn? } (`commands` = the CLI's command names, for a sub-orchestrator's
  *                     deny list; `spawn` is child_process.spawn, injectable for tests)
+ * 0.6.0 (RES): `ctx.resume` (a session id, from the wrapper's argv) resumes that conversation instead of starting one: no brief is read
+ * or passed, and a legacy agent.json is refused.
  * @returns {Promise<number>} claude's exit code; 3 when the stored files are refused, 1 on any other failure
  */
 export async function runAgent(key, name, ctx) {
@@ -472,18 +541,24 @@ export async function runAgent(key, name, ctx) {
     say('invalid project key or agent name');
     return 3;
   }
+  const { resume } = ctx;
+  if (resume !== undefined && !(typeof resume === 'string' && UUID.test(resume))) {
+    say('invalid session id');
+    return 3;
+  }
   if (!ctx.claudeBin) {
     say('claude not found (add it to PATH or set NIKA_CLAUDE)');
     return 1;
   }
   const dir = reportsDir(key, ctx.env);
-  const sessionId = crypto.randomUUID();
+  const sessionId = resume ?? crypto.randomUUID();
   let brief;
   let meta;
   let guard;
   try {
-    brief = await readBrief(path.join(dir, `${name}.brief.md`));
+    if (resume === undefined) brief = await readBrief(path.join(dir, `${name}.brief.md`));
     meta = await readAgentJson(path.join(dir, `${name}.agent.json`));
+    if (resume !== undefined && meta.legacy) throw refusal('agent.json is from before resume: it cannot be resumed');
     guard = render(await fs.readFile(meta.role === SUB_ROLE ? GUARD_ORCHESTRATOR : GUARD_TEMPLATE, 'utf8'), { name, reportPath: path.join(dir, `${name}.md`) });
     await writeAtomic(dir, `${name}.session`, `${sessionId}\n`);
     await writeAtomic(dir, `${name}.remote`, meta.rc ? `${meta.rc}\n` : '');
@@ -495,9 +570,10 @@ export async function runAgent(key, name, ctx) {
     return REFUSED.has(err.code) ? 3 : 1;
   }
   const argv = [
-    '--session-id', sessionId, '--model', meta.model, ...permissionFlags(meta.permissionMode), '-n', name,
+    resume === undefined ? '--session-id' : '--resume', sessionId, '--model', meta.model, ...permissionFlags(meta.permissionMode), '-n', name,
     ...(meta.rc ? [`--remote-control=${meta.rc}`] : []), '--append-system-prompt', guard,
-    '--settings', agentSettings(dir), '--disallowedTools', ...deniedTools(meta.role, ctx.commands), '--', brief,
+    '--settings', agentSettings(dir), '--disallowedTools', ...deniedTools(meta.role, ctx.commands),
+    ...(resume === undefined ? ['--', brief] : []), // a resumed conversation gets no brief, and --disallowedTools is then last
   ];
   // the inherited env, plus the two compaction variables when auto-compact is on (a new object: ctx.env itself is never written to)
   const env = ctx.env ?? process.env;

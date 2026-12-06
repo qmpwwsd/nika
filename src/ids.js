@@ -7,6 +7,10 @@ export const WINDOW_ID = /^@\d{1,6}$/;
 export const WINDOW_INDEX = /^\d{1,6}$/;
 /** Lease id and value of the window tag `@nika-fit`: 16 lowercase hex from nika's CSPRNG. */
 export const FIT_NONCE = /^[0-9a-f]{16}$/;
+/** 0.6.0 (RES): the run saved beside a project's orchestrator pick (`orchestratorRun`, `run` of an agent record): 16 lowercase hex from nika's CSPRNG. */
+export const RUN_ID = /^[0-9a-f]{16}$/;
+/** 0.6.0 (RES): the signature of one child record as the resume list showed it: 16 lowercase hex. */
+export const SIG = /^[0-9a-f]{16}$/;
 /** First 16 hex chars of sha256(realpath of the project dir). */
 export const PROJECT_KEY = /^[a-z0-9]{16}$/;
 export const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;

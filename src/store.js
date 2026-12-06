@@ -7,7 +7,7 @@ import { configDir } from './paths.js';
 import { ensureDir, writeAtomic } from './fwrite.js';
 import { readHead } from './fsafe.js';
 import { clean } from './text.js';
-import { PROJECT_KEY, UUID, MODEL_ID, RC_PREFIX, PLUGIN_NAME, SKILL_NAME, PLUGIN_STATES, SKILL_STATES, PERMISSION_MODES, PANE_PLACEMENTS, FIT_MODES, sortIds } from './ids.js';
+import { PROJECT_KEY, UUID, RUN_ID, MODEL_ID, RC_PREFIX, PLUGIN_NAME, SKILL_NAME, PLUGIN_STATES, SKILL_STATES, PERMISSION_MODES, PANE_PLACEMENTS, FIT_MODES, sortIds } from './ids.js';
 
 const CONFIG_MAX = 256 * 1024;
 const PLUGINS_MAX = 200;
@@ -22,6 +22,8 @@ const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const bad = (m) => Object.assign(new Error(m), { code: 'EINVAL' });
 const isProjectKey = (k) => typeof k === 'string' && PROJECT_KEY.test(k);
+// 0.6.0 (RES): the run of one orchestrator conversation (see setOrchestrator and ensureRun)
+const newRun = () => crypto.randomBytes(8).toString('hex');
 
 export function defaults() {
   return {
@@ -97,7 +99,7 @@ function projectPlugins(v, warn, at) {
 }
 
 /**
- * perProject: { <PROJECT_KEY>: { plugins?: { id: state }, skills?: { name: state }, orchestratorSessionId?: UUID, models?: { <role>:
+ * perProject: { <PROJECT_KEY>: { plugins?: { id: state }, skills?: { name: state }, orchestratorSessionId?: UUID, orchestratorRun?: RUN_ID (0.6.0, RES; only beside an id), models?: { <role>:
  * MODEL_ID }, permissionMode?, panePlacement?, maxAgents? } }. A bad key or an entry that is not an object drops that entry; a
  * plugins or skills map that is not an object or too long drops just that map, a bad entry in it just that entry (0.6.0, PS, P2a; a
  * 0.3.4 plugins list becomes `{ id: 'on' }`, a bad list is dropped), a bad id just the id, a `models` that is not an object just
@@ -122,10 +124,13 @@ function perProject(v, warn) {
       if (map === undefined) warn(`${at}.${field} invalid, dropped`);
       else if (Object.keys(map).length) maps[field] = map;
     }
-    for (const k of Object.keys(entry)) if (k !== 'plugins' && k !== 'skills' && k !== 'orchestratorSessionId' && k !== 'models' && !hasOwn(AGENT_ITEMS, k)) warn(`unknown key ${at}.${clean(k, 40) ?? '?'} dropped`);
+    for (const k of Object.keys(entry)) if (k !== 'plugins' && k !== 'skills' && k !== 'orchestratorSessionId' && k !== 'orchestratorRun' && k !== 'models' && !hasOwn(AGENT_ITEMS, k)) warn(`unknown key ${at}.${clean(k, 40) ?? '?'} dropped`);
     const id = hasOwn(entry, 'orchestratorSessionId') ? entry.orchestratorSessionId : undefined;
     const idOk = typeof id === 'string' && UUID.test(id);
     if (hasOwn(entry, 'orchestratorSessionId') && !idOk) warn(`${at}.orchestratorSessionId invalid, dropped`);
+    const run = hasOwn(entry, 'orchestratorRun') ? entry.orchestratorRun : undefined; // 0.6.0 (RES): kept only beside a valid pick
+    const runOk = idOk && typeof run === 'string' && RUN_ID.test(run);
+    if (hasOwn(entry, 'orchestratorRun') && !runOk) warn(`${at}.orchestratorRun ${idOk ? 'invalid' : 'has no orchestrator'}, dropped`);
     const models = {};
     if (hasOwn(entry, 'models')) {
       if (!isPlainObject(entry.models)) warn(`${at}.models invalid, dropped`);
@@ -146,7 +151,7 @@ function perProject(v, warn) {
       else items[item] = value;
     }
     if (Object.keys(maps).length || idOk || hasModels || Object.keys(items).length) {
-      out[key] = { ...maps, ...(idOk ? { orchestratorSessionId: id } : {}), ...(hasModels ? { models } : {}), ...items };
+      out[key] = { ...maps, ...(idOk ? { orchestratorSessionId: id } : {}), ...(runOk ? { orchestratorRun: run } : {}), ...(hasModels ? { models } : {}), ...items };
     }
   }
   return out;
@@ -436,20 +441,48 @@ export async function getOrchestrator(key, env = process.env) {
  * Saves (a UUID) or forgets (null) the project's orchestrator session id; the plugin list beside it is untouched. Runs in the
  * serial queue. Throws EINVAL (bad key, or an id that is neither null nor a lowercase UUID) or ENOENT (not a registered project);
  * returns the new id or null.
+ * 0.6.0 (RES): the run beside the id (`orchestratorRun`) names the conversation. A new id gets a new run; the same id keeps the run
+ * it has (a missing one is left to ensureRun); null clears both. `keepRun`: a new id keeps the run in force, for a pick that moves
+ * to the session that continues the same conversation.
  */
-export function setOrchestrator(key, id, env = process.env) {
+export function setOrchestrator(key, id, env = process.env, { keepRun = false } = {}) {
   return serial(async () => {
     if (!isProjectKey(key)) throw bad('invalid project key');
     if (id !== null && !(typeof id === 'string' && UUID.test(id))) throw bad('orchestrator must be a session id (a UUID) or null');
     const { config } = await loadConfig(env);
     if (!config.projects.some((p) => p.key === key)) throw Object.assign(new Error('project is not registered'), { code: 'ENOENT' });
     const entry = { ...config.perProject[key] };
-    if (id) entry.orchestratorSessionId = id;
-    else delete entry.orchestratorSessionId;
+    if (id) {
+      if (entry.orchestratorSessionId !== id && !keepRun) entry.orchestratorRun = newRun();
+      entry.orchestratorSessionId = id;
+    } else {
+      delete entry.orchestratorSessionId;
+      delete entry.orchestratorRun;
+    }
     if (Object.keys(entry).length) config.perProject[key] = entry;
     else delete config.perProject[key];
     await writeConfig(config, env);
     return id;
+  });
+}
+
+/**
+ * 0.6.0 (RES): the run of the pick `expectedPick`, made when it has none; null, with nothing written, when that is not the saved pick
+ * (any more). It never changes the pick. The comparison and the write are one turn of the queue, so a pick saved or cleared meanwhile
+ * is never undone. Throws EINVAL on a bad key.
+ */
+export function ensureRun(key, expectedPick, env = process.env) {
+  return serial(async () => {
+    if (!isProjectKey(key)) throw bad('invalid project key');
+    if (typeof expectedPick !== 'string' || !UUID.test(expectedPick)) return null; // never `undefined === undefined` of a project with no pick
+    const { config } = await loadConfig(env);
+    const entry = config.perProject[key];
+    if (entry?.orchestratorSessionId !== expectedPick) return null;
+    if (entry.orchestratorRun) return entry.orchestratorRun; // loadConfig kept it, so it is a RUN_ID
+    const run = newRun();
+    config.perProject[key] = { ...entry, orchestratorRun: run };
+    await writeConfig(config, env);
+    return run;
   });
 }
 

@@ -16,7 +16,7 @@ import { createServer } from './server.js';
 import { clean, cleanBlock } from './text.js';
 import { configDir, stateDir, backupsRoot, displayPath } from './paths.js';
 import { openRegular, readAt } from './fsafe.js';
-import { PROJECT_KEY, PANE_ID, TMUX_SESSION, KINDS, WINDOW_INDEX } from './ids.js';
+import { PROJECT_KEY, PANE_ID, TMUX_SESSION, KINDS, WINDOW_INDEX, UUID } from './ids.js';
 import { isKind } from './labels.js';
 import { addProject, listProjects, loadConfig, removeProject, addedTo } from './store.js';
 import { readHidden } from './hidden.js';
@@ -764,8 +764,10 @@ const COMMANDS = {
     return doctor(cx);
   },
   '_run-agent': (rest, cx) => { // hidden: the wrapper `spawn` starts inside a tmux pane
-    if (rest.length !== 2) throw new UsageError('_run-agent takes <key> <name>');
-    return runAgent(rest[0], rest[1], { env: cx.env, claudeBin: findClaude(cx.env), commands: COMMAND_NAMES, stderr: cx.err, spawn: cx.spawn });
+    // 0.6.0 (RES): `<key> <name> --resume <session id>` resumes a conversation; no other form is accepted
+    const resume = rest.length === 4 && rest[2] === '--resume' && UUID.test(rest[3]) ? rest[3] : undefined;
+    if (rest.length !== 2 && resume === undefined) throw new UsageError('_run-agent takes <key> <name> [--resume <session id>]');
+    return runAgent(rest[0], rest[1], { env: cx.env, claudeBin: findClaude(cx.env), commands: COMMAND_NAMES, stderr: cx.err, spawn: cx.spawn, resume });
   },
 };
 export const COMMAND_NAMES = Object.freeze(Object.keys(COMMANDS));

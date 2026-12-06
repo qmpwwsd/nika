@@ -21,6 +21,12 @@ const fresh = (n) => {
   return env;
 };
 const mode = (p) => fs.statSync(p).mode & 0o777;
+// 0.6.0 (RES): the run saved beside a pick, read from config.json and checked for its form (it is random)
+const runIn = (file, key) => {
+  const run = JSON.parse(fs.readFileSync(file, 'utf8')).perProject[key].orchestratorRun;
+  assert.match(run, /^[0-9a-f]{16}$/);
+  return run;
+};
 
 describe('paths', () => {
   test('(+) config and state dirs follow NIKA_CONFIG_DIR / XDG and end in /nika', () => {
@@ -624,7 +630,7 @@ describe('per-project orchestrator pick (0.4: perProject[key].orchestratorSessio
     assert.equal(await getOrchestrator(p.key, env), null);
     assert.equal(await setOrchestrator(p.key, ID, env), ID);
     assert.equal(await getOrchestrator(p.key, env), ID);
-    assert.deepEqual(JSON.parse(fs.readFileSync(cfgFile(env), 'utf8')).perProject, { [p.key]: { orchestratorSessionId: ID } });
+    assert.deepEqual(JSON.parse(fs.readFileSync(cfgFile(env), 'utf8')).perProject, { [p.key]: { orchestratorSessionId: ID, orchestratorRun: runIn(cfgFile(env), p.key) } });
     assert.equal(fs.statSync(cfgFile(env)).mode & 0o777, 0o600);
     assert.equal(await setOrchestrator(p.key, ID2, env), ID2, 'replacing a pick is allowed');
     assert.equal(await setOrchestrator(p.key, null, env), null);
@@ -647,9 +653,10 @@ describe('per-project orchestrator pick (0.4: perProject[key].orchestratorSessio
     const p = await project(env);
     await store.setItemState('project', p.key, 'plugin', 'a@demo-market', 'on', env);
     await setOrchestrator(p.key, ID, env);
-    assert.deepEqual((await loadConfig(env)).config.perProject[p.key], { plugins: { 'a@demo-market': 'on' }, orchestratorSessionId: ID });
+    const run = runIn(cfgFile(env), p.key);
+    assert.deepEqual((await loadConfig(env)).config.perProject[p.key], { plugins: { 'a@demo-market': 'on' }, orchestratorSessionId: ID, orchestratorRun: run });
     await store.setItemState('project', p.key, 'plugin', 'a@demo-market', null, env);
-    assert.deepEqual((await loadConfig(env)).config.perProject, { [p.key]: { orchestratorSessionId: ID } });
+    assert.deepEqual((await loadConfig(env)).config.perProject, { [p.key]: { orchestratorSessionId: ID, orchestratorRun: run } });
     await store.setItemState('project', p.key, 'plugin', 'b@demo-market', 'on', env);
     await setOrchestrator(p.key, null, env);
     assert.deepEqual((await loadConfig(env)).config.perProject, { [p.key]: { plugins: { 'b@demo-market': 'on' } } });
@@ -661,10 +668,12 @@ describe('per-project orchestrator pick (0.4: perProject[key].orchestratorSessio
     const b = await project(env, 'two');
     await Promise.all([setOrchestrator(a.key, ID, env), setOrchestrator(b.key, ID2, env), updateSettings({ limits: { maxAgents: 4 } }, env)]);
     const { config } = await loadConfig(env);
-    assert.deepEqual(config.perProject, { [a.key]: { orchestratorSessionId: ID }, [b.key]: { orchestratorSessionId: ID2 } });
+    const [runA, runB] = [runIn(cfgFile(env), a.key), runIn(cfgFile(env), b.key)];
+    assert.notEqual(runA, runB);
+    assert.deepEqual(config.perProject, { [a.key]: { orchestratorSessionId: ID, orchestratorRun: runA }, [b.key]: { orchestratorSessionId: ID2, orchestratorRun: runB } });
     assert.equal(config.limits.maxAgents, 4);
     assert.equal(await removeProject(a.key, env), true);
-    assert.deepEqual((await loadConfig(env)).config.perProject, { [b.key]: { orchestratorSessionId: ID2 } });
+    assert.deepEqual((await loadConfig(env)).config.perProject, { [b.key]: { orchestratorSessionId: ID2, orchestratorRun: runB } });
   });
 
   test('(−) an id that is not a lowercase UUID is EINVAL (undefined is not a clear), and nothing is written', async () => {
@@ -741,6 +750,165 @@ describe('per-project orchestrator pick (0.4: perProject[key].orchestratorSessio
   });
 });
 
+// 0.6.0 (RES): the run ties the children nika spawns to one orchestrator conversation. It is saved beside the pick.
+describe('per-project orchestrator run (0.6.0, RES: perProject[key].orchestratorRun)', () => {
+  const KEY = '0123456789abcdef';
+  const ID = '11111111-1111-4111-8111-111111111111';
+  const ID2 = '22222222-2222-4222-8222-222222222222';
+  const RUN = 'aaaabbbbccccdddd';
+  const cfgFile = (env) => { fs.mkdirSync(configDir(env), { recursive: true, mode: 0o700 }); return path.join(configDir(env), 'config.json'); };
+  const project = async (env, name = 'repo') => {
+    const dir = path.join(root, env.NIKA_CONFIG_DIR.split(path.sep).at(-2), name);
+    fs.mkdirSync(dir, { recursive: true });
+    return addProject(dir, env);
+  };
+  const entry = async (env, key) => (await loadConfig(env)).config.perProject[key];
+  /** The saved entry of `key` replaced by hand (a pick saved before 0.6.0 has no run). */
+  const handWrite = async (env, key, value) => {
+    const { config } = await loadConfig(env);
+    fs.writeFileSync(cfgFile(env), JSON.stringify({ ...config, perProject: { ...config.perProject, [key]: value } }));
+  };
+
+  test('(+) RUN_ID and SIG accept 16 lowercase hex and nothing else', () => {
+    for (const re of [ids.RUN_ID, ids.SIG]) {
+      assert.ok(re instanceof RegExp);
+      assert.equal(re.test(RUN), true);
+      for (const bad of ['', 'a'.repeat(15), 'a'.repeat(17), 'A'.repeat(16), 'g'.repeat(16), `${RUN}\n`, ` ${RUN}`, ID]) assert.equal(re.test(bad), false, JSON.stringify(bad));
+    }
+  });
+
+  test('(+) a new pick saves a new 16-hex run beside it; the same id keeps it; clearing the pick clears the run', async () => {
+    const env = fresh('or1');
+    const p = await project(env);
+    await setOrchestrator(p.key, ID, env);
+    const first = (await entry(env, p.key)).orchestratorRun;
+    assert.match(String(first), /^[0-9a-f]{16}$/);
+    assert.equal(JSON.parse(fs.readFileSync(cfgFile(env), 'utf8')).perProject[p.key].orchestratorRun, first, 'it is on disk, not only in memory');
+    await setOrchestrator(p.key, ID, env);
+    assert.equal((await entry(env, p.key)).orchestratorRun, first, 'the same id keeps the run');
+    await setOrchestrator(p.key, null, env);
+    assert.deepEqual((await loadConfig(env)).config.perProject, {}, 'DELETE clears the pick and the run');
+    await setOrchestrator(p.key, ID, env);
+    assert.notEqual((await entry(env, p.key)).orchestratorRun, first, 'the same id after a clear is a new pick');
+  });
+
+  test('(-) a new id never keeps the old run without keepRun', async () => {
+    const env = fresh('or2');
+    const p = await project(env);
+    await setOrchestrator(p.key, ID, env);
+    const first = (await entry(env, p.key)).orchestratorRun;
+    await setOrchestrator(p.key, ID2, env);
+    const second = (await entry(env, p.key)).orchestratorRun;
+    assert.match(String(second), /^[0-9a-f]{16}$/);
+    assert.notEqual(second, first);
+    await setOrchestrator(p.key, ID, env, { keepRun: false });
+    assert.notEqual((await entry(env, p.key)).orchestratorRun, first, 'back to the first id is a new conversation again');
+  });
+
+  test('(+) keepRun on a new id keeps the run in force; with no run in force it stays missing', async () => {
+    const env = fresh('or3');
+    const p = await project(env);
+    await setOrchestrator(p.key, ID, env);
+    const first = (await entry(env, p.key)).orchestratorRun;
+    assert.equal(await setOrchestrator(p.key, ID2, env, { keepRun: true }), ID2);
+    assert.deepEqual(await entry(env, p.key), { orchestratorSessionId: ID2, orchestratorRun: first });
+    await handWrite(env, p.key, { orchestratorSessionId: ID2 });
+    await setOrchestrator(p.key, ID, env, { keepRun: true });
+    assert.deepEqual(await entry(env, p.key), { orchestratorSessionId: ID }, 'keepRun makes none up: ensureRun does that');
+  });
+
+  test('(+) ensureRun gives a saved pick with no run a run; a second call returns the same one and the pick never changes', async () => {
+    const env = fresh('or4');
+    const p = await project(env);
+    await setOrchestrator(p.key, ID, env);
+    await handWrite(env, p.key, { orchestratorSessionId: ID, models: { scout: 'haiku' } });
+    const run = await store.ensureRun(p.key, ID, env);
+    assert.match(String(run), /^[0-9a-f]{16}$/);
+    assert.deepEqual(await entry(env, p.key), { orchestratorSessionId: ID, orchestratorRun: run, models: { scout: 'haiku' } });
+    const bytes = fs.readFileSync(cfgFile(env), 'utf8');
+    assert.equal(await store.ensureRun(p.key, ID, env), run);
+    assert.equal(fs.readFileSync(cfgFile(env), 'utf8'), bytes, 'a run that is there is returned without a write');
+    await handWrite(env, p.key, { orchestratorSessionId: ID, orchestratorRun: 'not-a-run' });
+    const again = await store.ensureRun(p.key, ID, env);
+    assert.match(String(again), /^[0-9a-f]{16}$/, 'a bad saved run counts as missing');
+    assert.deepEqual(await entry(env, p.key), { orchestratorSessionId: ID, orchestratorRun: again });
+  });
+
+  test('(-) ensureRun after the pick changed, or with no pick to expect, writes nothing and returns null', async () => {
+    const env = fresh('or5');
+    const p = await project(env);
+    assert.equal(await store.ensureRun(p.key, ID, env), null, 'no pick saved');
+    for (const none of [undefined, null, '', 'x', 5]) assert.equal(await store.ensureRun(p.key, none, env), null, String(none));
+    assert.deepEqual((await loadConfig(env)).config.perProject, {}, 'no entry was made');
+    await setOrchestrator(p.key, ID2, env);
+    await handWrite(env, p.key, { orchestratorSessionId: ID2 });
+    const bytes = fs.readFileSync(cfgFile(env), 'utf8');
+    assert.equal(await store.ensureRun(p.key, ID, env), null, 'another pick is saved now');
+    for (const none of [undefined, null]) assert.equal(await store.ensureRun(p.key, none, env), null, String(none));
+    assert.equal(fs.readFileSync(cfgFile(env), 'utf8'), bytes);
+    assert.equal(await store.ensureRun(KEY, ID, env), null, 'a project that is not registered has no pick');
+    assert.equal((await loadConfig(env)).config.perProject[KEY], undefined);
+  });
+
+  test('(-) ensureRun compares and writes in one turn of the store queue: a pick saved just before it is never undone', async () => {
+    const env = fresh('or6');
+    const p = await project(env);
+    await setOrchestrator(p.key, ID, env);
+    await handWrite(env, p.key, { orchestratorSessionId: ID });
+    const [, run] = await Promise.all([setOrchestrator(p.key, ID2, env), store.ensureRun(p.key, ID, env)]);
+    assert.equal(run, null);
+    assert.equal(await getOrchestrator(p.key, env), ID2);
+    await handWrite(env, p.key, { orchestratorSessionId: ID2 });
+    const [made] = await Promise.all([store.ensureRun(p.key, ID2, env), updateSettings({ limits: { maxAgents: 2 } }, env)]);
+    const { config } = await loadConfig(env);
+    assert.equal(config.perProject[p.key].orchestratorRun, made, 'a later save keeps the run');
+    assert.equal(config.limits.maxAgents, 2);
+  });
+
+  test('(-) ensureRun with a bad project key is EINVAL, and a request-style patch cannot set the run', async () => {
+    const env = fresh('or7');
+    const p = await project(env);
+    for (const key of ['', 'short', '__proto__', null]) await assert.rejects(store.ensureRun(key, ID, env), { code: 'EINVAL' }, String(key));
+    await assert.rejects(updateProjectConfig(p.key, { orchestratorRun: RUN }, env), { code: 'EINVAL' });
+    await assert.rejects(updateSettings({ perProject: { [p.key]: { orchestratorRun: RUN } } }, env), { code: 'EINVAL' });
+    assert.equal((await loadConfig(env)).config.perProject[p.key], undefined);
+  });
+
+  test('(+) a pick with its run loads with no warning, is written back unchanged and goes with the project', async () => {
+    const env = fresh('or8');
+    const p = await project(env);
+    await handWrite(env, p.key, { orchestratorSessionId: ID, orchestratorRun: RUN });
+    const r = await loadConfig(env);
+    assert.deepEqual(r.warnings, []);
+    assert.deepEqual(r.config.perProject[p.key], { orchestratorSessionId: ID, orchestratorRun: RUN });
+    await updateSettings({ limits: { maxAgents: 2 } }, env);
+    assert.deepEqual(JSON.parse(fs.readFileSync(cfgFile(env), 'utf8')).perProject[p.key], { orchestratorSessionId: ID, orchestratorRun: RUN });
+    assert.equal(await removeProject(p.key, env), true);
+    assert.deepEqual((await loadConfig(env)).config.perProject, {});
+  });
+
+  test('(-) a bad run, or a run with no valid pick, is dropped with a warning and the rest of the entry stays', async () => {
+    const bad = ['', 'x', 'a'.repeat(15), 'a'.repeat(17), 'A'.repeat(16), 'g'.repeat(16), `${RUN}\n`, 5, true, null, [RUN], { run: RUN }];
+    for (const [i, value] of bad.entries()) {
+      const env = fresh(`or9-${i}`);
+      fs.writeFileSync(cfgFile(env), JSON.stringify({ perProject: { [KEY]: { orchestratorSessionId: ID, orchestratorRun: value } } }));
+      const r = await loadConfig(env);
+      assert.deepEqual(r.config.perProject, { [KEY]: { orchestratorSessionId: ID } }, JSON.stringify(value));
+      assert.deepEqual(r.warnings, [`perProject.${KEY}.orchestratorRun invalid, dropped`], JSON.stringify(value));
+    }
+    const env = fresh('or10');
+    fs.writeFileSync(cfgFile(env), JSON.stringify({ perProject: {
+      [KEY]: { plugins: ['ok@demo-market'], orchestratorRun: RUN },
+      fedcba9876543210: { orchestratorRun: RUN },
+      '0000000000000000': { orchestratorSessionId: '../../x', orchestratorRun: RUN },
+    } }));
+    const r = await loadConfig(env);
+    assert.deepEqual(r.config.perProject, { [KEY]: { plugins: { 'ok@demo-market': 'on' } } });
+    assert.equal(r.warnings.filter((w) => /\.orchestratorRun has no orchestrator, dropped$/.test(w)).length, 3, r.warnings.join('\n'));
+    assert.equal(r.warnings.length, 4, r.warnings.join('\n'));
+  });
+});
+
 describe('per-project models (0.4: perProject[key].models)', () => {
   const KEY = '0123456789abcdef';
   const NO_ITEMS = { permissionMode: null, panePlacement: null, maxAgents: null };
@@ -788,12 +956,13 @@ describe('per-project models (0.4: perProject[key].models)', () => {
     await store.setItemState('project', p.key, 'plugin', 'a@demo-market', 'on', env);
     await setOrchestrator(p.key, ID, env);
     await updateProjectConfig(p.key, { models: { ...NONE, builder: 'sonnet' } }, env);
-    assert.deepEqual(onDisk(env)[p.key], { plugins: { 'a@demo-market': 'on' }, orchestratorSessionId: ID, models: { builder: 'sonnet' } });
+    const run = runIn(cfgFile(env), p.key);
+    assert.deepEqual(onDisk(env)[p.key], { plugins: { 'a@demo-market': 'on' }, orchestratorSessionId: ID, orchestratorRun: run, models: { builder: 'sonnet' } });
     await store.setItemState('project', p.key, 'plugin', 'a@demo-market', null, env);
     assert.deepEqual(await getProjectConfig(p.key, env), { plugins: {}, skills: {}, models: { ...NONE, builder: 'sonnet' }, ...NO_ITEMS }, 'a plugins save keeps the models');
-    assert.deepEqual(onDisk(env)[p.key], { orchestratorSessionId: ID, models: { builder: 'sonnet' } });
+    assert.deepEqual(onDisk(env)[p.key], { orchestratorSessionId: ID, orchestratorRun: run, models: { builder: 'sonnet' } });
     await updateProjectConfig(p.key, { models: NONE }, env);
-    assert.deepEqual(onDisk(env), { [p.key]: { orchestratorSessionId: ID } }, 'a models save keeps the pick');
+    assert.deepEqual(onDisk(env), { [p.key]: { orchestratorSessionId: ID, orchestratorRun: run } }, 'a models save keeps the pick');
     await updateProjectConfig(p.key, { models: { ...NONE, scout: 'haiku' } }, env);
     await setOrchestrator(p.key, null, env);
     assert.deepEqual(onDisk(env), { [p.key]: { models: { scout: 'haiku' } } }, 'forgetting the pick keeps the models');
@@ -950,13 +1119,14 @@ describe('per-project agent settings (0.4.0: permissionMode, panePlacement, maxA
     await setOrchestrator(p.key, ID, env);
     await updateProjectConfig(p.key, { permissionMode: 'auto' }, env);
     await updateProjectConfig(p.key, { maxAgents: 2 }, env);
-    assert.deepEqual(onDisk(env)[p.key], { plugins: { 'a@demo-market': 'on' }, orchestratorSessionId: ID, models: { scout: 'haiku' }, permissionMode: 'auto', maxAgents: 2 });
+    const run = runIn(cfgFile(env), p.key);
+    assert.deepEqual(onDisk(env)[p.key], { plugins: { 'a@demo-market': 'on' }, orchestratorSessionId: ID, orchestratorRun: run, models: { scout: 'haiku' }, permissionMode: 'auto', maxAgents: 2 });
     await store.setItemState('project', p.key, 'plugin', 'a@demo-market', null, env);
     await updateProjectConfig(p.key, { models: NONE }, env);
-    assert.deepEqual(onDisk(env)[p.key], { orchestratorSessionId: ID, permissionMode: 'auto', maxAgents: 2 }, 'a plugins or models save keeps the three');
+    assert.deepEqual(onDisk(env)[p.key], { orchestratorSessionId: ID, orchestratorRun: run, permissionMode: 'auto', maxAgents: 2 }, 'a plugins or models save keeps the three');
     await updateProjectConfig(p.key, { permissionMode: null }, env);
     await updateProjectConfig(p.key, { maxAgents: null }, env);
-    assert.deepEqual(onDisk(env)[p.key], { orchestratorSessionId: ID }, 'clearing the three keeps the pick');
+    assert.deepEqual(onDisk(env)[p.key], { orchestratorSessionId: ID, orchestratorRun: run }, 'clearing the three keeps the pick');
     await updateProjectConfig(p.key, { panePlacement: 'under-last' }, env);
     await setOrchestrator(p.key, null, env);
     assert.deepEqual(onDisk(env), { [p.key]: { panePlacement: 'under-last' } }, 'forgetting the pick keeps the three');

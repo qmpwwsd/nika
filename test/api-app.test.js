@@ -2929,6 +2929,25 @@ describe('a background session that continues the orchestrator\'s conversation a
     assert.equal(m.stamp(), moved, 'Start writes nothing either');
   });
 
+  test('(+) 0.6.0 (RES): the move of the pick from the host to the child keeps the run', async () => {
+    const m = await machine();
+    await setOrchestrator(m.project.key, HOST, m.world.env);
+    const run = (await loadConfig(m.world.env)).config.perProject[m.project.key].orchestratorRun;
+    assert.match(String(run), /^[0-9a-f]{16}$/);
+    await m.listed();
+    assert.deepEqual((await loadConfig(m.world.env)).config.perProject[m.project.key], { orchestratorSessionId: CHILD, orchestratorRun: run });
+  });
+
+  test('(-) 0.6.0 (RES): the move of a pick that has no run makes none up', async () => {
+    const m = await machine();
+    await setOrchestrator(m.project.key, HOST, m.world.env);
+    const { config } = await loadConfig(m.world.env);
+    delete config.perProject[m.project.key].orchestratorRun;
+    await saveConfig(config, m.world.env);
+    await m.listed();
+    assert.deepEqual((await loadConfig(m.world.env)).config.perProject[m.project.key], { orchestratorSessionId: CHILD });
+  });
+
   test('(−) no move when the saved pick already is the child\'s id: the answer is the same and nothing is written', async () => {
     const m = await machine();
     await setOrchestrator(m.project.key, CHILD, m.world.env);
