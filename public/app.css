@@ -362,6 +362,12 @@ dialog.sheet { margin: 0 0 0 auto; height: 100vh; max-height: 100vh; width: min(
 dialog.sheet .grid2 { grid-template-columns: minmax(0, 1fr); }
 dialog.sheet[open] { display: flex; flex-direction: column; animation: sheet-in var(--dur-3) var(--ease); }
 .dlg-form { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+/* 0.6.0 (DLG): the ask bar of a dialog that holds typing (Spawn, Models, SKILL.md): above the footer, shown on a click outside (dom.js wireOutsideClose) */
+.dlg-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--idle-soft); }
+.dlg-ask[hidden] { display: none; }
+.dlg-ask p { margin: 0; display: flex; align-items: center; gap: 6px; color: var(--text); font-weight: 600; }
+.dlg-ask .ic { color: var(--idle); }
+.dlg-ask-acts { display: flex; gap: 8px; margin-left: auto; }
 @keyframes sheet-in { from { transform: translateX(24px); opacity: 0; } }
 dialog.dlg-report { width: min(900px, calc(100vw - 32px)); }
 .report-body { position: relative; margin: 0; padding: 14px 16px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: calc(100vh - 140px); overflow: auto; font-size: var(--fs-term); }

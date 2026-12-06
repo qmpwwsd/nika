@@ -11,7 +11,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import { listSkills } from '../src/collect/commands.js';
-import { h, icon } from '../public/dom.js';
+import { h, icon, setDirtyCheck } from '../public/dom.js';
 import { menuEl, errText } from '../public/ui.js';
 import { spawnLimits, effectiveAgents } from '../public/dash-model.js';
 import { settingModeEl, MODE_META } from '../public/modes.js';
@@ -64,6 +64,11 @@ class El {
   constructor(tag, text = '') {
     this.tag = tag; this.attrs = {}; this.kids = []; this.listeners = {}; this.parent = null; this.own = text;
     this.className = ''; this.value = ''; this.checked = false; this.hidden = false; this.disabled = false; this.open = false;
+    if (tag === 'textarea') {
+      // a browser textarea keeps its value with every line end as LF (CRLF and a lone CR become LF)
+      let v = '';
+      Object.defineProperty(this, 'value', { get: () => v, set: (x) => { v = String(x).replace(/\r\n?/g, '\n'); }, enumerable: true, configurable: true });
+    }
   }
 
   get dataset() {
@@ -235,11 +240,11 @@ function timerBox() {
 /** ps.js in a vm; `extra` gives appFetch, $ and announce. */
 function psModule(extra) {
   const ctx = {
-    h, icon, menuEl, errText, diffEl, saveErrorText, stateItems, stateChip, installChip, rowsView, menuName, rowNote, countText, filterNote,
+    h, icon, setDirtyCheck, menuEl, errText, diffEl, saveErrorText, stateItems, stateChip, installChip, rowsView, menuName, rowNote, countText, filterNote,
     URLSearchParams, announce: () => {}, document: { get activeElement() { return focused; } },
     setTimeout: () => 0, clearTimeout: () => {}, ...extra,
   };
-  return runModule('ps.js', ctx, '({ createPanel, loadPanel, dropPanel, drawPanel, pickState, openItem, chipEl, placeEl, item })');
+  return runModule('ps.js', ctx, '({ createPanel, loadPanel, dropPanel, drawPanel, pickState, openItem, chipEl, placeEl, item, skillDirty })');
 }
 
 // ---- ps.js: the rows of one level and the Configure modal --------------------------------------------------------------------
@@ -248,7 +253,7 @@ function psModule(extra) {
  * A panel on fake hosts with recorded requests. `routes` answer `METHOD url` (a function of the JSON body, or 'throw'); the item
  * PUT applies the pick to the rig's own copy of the saved states, as the server does.
  */
-function psRig({ level = 'project', routes = {}, installed = INSTALLED, skills = SKILLS } = {}) {
+function psRig({ level = 'project', routes = {}, installed = INSTALLED, skills = SKILLS, busyHost } = {}) {
   const calls = [];
   const applied = [];
   const savedBodies = [];
@@ -286,7 +291,7 @@ function psRig({ level = 'project', routes = {}, installed = INSTALLED, skills =
   const hosts = { plugins: new El('div'), skills: new El('div') };
   const panel = api.createPanel({
     level, project: level === 'project' ? { key: KEY, name: 'demo-api' } : null, hosts, sub: 'h4',
-    onSaved: (b) => savedBodies.push(plain(b)), onApply: () => applied.push(true),
+    onSaved: (b) => savedBodies.push(plain(b)), onApply: () => applied.push(true), busyHost,
   });
   const r = {
     api, panel, hosts, nodes, calls, applied, savedBodies, announced, states, table, timers: clock.timers,
@@ -804,6 +809,56 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     assert.equal(r.fk(`ps-st:plugin:${A}`).attrs['aria-label'], `${A}: On, set for this project`);
   });
 
+  // 0.6.0 (SF2): the Plugins dialog stays busy while a row pick saves, so an outside click cannot close it mid-save
+  test('(+) a row pick holds the host dialog busy until it is answered', async () => {
+    const host = { dataset: {} };
+    let answer;
+    const r = psRig({ busyHost: host });
+    await r.load();
+    const put = r.table[`PUT ${ITEM_URL}`];
+    r.table[`PUT ${ITEM_URL}`] = (json) => new Promise((res) => { answer = () => res(put(json)); });
+    await r.pick('plugin', A, 'on');
+    assert.equal(host.dataset.busy, '1', 'busy while the pick is on the way');
+    answer();
+    await settle();
+    assert.equal(host.dataset.busy, undefined, 'answered: not busy');
+  });
+
+  test('(−) a row pick ends busy with a 409 answer, with a lost connection, and two picks on the way keep busy until the second answers', async () => {
+    const host = { dataset: {} };
+    const answers = [];
+    const r = psRig({ busyHost: host });
+    await r.load();
+    const put = r.table[`PUT ${ITEM_URL}`];
+    r.table[`PUT ${ITEM_URL}`] = (json) => new Promise((res) => { answers.push(() => res(put(json))); });
+    const conflict = { status: 409, body: { error: 'conflict', code: 'EHASH', message: 'the state changed; try again' } };
+    // 409
+    await r.pick('plugin', A, 'on');
+    assert.equal(host.dataset.busy, '1');
+    r.table[`PUT ${ITEM_URL}`] = () => Promise.resolve(conflict);
+    answers.shift()?.();
+    await settle();
+    assert.equal(host.dataset.busy, undefined, 'a 409 answer: not busy');
+    // lost connection
+    r.table[`PUT ${ITEM_URL}`] = (json) => new Promise((res) => { answers.push(() => res('throw')); });
+    await r.pick('plugin', A, 'on');
+    assert.equal(host.dataset.busy, '1');
+    answers.shift()();
+    await settle();
+    assert.equal(host.dataset.busy, undefined, 'a lost connection: not busy');
+    // two picks of different items on the way
+    r.table[`PUT ${ITEM_URL}`] = (json) => new Promise((res) => { answers.push(() => res(put(json))); });
+    await r.pick('plugin', A, 'on');
+    await r.pick('plugin', B, 'on');
+    assert.equal(host.dataset.busy, '1');
+    answers.shift()();
+    await settle();
+    assert.equal(host.dataset.busy, '1', 'the second pick is still on the way: busy stays');
+    answers.shift()();
+    await settle();
+    assert.equal(host.dataset.busy, undefined, 'both answered: not busy');
+  });
+
   test('(+) Save in the modal sends the picked state (Use Settings: null) and says "Saved."; the row is drawn again', async () => {
     const r = psRig({ routes: { [infoUrl(`name=alpha-lint%40demo-market&project=${KEY}`)]: () => ({ status: 200, body: INFO }) } });
     await r.load();
@@ -901,6 +956,85 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     assert.deepEqual(r.calls.at(-2), { method: 'POST', url: `/api/app/projects/${KEY}/skills/apply`, json: { op: 'edit', name: 'tidy', text: edited, hash: HASH } });
     assert.deepEqual(r.calls.at(-1), { method: 'GET', url: `/api/app/skills?project=${KEY}`, json: undefined }, '0.6.0 (PS, P2AU): then a fresh listing for the menu line');
     assert.ok(r.body.all((n) => n.attrs.role === 'status').some((n) => txt(n) === `Saved ${SKILL_PATH}.`));
+  });
+
+  // 0.6.0 (DLG): the dialog's dirty check for the outside click: SKILL.md in the editor differs from the text it was loaded with (or saved last)
+  test('(+) skillDirty: an untouched editor is clean, a typed one is dirty, the text back as loaded is clean again, and after Review -> Save the saved text is the new baseline', async () => {
+    const r = psRig({
+      routes: {
+        [`GET /api/app/skills/info?name=tidy&project=${KEY}`]: () => ({ status: 200, body: TIDY }),
+        [`POST /api/app/projects/${KEY}/skills/preview`]: () => ({ status: 200, body: { files: [{ path: SKILL_PATH, action: 'update', diff: '@@ -1 +1 @@\n-a\n+b\n' }], hash: HASH } }),
+        [`POST /api/app/projects/${KEY}/skills/apply`]: () => ({ status: 200, body: { written: [SKILL_PATH] } }),
+      },
+    });
+    await r.load();
+    assert.equal(r.api.skillDirty(), false, 'nothing open: clean');
+    await r.configure('ps-cfg:skill:tidy');
+    const area = r.body.byFk('psi-text');
+    assert.equal(r.api.skillDirty(), false, 'just opened: clean');
+    area.value = `${SKILL_TEXT}more\n`;
+    area.fire('input');
+    assert.equal(r.api.skillDirty(), true, 'typed: dirty');
+    area.value = SKILL_TEXT;
+    area.fire('input');
+    assert.equal(r.api.skillDirty(), false, 'typed back to the loaded text: clean');
+    area.value = `${SKILL_TEXT}more\n`;
+    area.fire('input');
+    r.body.byFk('psi-review').click();
+    await settle();
+    assert.equal(r.api.skillDirty(), true, 'reviewed but not saved: still dirty');
+    r.body.byFk('psi-skill-save').click();
+    await settle();
+    assert.equal(r.api.skillDirty(), false, 'saved: the saved text is the baseline');
+    area.value += 'x';
+    area.fire('input');
+    assert.equal(r.api.skillDirty(), true, 'typing after a save is dirty again');
+  });
+
+  // 0.6.0 (MF1): a CRLF SKILL.md; a browser textarea returns LF, so the loaded text must be read back from the editor
+  test('(+) skillDirty: a CRLF SKILL.md that nothing touched is clean; typing makes it dirty; typing it back is clean again', async () => {
+    const CRLF_BODY = SKILL_TEXT.replace(/\n/g, '\r\n');
+    const r = psRig({
+      routes: {
+        [`GET /api/app/skills/info?name=tidy&project=${KEY}`]: () => ({ status: 200, body: { ...TIDY, body: CRLF_BODY } }),
+      },
+    });
+    await r.load();
+    await r.configure('ps-cfg:skill:tidy');
+    const area = r.body.byFk('psi-text');
+    assert.equal(r.api.skillDirty(), false, 'just opened, CRLF file: clean');
+    area.value = `${SKILL_TEXT}more\n`;
+    area.fire('input');
+    assert.equal(r.api.skillDirty(), true, 'typed: dirty');
+    area.value = SKILL_TEXT;
+    area.fire('input');
+    assert.equal(r.api.skillDirty(), false, 'typed back to the loaded text: clean');
+  });
+
+  test('(−) skillDirty: a failed save keeps the text dirty; a plugin dialog, a SKILL.md nika cannot edit and a closed dialog are never dirty', async () => {
+    const r = psRig({
+      routes: {
+        [`GET /api/app/skills/info?name=tidy&project=${KEY}`]: () => ({ status: 200, body: TIDY }),
+        [`POST /api/app/projects/${KEY}/skills/preview`]: () => ({ status: 200, body: { files: [{ path: SKILL_PATH, action: 'update', diff: '@@ -1 +1 @@\n-a\n+b\n' }], hash: HASH } }),
+        [`POST /api/app/projects/${KEY}/skills/apply`]: () => ({ status: 409, body: { error: 'conflict', code: 'EHASH', message: 'the skill changed since the preview; preview again' } }),
+      },
+    });
+    await r.load();
+    await r.configure('ps-cfg:skill:tidy');
+    const area = r.body.byFk('psi-text');
+    area.value = `${SKILL_TEXT}more\n`;
+    area.fire('input');
+    r.body.byFk('psi-review').click();
+    await settle();
+    r.body.byFk('psi-skill-save').click();
+    await settle();
+    assert.equal(r.api.skillDirty(), true, 'a refused save writes nothing: the text is still unsaved');
+    r.dlg.fire('close');
+    assert.equal(r.api.skillDirty(), false, 'closed: no editor any more');
+    r.table[`GET /api/app/skills/info?name=tidy&project=${KEY}`] = () => ({ status: 200, body: { ...TIDY, editable: false, reason: 'ENOTREG' } });
+    await r.configure('ps-cfg:skill:tidy');
+    assert.equal(r.body.byFk('psi-text'), null, 'no textarea for a file nika cannot edit');
+    assert.equal(r.api.skillDirty(), false, 'no editor: never dirty');
   });
 
   test('(\u2212) a text changed after the review needs a new review; a refused preview or apply says it with the save sentences', async () => {
@@ -1306,7 +1440,7 @@ describe('page wiring and source checks', () => {
   test('(+) the dialog is static markup: its title, two sections (Plugins, Skills) with their hosts, and Close; no filter, list or Save of the old picker', () => {
     const dlg = /<dialog id="dlg-plugins"[\s\S]*?<\/dialog>/.exec(HTML)?.[0];
     assert.ok(dlg, 'dialog exists');
-    assert.match(dlg, /<dialog id="dlg-plugins" class="dlg-plugins" aria-labelledby="pl-h" aria-describedby="pl-d" data-app-only>/);
+    assert.match(dlg, /<dialog id="dlg-plugins" class="dlg-plugins" aria-labelledby="pl-h" aria-describedby="pl-d" data-app-only data-outside="close">/);
     assert.match(dlg, /<h2 id="pl-h" tabindex="-1"><\/h2>/);
     assert.match(dlg, /<section class="ps-sec" aria-labelledby="pl-plugins-h"><h3 id="pl-plugins-h">Plugins<\/h3><div id="pl-plugins"><\/div><\/section>/);
     assert.match(dlg, /<section class="ps-sec" aria-labelledby="pl-skills-h"><h3 id="pl-skills-h">Skills<\/h3><div id="pl-skills"><\/div><\/section>/);
@@ -1348,7 +1482,7 @@ describe('page wiring and source checks', () => {
 
   test('(+) #dlg-ps-item is the first dialog in the page (Mod+Enter and Esc reach it first), owns its focus and has a heading that takes focus', () => {
     const first = /<dialog\b[^>]*>/.exec(HTML)[0];
-    assert.equal(first, '<dialog id="dlg-ps-item" class="dlg-ps-item" aria-labelledby="psi-h" aria-describedby="psi-d" data-own-focus data-app-only>');
+    assert.equal(first, '<dialog id="dlg-ps-item" class="dlg-ps-item" aria-labelledby="psi-h" aria-describedby="psi-d" data-own-focus data-app-only data-outside="ask">');
     const dlg = /<dialog id="dlg-ps-item"[\s\S]*?<\/dialog>/.exec(HTML)[0];
     assert.match(dlg, /<h2 id="psi-h" class="mono" tabindex="-1"><\/h2><p id="psi-d"><\/p>/);
     assert.match(dlg, /<div class="dlg-body" id="psi-body"><\/div>/);

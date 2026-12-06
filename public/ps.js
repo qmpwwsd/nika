@@ -4,7 +4,7 @@
 // appFetch(), and every server string (names, ids, descriptions, messages, SKILL.md) is set as text through h(); SKILL.md is only ever
 // a textarea value and the diff's lines. Design: design-060-ps.md section 6.
 import { appFetch } from './api.js';
-import { h, icon } from './dom.js';
+import { h, icon, setDirtyCheck } from './dom.js';
 import { $, menuEl, errText, announce } from './ui.js';
 import { diffEl, saveErrorText } from './save-view.js';
 import { stateItems, stateChip, installChip, rowsView, menuName, rowNote } from './ps-view.js';
@@ -49,9 +49,9 @@ export function placeEl(c) {
  * `onSaved(body)` runs after every saved pick with the server's answer; `onApply()` is the status line's Apply rules button
  * (project level). Nothing is requested until loadPanel().
  */
-export function createPanel({ level, project = null, hosts, sub = 'h3', onSaved = null, onApply = null }) {
+export function createPanel({ level, project = null, hosts, sub = 'h3', onSaved = null, onApply = null, busyHost = null }) {
   const p = {
-    level, project, sub, onSaved, onApply,
+    level, project, sub, onSaved, onApply, busyHost,
     phase: { plugins: 'loading', skills: 'loading' }, fail: { plugins: '', skills: '' },
     installed: [], skills: [], states: { plugins: {}, skills: {} }, effective: null, query: '',
     saving: new Set(), fks: new Map(), seq: 0, timer: null, swallow: false, el: {},
@@ -299,6 +299,7 @@ export async function pickState(p, kind, name, value) {
   const sec = SEC[kind];
   if (!sec || p.saving.has(id)) return null;
   p.saving.add(id);
+  if (p.busyHost) p.busyHost.dataset.busy = '1'; // the host dialog stays open until the pick is answered (0.6.0, SF2)
   let r = null;
   try {
     r = await appFetch(itemUrl(p), { method: 'PUT', json: { kind, name, state: value } });
@@ -306,6 +307,7 @@ export async function pickState(p, kind, name, value) {
     // handled below as "could not reach"
   }
   p.saving.delete(id);
+  if (p.busyHost && p.saving.size === 0) delete p.busyHost.dataset.busy;
   if (r?.status !== 200 || !isObj(r.body)) {
     say(p, sec, r ? errText(r) : UNREACHABLE);
     return r;
@@ -321,17 +323,25 @@ export async function pickState(p, kind, name, value) {
 /* ---------- the Configure modal (#dlg-ps-item): stacks on the page, the Settings drawer or the project dialog ---------- */
 
 // kind: 'plugin' | 'skill' | 'plugin-skill'. `opener` is the data-fk of the Configure button, which gets the focus back on close
-// (the dialog has data-own-focus). `edit` holds the reviewed SKILL.md text and its hash between Review changes and Save.
-const item = { panel: null, kind: null, row: null, opener: null, seq: 0, edit: null, wired: false };
+// (the dialog has data-own-focus). `edit` holds the reviewed SKILL.md text and its hash between Review changes and Save. `editor` (0.6.0, DLG)
+// is the open SKILL.md editor, `{ area, loaded }`: `loaded` is the text it was opened with, or the text saved last.
+const item = { panel: null, kind: null, row: null, opener: null, seq: 0, edit: null, editor: null, wired: false };
 
 const itemName = (kind, row) => (kind === 'plugin' ? row.id : row.name);
+
+/** 0.6.0 (DLG): a click outside the modal asks first while the SKILL.md text in the editor differs from the text loaded (or saved last). */
+function skillDirty() {
+  return item.editor !== null && item.editor.area.value !== item.editor.loaded;
+}
 
 function wireItem(dlg) {
   if (item.wired) return;
   item.wired = true;
+  setDirtyCheck(dlg, skillDirty);
   dlg.addEventListener('close', () => {
     item.seq += 1; // an answer still on the way is dropped
     item.edit = null;
+    item.editor = null;
     item.panel?.fks.get(item.opener)?.focus();
   });
 }
@@ -341,7 +351,7 @@ export function openItem(p, kind, row) {
   const dlg = $('#dlg-ps-item');
   wireItem(dlg);
   const name = itemName(kind, row);
-  Object.assign(item, { panel: p, kind, row, edit: null, opener: kind === 'plugin-skill' ? `ps-cfg:plugin-skill:${row.plugin}:${row.name}` : `ps-cfg:${kind}:${name}` });
+  Object.assign(item, { panel: p, kind, row, edit: null, editor: null, opener: kind === 'plugin-skill' ? `ps-cfg:plugin-skill:${row.plugin}:${row.name}` : `ps-cfg:${kind}:${name}` });
   $('#psi-h').textContent = name;
   describeItem(kind, row);
   if (!dlg.open) dlg.showModal();
@@ -393,6 +403,7 @@ function infoUrl() {
 
 async function loadItem() {
   const my = ++item.seq;
+  item.editor = null; // the body is drawn again: the editor of the last load is gone with it
   const body = $('#psi-body');
   body.setAttribute('aria-busy', 'true');
   body.replaceChildren(h('p', { class: 'muted', text: item.kind === 'plugin' ? 'Loading plugin details\u2026' : 'Loading skill details\u2026' }));
@@ -549,6 +560,8 @@ function editorEl(info) {
   const { panel: p, row } = item;
   const area = h('textarea', { class: 'ps-edit mono', 'data-fk': 'psi-text', 'aria-label': `SKILL.md of ${row.name}`, spellcheck: 'false', rows: '14' });
   area.value = info.body;
+  const ed = { area, loaded: area.value }; // the browser's own copy: a CRLF file comes back with LF line ends
+  item.editor = ed;
   const out = h('div', { class: 'ps-diff' });
   const status = h('div', { class: 'ps-status', role: 'status' });
   const alert = h('div', { class: 'ps-alert', role: 'alert' });
@@ -578,6 +591,7 @@ function editorEl(info) {
       busy(false);
       save.disabled = false;
       if (r?.status === 200 && Array.isArray(r.body?.written)) {
+        ed.loaded = edit.text; // saved: the box holds what is on disk, so a click outside no longer asks
         item.edit = null;
         save.hidden = true;
         out.replaceChildren();

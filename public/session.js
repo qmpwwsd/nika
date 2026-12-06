@@ -8,7 +8,7 @@
 // the subagent's transcript only (no pane, no input; the pane parameter is ignored) and a session window lists its subagents (renderSubs).
 // Rules: every string from the server is rendered with textContent (h() from dom.js, applyMirror from mirror-render.js);
 // no innerHTML, no inline handlers, element.style only for numbers this file computes. Contracts: docs/contracts/api-app.md.
-import { h, icon, roleTagEl, ctxEl, subStateEl, subagentItemEl, labelEl, placeMenuX, clearMenuPlacement, timeEl } from './dom.js';
+import { h, icon, roleTagEl, ctxEl, subStateEl, subagentItemEl, labelEl, placeMenuX, clearMenuPlacement, timeEl, wireOutsideClose } from './dom.js';
 import { acView, cleanNote } from './ctx.js';
 import { isApp, appFetch, getJSON, applyTheme, windowCommand } from './api.js';
 import { roleTag, savedPick, subagentView, subagentGroups, subagentHref, SUBAGENT_ID, agentLabelView, subLabelView, joinGroups } from './dash-model.js';
@@ -344,7 +344,6 @@ function wireSubsDlg() {
     ([...dlg.querySelectorAll('a')][0] ?? $('subs-dlg-close')).focus({ preventScroll: true });
   });
   for (const id of ['subs-dlg-x', 'subs-dlg-close']) $(id).addEventListener('click', () => dlg.close());
-  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); }); // the backdrop is the dialog element itself
   dlg.addEventListener('close', () => { // the button when it shows, else the message box (the list went empty)
     if (!btn.hidden) btn.focus({ preventScroll: true });
     else composer().focus({ preventScroll: true });
@@ -3570,6 +3569,11 @@ function showEmpty(text) {
   $('empty').hidden = false;
 }
 
+/** 0.6.0 (DLG): a click outside any of the page's five dialogs closes it as its Cancel or X would (dom.js wireOutsideClose; session.html data-outside). */
+function wireOutsideDialogs() {
+  for (const id of ['end-dlg', 'clear-dlg', 'subs-dlg', 'img-dlg', 'kbd-dlg']) wireOutsideClose($(id));
+}
+
 function boot() {
   const appMode = typeof isApp === 'function' ? isApp() : Boolean(isApp);
   setBackHref(projectKey ? `/#project/${projectKey}` : '/#dashboard');
@@ -3604,6 +3608,7 @@ function boot() {
   if (q.has('pane') && !paneId && !SUB) bad.push('pane id'); // a subagent window has no pane: the parameter is ignored, nothing said
   if (bad.length) showNotice(`The link had an invalid ${bad.join(' and ')}; it was ignored.`);
   showUrlNotice();
+  wireOutsideDialogs();
 
   if (SUB) readOnlyView();
   else wireTabs();

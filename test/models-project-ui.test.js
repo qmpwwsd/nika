@@ -544,7 +544,7 @@ describe('index.html and app.css: the dialog', () => {
 
   test('(+) a static dialog with the class, labelled and described, app tier only, with no form', () => {
     assert.ok(dlg, '#dlg-models exists');
-    assert.match(dlg, /<dialog id="dlg-models" class="dlg-models" aria-labelledby="md-h" aria-describedby="md-d" data-app-only>/);
+    assert.match(dlg, /<dialog id="dlg-models" class="dlg-models" aria-labelledby="md-h" aria-describedby="md-d" data-app-only data-outside="ask">/);
     assert.doesNotMatch(dlg, /<form/);
     assert.match(dlg, /Used when nika starts this project's orchestrator or spawns its agents\. Running sessions keep their model\./);
     assert.match(dlg, /Defaults are in Settings\./);

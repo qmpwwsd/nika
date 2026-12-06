@@ -250,7 +250,7 @@
 </div>
 </div>
 
-<dialog id="end-dlg" class="dlg-confirm" aria-labelledby="end-h" aria-describedby="end-d">
+<dialog id="end-dlg" class="dlg-confirm" aria-labelledby="end-h" aria-describedby="end-d" data-outside="close">
   <div class="dlg-head"><h2 id="end-h" tabindex="-1">End session?</h2></div>
   <div class="dlg-body">
     <div class="alert" id="end-alert" data-kind="danger" role="alert" tabindex="-1" hidden><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg><p id="end-alert-text"></p></div>
@@ -261,13 +261,13 @@
   <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn" id="end-cancel" autofocus>Cancel</button><button type="button" class="btn danger fill" id="end-go">End session</button></div>
 </dialog>
 
-<dialog id="clear-dlg" class="dlg-confirm" aria-labelledby="clear-h" aria-describedby="clear-d">
+<dialog id="clear-dlg" class="dlg-confirm" aria-labelledby="clear-h" aria-describedby="clear-d" data-outside="close">
   <div class="dlg-head"><h2 id="clear-h" tabindex="-1">Clear conversation?</h2></div>
   <div class="dlg-body"><p id="clear-d">Claude starts a new conversation with empty context.</p></div>
   <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn" id="clear-cancel" autofocus>Cancel</button><button type="button" class="btn danger" id="clear-go">Clear conversation</button></div>
 </dialog>
 
-<dialog id="subs-dlg" class="dlg-subs" aria-labelledby="subs-dlg-h" aria-describedby="subs-dlg-sum">
+<dialog id="subs-dlg" class="dlg-subs" aria-labelledby="subs-dlg-h" aria-describedby="subs-dlg-sum" data-outside="close">
   <div class="dlg-head"><h2 id="subs-dlg-h">Subagents</h2><span class="sp"></span>
     <button type="button" class="btn icon" id="subs-dlg-x" aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div class="dlg-body subs">
@@ -279,7 +279,7 @@
   <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn" id="subs-dlg-close">Close</button></div>
 </dialog>
 
-<dialog id="img-dlg" class="dlg-img" aria-labelledby="img-h">
+<dialog id="img-dlg" class="dlg-img" aria-labelledby="img-h" data-outside="close">
   <div class="dlg-head"><h2 id="img-h">Image</h2><span class="muted img-meta" id="img-meta"></span><span class="sp"></span>
     <button type="button" class="btn icon" id="img-x" aria-label="Close image" title="Close image"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div class="img-stage" id="img-stage">
@@ -290,7 +290,7 @@
   <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn" id="img-close">Close</button></div>
 </dialog>
 
-<dialog id="kbd-dlg" class="dlg-kbd" data-own-focus aria-labelledby="kbd-h" aria-describedby="kbd-sub">
+<dialog id="kbd-dlg" class="dlg-kbd" data-own-focus aria-labelledby="kbd-h" aria-describedby="kbd-sub" data-outside="close">
   <div class="dlg-head"><div><h2 id="kbd-h" tabindex="-1">Keyboard shortcuts</h2><p id="kbd-sub"></p></div></div>
   <div class="dlg-body" id="kbd-body"></div>
   <div class="dlg-foot" id="kbd-foot"></div>

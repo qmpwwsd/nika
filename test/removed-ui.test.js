@@ -836,7 +836,7 @@ describe('index.html: the dialog and the icon', () => {
 
   test('(+) #dlg-removed: app only, named by its heading and described by its sentence, with the body, a close X and a Close button', () => {
     assert.ok(dlg, 'the dialog exists');
-    assert.match(dlg, /^<dialog id="dlg-removed" class="dlg-removed" aria-labelledby="rm-h" aria-describedby="rm-d" data-app-only>/);
+    assert.match(dlg, /^<dialog id="dlg-removed" class="dlg-removed" aria-labelledby="rm-h" aria-describedby="rm-d" data-app-only data-outside="close">/);
     assert.match(dlg, /<h2 id="rm-h" tabindex="-1">Removed from the list<\/h2>/);
     assert.match(dlg, /<p id="rm-d">Removed items are only hidden from nika's lists\. Nothing was deleted, and sessions that still run keep running\.<\/p>/);
     assert.match(dlg, /<div class="dlg-body" id="rm-body"[^>]*><\/div>/);

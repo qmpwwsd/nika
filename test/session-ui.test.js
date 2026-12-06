@@ -25,7 +25,7 @@ import {
 } from '../public/fit-ui.js';
 import { createScrollPlanner as createScrollPlannerReal, routeFor as routeForReal, wheelRows as wheelRowsReal, scrollGate as scrollGateReal, viewRowsOf as viewRowsOfReal, pageRowsOf as pageRowsOfReal, refusalLine as refusalLineReal, noteView as scrollNoteViewReal, scrolledSay as scrolledSayReal, NOTE_MS as NOTE_MS_REAL } from '../public/scroll.js';
 import { createGlideArm as createGlideArmReal, frameOf as frameOfReal, glideFrom as glideFromReal, matrixY as matrixYReal, paneWriteDisarms as paneWriteDisarmsReal, GLIDE_MS as GLIDE_MS_REAL } from '../public/glide.js';
-import { h as hReal, icon as iconReal, roleTagEl as roleTagElReal, subStateEl as subStateElReal, subagentItemEl as subagentItemElReal, labelEl as labelElReal } from '../public/dom.js';
+import { h as hReal, icon as iconReal, roleTagEl as roleTagElReal, subStateEl as subStateElReal, subagentItemEl as subagentItemElReal, labelEl as labelElReal, wireOutsideClose as wireOutsideCloseReal } from '../public/dom.js';
 import { subagentView as subagentViewReal, subagentHref as subagentHrefReal, SUBAGENT_ID as SUBAGENT_ID_REAL, agentLabelView as agentLabelViewReal, subLabelView as subLabelViewReal } from '../public/dash-model.js';
 import { SESSION_ID as SESSION_ID_REAL, PANE_ID as PANE_ID_REAL } from '../public/quick-actions.js';
 import { cleanDialog as cleanDialogReal, createDialogForm as createDialogFormReal } from '../public/dialog-form.js';
@@ -11692,7 +11692,7 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
 
   // -- boot (4.4: 2 to 6)
 
-  const BOOT_SPIES = ['setBackHref', 'setBack', 'wireBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes', 'dropAppOnly', 'startSide', 'showUrlNotice', 'wireTabs', 'wireHistory', 'wireHist', 'wireTerminal', 'wireComposer', 'wireTyping', 'wireSubs', 'wireSwitcher', 'wireQuick', 'wireFit', 'loadSettings', 'startAgentPoll', 'startHistoryPoll', 'kickMirror', 'refreshHistory', 'refreshAgent', 'wireWindowKeys', 'createDialogForm', 'createSurveyPanel', 'watchPanels', 'wireSubsDlg'];
+  const BOOT_SPIES = ['setBackHref', 'setBack', 'wireBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes', 'dropAppOnly', 'startSide', 'showUrlNotice', 'wireTabs', 'wireHistory', 'wireHist', 'wireTerminal', 'wireComposer', 'wireTyping', 'wireSubs', 'wireSwitcher', 'wireQuick', 'wireFit', 'loadSettings', 'startAgentPoll', 'startHistoryPoll', 'kickMirror', 'refreshHistory', 'refreshAgent', 'wireWindowKeys', 'createDialogForm', 'createSurveyPanel', 'watchPanels', 'wireSubsDlg', 'wireOutsideDialogs'];
   const bootRig = ({ sub = false, bad = false, session = S, pane = null, project = KEY, app = true, search = '' } = {}) => {
     const p = page();
     const log = { calls: [], doc: [], win: [] };
@@ -11805,6 +11805,38 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
     assert.match(boot, /return;\s*\}\s*startSide\(\);\s*if \(BAD_AGENT\) \{/);
     assert.equal(boot.split('startSide(').length, 2, 'one call');
     assert.equal(boot.split('dropAppOnly(').length, 2, 'one call');
+  });
+
+  // -- 0.6.0 (DLG): a click outside a dialog closes it (design-060-uireq 2)
+
+  test('(+) 0.6.0 (DLG): a window that boots (with a pane, with none, and a subagent window) wires the outside click of its five dialogs once, after the URL notice and before the history is wired', () => {
+    const cases = [{ pane: '%12', search: `?session=${S}&pane=%2512` }, { search: `?session=${S}` }, { sub: true, search: `?session=${S}&agent=${AG}` }];
+    for (const over of cases) {
+      const r = bootRig(over);
+      r.boot();
+      assert.equal(r.log.calls.filter((n) => n === 'wireOutsideDialogs').length, 1, JSON.stringify(over));
+      assert.ok(r.log.calls.indexOf('wireOutsideDialogs') > r.log.calls.indexOf('showUrlNotice'), 'after the URL notice');
+      assert.ok(r.log.calls.indexOf('wireOutsideDialogs') < r.log.calls.indexOf('wireHistory'), 'before the history');
+    }
+  });
+
+  test('(−) 0.6.0 (DLG): the browser tier and a bad link wire no dialog', () => {
+    for (const over of [{ app: false, search: `?session=${S}` }, { app: false, sub: true, search: `?session=${S}&agent=${AG}` }, { bad: true, search: `?session=${S}&agent=..%2Fx` }, { sub: true, session: null, search: `?agent=${AG}` }, { session: null, search: '' }]) {
+      const r = bootRig(over);
+      r.boot();
+      assert.ok(!r.log.calls.includes('wireOutsideDialogs'), JSON.stringify(over));
+    }
+  });
+
+  test('(+) 0.6.0 (DLG): wireOutsideDialogs wires exactly the five dialogs session.html marks data-outside="close", with the real helper, and boot calls it once', () => {
+    const src = fnOf('function wireOutsideDialogs()');
+    const ids = [...src.matchAll(/'([a-z-]+-dlg)'/g)].map((m) => m[1]);
+    const marked = [...HTML.matchAll(/<dialog id="([a-z-]+)"[^>]*data-outside="close"/g)].map((m) => m[1]);
+    assert.deepEqual([...ids].sort(), [...marked].sort());
+    assert.deepEqual([...marked].sort(), ['clear-dlg', 'end-dlg', 'img-dlg', 'kbd-dlg', 'subs-dlg']);
+    assert.match(src, /wireOutsideClose\(\$\(id\)\)/);
+    assert.equal(fnOf('function boot()').split('wireOutsideDialogs(').length, 2, 'one call');
+    assert.equal((HTML.match(/<dialog\b/g) ?? []).length, 5, 'every dialog of the page is one of the five');
   });
 
   test('(+) a session window (no agent) boots as before: tabs, toggle, terminal, composer, attachments, the subagent list, the mirror; the notice for a pane-less window is unchanged', () => {
@@ -13560,19 +13592,51 @@ describe('0.5.1 H: the Subagents button and dialog (design section 4)', () => {
     assert.equal(r.$('subs-dlg-sum').textContent, '');
   });
 
-  test('(+) Close, the X and a click on the backdrop close it; a click on a row\'s content does not', () => {
-    for (const how of ['close', 'x', 'backdrop']) {
+  test('(+) Close and the X close it; a click on a row\'s content does not', () => {
+    for (const how of ['close', 'x']) {
       const r = rig({ subs: [SUBAG()] });
       open(r);
       if (how === 'close') r.$('subs-dlg-close').fire('click');
       if (how === 'x') r.$('subs-dlg-x').fire('click');
-      if (how === 'backdrop') r.dlg.fire('click', { target: r.dlg });
       assert.equal(r.dlg.open, false, how);
     }
     const inside = rig({ subs: [SUBAG()] });
     open(inside);
     inside.dlg.fire('click', { target: inside.$('subs-dlg-sum') });
     assert.equal(inside.dlg.open, true);
+  });
+
+  // 0.6.0 (DLG): the backdrop is no longer wired by wireSubsDlg; the page's wireOutsideDialogs wires the real helper (dom.js wireOutsideClose, session.html data-outside="close")
+  const backdropRig = () => {
+    const r = rig({ subs: [SUBAG()] });
+    r.dlg.setAttribute('data-outside', 'close');
+    r.dlg.getBoundingClientRect = () => ({ left: 100, top: 100, right: 500, bottom: 400 });
+    r.dlg.dispatchEvent = (ev) => !r.dlg.fire(ev.type, { cancelable: ev.cancelable }).defaultPrevented;
+    r.dlg.querySelector = () => null; // the fake page's querySelector answers the first link: there is no menu in this dialog
+    wireOutsideCloseReal(r.dlg);
+    open(r);
+    return r;
+  };
+  const press = (r, at, up = at) => {
+    r.dlg.fire('pointerdown', { target: r.dlg, button: 0, ...at });
+    r.dlg.fire('click', { target: r.dlg, button: 0, ...up });
+  };
+
+  test('(+) a press and release on the backdrop closes the Subagents dialog (as its Close would)', () => {
+    const r = backdropRig();
+    press(r, { clientX: 20, clientY: 20 });
+    assert.equal(r.dlg.open, false);
+  });
+
+  test('(−) a click inside the box or on a row does not close it, and a press that starts inside and ends on the backdrop does not either', () => {
+    const r = backdropRig();
+    press(r, { clientX: 300, clientY: 250 });
+    assert.equal(r.dlg.open, true, 'inside the box');
+    r.dlg.fire('pointerdown', { target: r.$('subs-dlg-sum'), button: 0, clientX: 300, clientY: 250 });
+    r.dlg.fire('click', { target: r.dlg, button: 0, clientX: 20, clientY: 20 });
+    assert.equal(r.dlg.open, true, 'the press started inside');
+    r.dlg.fire('click', { target: r.$('subs-dlg-sum'), button: 0, clientX: 20, clientY: 20 });
+    assert.equal(r.dlg.open, true, 'a click on a row');
   });
 
   test('(+) on close, focus returns to the button when it shows, else to the message box', () => {
@@ -14107,7 +14171,7 @@ describe('0.5.1 C: image tiles in the transcript and their wiring (design sectio
   test('(+) the page has #img-dlg with the ids the viewer looks up, labelled by its heading, the state line a status, Retry hidden', () => {
     const dlg = /<dialog id="img-dlg"[\s\S]*?<\/dialog>/.exec(HTML)?.[0] ?? '';
     assert.ok(dlg, '<dialog id="img-dlg">');
-    assert.match(dlg, /<dialog id="img-dlg" class="dlg-img" aria-labelledby="img-h">/);
+    assert.match(dlg, /<dialog id="img-dlg" class="dlg-img" aria-labelledby="img-h" data-outside="close">/);
     for (const id of ['img-h', 'img-meta', 'img-x', 'img-stage', 'img-full', 'img-state', 'img-state-t', 'img-retry', 'img-close']) assert.match(dlg, new RegExp(`id="${id}"`), id);
     assert.match(dlg, /<h2 id="img-h">Image<\/h2>/);
     assert.match(dlg, /<img id="img-full" alt="" hidden>/);

@@ -215,3 +215,96 @@ export function timeEl(ms) {
 export function timeWordsEl(ms) {
   return timeNode(ms, true);
 }
+
+/* ---------- a click outside a dialog (0.6.0, DLG; design-060-uireq section 2) ---------- */
+
+const dirtyChecks = new WeakMap();
+const outsideWired = new WeakSet();
+
+/** An ask dialog (`data-outside="ask"`) registers here the question "does it hold typing that a close would throw away?". */
+export function setDirtyCheck(dlg, isDirty) {
+  dirtyChecks.set(dlg, isDirty);
+}
+
+/** True for a point that is outside the dialog's box. The box is half open (its border pixels are inside); a missing or NaN coordinate is never outside. */
+function outsideBox(dlg, e) {
+  const r = dlg.getBoundingClientRect();
+  return e.clientX < r.left || e.clientX >= r.right || e.clientY < r.top || e.clientY >= r.bottom;
+}
+
+/** What an Esc does to the dialog: the `cancel` listeners run first (a busy or ending dialog vetoes it), then it closes. */
+function closeLikeEsc(dlg) {
+  if (dlg.dispatchEvent(new Event('cancel', { cancelable: true }))) dlg.close();
+}
+
+/**
+ * Closes the dialog, or asks first, on a click outside it. `data-outside` says which: `close` closes as its Cancel or X would (the
+ * helper fires the dialog's own `cancel` path, so every listener that runs on Esc runs here), `ask` shows the dialog's `.dlg-ask`
+ * bar first when the dialog's dirty check (setDirtyCheck) says it holds typing. A click counts only when the primary button went
+ * down and up on the dialog element itself, outside its box, with no menu of the dialog open at the press, and no write in flight
+ * (`data-busy`). A drag that starts or ends inside, a border pixel, another button and a click with no press never count. The helper
+ * only closes and moves focus: it reads no request data and writes nothing. Wired once per dialog.
+ */
+export function wireOutsideClose(dlg) {
+  const mode = dlg.dataset.outside;
+  if ((mode !== 'close' && mode !== 'ask') || outsideWired.has(dlg)) return;
+  outsideWired.add(dlg);
+  const bar = mode === 'ask' ? dlg.querySelector('.dlg-ask') : null;
+  const keep = bar?.querySelector('[data-ask="keep"]') ?? null;
+  const discard = bar?.querySelector('[data-ask="discard"]') ?? null;
+  let down = null; // a good press on the backdrop: { menu } (a menu of the dialog was open), until the click that follows it
+  let back = null; // the control of the dialog that had the focus at that press: where Keep editing returns it
+  const refocus = () => (back?.isConnected === false ? dlg.querySelector('h2') : back ?? dlg.querySelector('h2'))?.focus();
+  const hideBar = () => { if (bar) bar.hidden = true; };
+  dlg.addEventListener('pointerdown', (e) => {
+    down = null;
+    if (e.button !== 0 || e.target !== dlg || !outsideBox(dlg, e)) return;
+    down = { menu: Boolean(dlg.querySelector('.menu:not([hidden])')) };
+    if (bar && !bar.hidden) return; // already asking: Keep editing still returns to the control from before the bar
+    const a = document.activeElement;
+    back = a && a !== dlg && dlg.contains(a) ? a : null;
+  });
+  dlg.addEventListener('click', (e) => {
+    const press = down;
+    down = null;
+    if (!press || press.menu || e.target !== dlg || !outsideBox(dlg, e) || dlg.dataset.busy) return;
+    if (mode === 'close') {
+      closeLikeEsc(dlg);
+      return;
+    }
+    if (bar && !bar.hidden) { // already asking: the question stays, Keep editing has the focus again
+      keep?.focus();
+      return;
+    }
+    const isDirty = dirtyChecks.get(dlg);
+    if (!bar || !keep || !discard || typeof isDirty !== 'function') return; // fail safe: an ask dialog that cannot ask stays open
+    if (!isDirty()) {
+      closeLikeEsc(dlg);
+      return;
+    }
+    bar.hidden = false;
+    keep.focus();
+  });
+  dlg.addEventListener('close', () => { // the next opening starts clean: no press left over, no bar showing
+    down = null;
+    back = null;
+    hideBar();
+  });
+  if (!bar) return;
+  keep?.addEventListener('click', () => {
+    hideBar();
+    refocus();
+  });
+  discard?.addEventListener('click', () => {
+    if (dlg.dataset.busy) return;
+    hideBar();
+    closeLikeEsc(dlg);
+  });
+  dlg.addEventListener('cancel', (e) => { // Esc while the bar shows is Keep editing; the next one closes
+    if (bar.hidden) return;
+    e.preventDefault();
+    hideBar();
+    refocus();
+  });
+  dlg.addEventListener('focusin', (e) => { if (!bar.hidden && !bar.contains(e.target)) hideBar(); }); // the user went back to editing
+}

@@ -218,6 +218,9 @@ class PEl extends El {
 
   getBoundingClientRect() { return this.rect ?? { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }; }
 
+  /** As the browser: the listeners run, and the answer is false when one of them cancelled the event (0.6.0 DLG: the outside click fires `cancel`). */
+  dispatchEvent(ev) { return !this.fire(ev.type, { cancelable: ev.cancelable }).defaultPrevented; }
+
   scrollIntoView(o) { this.scrolled = o ?? {}; }
 
   close() { if (this.open) super.close(); } // a dialog that is not open ignores close(), as in a browser
@@ -270,6 +273,8 @@ function buildPage() {
   };
   const dlg = {};
   for (const n of ['setup', 'spawn', 'rules', 'plugins', 'models', 'confirm']) dlg[n] = add(body, 'dialog', `dlg-${n}`, n === 'setup' ? 'sheet' : '');
+  dlg.setup.attrs['data-outside'] = 'close'; // as index.html: ui.initDialogs() wires the click outside it (0.6.0, DLG)
+  dlg.setup.rect = { left: 100, top: 100, right: 500, bottom: 400 }; // the drawer's box; the backdrop is everywhere else
   const head = add(dlg.setup, 'div', null, 'dlg-head');
   add(head, 'h2', 'su-h').attrs.tabindex = '-1';
   add(head, 'p', 'su-d');
@@ -284,6 +289,7 @@ function buildPage() {
   return { body, dlg, x, docL: {} };
 }
 
+const OUT = { button: 0, clientX: 20, clientY: 20 }; // a primary-button point on the backdrop, outside the drawer's box (0.6.0, DLG)
 const KEY = '0123456789abcdef';
 const SETTINGS = {
   models: { orchestrator: 'claude-fable-5-1', reasoner: 'claude-opus-5-5', builder: 'claude-sonnet-5-5', scout: 'claude-haiku-5-5' },
@@ -537,8 +543,8 @@ describe('opening and closing the drawer', () => {
   test('(+) a click on the backdrop (the dialog itself, pressed and released there) closes it and focus returns to the Settings button', () => {
     const r = rig({ narrow: true });
     open(r);
-    r.drawer.fire('pointerdown', { target: r.drawer });
-    r.drawer.fire('click', { target: r.drawer });
+    r.drawer.fire('pointerdown', { target: r.drawer, ...OUT });
+    r.drawer.fire('click', { target: r.drawer, ...OUT });
     assert.equal(r.drawer.open, false);
     assert.equal(focus.el, r.setupBtn());
   });
@@ -547,19 +553,19 @@ describe('opening and closing the drawer', () => {
     const r = rig({ narrow: true });
     open(r);
     const card = r.body.kids[0];
-    r.drawer.fire('pointerdown', { target: card });
-    r.drawer.fire('click', { target: card });
+    r.drawer.fire('pointerdown', { target: card, button: 0, clientX: 300, clientY: 250 });
+    r.drawer.fire('click', { target: card, button: 0, clientX: 300, clientY: 250 });
     assert.equal(r.drawer.open, true);
   });
 
   test('(−) a press that starts inside and is released on the backdrop (a text selection dragged out) does not close it', () => {
     const r = rig({ narrow: true });
     open(r);
-    r.drawer.fire('pointerdown', { target: r.body.kids[0] });
-    r.drawer.fire('click', { target: r.drawer }); // the browser reports the common ancestor
+    r.drawer.fire('pointerdown', { target: r.body.kids[0], button: 0, clientX: 300, clientY: 250 });
+    r.drawer.fire('click', { target: r.drawer, ...OUT }); // the browser reports the common ancestor
     assert.equal(r.drawer.open, true);
-    r.drawer.fire('pointerdown', { target: r.drawer }); // and a later real backdrop click still works
-    r.drawer.fire('click', { target: r.drawer });
+    r.drawer.fire('pointerdown', { target: r.drawer, ...OUT }); // and a later real backdrop click still works
+    r.drawer.fire('click', { target: r.drawer, ...OUT });
     assert.equal(r.drawer.open, false);
   });
 

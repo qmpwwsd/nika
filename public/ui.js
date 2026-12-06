@@ -1,6 +1,6 @@
 // Shared state and widgets for the main page (dashboard, project view, settings). Every data string reaches the
 // page through h() / textContent. Nothing here talks to the server; api.js does.
-import { h, icon, placeMenuX, clearMenuPlacement, ago, agoWords } from './dom.js';
+import { h, icon, placeMenuX, clearMenuPlacement, ago, agoWords, wireOutsideClose } from './dom.js';
 import { STATUS_ORDER } from './dash-model.js';
 import { isMac } from './shortcuts.js';
 
@@ -218,11 +218,14 @@ function restoreFocus(dlg) {
  * `dlg.dataset.busy` set: a write is in flight, so Esc and the close buttons do nothing.
  * `data-own-focus` in the markup: the dialog's own code puts focus back (shortcuts.js openShortcuts), so restoreFocus skips it and
  * focus has one owner instead of two that work only by listener order.
+ * 0.6.0 (DLG): `data-outside` in the markup (`close` or `ask`) wires the click outside the dialog (dom.js wireOutsideClose), after the
+ * busy check above, so that click is vetoed exactly as Esc is.
  */
 export function initDialogs() {
   for (const dlg of $$('dialog')) {
     dlg.addEventListener('cancel', (e) => { if (dlg.dataset.busy) e.preventDefault(); });
     if (!dlg.hasAttribute('data-own-focus')) dlg.addEventListener('close', () => restoreFocus(dlg));
+    if (dlg.hasAttribute('data-outside')) wireOutsideClose(dlg);
   }
   document.addEventListener('click', (e) => {
     const c = e.target.closest('[data-close]');

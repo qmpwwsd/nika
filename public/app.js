@@ -657,7 +657,6 @@ function initControls() {
     state.filter = e.target.value;
     render(true);
   });
-  $('#dlg-report').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
   document.addEventListener('pointerdown', () => { pointerDown = true; });
   // pointerup is not always delivered (context menu, native select popup): clear on these too
   for (const ev of ['pointerup', 'pointercancel', 'contextmenu']) document.addEventListener(ev, () => { pointerDown = false; });

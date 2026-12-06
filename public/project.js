@@ -2,7 +2,7 @@
 // orchestrator, the project view, the spawn sheet, the apply-rules dialog and remove project.
 // Every privileged request goes through appFetch(); every server string is rendered through h() (textContent).
 import { appFetch, applyTheme } from './api.js';
-import { h, icon } from './dom.js';
+import { h, icon, setDirtyCheck } from './dom.js';
 import {
   $, state, hooks, RX, save, toast, announce, errText, copyText, setBusy, fieldError, openDialog, rulesEl, sessionHref, menuEl, closeMenu, syncRadioCards, MAC,
 } from './ui.js';
@@ -578,15 +578,9 @@ function menuEscape(dlg, swallowing = () => false) {
   });
 }
 
-/** Backdrop click, hash change and the window crossing 1030 px (matchMedia is missing in old web views and in the test rigs: then the page is wide). */
+/** Hash change and the window crossing 1030 px (matchMedia is missing in old web views and in the test rigs: then the page is wide). The click on the backdrop is dom.js wireOutsideClose's (0.6.0, DLG). */
 function wireSetup() {
   const dlg = $('#dlg-setup');
-  let down = null; // where the press began: a drag that ends on the backdrop (a text selection) is not a click on it
-  dlg.addEventListener('pointerdown', (e) => { down = e.target; });
-  dlg.addEventListener('click', (e) => {
-    if (e.target === dlg && down === dlg) dlg.close();
-    down = null;
-  });
   menuEscape(dlg);
   window.addEventListener('hashchange', () => { if (dlg.open) dlg.close(); }); // the Settings link in a card, or a way back
   window.matchMedia?.(NARROW)?.addEventListener?.('change', () => {
@@ -771,6 +765,7 @@ function openPS(p) {
     level: 'project', project: { key: p.key, name: p.name }, hosts: { plugins: $('#pl-plugins'), skills: $('#pl-skills') }, sub: 'h4',
     onSaved: (body) => { psLearn(p.key, body); render(true); },
     onApply: () => { $('#dlg-plugins').close(); openRules(p); }, // the rules dialog replaces this one
+    busyHost: $('#dlg-plugins'),
   });
   openDialog($('#dlg-plugins'), { focus: $('#pl-h'), ...overSetup() });
   loadPanel(psPanel).then((cfg) => {
@@ -808,6 +803,11 @@ const mdChanged = () => {
   const draft = mdDraft();
   return ROLES.filter((r) => draft[r] !== md.loaded[r]);
 };
+
+/** 0.6.0 (DLG): a click outside the dialog asks first while a role's pick differs from what was loaded (there is no draft before it is ready). */
+function modelsDirty() {
+  return md.phase === 'ready' && mdChanged().length > 0;
+}
 
 function mdAlert(text) {
   md.alert = text;
@@ -987,7 +987,7 @@ function confirmRemove(p) {
 /* ---------- spawn sheet (design 0.4 section 3) ---------- */
 // parent = the agent row the sheet was opened under (the main orchestrator, or a sub-orchestrator), null = you; role = agent | orchestrator
 // (a sub-orchestrator); autoName = the last default name the sheet filled; touched = the user picked a model, so a role switch leaves it.
-const sp = { group: null, busy: false, under: null, parent: null, role: 'agent', autoName: '', touched: false };
+const sp = { group: null, busy: false, under: null, parent: null, role: 'agent', autoName: '', touched: false, customAtOpen: '' };
 const spawnPrefs = new Map(); // per project and role (`<key>:<role>`): last model, permission mode and placement (kept for this window only)
 const SP_PREFIX = { agent: 'builder', orchestrator: 'lead' };
 const SP_TITLE = { agent: 'Spawn agent', orchestrator: 'Spawn sub-orchestrator' };
@@ -999,6 +999,12 @@ const SP_WHY = {
   none: "Sub-orchestrators run under the orchestrator. Use Spawn sub-orchestrator in the header, or the orchestrator's row menu.",
   sub: 'Only the main orchestrator can start sub-orchestrators: nika allows three levels.',
 };
+
+/** 0.6.0 (DLG): a click outside the sheet asks first while the brief has text (spaces alone are not text), the name is not the one nika filled in, or a Custom model ID typed there differs from the one nika filled in at open. */
+function spawnDirty() {
+  return $('#sp-brief').value.trim() !== '' || $('#sp-name').value !== sp.autoName
+    || ($('#sp-model').value === CUSTOM && $('#sp-model-custom').value.trim() !== (sp.customAtOpen ?? ''));
+}
 
 function spawnName(g, role = 'agent') {
   const used = new Set(g.agents.map((a) => a.name));
@@ -1023,6 +1029,7 @@ function fillSpawnModel(role, remembered) {
   const value = remembered ?? roles[role === 'orchestrator' ? 3 : 0].value;
   const custom = fillModelSelect($('#sp-model'), state.models, value, roles);
   $('#sp-model-custom').value = custom ? value : '';
+  sp.customAtOpen = custom ? value : '';
   $('#sp-model-custom').hidden = !custom;
   fieldError($('#sp-model-custom'), '');
 }
@@ -1525,6 +1532,8 @@ export async function initApp() {
   wirePS();
   wireModels();
   wireSetup();
+  setDirtyCheck($('#dlg-spawn'), spawnDirty); // 0.6.0 (DLG): the two dialogs of this page that ask before a click outside closes them
+  setDirtyCheck($('#dlg-models'), modelsDirty);
   $('#spawn-form').addEventListener('submit', submitSpawn);
   $('#sp-brief').addEventListener('input', briefCount);
   $('#sp-model').addEventListener('change', () => { // Custom ID shows its field; any other choice hides it and drops its error
