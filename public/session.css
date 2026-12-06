@@ -594,3 +594,13 @@ dialog.dlg-img::backdrop { background: var(--scrim); }
 .termcol[data-lay] > .composer > * { flex: none; min-width: 0; }
 .termcol[data-lay] > .composer > .ask:not([hidden]) { position: relative; flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .termcol[data-lay="crop"] > .composer > .ask.dlg { max-height: none; }
+
+/* 0.6.0 R11-A: Move up, with no panel up and nika not filling the panel (the page sets data-hug: a capture drawn, Fit off, blocked, another app, or the terminal shows the window).
+   The terminal box hugs the rows Claude drew (it takes no free space and gives way first, with a floor), so the card and the message box sit right under them. fitProbe lifts the attribute while it measures. */
+.termcol[data-hug] > .termbox {
+  flex: 0 1000 auto;
+  min-height: 120px;
+}
+.termcol[data-hug] #term {
+  flex: 0 1 auto;
+}

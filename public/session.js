@@ -753,6 +753,7 @@ function noteCompacted(raw) {
 
 function setPaneState(state) {
   W.pane = state;
+  renderHug(); // R11-A: an overlay (the pane is gone, or not yours) covers the whole box
   renderMode();
 }
 
@@ -1903,6 +1904,10 @@ function jumpToLive() {
 const FIT = { planner: null, panel: null, frame: null, scale: 1, view: null, ui: { pending: false, note: false }, pop: false, state: null, room: false, d: 0, sentRows: 0, held: null, refitTimer: 0, hide: 0, strip: 0, sentCols: 0, scaledAt: null, base: null, short: false, free: false, mode: 'auto' };
 const PANEL_IDS = Object.freeze(['prompt-btns', 'dialog-form', 'survey-panel', 'attn-note']); // FX2 and R2: what shortens the terminal box
 const LAY = { v: null }; // R2: #sess-term[data-lay]: 'crop' | 'panel' | null (crop.js layoutOf)
+// R11-A (0.6.0, "Move up"): #sess-term[data-hug] ('on' or absent): with no panel up and a capture drawn, while nika is not filling the panel (these Fit states), the terminal box hugs the
+// rows Claude drew and the card and the message box sit right under them. It is not data-lay: no reader of LAY.v, FIT.free or boxShortened sees it, and fitProbe lifts it while it measures.
+const HUG_STATES = Object.freeze(['off', 'blocked', 'other', 'app', 'terminal']);
+const HUG = { on: false };
 // F16: the grow of a cut-off question (fit-ui.js growStep): more rows for the pane while the question is open, the size back when it closes
 let GR = GROW_IDLE;
 let GROWING_SHOWN = false; // 0.5.4 (QPF, F6): what the dialog form was last told as `growing` (renderMode keeps it)
@@ -1937,8 +1942,17 @@ function fitFocused() {
  * any number cannot be measured (a hidden tab). Nothing is stored: only fitMeasure holds a frame.
  */
 function fitProbe() {
-  const rect = $('term').getBoundingClientRect();
-  const cell = $('fit-probe').getBoundingClientRect();
+  const col = $('sess-term');
+  const lifted = HUG.on; // R11-A: a hugged box is only as tall as its rows; the probe reads the box the layout without the hug gives (the same task, no paint between)
+  if (lifted) col.removeAttribute('data-hug');
+  let rect;
+  let cell;
+  try {
+    rect = $('term').getBoundingClientRect();
+    cell = $('fit-probe').getBoundingClientRect();
+  } finally {
+    if (lifted) col.setAttribute('data-hug', 'on');
+  }
   const cellW = cell.width / 100;
   const panel = panelSize({ width: rect.width, height: rect.height, cellW, cellH: cell.height });
   return panel && { ...panel, width: rect.width, height: rect.height, cellW, cellH: cell.height, iw: window.innerWidth, ih: window.innerHeight };
@@ -2031,12 +2045,27 @@ function boxShortened() {
  * while no frame was measured with no panel up). Called after every drawn capture, panel change and attention note; it writes only when the value changes.
  */
 function renderLayout() {
+  renderHug(); // R11-A: the hug follows the same events (a shown panel takes the box from it in the same call)
   const v = layoutOf({ measured: FIT.frame !== null && FIT.free === true, panelShown: boxShortened(), crop: M.crop });
   if (v === LAY.v) return;
   LAY.v = v;
   const col = $('sess-term');
   if (v === null) col.removeAttribute('data-lay');
   else col.setAttribute('data-lay', v);
+}
+
+/**
+ * R11-A (0.6.0, S10): #sess-term[data-hug]: the terminal box hugs the rows Claude drew (css `.termcol[data-hug]`) while no panel takes the box (boxShortened, data-lay owns it then), a capture
+ * is drawn, the pane is ok (an overlay covers the whole box otherwise) and nika is not filling the panel (HUG_STATES; a fitted or zoomed pane, or no answer yet, keeps the box full, so a page
+ * that fills the panel never hugs and then jumps). Called where those change: renderLayout, the Fit chip, the Fit mode and the pane state; it writes only when the value changes.
+ */
+function renderHug() {
+  const on = W.pane === 'ok' && M.body !== null && !boxShortened() && HUG_STATES.includes(FIT.state);
+  if (on === HUG.on) return;
+  HUG.on = on;
+  const col = $('sess-term');
+  if (on) col.setAttribute('data-hug', 'on');
+  else col.removeAttribute('data-hug');
 }
 
 /**
@@ -2170,6 +2199,7 @@ function fitSized(pane) {
 function fitChip(view, opts) {
   FIT.state = view ? view.state : null;
   if (!view) FIT.mode = 'auto'; // 0.5.4 P2: no chip, no answer to know a mode from (a 403): the page is back to its start
+  renderHug(); // R11-A: the hug follows the Fit state in the same call (a fitted or zoomed pane fills the panel again)
   growSync(); // 0.5.4 (QPF, F6): the form hears of the new state now; the hold keeps back the frame and the chip, not the form
   if (view && HOLD.active) {
     FIT.held = { view, opts };
@@ -2421,7 +2451,7 @@ function wireFit() {
     fitAgain: fitAgainEvent,
     focused: fitFocused, // F9: the focus every request carries
     sized: fitSized, // F10: the pane size of each answer starts the redraw hold
-    mode: (m) => { FIT.mode = m; growSync(); }, // 0.5.4 P2: the mode of every fit answer, before the chip (the room and the grow read it; a chip draws only on a change of key); QPF F6: the form hears of it at once
+    mode: (m) => { FIT.mode = m; renderHug(); growSync(); }, // 0.5.4 P2: the mode of every fit answer, before the chip (the room and the grow read it; a chip draws only on a change of key); QPF F6: the form hears of it at once
   });
   wireFitPop();
   if (typeof ResizeObserver === 'function') {

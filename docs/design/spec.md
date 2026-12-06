@@ -3219,6 +3219,9 @@ in `panel`), pinned to the bottom, and then the panel scrolls inside itself (the
 F16 grow) the box gets what the panel leaves and scrolls, pinned to the bottom, which is the layout before 0.5.2. The composer has no `overflow` of its own, so the slash palette
 (`.pal`, absolute inside `.inbox`) still opens upward over the panel. When the panel closes `data-lay` goes at once and the layout is the old one again; the box gets taller by a
 height change alone, which is no commit, and the pane's rows already fit the full box (§9.13, "The box without the panel"), so they fill it with no change of size.
+With no panel up and nika not filling the panel (a capture drawn, the pane ok, and the fit `off`, `blocked`, `other`, `app` or `terminal`, never `fitted`, `zoomed` or no answer yet) the terminal column carries a
+second attribute, `data-hug` (0.6.0, R11, "Move up"; it is not `data-lay`, so nothing that reads the panel layout sees it): the terminal box hugs the rows Claude drew, with the same 120 px floor, and the card and
+the message box sit right under them; `fitProbe` lifts `data-hug` for the one read of the box and puts it back in the same task (no paint between), so every commit measures the box the fit that fills the panel would have, and the rows the pane is asked for and the text scale stay what they were.
 
 The Node tests prove the attribute, the guard and the sizes; only the live check LC23 (items 1, 3, 5 to 7 and 10) proves the look in the app.
 

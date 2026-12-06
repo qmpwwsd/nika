@@ -5010,6 +5010,8 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     'function boxShortened()', 'function fitPanelClosed()',
     // 0.5.2 R2: the column's layout (data-lay), read by fitCommit and fitScale through LAY
     'function renderLayout()',
+    // 0.6.0 R11-A: the hug (data-hug), which renderLayout asks for and fitProbe lifts while it measures
+    'function renderHug()',
     // FX3 (LC18 R4b): the size back is counted from a base that is looked at when the grow asks for it
     'function fitBaseFresh()',
     // 0.5.4 P2: whether nika resizes the window now (the gates of the room, the grow, FX2 and FX3)
@@ -5072,6 +5074,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
       paneId: pane, M: { cols: 0, rows: 0, gone: false, timer: 0, errors: 0, inputOff: false, frozen: false, body: null, draft: null, etag: null, cut: null, crop: null, stripKind: null, waiters: [], sent: 0 },
       FIT: { planner: null, panel: null, frame: null, scale: 1, view: null, ui: { pending: false, note: false }, pop: false, state: null, room: false, d: 0, sentRows: 0, held: null, refitTimer: 0, hide: 0, strip: 0, sentCols: 0, scaledAt: null, base: null, short: false, free: false, mode: 'auto' }, SC: { planner: null, scrolled: false },
       LAY: { v: null }, PANEL_IDS: ['prompt-btns', 'dialog-form', 'survey-panel', 'attn-note'], layoutOf: layoutOfReal, panelFrame: panelFrameReal, // 0.5.2 R2
+      HUG: { on: false }, HUG_STATES: ['off', 'blocked', 'other', 'app', 'terminal'], // 0.6.0 R11-A (a source test pins that this is the page's list)
       // F16: the grow's state, the pure rules, what the form is told, the page's dialog and a clock the test sets (growTick reads Date.now())
       GR: GROW_IDLE_REAL, GROW_IDLE: GROW_IDLE_REAL, growStep: growStepReal, growRebase: growRebaseReal, growAsk: growAskReal, scaleRows: scaleRowsReal, cutQuestion: cutQuestionReal, growWanted: growWantedReal,
       // 0.5.4 QPF F6: the page's renderMode records what the form was told (GROWING_SHOWN); the stub does the same and logs it
@@ -5109,7 +5112,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     let fns = null;
     ctx.HOLD = createRedrawHoldReal({ after: clk.setTimeout, cancel: clk.clearTimeout, timeout: (pending, c) => fns.holdTimeout(pending, c), ended: () => fns.holdEnded() });
     // F11: `realDraw` runs the page's own drawMirror (it sets M.cut and shows the strip) instead of the spy
-    fns = vm.runInNewContext(`${NAMES.concat(realDraw ? ['function drawMirror()', 'function cropFor(body, cut)', 'function paintStrip(kind)'] : []).map(fnOf).join('\n')}; ({ fitCall, fitMeasure, fitScale, fitResize, fitCaptured, drawFitPop, openFitPop, closeFitPop, fitAgainEvent, renderFit, wireFitPop, wireFit, setGone, handleCapture, fitFocused, fitProbe, fitCommit, fitChip, flushChip, fitSized, handleHeld, applyHeld, refit, endRefit, holdTimeout, holdEnded, fitStrip, nextCapture, captureHandled, growing, growTick, boxShortened, fitPanelClosed, fitBaseFresh, fitResizes, renderLayout${realDraw ? ', drawMirror' : ''} })`, ctx);
+    fns = vm.runInNewContext(`${NAMES.concat(realDraw ? ['function drawMirror()', 'function cropFor(body, cut)', 'function paintStrip(kind)'] : []).map(fnOf).join('\n')}; ({ fitCall, fitMeasure, fitScale, fitResize, fitCaptured, drawFitPop, openFitPop, closeFitPop, fitAgainEvent, renderFit, wireFitPop, wireFit, setGone, handleCapture, fitFocused, fitProbe, fitCommit, fitChip, flushChip, fitSized, handleHeld, applyHeld, refit, endRefit, holdTimeout, holdEnded, fitStrip, nextCapture, captureHandled, growing, growTick, boxShortened, fitPanelClosed, fitBaseFresh, fitResizes, renderLayout, renderHug${realDraw ? ', drawMirror' : ''} })`, ctx);
     const pointerdown = (target) => { for (const fn of [...(docOn.get('pointerdown') ?? [])]) fn({ type: 'pointerdown', target }); };
     return {
       ...fns, ctx, log, clk, page, term, rows, cutEl, col, chip, wrap, pop, popH, popWhy, popHint, popNote, close, again, histToggle, outside, pointerdown,
@@ -9157,6 +9160,196 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     assert.equal([...code(JS['session.js']).matchAll(/--fit-scale/g)].length, 1, 'the scale is still set in one place');
   });
 
+  // ---- 0.6.0 R11-A (owner request 11, "Move up"; S10): with no panel up and nika not filling the panel, the terminal box hugs the rows Claude drew ------------------
+  // #sess-term[data-hug] is the second layout attribute: it is not data-lay (no reader of LAY.v, FIT.free or boxShortened sees it), and fitProbe lifts it while it measures, so
+  // the frame a commit takes is the box a Fit that fills the panel would have (the hugged box is only as tall as its rows: 32 rows and a text scale of 0.80 would become 16, then 10, and 0.40).
+  const HUG_SET = ['off', 'blocked', 'other', 'app', 'terminal'];
+  const REASON_OF = { blocked: 'user-zoom', zoomed: 'panel-smaller' };
+  const layoutLog = (r) => r.log.layout.filter((e) => /data-lay/.test(e));
+  const hugLog = (r) => r.log.layout.filter((e) => /data-hug/.test(e));
+  /** The box as the browser has it: only as tall as its rows (`hugH`) while the attribute is on #sess-term, the full box otherwise; every read of its rect is logged between the attribute writes. */
+  const withHugGeometry = (r, hugH = 120) => {
+    const full = r.term.getBoundingClientRect;
+    r.term.getBoundingClientRect = () => {
+      r.log.layout.push('rect');
+      const b = full();
+      return 'data-hug' in r.col.attrs ? { ...b, height: hugH } : b;
+    };
+  };
+
+  test('(+) R11-A: data-hug is set with a capture drawn, no panel and a Fit state in which nika is not filling the panel: off, blocked, other, app and terminal; data-lay stays absent', async () => {
+    for (const state of HUG_SET) {
+      const r = await growRig({ state, first: answerAt(state, { cols: 100, rows: 30 }, REASON_OF[state] ?? null) });
+      assert.equal(r.ctx.FIT.state, state);
+      assert.equal(r.col.attrs['data-hug'], 'on', state);
+      assert.equal(r.ctx.HUG.on, true, state);
+      assert.deepEqual(hugLog(r), ['+data-hug=on'], `${state}: written once`);
+      assert.deepEqual(layoutLog(r), [], `${state}: data-lay is not touched`);
+      assert.equal(r.ctx.LAY.v, null, state);
+    }
+  });
+
+  test('(−) R11-A: never for fitted, zoomed or a missing state (Fit on keeps filling the panel, the page start must not hug and then jump)', async () => {
+    for (const state of ['fitted', 'zoomed']) {
+      const r = await growRig({ state, first: answerAt(state, { cols: 100, rows: 30 }, REASON_OF[state] ?? null) });
+      assert.equal(r.ctx.FIT.state, state);
+      assert.equal('data-hug' in r.col.attrs, false, state);
+      assert.deepEqual(r.log.layout, [], `${state}: no write at all`);
+    }
+    const none = rig(); // no answer yet: FIT.state is null
+    none.ctx.W.pane = 'ok';
+    none.ctx.M.body = shot(100, 30).body;
+    none.renderLayout();
+    assert.equal(none.ctx.FIT.state, null);
+    assert.deepEqual(none.log.layout, []);
+  });
+
+  test('(+) R11-A: the attribute leaves when the state becomes fitted or zoomed or goes missing, and comes back with a hug state', async () => {
+    const r = await growRig({ state: 'blocked', first: answerAt('blocked', { cols: 100, rows: 30 }, 'user-zoom'), more: [answerAt('fitted', { cols: 100, rows: 30 }), answerAt('terminal', { cols: 100, rows: 30 }), answerAt('zoomed', { cols: 100, rows: 30 }, 'panel-smaller')] });
+    assert.equal(r.col.attrs['data-hug'], 'on');
+    await r.clk.advance(6000);
+    assert.equal(r.ctx.FIT.state, 'fitted');
+    assert.equal('data-hug' in r.col.attrs, false, 'fitted: removed by the chip sink, with no capture in between');
+    await r.clk.advance(6000);
+    assert.equal(r.ctx.FIT.state, 'terminal');
+    assert.equal(r.col.attrs['data-hug'], 'on', 'terminal: back');
+    await r.clk.advance(6000);
+    assert.equal(r.ctx.FIT.state, 'zoomed');
+    assert.equal('data-hug' in r.col.attrs, false, 'zoomed: removed');
+    r.ctx.FIT.state = 'off';
+    r.renderLayout();
+    assert.equal(r.col.attrs['data-hug'], 'on');
+    r.ctx.FIT.state = null; // the chip went (a 403)
+    r.renderHug();
+    assert.equal('data-hug' in r.col.attrs, false, 'missing: removed');
+    assert.deepEqual(layoutLog(r), [], 'data-lay was never written');
+  });
+
+  test('(+) R11-A: a shown panel takes the box (data-lay owns it): the hug is removed in the same call that sets data-lay, and comes back when the panel goes', async () => {
+    const r = await growRig({ state: 'off' });
+    assert.equal(r.col.attrs['data-hug'], 'on');
+    openPanel(r, 'dialog-form');
+    assert.equal(r.col.attrs['data-lay'], 'panel');
+    assert.equal('data-hug' in r.col.attrs, false, 'no data-hug under a panel');
+    closePanel(r, 'dialog-form');
+    assert.equal('data-lay' in r.col.attrs, false);
+    assert.equal(r.col.attrs['data-hug'], 'on');
+    assert.deepEqual(r.log.layout, ['+data-hug=on', '-data-hug', '+data-lay=panel', '+data-hug=on', '-data-lay'], 'renderLayout asks the hug first: it goes before data-lay is set, and returns before data-lay is removed (one task, no paint between)');
+    for (const id of FX2_PANELS) {
+      openPanel(r, id);
+      assert.equal('data-hug' in r.col.attrs, false, id);
+      closePanel(r, id);
+      assert.equal(r.col.attrs['data-hug'], 'on', `${id}: back`);
+    }
+  });
+
+  test('(+) R11-A: the box goes back to its full height when the pane is not ok (the overlay covers the whole box) or no capture is drawn, and the attribute is written only when the value changes', async () => {
+    const r = await growRig({ state: 'terminal' });
+    r.renderLayout();
+    r.renderLayout();
+    r.renderHug();
+    assert.deepEqual(hugLog(r), ['+data-hug=on'], 'a draw every 250 ms rewrites nothing');
+    r.ctx.W.pane = 'gone';
+    r.renderHug();
+    assert.equal('data-hug' in r.col.attrs, false, 'gone');
+    r.ctx.W.pane = 'ok';
+    r.renderHug();
+    assert.equal(r.col.attrs['data-hug'], 'on');
+    r.ctx.M.body = null;
+    r.renderHug();
+    assert.equal('data-hug' in r.col.attrs, false, 'no capture drawn');
+    assert.deepEqual(hugLog(r), ['+data-hug=on', '-data-hug', '+data-hug=on', '-data-hug']);
+  });
+
+  test('(+) R11-A: commits under the hug ask the same rows and keep the same text scale as without it, commit after commit (the probe lifts the hug for the read; no ratchet down to the floor: 171 x 45 with 6 hidden rows, scale 0.5316)', async () => {
+    const answers = Array.from({ length: 5 }, () => answerAt('terminal', { cols: 171, rows: 45 }));
+    const quiet = fillRig({ replies: answers });
+    quiet.wireFit();
+    quiet.handleCapture(fshot(171, 45));
+    await quiet.clk.advance(0);
+    assert.equal(quiet.col.attrs['data-hug'], 'on', 'the terminal state hugs once the answer is in');
+    const state = () => ({ ask: norm(quiet.ctx.FIT.base), panel: norm(quiet.ctx.FIT.panel), height: quiet.ctx.FIT.frame.height, scale: quiet.ctx.FIT.scale });
+    const baseline = state();
+    assert.ok(Math.abs(baseline.scale - 0.5316) < 1e-3, String(baseline.scale));
+    const asked = () => calls(quiet).map((c) => c.json.rows);
+    const rows0 = asked()[0];
+    withHugGeometry(quiet, 100); // a box as tall as its rows and the strip: a read with the hug on would give 100 px, not the full box
+    quiet.log.layout.length = 0;
+    for (const round of [1, 2, 3]) { // three more commit points (a focus, a blur and a focus again, a focus): a ratchet would shrink the rows and the scale every time
+      quiet.page.focus = round !== 2;
+      quiet.log.events[round === 2 ? 'blur' : 'focus']({ target: quiet.ctx.window });
+      await quiet.clk.advance(FOCUS_SETTLE_REAL);
+      assert.deepEqual(state(), baseline, `round ${round}: the commit measured the full box`);
+      assert.equal(quiet.col.attrs['data-hug'], 'on', `round ${round}: and the hug is on again`);
+    }
+    assert.ok(asked().length >= 2, 'at least one more request was made');
+    assert.ok(asked().every((n) => n === rows0), `every request asks ${rows0} rows: ${JSON.stringify(asked())}`);
+    assert.ok(quiet.log.layout.filter((e) => e === 'rect').length >= 2, 'and the box was measured again');
+    quiet.ctx.HUG.on = false; // control: a probe that did not know of the hug reads the hugged box (this is what the lift prevents)
+    assert.equal(quiet.fitProbe().height, 100);
+    quiet.ctx.HUG.on = true;
+  });
+
+  test('(+) R11-A: fitProbe lifts the hug, reads the rect of the box and puts the hug back, in that order and in the same task (no paint between)', async () => {
+    const r = await growRig({ state: 'off' });
+    withHugGeometry(r, 90);
+    r.log.layout.length = 0;
+    const probe = r.fitProbe();
+    assert.deepEqual(r.log.layout, ['-data-hug', 'rect', '+data-hug=on']);
+    assert.equal(probe.height, 562, 'the full box, not the 90 px of the hug');
+    assert.equal(r.col.attrs['data-hug'], 'on');
+    assert.equal(r.ctx.HUG.on, true);
+  });
+
+  test('(−) R11-A: the hug is back after a probe that returns early (a box that cannot be measured) and after one that throws', async () => {
+    const r = await growRig({ state: 'off' });
+    withHugGeometry(r, 90);
+    r.log.layout.length = 0;
+    r.term.clientWidth = 0;
+    r.term.clientHeight = 0; // a hidden tab: panelSize gives nothing
+    assert.equal(r.fitProbe(), null);
+    assert.deepEqual(r.log.layout, ['-data-hug', 'rect', '+data-hug=on']);
+    assert.equal(r.col.attrs['data-hug'], 'on', 'early return');
+    r.term.getBoundingClientRect = () => { r.log.layout.push('rect'); throw new Error('no layout'); };
+    r.log.layout.length = 0;
+    assert.throws(() => r.fitProbe(), /no layout/);
+    assert.deepEqual(r.log.layout, ['-data-hug', 'rect', '+data-hug=on']);
+    assert.equal(r.col.attrs['data-hug'], 'on', 'throw: the finally put it back');
+  });
+
+  test('(−) R11-A: with no hug the probe writes nothing (a page that fills the panel never touches the attribute)', async () => {
+    const r = await growRig({ state: 'fitted' });
+    withHugGeometry(r);
+    r.log.layout.length = 0;
+    r.fitProbe();
+    assert.deepEqual(r.log.layout, ['rect']);
+  });
+
+  test('(+) R11-A: the page code: the hug set is exactly the five states, renderHug asks the state, the panels and the capture, and it is called where the layout, the Fit state and the pane state change', () => {
+    assert.match(SRC, /^const HUG_STATES = Object\.freeze\(\['off', 'blocked', 'other', 'app', 'terminal'\]\);/m);
+    assert.match(SRC, /^const HUG = \{ on: false \};/m);
+    assert.match(fnOf('function renderHug()'), /const on = W\.pane === 'ok' && M\.body !== null && !boxShortened\(\) && HUG_STATES\.includes\(FIT\.state\);\s*if \(on === HUG\.on\) return;\s*HUG\.on = on;\s*const col = \$\('sess-term'\);\s*if \(on\) col\.setAttribute\('data-hug', 'on'\);\s*else col\.removeAttribute\('data-hug'\);/);
+    assert.match(fnOf('function renderLayout()'), /^function renderLayout\(\) \{\s*renderHug\(\);/);
+    assert.match(fnOf('function fitChip(view, opts)'), /FIT\.state = view \? view\.state : null;\s*if \(!view\) FIT\.mode = 'auto';\s*renderHug\(\);\s*growSync\(\);/);
+    assert.match(fnOf('function wireFit()'), /mode: \(m\) => \{ FIT\.mode = m; renderHug\(\); growSync\(\); \},/);
+    assert.match(fnOf('function setPaneState(state)'), /W\.pane = state;\s*renderHug\(\);\s*renderMode\(\);/);
+    assert.match(fnOf('function fitProbe()'), /const col = \$\('sess-term'\);\s*const lifted = HUG\.on;[^\n]*\n\s*if \(lifted\) col\.removeAttribute\('data-hug'\);\s*let rect;\s*let cell;\s*try \{\s*rect = \$\('term'\)\.getBoundingClientRect\(\);\s*cell = \$\('fit-probe'\)\.getBoundingClientRect\(\);\s*\} finally \{\s*if \(lifted\) col\.setAttribute\('data-hug', 'on'\);\s*\}/);
+  });
+
+  test('(+) R11-A: the box is measured in one place: no other code reads the rect of #term, so every commit goes through the lifted probe', () => {
+    assert.equal([...code(JS['session.js']).matchAll(/\$\('term'\)\.getBoundingClientRect\(\)/g)].length, 1);
+    assert.equal([...code(JS['session.js']).matchAll(/\bfitProbe\(\)/g)].length, 5, 'the declaration and the four callers: fitMeasure, fitCommit (panel branch), fitBaseFresh, fitResize');
+  });
+
+  test('(−) R11-A: the new page code keeps constraint 6: data-hug is written only through setAttribute and removeAttribute, in renderHug and fitProbe; no markup sink, no style attribute, no dataset', () => {
+    const src = ['function renderHug()', 'function fitProbe()'].map(fnOf).join('\n');
+    assert.deepEqual(findSinks(src), []);
+    assert.doesNotMatch(src, /innerHTML|insertAdjacentHTML|setAttribute\('style'|\.style\.|dataset|classList|document\.|fetch\(|call\(|eval\(/);
+    assert.deepEqual([...code(JS['session.js']).matchAll(/(setAttribute|removeAttribute)\('data-hug'/g)].map((m) => m[1]), ['removeAttribute', 'setAttribute', 'setAttribute', 'removeAttribute'], 'fitProbe (lift, restore), then renderHug (set, remove)');
+    assert.equal([...code(JS['session.js']).matchAll(/'data-hug'/g)].length, 4);
+    assert.doesNotMatch(code(JS['session.js']), /\.hug\b|dataset\.hug/);
+  });
+
   // ---- FX3 (live check LC18 R4b): the size back at the end of a grow is counted from a base measured fresh ---------------------------------------
   // LC18: a question grown to 48 rows, a focus taken while it was open, the answer: the window ended at 10 rows while a fresh fit in the same layout gave 12.
   // The focus commit measured a box that no panel of FX2 explains (FIT.short stays false), so FIT.base stayed short for good. Here that box is the one with
@@ -9465,7 +9658,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
 
   test('(+) M-20 the code: FIT starts with mode auto, the planner is given a mode sink, fitChip puts the mode back to auto with the chip, and the chip\'s data-k is the view\'s look', () => {
     assert.match(SRC, /const FIT = \{[^\n]*\bmode: 'auto'[^\n]*\};/);
-    assert.match(fnOf('function wireFit()'), /mode: \(m\) => \{ FIT\.mode = m; growSync\(\); \},/); // 0.5.4 QPF F6 (requirement change): the form hears of a mode change at once
+    assert.match(fnOf('function wireFit()'), /mode: \(m\) => \{ FIT\.mode = m; renderHug\(\); growSync\(\); \},/); // 0.5.4 QPF F6 (requirement change): the form hears of a mode change at once; 0.6.0 R11-A (requirement change): and the hug
     assert.match(fnOf('function fitChip(view, opts)'), /FIT\.state = view \? view\.state : null;\s*if \(!view\) FIT\.mode = 'auto';/);
     assert.match(fnOf('function renderFit(view, opts)'), /el\.setAttribute\('data-k', view\.look\);/);
     assert.doesNotMatch(fnOf('function renderFit(view, opts)'), /view\.state/);
@@ -9911,7 +10104,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
 
   test('(+) F6 the code: growSync is called where Fit changes (the mode sink, fitChip before its hold check) and ends growTick; the tick keeps no `before` of its own', () => {
     assert.match(fnOf('function growSync()'), /if \(growing\(\) !== GROWING_SHOWN\) renderMode\(\);/);
-    assert.match(fnOf('function fitChip(view, opts)'), /FIT\.state = view \? view\.state : null;\s*if \(!view\) FIT\.mode = 'auto';\s*growSync\(\);\s*if \(view && HOLD\.active\) \{/);
+    assert.match(fnOf('function fitChip(view, opts)'), /FIT\.state = view \? view\.state : null;\s*if \(!view\) FIT\.mode = 'auto';\s*renderHug\(\);\s*growSync\(\);\s*if \(view && HOLD\.active\) \{/); // 0.6.0 R11-A (requirement change): renderHug() before growSync()
     assert.match(fnOf('function growTick()'), /growSync\(\);\s*\}\s*$/);
     assert.doesNotMatch(fnOf('function growTick()'), /const before = growing\(\)|growing\(\) !== before/);
     assert.equal([...SRC.matchAll(/\bgrowSync\(\)/g)].length, 4, 'the declaration and the three calls');
@@ -13312,7 +13505,8 @@ describe('0.5.1 stylesheet block (C, E, H, I): tokens only, appended at the end 
 describe('0.5.2 R2: the column layout (stylesheet)', () => {
   const MARK = '/* 0.5.2 R2:';
   const START = CSS.indexOf(MARK);
-  const BLOCK = strip(CSS.slice(START));
+  const HUG_AT = CSS.indexOf('/* 0.6.0 R11-A:'); // R11-A: the hug block is a second block after this one; these tests read the R2 block alone
+  const BLOCK = strip(CSS.slice(START, HUG_AT === -1 ? undefined : HUG_AT));
   const RULES = [...BLOCK.matchAll(/([^{}]+)\{([^}]*)\}/g)].map((m) => [m[1].trim().replace(/\s+/g, ' '), m[2].trim().replace(/\s+/g, ' ')]);
   const rule = (sel) => RULES.find(([x]) => x === sel)?.[1];
 
@@ -13362,6 +13556,39 @@ describe('0.5.2 R2: the column layout (stylesheet)', () => {
   test('(−) the attribute has two values only and the page writes exactly those', () => {
     assert.deepEqual([...BLOCK.matchAll(/data-lay(?:="([a-z]+)")?/g)].map((m) => m[1]).filter(Boolean), ['crop', 'crop']);
     assert.deepEqual([...code(JS['session.js']).matchAll(/'data-lay'/g)].length, 2);
+  });
+});
+
+describe('0.6.0 R11-A: the hug layout (stylesheet)', () => {
+  const MARK = '/* 0.6.0 R11-A:';
+  const START = CSS.indexOf(MARK);
+  const BLOCK = strip(CSS.slice(START));
+  const RULES = [...BLOCK.matchAll(/([^{}]+)\{([^}]*)\}/g)].map((m) => [m[1].trim().replace(/\s+/g, ' '), m[2].trim().replace(/\s+/g, ' ')]);
+  const rule = (sel) => RULES.find(([x]) => x === sel)?.[1];
+
+  test('(+) the block sits at the very end of session.css under its own heading, once, after the R2 block, and holds exactly two rules', () => {
+    assert.ok(START > CSS.indexOf('/* 0.5.2 R2:'), 'after the R2 block');
+    assert.equal(CSS.indexOf(MARK, START + 1), -1, 'one heading');
+    assert.equal(RULES.length, 2);
+  });
+
+  test('(+) the box hugs its rows (it takes no free space, gives way first, keeps a 120 px floor) and the mirror inside does not stretch; the composer needs no rule (it already follows the box)', () => {
+    assert.equal(rule('.termcol[data-hug] > .termbox'), 'flex: 0 1000 auto; min-height: 120px;');
+    assert.equal(rule('.termcol[data-hug] #term'), 'flex: 0 1 auto;');
+    assert.doesNotMatch(BLOCK, /\.composer/);
+  });
+
+  test('(−) every selector needs the attribute (without data-hug nothing changes), it is a block of its own (no data-lay in it), and nothing else: no !important, no colour, no token, no overflow, no margin, no position, no second .term rule', () => {
+    assert.ok(START > 0, 'the block exists (an empty block would pass every check below)');
+    assert.deepEqual(RULES.filter(([sel]) => !sel.startsWith('.termcol[data-hug]')).map(([sel]) => sel), []);
+    assert.doesNotMatch(BLOCK, /data-lay/);
+    assert.doesNotMatch(BLOCK, /!important|#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(|color-mix\(|:has\(|@import|url\(|var\(|overflow|margin|position\s*:|max-height/);
+    assert.deepEqual(RULES.filter(([sel]) => /(^|[\s>])\.term(\s|$)/.test(sel)).map(([sel]) => sel), [], 'no second .term rule (the padding test of fit-ui.js reads the one)');
+  });
+
+  test('(−) the attribute has no value in the stylesheet (presence only), and the page writes one', () => {
+    assert.deepEqual([...BLOCK.matchAll(/data-hug(?:="([a-z]+)")?/g)].map((m) => m[1]).filter(Boolean), []);
+    assert.equal([...code(JS['session.js']).matchAll(/'data-hug', 'on'/g)].length, 2, 'renderHug and the restore in fitProbe');
   });
 });
 
