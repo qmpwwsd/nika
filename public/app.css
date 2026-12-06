@@ -163,7 +163,7 @@ body[data-tier="browser"] .app { grid-template-columns: minmax(0, 1fr); }
 .bar h1 { margin: 0; font-size: var(--fs-h1); letter-spacing: -0.01em; min-width: 0; overflow-wrap: anywhere; }
 .bar .sub { margin: 0; color: var(--text-muted); }
 .bar-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.bar-end { display: flex; align-items: center; gap: 8px 12px; }   /* the project page: Settings and Show ended wrap together */
+.bar-end { display: flex; align-items: center; gap: 8px 12px; }   /* Show ended and Show removed wrap together, on the project page with Settings too */
 #proj-settings { display: contents; }   /* the host adds no box, so a hidden button leaves no gap */
 /* Every scroll container is also a containing block (position: relative), so absolutely positioned descendants
    such as .sr-only labels stay inside it. Otherwise they anchor to the page, the page grows as tall as the list and
@@ -506,6 +506,8 @@ dialog.dlg-plugins[open] { display: flex; flex-direction: column; }
 .rm-line .ic { color: var(--rm); flex: none; }
 .rm-line .rm-text { overflow-wrap: anywhere; }
 #proj-agents > .rm-line { margin: var(--sp-3) 0 0; }
+.rm-show .ic { color: var(--rm); }   /* 0.6.0 (RMV): the top bar's Show removed button */
+.rm-host { display: contents; }   /* no box of its own: the .bar-end gap places the button like Show ended */
 dialog.dlg-removed { width: min(560px, calc(100vw - 32px)); }
 dialog.dlg-removed[open] { display: flex; flex-direction: column; }
 .dlg-removed h3 { margin: 0; font-size: var(--fs-body); color: var(--rm); }

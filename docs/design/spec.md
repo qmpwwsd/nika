@@ -98,7 +98,7 @@ Rules for every direction:
 
 - Shell: left sidebar 232 px (brand, Dashboard, Settings, project list with attention counts, environment footer); collapses to a 60 px icon rail at window width ≤ 900 px. Built amendment 2026-11-09 (0.3.1): with no projects the list shows "No projects yet." and "Add a repo with + to start agents and apply rules here."; below it a "Detected" sub-heading lists up to 8 unregistered repositories with live agents (needs-you count, then live count, then name), each row linking to its group heading on the dashboard plus a small "Add project" button (`aria-label` "Add <name> as a project") that opens the same folder picker; the list is hidden when empty. Built amendment 2026-11-13 (0.4, F1b): past 8 rows the list ends with one ghost button "N more" (`aria-label` "Show N more detected repositories", `data-fk="det-more"`; the 60 px rail uses `--fs-small` and no side padding); it shows the rest in the same order, then leaves, and focus goes to the first row that was behind it. The state is `state.expanded` id `detected`, so it survives redraws.
 - Dashboard: "Waiting on you" queue on top, then one group per project of dense 40 px rows (status · name · model · prompt + branch · last activity · pane · ⋯).
-- Project view: agents on the left (a "Show ended" checkbox in the header bar, §1.2), three cards on the right (Rules, Project setup, New agents: mode, pane and limit, each the project's own or Settings'; §3.17). **(built amendment 2026-11-09 (0.3.4))** The Plugins card became **Project setup**; its button opens the Choose plugins dialog (§3.15) instead of leaving for Settings.
+- Project view: agents on the left (a "Show ended" checkbox in the header bar, §1.2, and "Show N removed" after it while something is removed, section 9.24), three cards on the right (Rules, Project setup, New agents: mode, pane and limit, each the project's own or Settings'; §3.17). **(built amendment 2026-11-09 (0.3.4))** The Plugins card became **Project setup**; its button opens the Choose plugins dialog (§3.15) instead of leaving for Settings.
 - Spawn: right side sheet (480 px). Rules: large modal with file list + diff + notes.
 - Session: split view, transcript (38 %, min 300 px) | live terminal, composer under the terminal.
 - Strengths: highest density, everything one click away, scales to 50+ agents, closest to 0.1's mental model (groups by repo), keyboard-friendly, least novel.
@@ -1018,12 +1018,12 @@ Ids and classes: `sess-ctx`, `.c-ctx`, `.ctx`, `.ctx-l`, `.ctx-t`, `.ctx-v`, `.c
 On a window 1030 px wide or narrower (§6) the project page shows only the agents. Its three cards, **Rules**, **Project setup** and **New agents**,
 move into a drawer that the **Settings** button opens (owner decision 2026-11-13; renamed and moved to the title row, owner decision 2026-11-14). Above 1030 px nothing changes: agents plus the 320 px column, and no button.
 
-- **Button.** In the title row, at the far right, right before "Show ended": `< Dashboard  <project>  <rules chip>  [gear Settings]  [ ] Show ended`. It leaves the actions row
+- **Button.** In the title row's right-hand group, right before "Show ended": `< Dashboard  <project>  <rules chip>  [gear Settings]  [ ] Show ended  [eye-off Show N removed]` (the last one only while something is removed, section 9.24). It leaves the actions row
   (Start orchestrator, Spawn agent, Spawn sub-orchestrator, ⋯). The gear icon (`#i-gear`) and the word "Settings" (`button.btn.setup-open`, `aria-haspopup="dialog"`,
   `aria-controls="dlg-setup"`, `data-fk="setup:<project key>"`); the ids and the key keep the old "setup" name. The word is plain text, not a `.lbl` span, so no breakpoint hides it:
   the visible word is the accessible name (WCAG 2.5.3) and the button needs no `aria-label` or `title`. It is hidden by CSS above 1030 px and never disabled. It is rendered into
-  `#proj-settings`, an empty host (`display: contents`) inside `.bar-end`, the flex group that holds the host and the Show ended box, so the two wrap together: when the row is
-  too narrow the group moves under the title as one unit. The "Rules current/outdated" chip stays next to the project name, so a rules warning shows with the drawer closed.
+  `#proj-settings`, an empty host (`display: contents`) inside `.bar-end`, the flex group that holds the host, the Show ended box and (0.6.0, RMV) the Show removed button's host
+  (section 9.24), so they wrap together: when the row is too narrow the group moves under the title as one unit. The "Rules current/outdated" chip stays next to the project name, so a rules warning shows with the drawer closed.
 - **Drawer.** `<dialog id="dlg-setup" class="sheet">`, the Spawn sheet's look, keys and animation (§3.6): `showModal()`, the scrim, Esc, the × button and a
   click on the scrim close it. A press that starts inside the drawer and ends on the scrim (dragging a selection out) does not. Header: "Settings" (the drawer's title is the heading `h2`) with the project name
   as a muted line (it tells this drawer from the app's Settings page); the body scrolls and the header stays; it opens at the top. Focus moves to the heading on open and back to the Settings button on close
@@ -3396,10 +3396,13 @@ state folder; the browser tier reads it (so its lists match) and never writes it
 The Undo toast stays 10 s (WCAG 2.2.1: Show removed is the second way back). One request per row or folder at a time: a second click while one is out sends nothing. After a successful Remove the list refreshes
 and the focus goes to the folder's heading while that folder still shows, else to the heading of the screen (the dashboard or the project page).
 
-**The count line** (`p.rm-line`, under the lists): `i-eye-off` in `--rm`, then text, then the **Show** button (`aria-label` "Show N removed"), hidden when N is below 1. The dashboard reads "N removed from the list", a
-project page "N removed from this project's list"; the browser tier reads "N removed from the list in the nika app" with no icon and no button (it cannot show or undo).
+**The Show removed button** (built amendment, 0.6.0, RMV; app tier; `button.btn.rm-show`, `data-fk="rm-show"`): `i-eye-off` in `--rm`, then "Show N removed" (the words are its name: no `aria-label`, no `title`), in the
+top bar right after the "Show ended" box, on the dashboard (`#dash-removed`) and on a project page (`#proj-removed`, with that project's own N). Each host is `data-app-only` and `display: contents` inside `.bar-end`, so the
+button wraps together with "Show ended". Hidden when N is below 1 and on "Project not found". The app tier draws no line under the lists.
 
-**The Show removed dialog** (`dialog#dlg-removed`, width `min(560px, 100vw - 32px)`, opened by **Show**): heading `#rm-h` "Removed from the list" (`tabindex="-1"`) and, always under it, `#rm-d`:
+**The browser tier's line** (`p.rm-line`, under the dashboard list): "N removed from the list in the nika app", with no icon and no button (it cannot show or undo), hidden when N is below 1.
+
+**The Show removed dialog** (`dialog#dlg-removed`, width `min(560px, 100vw - 32px)`, opened by **Show N removed**): heading `#rm-h` "Removed from the list" (`tabindex="-1"`) and, always under it, `#rm-d`:
 "Removed items are only hidden from nika's lists. Nothing was deleted, and sessions that still run keep running." Then two sections, **Folders** first and **Sessions**, each newest first (an `h3` in `--rm`
 and a list with the section's name), at most 100 rows each and then "and N more (oldest)". A row (`li.rm-item`, `--rm-soft` fill, `--rm-line` edge) holds the name (one line, ellipsis, the full name in `title`),
 for a folder its path (muted, monospace, wrapping) and for a session its project label, "Removed 3 min ago" ("just now", "2 h ago", "4 d ago"; it keeps ticking after the page refreshes), and **Show again**
@@ -3415,9 +3418,9 @@ a session without a name shows the first 8 characters of its id.
 | Show again done | the toast "Back in the list."; the dialog reads the list again and redraws (a row nika dropped meanwhile goes too); the focus goes to the next row's **Show again** that is still listed, else to `#rm-h` |
 | Show again failed | the toast "Couldn't show it again. Nothing changed." (error); the row stays |
 
-An Undo that happens while the dialog is open reads the list again too. The focus starts on the heading `#rm-h` when it opens; Esc, the ✕ (`aria-label` "Close") and the footer **Close** close it, and the focus returns to **Show**.
+An Undo that happens while the dialog is open reads the list again too. The focus starts on the heading `#rm-h` when it opens; Esc, the ✕ (`aria-label` "Close") and the footer **Close** close it, and the focus returns to **Show N removed**. When the last removed item is shown again, the button goes at the next redraw; if it had focus, focus moves to the Show ended box of the same bar (`#dash-ended` on the dashboard, `#proj-ended` on a project page).
 
-**What brings a removed item back.** Undo and Show again, at once. A removed folder also reappears with only its new rows when a session starts in it; its old rows stay removed (the count line still counts them), except a
+**What brings a removed item back.** Undo and Show again, at once. A removed folder also reappears with only its new rows when a session starts in it; its old rows stay removed (N still counts them), except a
 removed session that runs in a tmux pane nika sees, which shows while it runs there. A folder that is added as a nika project shows again. Entries expire after 90 days, and nika keeps at most 500. A folder
 of any age can be removed (nika finds its sessions even when the 7-day list does not hold them).
 

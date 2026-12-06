@@ -48,7 +48,7 @@ const SLOW = 400;
 const UNDO_MS = 10000;
 
 /** The real removed.js with recorded requests, toasts and timers. `routes`: 'METHOD url' -> { status, body } | 'net' | async function. */
-function rig({ app = true, routes = {}, hold = [], headings = [], hiddenHeadings = [] } = {}) {
+function rig({ app = true, routes = {}, hold = [], headings = [], hiddenHeadings = [], extra = {} } = {}) {
   const calls = [];
   const toasts = [];
   const timers = [];
@@ -97,9 +97,10 @@ function rig({ app = true, routes = {}, hold = [], headings = [], hiddenHeadings
       if (given === undefined) throw new Error(`unexpected request ${key}`);
       return given;
     },
+    ...extra,
   };
   const src = code(REMOVED).replace(/^import[\s\S]*?from '[^']+';$/gm, '').replace(/^export /gm, '');
-  const mod = vm.runInNewContext(`${src}\n({ removeRow, removeGroup, removedLineEl, openRemovedList, removedView, removeOutcome })`, ctx);
+  const mod = vm.runInNewContext(`${src}\n({ removeRow, removeGroup, removedLineEl, removedButtonEl: globalThis.removedButtonEl, openRemovedList, removedView, removeOutcome })`, ctx);
   const refreshed = { n: 0 };
   const refresh = async () => { refreshed.n += 1; };
   return {
@@ -406,53 +407,61 @@ describe('removeGroup: POST remove on a detected folder', () => {
   });
 });
 
-// ---- the removed line ---------------------------------------------------------------------------------------------------------------
+// ---- the removed line and the top bar's button ---------------------------------------------------------------------------------------
 
-describe('removedLineEl: the dashboard and project page line', () => {
-  test('(+) app tier, dashboard: eye-off icon (aria-hidden), the text, and a Show button named "Show 3 removed"', () => {
-    const r = rig();
-    const el = r.mod.removedLineEl(3, { where: 'dash', refresh: r.refresh });
-    assert.match(el.className, /\brm-line\b/);
-    assert.equal(el.textContent.startsWith('3 removed from the list'), true);
-    const ic = el.all((n) => n.tag === 'use')[0];
-    assert.equal(ic.attrs.href, '#i-eye-off');
-    const svg = el.all((n) => n.tag === 'svg')[0];
-    assert.equal(svg.attrs['aria-hidden'], 'true');
-    const btn = el.all((n) => n.tag === 'button')[0];
-    assert.equal(btn.textContent, 'Show');
-    assert.equal(btn.attrs['aria-label'], 'Show 3 removed');
-    assert.equal(btn.attrs['data-fk'], 'rm-show');
-    assert.equal(btn.attrs.type, 'button');
+describe('removedButtonEl and removedLineEl: the app tier\'s top-bar button and the browser tier\'s line (0.6.0, RMV)', () => {
+  const buttonOf = (n) => { const r = rig(); return { r, el: r.mod.removedButtonEl(n, { refresh: r.refresh }) }; };
+
+  test('(+) app tier: one button "Show 3 removed" (btn rm-show, data-fk rm-show), the eye-off icon (aria-hidden); its words are its name: no aria-label, no title', () => {
+    const { el } = buttonOf(3);
+    assert.equal(el.tag, 'button');
+    assert.deepEqual(el.className.split(' ').sort(), ['btn', 'rm-show']);
+    assert.equal(el.textContent, 'Show 3 removed');
+    assert.equal(el.attrs['data-fk'], 'rm-show');
+    assert.equal(el.attrs.type, 'button');
+    assert.equal(el.attrs['aria-label'], undefined);
+    assert.equal(el.attrs.title, undefined);
+    assert.equal(el.all((n) => n.tag === 'use')[0].attrs.href, '#i-eye-off');
+    assert.equal(el.all((n) => n.tag === 'svg')[0].attrs['aria-hidden'], 'true');
   });
 
-  test('(+) project page wording', () => {
-    const r = rig();
-    const el = r.mod.removedLineEl(2, { where: 'project', refresh: r.refresh });
-    assert.equal(el.textContent.startsWith("2 removed from this project's list"), true);
-    assert.equal(el.all((n) => n.tag === 'button')[0].attrs['aria-label'], 'Show 2 removed');
-  });
-
-  test('(+) Show opens the list (one request to /api/app/hidden)', async () => {
+  test('(+) a click focuses the button first (some web views do not), then opens the list (one request to /api/app/hidden)', async () => {
     const r = rig({ routes: { [LIST]: { status: 200, body: { groups: [], sessions: [], more: { groups: 0, sessions: 0 } } } } });
-    r.mod.removedLineEl(3, { where: 'dash', refresh: r.refresh }).all((n) => n.tag === 'button')[0].click();
+    const el = r.mod.removedButtonEl(3, { refresh: r.refresh });
+    focus.el = null;
+    el.click();
+    assert.equal(focus.el, el);
     await r.settle();
     assert.equal(r.opened.length, 1);
     assert.equal(r.opened[0].dlg, r.node('#dlg-removed'));
     assert.deepEqual(r.calls, [{ method: 'GET', url: '/api/app/hidden', json: undefined }]);
   });
 
-  test('(+) browser tier: text only, "in the nika app", no button, no request', () => {
+  test('(+) browser tier: the line, text only, "in the nika app", no button, no request', () => {
     const r = rig({ app: false });
-    const el = r.mod.removedLineEl(3, { where: 'dash', refresh: r.refresh });
-    assert.equal(el.textContent.startsWith('3 removed from the list in the nika app'), true);
+    const el = r.mod.removedLineEl(3);
+    assert.match(el.className, /\brm-line\b/);
+    assert.equal(el.textContent, '3 removed from the list in the nika app');
     assert.equal(el.all((n) => n.tag === 'button').length, 0);
-    assert.equal(el.all((n) => n.tag === 'svg' || n.tag === 'use').length, 0, 'no icon either: the eye-off icon belongs to the app tier line');
+    assert.equal(el.all((n) => n.tag === 'svg' || n.tag === 'use').length, 0, 'no icon: the eye-off icon belongs to the app tier button');
     assert.equal(r.calls.length, 0);
+    assert.equal(rig().mod.removedLineEl(3), null, 'the control: the app tier draws no line for the same count');
   });
 
-  test('(\u2212) nothing removed, or a count that is not a count, is no line', () => {
-    const r = rig();
-    for (const n of [0, -1, NaN, Infinity, 1.5, '3', null, undefined, {}]) assert.equal(r.mod.removedLineEl(n, { where: 'dash', refresh: r.refresh }), null, String(n));
+  test('(\u2212) app tier: no line at all (the button in the top bar replaced it); browser tier: no button', () => {
+    const app = rig();
+    for (const n of [1, 3, 500]) assert.equal(app.mod.removedLineEl(n), null, String(n));
+    const web = rig({ app: false });
+    for (const n of [1, 3, 500]) assert.equal(web.mod.removedButtonEl(n, { refresh: web.refresh }), null, String(n));
+  });
+
+  test('(\u2212) nothing removed, or a count that is not a count, is no button and no line', () => {
+    const app = rig();
+    const web = rig({ app: false });
+    for (const n of [0, -1, NaN, Infinity, 1.5, '3', null, undefined, {}]) {
+      assert.equal(app.mod.removedButtonEl(n, { refresh: app.refresh }), null, `button ${String(n)}`);
+      assert.equal(web.mod.removedLineEl(n), null, `line ${String(n)}`);
+    }
   });
 });
 
@@ -642,10 +651,10 @@ describe('openRemovedList: the Show removed dialog', () => {
 describe('public/removed.js: source rules', () => {
   const src = code(REMOVED);
 
-  test('(+) it imports only api.js, dom.js and ui.js (no cycle back into app.js), and exports the six functions of design 6.6', () => {
+  test('(+) it imports only api.js, dom.js and ui.js (no cycle back into app.js), and exports the six functions of design 6.6 and the top bar\'s removedButtonEl (0.6.0)', () => {
     const from = [...src.matchAll(/from '(\.\/[a-z-]+\.js)'/g)].map((m) => m[1]).sort();
     assert.deepEqual(from, ['./api.js', './dom.js', './ui.js']);
-    for (const name of ['removeRow', 'removeGroup', 'removedLineEl', 'openRemovedList', 'removedView', 'removeOutcome']) assert.match(src, new RegExp(`export (async )?function ${name}\\(`), name);
+    for (const name of ['removeRow', 'removeGroup', 'removedLineEl', 'removedButtonEl', 'openRemovedList', 'removedView', 'removeOutcome']) assert.match(src, new RegExp(`export (async )?function ${name}\\(`), name);
   });
 
   test('(\u2212) it makes no markup from a string, no inline style, no cookie or storage, no other origin, and no secret', () => {
@@ -751,8 +760,8 @@ describe('the folder menu: Remove from the list on a detected folder (project.js
     assert.ok(!body.slice(cut).includes('removeGroup('));
   });
 
-  test('(+) project.js imports removeGroup and removedLineEl statically in ONE import from removed.js, and refresh from app.js', () => {
-    assert.match(PROJECT, /import \{ removeGroup, removedLineEl \} from '\.\/removed\.js';/);
+  test('(+) project.js imports removeGroup and removedButtonEl statically in ONE import from removed.js, and refresh from app.js', () => {
+    assert.match(PROJECT, /import \{ removeGroup, removedButtonEl \} from '\.\/removed\.js';/);
     assert.equal((PROJECT.match(/from '\.\/removed\.js'/g) ?? []).length, 1, 'one import line for the module');
     assert.match(PROJECT, /import \{[^}]*\brefresh\b[^}]*\} from '\.\/app\.js';/);
   });
@@ -802,9 +811,9 @@ describe('the lines and the group model (app.js, project.js)', () => {
     assert.equal(out.find((g) => g.key === 'cdef3456cdef3456').hidden, 0);
   });
 
-  test('(+) the dashboard draws the line after the last group, in both tiers, also when every folder is removed; the redraw signature holds the snapshot count', () => {
+  test('(+) the dashboard draws the browser tier\'s line after the last group, also when every folder is removed; the redraw signature holds the snapshot count', () => {
     const body = fn(APP, 'function dashboardNodes(');
-    assert.match(body, /const removed = removedLineEl\(state\.data\?\.hidden, \{ where: 'dash', refresh \}\);/);
+    assert.match(body, /const removed = removedLineEl\(state\.data\?\.hidden\);/);
     assert.ok(body.indexOf('const removed =') < body.indexOf('if (!groups.length)'));
     const empty = body.slice(body.indexOf('if (!groups.length)'), body.indexOf('const nodes = ['));
     assert.equal((empty.match(/\bremoved\b/g) ?? []).length, 2, 'both empty states');
@@ -812,12 +821,11 @@ describe('the lines and the group model (app.js, project.js)', () => {
     assert.match(fn(APP, 'function renderDashboard('), /const sig = JSON\.stringify\(\[state\.data\.groups, state\.data\.hidden,/);
   });
 
-  test('(+) the project page draws its group\'s line under the agents, and redraws when the count changes', () => {
+  test('(+) the project page puts its group\'s button in the top bar (no line under the agents), and redraws when the count changes', () => {
     const body = fn(PROJECT, 'function renderProject(');
-    assert.match(body, /removedLineEl\(g\.hidden, \{ where: 'project', refresh \}\)/);
+    assert.match(body, /swap\(\$\('#proj-removed'\), \[removedButtonEl\(g\.hidden, \{ refresh \}\)\], \$\('#proj-ended'\)\);/);
+    assert.doesNotMatch(body, /removedLineEl/);
     assert.match(body, /const sig = JSON\.stringify\(\[p, g\?\.agents, g\?\.hidden,/);
-    assert.ok(body.indexOf("agentNodes(g, '', `pv:${key}`") < body.indexOf('removedLineEl('), 'under the agents');
-    assert.match(PROJECT, /import \{ removedLineEl \} from '\.\/removed\.js';|import \{[^}]*\bremovedLineEl\b[^}]*\} from '\.\/removed\.js';/);
   });
 });
 
@@ -1185,5 +1193,318 @@ describe('0.5.4 SF item 13b: the open dialog reads the list again after every su
     btn(r, `Show ${evil} again`).click();
     await r.settle();
     assert.ok(body(r).textContent.includes('Nothing is removed from the list.'));
+  });
+});
+
+// ---- 0.6.0 (RMV): Show removed in the top bar, after Show ended, on the dashboard and on a project page (design-060-uireq 4) -------------
+
+describe('0.6.0 RMV: the markup of the two top bars (index.html)', () => {
+  const END_LABEL = '<label class="check center"><input type="checkbox" id="dash-ended"> Show ended</label>';
+  const PROJ_LABEL = '<label class="check center" id="proj-ended-wrap"><input type="checkbox" id="proj-ended"> Show ended</label>';
+  const host = (id) => `<span class="rm-host" id="${id}" data-app-only></span>`;
+  const re = (...parts) => new RegExp(parts.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*'));
+
+  test('(+) the dashboard\'s .bar-end holds exactly the Show ended label and #dash-removed, in that order; the keyboard button comes after the group', () => {
+    assert.match(HTML, re('<span class="bar-end">', END_LABEL, host('dash-removed'), '</span>', '<button type="button" class="btn icon ghost" data-kbd-open data-browser-only'));
+  });
+
+  test('(+) the project\'s .bar-end holds the Settings host, the Show ended label and #proj-removed, in that order; the actions come after the group', () => {
+    assert.match(HTML, re('<span class="bar-end">', '<span id="proj-settings"></span>', PROJ_LABEL, host('proj-removed'), '</span>', '<span class="bar-actions" id="proj-actions"></span>'));
+  });
+
+  test('(\u2212) two groups and two hosts, each id once, both hosts app only, and no inline style', () => {
+    assert.equal((HTML.match(/<span class="bar-end">/g) ?? []).length, 2);
+    assert.equal((HTML.match(/class="rm-host"/g) ?? []).length, 2);
+    for (const id of ['dash-removed', 'proj-removed']) {
+      assert.equal(HTML.split(`id="${id}"`).length - 1, 1, id);
+      assert.match(HTML, new RegExp(`id="${id}" data-app-only></span>`));
+    }
+  });
+});
+
+describe('0.6.0 RMV: app.css', () => {
+  const css = strip(APP_CSS);
+  const rule = (sel) => new RegExp(`(?:^|[}\\n])\\s*${sel.replace(/[.[\]]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+
+  test('(+) the button\'s icon is in the removed colour; the host adds no box, so the button is a flex item of the group', () => {
+    assert.match(rule('.rm-show .ic'), /color:\s*var\(--rm\)/);
+    assert.match(rule('.rm-host'), /display:\s*contents/);
+  });
+});
+
+/** A fake element as swap() needs a host: contains() and hasAttribute() on top of the fake DOM's. */
+function asHost(el) {
+  el.contains = (n) => n === el || el.all((k) => k === n).length > 0;
+  el.hasAttribute = () => false;
+  return el;
+}
+
+/** The real swap() of app.js over a `document` whose focused element is the fake DOM's, and a $ that finds a data-fk inside a host. */
+function realSwap() {
+  const ctx = { document: { get activeElement() { return focus.el; } }, CSS: { escape: (x) => x }, $: (sel, root) => root.byFk(/^\[data-fk="(.*)"\]$/.exec(sel)[1]) };
+  return vm.runInNewContext(`${fn(APP, 'export function swap(').replace('export ', '')}\nswap`, ctx);
+}
+
+/** A snapshot count drawn by the real renderDashboard and dashboardNodes (app.js) with the real removed.js; `groups` are stand-ins. `real`: the real swap(). */
+function dashRig({ app = true, hidden, real = false, groups = [{ key: KEY, label: 'demo', agents: [] }] }) {
+  const r = rig({ app });
+  const body = asHost(new El('div'));
+  body.classList = { toggle() {} };
+  const bar = asHost(new El('span'));
+  const box = new El('input'); // the Show ended checkbox
+  const nodes = { '#dash-body': body, '#dash-removed': app ? bar : null, '#dash-ended': box }; // the browser tier removes [data-app-only] at boot: there is no host
+  const ctx = {
+    h, icon, JSON, isApp: app, interacting: () => false, refresh: r.refresh, hooks: {}, $: (sel) => nodes[sel],
+    swap: real ? realSwap() : (el, list) => el.replaceChildren(...list.flat().filter(Boolean)),
+    state: { data: { groups: [], hidden, skipped: null }, projects: null, modes: { map: {} }, compacted: null, filter: '', showEnded: false, open: new Set(), expanded: new Set(), me: null, error: null },
+    buildGroups: () => groups, groupEl: () => new El('section'), queueEl: () => null, plainSummary: () => 'summary', countsOf: () => ({}), skippedNote: () => null,
+    removedLineEl: r.mod.removedLineEl, removedButtonEl: r.mod.removedButtonEl,
+  };
+  const src = [/let dashSig = '';/.exec(APP)[0], fn(APP, 'function emptyEl('), fn(APP, 'function dashboardNodes('), fn(APP, 'function renderDashboard(')].join('\n');
+  const render = vm.runInNewContext(`${src}\nrenderDashboard`, ctx);
+  render(true);
+  const lines = body.all((n) => n.className.split(' ').includes('rm-line'));
+  const buttons = (el) => el.all((n) => n.tag === 'button' && n.className.split(' ').includes('rm-show'));
+  return { r, body, bar, box, lines, buttons, render, state: ctx.state };
+}
+
+/** The real renderProject (project.js) with the real removed.js; `route` is the key in the address. `real`: the real swap(). */
+function projRig({ hidden, route = KEY, stale = false, real = false }) {
+  const r = rig();
+  const nodes = new Map();
+  const node = (sel) => {
+    if (!nodes.has(sel)) nodes.set(sel, asHost(new El(sel === '#proj-h' ? 'h1' : sel === '#proj-ended' ? 'input' : 'div')));
+    return nodes.get(sel);
+  };
+  if (stale) node('#proj-removed').append(new El('button'));
+  const project = { key: KEY, dir: '/work/demo', name: 'demo', rules: { state: 'nika' } };
+  const g = { key: KEY, label: 'demo', project, agents: [], hidden };
+  const ctx = {
+    h, JSON, $: node, refresh: r.refresh, document: { title: '' }, interacting: () => false,
+    state: { route: { name: 'project', key: route }, projects: [project], modes: { map: {} }, compacted: null, settings: null, models: null, me: null, error: null, showEndedProject: false, open: new Set(), expanded: new Set() },
+    buildGroups: () => [g], psSummary: new Map(), swap: real ? realSwap() : (el, list) => el.replaceChildren(...list.flat().filter(Boolean)),
+    rulesEl: () => new El('span'), savedPick: () => null, setupButton: () => new El('button'), groupActions: () => [], menuEl: () => new El('span'),
+    copyText: () => {}, offlineReason: () => null, savedName: () => '', forgetPick: () => {}, confirmRemove: () => {},
+    orchState: () => ({ kind: 'none' }), goneAlert: () => null, agentNodes: () => [new El('ul')], placeSetup: () => {},
+    removedLineEl: r.mod.removedLineEl, removedButtonEl: r.mod.removedButtonEl,
+  };
+  const src = [/let projSig = '';/.exec(PROJECT)[0], fn(PROJECT, 'function renderProject(')].join('\n');
+  const render = vm.runInNewContext(`${src}\nrenderProject`, ctx);
+  render(true);
+  const rmButtons = () => node('#proj-removed').all((n) => n.tag === 'button' && n.className.split(' ').includes('rm-show'));
+  const lines = () => node('#proj-agents').all((n) => n.className.split(' ').includes('rm-line'));
+  return { r, node, rmButtons, lines, render, g };
+}
+
+describe('0.6.0 RMV: the dashboard bar', () => {
+  test('(+) app tier, 3 removed: #dash-removed holds one button "Show 3 removed", and the list has no removed line', () => {
+    const d = dashRig({ hidden: 3 });
+    assert.equal(d.bar.children.length, 1);
+    assert.deepEqual(d.buttons(d.bar).map((b) => b.textContent), ['Show 3 removed']);
+    assert.equal(d.lines.length, 0);
+    assert.equal(d.body.all((n) => n.attrs['data-fk'] === 'rm-show').length, 0);
+  });
+
+  test('(+) every folder removed (no group left): the button is still in the bar, the empty state has no line', () => {
+    const d = dashRig({ hidden: 2, groups: [] });
+    assert.deepEqual(d.buttons(d.bar).map((b) => b.textContent), ['Show 2 removed']);
+    assert.equal(d.lines.length, 0);
+  });
+
+  test('(\u2212) nothing removed, or a count that is not a count: the bar host is empty', () => {
+    for (const hidden of [0, undefined, '3', null, -1]) assert.equal(dashRig({ hidden }).bar.children.length, 0, String(hidden));
+    assert.equal(dashRig({ hidden: 1 }).bar.children.length, 1, 'the control: 1 removed draws the button');
+  });
+
+  test('(+) browser tier (no host: the page removed it at boot): the line stays in the list with its words, with no button, and drawing does not fail', () => {
+    for (const groups of [[], [{ key: KEY, label: 'demo', agents: [] }]]) {
+      const d = dashRig({ app: false, hidden: 3, groups });
+      assert.deepEqual(d.lines.map((n) => n.textContent), ['3 removed from the list in the nika app']);
+      assert.equal(d.body.all((n) => n.tag === 'button').length, 0);
+      assert.equal(d.bar.children.length, 0);
+      assert.equal(dashRig({ hidden: 3, groups }).lines.length, 0, 'the control: the app tier draws no line in the same list');
+    }
+  });
+});
+
+describe('0.6.0 RMV: the project page bar', () => {
+  test('(+) 2 removed: #proj-removed holds one button "Show 2 removed", and the agents list has no removed line', () => {
+    const p = projRig({ hidden: 2 });
+    assert.deepEqual(p.rmButtons().map((b) => b.textContent), ['Show 2 removed']);
+    assert.equal(p.node('#proj-removed').children.length, 1);
+    assert.equal(p.lines().length, 0);
+  });
+
+  test('(\u2212) nothing removed: the host is empty and there is still no line', () => {
+    for (const hidden of [0, undefined, '2']) {
+      const p = projRig({ hidden });
+      assert.equal(p.node('#proj-removed').children.length, 0, String(hidden));
+      assert.equal(p.lines().length, 0, String(hidden));
+    }
+    assert.equal(projRig({ hidden: 1 }).node('#proj-removed').children.length, 1, 'the control: 1 removed draws the button');
+  });
+
+  test('(\u2212) "Project not found": the button of the project before is taken out of the bar', () => {
+    const p = projRig({ hidden: 2, route: 'ffffffffffffffff', stale: true });
+    assert.equal(p.node('#proj-h').textContent, 'Project not found');
+    assert.equal(p.node('#proj-removed').children.length, 0);
+  });
+});
+
+describe('0.6.0 RMV: focus comes back to the button that opened the list', () => {
+  test('(+) with a button on both screens (two data-fk="rm-show"), Close gives focus to the project page\'s one, not to the dashboard\'s', async () => {
+    let dashBtn;
+    let r;
+    const UI = code(read('ui.js'));
+    const uiCtx = {
+      document: { get activeElement() { return focus.el; } }, CSS: { escape: (x) => x }, Map,
+      $: (sel) => (sel === '[data-fk="rm-show"]' ? dashBtn : null), // the first match in document order is the dashboard's
+      $$: () => (r.node('#dlg-removed').open ? [r.node('#dlg-removed')] : []),
+    };
+    const dialogs = vm.runInNewContext(`const openers = new Map();\n${fn(UI, 'export function openDialog(').replace('export ', '')}\n${fn(UI, 'function restoreFocus(')}\n({ openDialog, restoreFocus })`, uiCtx);
+    r = rig({ routes: { [LIST]: { status: 200, body: { groups: [], sessions: [], more: { groups: 0, sessions: 0 } } } }, extra: { openDialog: dialogs.openDialog } });
+    const dlg = r.node('#dlg-removed');
+    dlg.addEventListener('close', () => dialogs.restoreFocus(dlg)); // what initDialogs wires
+    dashBtn = r.mod.removedButtonEl(1, { refresh: r.refresh });
+    const projBtn = r.mod.removedButtonEl(2, { refresh: r.refresh });
+    for (const b of [dashBtn, projBtn]) Object.assign(b, { isConnected: true, closest: () => null });
+    focus.el = null;
+    projBtn.click();
+    await r.settle();
+    assert.equal(dlg.open, true);
+    focus.el = null;
+    dlg.close();
+    assert.equal(focus.el, projBtn);
+  });
+});
+
+// ---- 0.6.0 (RMV) fix round 1: a redraw that takes the button away while it has focus (N drops to 0) -----------------------------------
+
+describe('0.6.0 RMV: swap() gives focus to a fallback only when the host had it and nothing in the new content can take it back', () => {
+  const focusOn = (el) => { focus.el = null; el.focus(); assert.equal(focus.el, el); };
+  const hostWith = (fk) => {
+    const host = asHost(new El('span'));
+    const old = h('button', { type: 'button', 'data-fk': fk }, 'old');
+    host.append(old);
+    return { host, old };
+  };
+
+  test('(+) the focused element has a data-fk, the new content has none like it: the fallback takes focus (preventScroll)', () => {
+    const { host, old } = hostWith('rm-show');
+    const fallback = new El('input');
+    focusOn(old);
+    realSwap()(host, [], fallback);
+    assert.equal(focus.el, fallback);
+    assert.deepEqual(plain(fallback.focusOpts), { preventScroll: true });
+  });
+
+  test('(\u2212) the host did not have focus: the fallback is left alone, and focus stays where it was', () => {
+    const { host } = hostWith('rm-show');
+    const fallback = new El('input');
+    const other = new El('input');
+    for (const where of [other, null]) {
+      focus.el = where;
+      realSwap()(host, [], fallback);
+      assert.equal(focus.el, where);
+    }
+    assert.equal(fallback.focusOpts, undefined);
+  });
+
+  test('(\u2212) the new content has the same data-fk: that element takes focus, not the fallback', () => {
+    const { host, old } = hostWith('rm-show');
+    const fallback = new El('input');
+    const fresh = h('button', { type: 'button', 'data-fk': 'rm-show' }, 'new');
+    focusOn(old);
+    realSwap()(host, [fresh], fallback);
+    assert.equal(focus.el, fresh);
+    assert.equal(fallback.focusOpts, undefined);
+  });
+
+  test('(\u2212) no fallback given, or a focused element without a data-fk: nothing is focused by swap()', () => {
+    const { host, old } = hostWith('rm-show');
+    focusOn(old);
+    realSwap()(host, []);
+    assert.equal(focus.el, old, 'no fallback');
+    const plainHost = asHost(new El('span'));
+    const plainOld = new El('button');
+    plainHost.append(plainOld);
+    const fallback = new El('input');
+    focusOn(plainOld);
+    realSwap()(plainHost, [], fallback);
+    assert.equal(focus.el, plainOld, 'no data-fk, no focus keeping');
+    assert.equal(fallback.focusOpts, undefined);
+  });
+});
+
+describe('0.6.0 RMV: N drops to 0 while the button has focus: focus goes to the Show ended box of the same bar', () => {
+  const focusOn = (el) => { focus.el = null; el.focus(); assert.equal(focus.el, el); };
+
+  test('(+) dashboard: focus on the button, N 3 -> 0, redraw: focus is on #dash-ended, and the host is empty', () => {
+    const d = dashRig({ hidden: 3, real: true });
+    focusOn(d.buttons(d.bar)[0]);
+    d.state.data.hidden = 0;
+    d.render(true);
+    assert.equal(d.bar.children.length, 0);
+    assert.equal(focus.el, d.box);
+    assert.deepEqual(plain(d.box.focusOpts), { preventScroll: true });
+  });
+
+  test('(+) project page: focus on the button, N 2 -> 0, redraw: focus is on #proj-ended, and the host is empty', () => {
+    const p = projRig({ hidden: 2, real: true });
+    focusOn(p.rmButtons()[0]);
+    p.g.hidden = 0;
+    p.render(true);
+    assert.equal(p.rmButtons().length, 0);
+    assert.equal(focus.el, p.node('#proj-ended'));
+    assert.deepEqual(plain(p.node('#proj-ended').focusOpts), { preventScroll: true });
+  });
+
+  test('(\u2212) the button does not have focus, N -> 0: focus does not move, on either page', () => {
+    const other = new El('input');
+    const d = dashRig({ hidden: 3, real: true });
+    for (const where of [other, null]) {
+      focus.el = where;
+      d.state.data.hidden = 0;
+      d.render(true);
+      assert.equal(focus.el, where, 'dashboard');
+      d.state.data.hidden = 3;
+      d.render(true);
+    }
+    assert.equal(d.box.focusOpts, undefined);
+    const p = projRig({ hidden: 2, real: true });
+    for (const where of [other, null]) {
+      focus.el = where;
+      p.g.hidden = 0;
+      p.render(true);
+      assert.equal(focus.el, where, 'project page');
+      p.g.hidden = 2;
+      p.render(true);
+    }
+    assert.equal(p.node('#proj-ended').focusOpts, undefined);
+  });
+
+  test('(\u2212) the button has focus and N only goes down (3 -> 2): focus is on the new button, not on the box', () => {
+    const d = dashRig({ hidden: 3, real: true });
+    focusOn(d.buttons(d.bar)[0]);
+    d.state.data.hidden = 2;
+    d.render(true);
+    const [now] = d.buttons(d.bar);
+    assert.equal(now.textContent, 'Show 2 removed');
+    assert.equal(focus.el, now);
+    assert.equal(d.box.focusOpts, undefined);
+    const p = projRig({ hidden: 3, real: true });
+    focusOn(p.rmButtons()[0]);
+    p.g.hidden = 2;
+    p.render(true);
+    assert.equal(focus.el, p.rmButtons()[0]);
+    assert.equal(p.rmButtons()[0].textContent, 'Show 2 removed');
+    assert.equal(p.node('#proj-ended').focusOpts, undefined);
+  });
+
+  test('(+) wiring: each page passes its own Show ended box; "Project not found" passes none (its box is hidden)', () => {
+    assert.match(fn(APP, 'function renderDashboard('), /swap\(\$\('#dash-removed'\), \[removedButtonEl\(state\.data\.hidden, \{ refresh \}\)\], \$\('#dash-ended'\)\);/);
+    const body = fn(PROJECT, 'function renderProject(');
+    assert.match(body, /swap\(\$\('#proj-removed'\), \[removedButtonEl\(g\.hidden, \{ refresh \}\)\], \$\('#proj-ended'\)\);/);
+    assert.match(body, /swap\(\$\('#proj-removed'\), \[\]\);/);
   });
 });

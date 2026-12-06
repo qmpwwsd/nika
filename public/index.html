@@ -89,7 +89,10 @@
         <label class="inline-field"><span>Window</span>
           <select id="dash-since"><option value="24h">24 hours</option><option value="7d">7 days</option><option value="30d">30 days</option><option value="all">All</option></select>
         </label>
-        <label class="check center"><input type="checkbox" id="dash-ended"> Show ended</label>
+        <span class="bar-end">
+          <label class="check center"><input type="checkbox" id="dash-ended"> Show ended</label>
+          <span class="rm-host" id="dash-removed" data-app-only></span>
+        </span>
         <button type="button" class="btn icon ghost" data-kbd-open data-browser-only aria-label="Keyboard shortcuts" aria-keyshortcuts="Control+Slash" title="Keyboard shortcuts (Ctrl+/)"><svg class="ic" aria-hidden="true"><use href="#i-kbd"/></svg></button>
       </header>
       <div class="scroll" id="dash-body" aria-busy="true">
@@ -110,6 +113,7 @@
         <span class="bar-end">
           <span id="proj-settings"></span>
           <label class="check center" id="proj-ended-wrap"><input type="checkbox" id="proj-ended"> Show ended</label>
+          <span class="rm-host" id="proj-removed" data-app-only></span>
         </span>
         <span class="bar-actions" id="proj-actions"></span>
       </header>

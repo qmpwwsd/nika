@@ -6,7 +6,7 @@ import { h, icon, roleTagEl, ctxEl, subagentItemEl, labelEl } from './dom.js';
 import { modeEl, rowMode, rowNote, canEndRow } from './modes.js';
 import { wantsHelp, wantsBack, isTextEntry, openShortcuts, helpHint, backHint, wireWindowKeys, navKey } from './shortcuts.js';
 import { copyBanner } from './app-copy.js';
-import { removeRow, removedLineEl } from './removed.js';
+import { removeRow, removedLineEl, removedButtonEl } from './removed.js';
 import { arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef, go, currentRef, backAction, SETTINGS_SECTIONS } from './nav.js';
 import {
   endedPlan, noMatchText, resetEndedState, roleTag, skippedText, statusOf, parentOf, treeRows, hasTree, subagentView, subagentHref, agentLabelView,
@@ -325,7 +325,7 @@ function groupEl(g, q) {
 function dashboardNodes() {
   const q = state.filter.trim().toLowerCase();
   const groups = buildGroups();
-  const removed = removedLineEl(state.data?.hidden, { where: 'dash', refresh }); // 0.5.4 RM: how many are removed from the list, and Show
+  const removed = removedLineEl(state.data?.hidden); // 0.5.4 RM: how many are removed from the list (the browser tier; the app tier's is the button in the top bar)
   if (!groups.length) {
     if (isApp) {
       return [emptyEl('Add your first project',
@@ -360,12 +360,12 @@ export function interacting() {
   return Boolean(sel && !sel.isCollapsed && $('.screen:not([hidden])')?.contains(sel.anchorNode));
 }
 
-/** Replace `host`'s children, keeping keyboard focus on the same control (matched by data-fk). */
-export function swap(host, nodes) {
+/** Replace `host`'s children, keeping keyboard focus on the same control (matched by data-fk). `fallback` (0.6.0, RMV) takes the focus when the control is gone. */
+export function swap(host, nodes, fallback = null) {
   const fk = host.contains(document.activeElement) ? document.activeElement.dataset.fk : null;
   host.replaceChildren(...nodes.flat().filter(Boolean));
   if (host.hasAttribute('aria-busy')) host.setAttribute('aria-busy', 'false');
-  if (fk) $(`[data-fk="${CSS.escape(fk)}"]`, host)?.focus({ preventScroll: true });
+  if (fk) ($(`[data-fk="${CSS.escape(fk)}"]`, host) ?? fallback)?.focus({ preventScroll: true });
 }
 
 /** A muted line, not a banner, when Claude session files could not be used: the list is only short of those sessions (dash-model.js skippedText). */
@@ -381,6 +381,7 @@ function renderDashboard(force) {
   dashSig = sig;
   const body = $('#dash-body');
   swap(body, [skippedNote(), ...dashboardNodes()]);
+  if (isApp) swap($('#dash-removed'), [removedButtonEl(state.data.hidden, { refresh })], $('#dash-ended')); // 0.6.0 (RMV): the browser tier removed the host at boot; a gone button hands its focus to the Show ended box
   body.classList.toggle('stale', Boolean(state.error));
 }
 

@@ -100,7 +100,7 @@ describe('the drawer markup (index.html)', () => {
     const at = (id) => header.indexOf(`id="${id}"`);
     for (const id of ['proj-h', 'proj-rules', 'proj-settings', 'proj-ended-wrap', 'proj-actions']) assert.ok(at(id) >= 0, id);
     assert.ok(at('proj-h') < at('proj-rules') && at('proj-rules') < at('proj-settings') && at('proj-settings') < at('proj-ended-wrap') && at('proj-ended-wrap') < at('proj-actions'));
-    const group = /<span class="bar-end">[\s\S]*?<\/label>\s*<\/span>/.exec(header)?.[0] ?? '';
+    const group = /<span class="bar-end">[\s\S]*?<span class="rm-host" id="proj-removed" data-app-only><\/span>\s*<\/span>/.exec(header)?.[0] ?? '';
     assert.ok(group.includes('id="proj-settings"') && group.includes('id="proj-ended-wrap"'), 'one group: the two wrap together');
     assert.ok(!group.includes('id="proj-actions"'), 'the actions are not in it');
   });
@@ -280,7 +280,7 @@ function buildPage() {
   const main = add(body, 'section', null, 'screen');
   const h1 = add(main, 'h1', 'proj-h');
   h1.attrs.tabindex = '-1';
-  for (const id of ['proj-rules', 'proj-settings', 'proj-ended-wrap', 'proj-actions', 'proj-agents', 'proj-setup']) add(main, id === 'proj-setup' ? 'aside' : 'div', id);
+  for (const id of ['proj-rules', 'proj-settings', 'proj-ended-wrap', 'proj-removed', 'proj-actions', 'proj-agents', 'proj-setup']) add(main, id === 'proj-setup' ? 'aside' : 'div', id);
   return { body, dlg, x, docL: {} };
 }
 
@@ -320,7 +320,7 @@ function rig({ narrow = false, matchMedia = true, rules = 'nika', sub = true } =
     toast: () => ({ remove() {} }), announce: () => {}, errText: (r) => r?.body?.message ?? `The server answered ${r?.status}.`, copyText: () => {},
     setBusy: () => {}, fieldError: () => {}, openDialog: ui.openDialog, closeMenu: ui.closeMenu, render: (force) => renders.push(force),
     buildGroups: () => [g], agentNodes: () => [h('ul')], swap, interacting: () => false, rulesEl: () => h('span', { class: 'rules' }),
-    removedLineEl: () => null, removeGroup: () => {}, refresh: () => {}, // 0.5.4 RM: project.js uses these from removed.js and app.js
+    removedButtonEl: () => null, removeGroup: () => {}, refresh: () => {}, // 0.5.4 RM, 0.6.0 RMV: project.js uses these from removed.js and app.js
     setTimeout, clearTimeout, AbortController, TextEncoder, window,
   };
   const api = vm.runInNewContext(`${PROJECT_SRC}\n({ renderProject, wireSetup, openSetup })`, ctx);

@@ -223,7 +223,7 @@ A detected folder or a session row without a tmux pane can be taken off nika's l
 3. `hidden-routes.js` `hiddenRoutes({ ctx, cap, snapshot })` adds the five app-tier routes (`POST /api/app/session/:id/remove` and `unhide`,
    `POST /api/app/groups/:key/remove` and `unhide`, `GET /api/app/hidden`), mounted by `api-app.js`, never on :3335.
 4. `public/removed.js` is the page side: `removeOutcome` (fixed copy by status and code), `removeRow` and `removeGroup` (one click, a toast with
-   Undo), `removedLineEl` (the count line, both tiers), `removedView` and `openRemovedList` (Show removed, with Show again). The Remove entries
+   Undo), `removedLineEl` (the browser tier's count line) and `removedButtonEl` (the app tier's "Show N removed" button in the top bar, 0.6.0), `removedView` and `openRemovedList` (Show removed, with Show again). The Remove entries
    show in the app tier only.
 
 Contract: `contracts/api-app.md`. Page: design spec 9.24. Threats: T67 to T71 in [security](security.md).
@@ -464,7 +464,7 @@ latency. `--optimize-for-size` saved about 10 MB more but made history requests 
 | `plugin-view.js` | The "Choose plugins" dialog's model: the rows and their fixed order, the filter, the counts and what Save sends. Pure; the dialog itself lives in `project.js`. |
 | `project.js` | App tier only: projects, add project, start orchestrator, project view (the Project setup card and its Choose plugins dialog), spawn sheet, apply-rules dialog, the poll of `/api/app/modes`, the Add to Applications install and dismiss requests. |
 | `quick-actions.js` | The quick actions', prompt buttons', End dialog's and Shell mode's rules and fixed copy. No DOM, no requests. |
-| `removed.js` | Remove from the list, page side (0.5.4): `removeOutcome` (fixed copy by status and code), `removeRow`, `removeGroup`, `removedLineEl`, `removedView`, `openRemovedList` (Show removed, Show again). |
+| `removed.js` | Remove from the list, page side (0.5.4): `removeOutcome` (fixed copy by status and code), `removeRow`, `removeGroup`, `removedLineEl` (the browser tier's count line), `removedButtonEl` (the app tier's "Show N removed" button in the top bar, 0.6.0), `removedView`, `openRemovedList` (Show removed, Show again). |
 | `settings.js` | App tier only: the settings screen (defaults for every project; the Save and Discard bar shows only after a real change). Since 0.5.4 it has the Session window section, the four Fit mode cards. |
 | `session.js` | App tier only: the session window (history, live mirror, composer, mode switcher, quick actions, prompt buttons, Shell mode, command palette) and, with `agent=<id>` in the address (0.5, W8), the read-only view of one of Claude's subagents: the same page with the transcript only (it reads the subagent history route, builds no pane request and wires no terminal, composer, attachments, switcher, quick actions or fit), a header taken from the parent's snapshot, and a Back link to the parent's window. In a session window it also draws the folded list of the session's subagents (`renderSubs`) and the link from an `Agent` call to its subagent. |
 | `scroll.js` | Scrolling Claude's view, page side (0.5): `wheelRows`, `routeFor` (the mirror's own overflow first), `pageRowsOf`, `scrollGate` (the page twin of the server's gate), `refusalLine`, `noteView` and `createScrollPlanner` (whole pages, one request in flight, 100 ms apart, 8 pages at most). No DOM, no requests of its own; `session.js` wires it. |

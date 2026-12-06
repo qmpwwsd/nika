@@ -12,7 +12,7 @@ import {
   CUSTOM, MODEL_ID, MODEL_HINT, ROLES, ROLE_LABEL, modelLabel, fillModelSelect, fillRoleOverride, effectiveRoleModels,
 } from './models-ui.js';
 import { buildGroups, agentNodes, swap, interacting, render, refresh } from './app.js';
-import { removeGroup, removedLineEl } from './removed.js';
+import { removeGroup, removedButtonEl } from './removed.js';
 import {
   orchState, savedPick, otherRunning, roleTag, spawnLimits, effectiveAgents, resetEndedState, KINDS, KIND_TEXT, ROLE_KIND, kindFromModel,
 } from './dash-model.js';
@@ -474,6 +474,7 @@ function renderProject(force) {
     $('#proj-h').textContent = 'Project not found';
     $('#proj-h').removeAttribute('title');
     $('#proj-ended-wrap').hidden = true; // nothing to show
+    swap($('#proj-removed'), []);
     document.title = 'Project not found · nika';
     swap($('#proj-rules'), []);
     swap($('#proj-actions'), []);
@@ -490,6 +491,7 @@ function renderProject(force) {
   swap($('#proj-rules'), [rulesEl(p.rules?.state)]);
   const pick = savedPick(p);
   swap($('#proj-settings'), [setupButton(g)]); // the title row, right before Show ended; app.css shows it up to 1030 px
+  swap($('#proj-removed'), [removedButtonEl(g.hidden, { refresh })], $('#proj-ended')); // 0.6.0 (RMV): right after Show ended; a gone button hands its focus to that box
   swap($('#proj-actions'), [
     ...groupActions(g, { primary: 'spawn', sub: true }),
     menuEl(`More actions for ${p.name}`, [
@@ -501,7 +503,7 @@ function renderProject(force) {
       { text: 'Remove from nika…', run: () => confirmRemove(p) },
     ], 'proj-menu'),
   ]);
-  swap($('#proj-agents'), [...(orchState(p, g).kind === 'gone' ? [goneAlert(p, pick)] : []), ...agentNodes(g, '', `pv:${key}`, { showEnded: state.showEndedProject === true }), removedLineEl(g.hidden, { where: 'project', refresh })]);
+  swap($('#proj-agents'), [...(orchState(p, g).kind === 'gone' ? [goneAlert(p, pick)] : []), ...agentNodes(g, '', `pv:${key}`, { showEnded: state.showEndedProject === true })]);
   placeSetup(p, g);
 }
 
