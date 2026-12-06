@@ -1360,7 +1360,7 @@ describe('Task 14b: wiring of the page rules', () => {
       sending: false, composer: () => ta, DF: null, SV: null, S: { on: shell }, W: { promptOpen, prompt, pane, mode: 'default', confirmed: true }, A: { kind }, sendGate: sendGateReal, hasAnswerButtons: hasAnswerButtonsReal, planShell: planShellReal, planSend: planSendReal,
       showProblem: (m, k) => log.problems.push([m, k]), $: () => el(), say: (m) => log.said.push(m),
       paneId: '%12', setShell: () => { log.shellOff += 1; }, grow() {}, updateChip() {},
-      DS: { screen: () => null, beginSend() {}, endSend() {}, sent() {}, submitted() {}, restoring: () => false }, draftSendPlan: draftSendPlanReal, M: { cols: 120, gone: false }, ATT: { pending: () => false },
+      DS: { screen: () => null, beginSend() {}, endSend() {}, sent() {}, submitted() {}, restoring: () => false, partial: () => false }, draftSendPlan: draftSendPlanReal, M: { cols: 120, gone: false }, ATT: { pending: () => false },
       ...sendIo(log),
     };
     return { log, ta, ctx, send: mk(SEND_FUNCS, ctx).sendComposer };
@@ -2921,6 +2921,7 @@ describe('F2: Type into pane keys (wirePassthrough), copy, and the window keys',
       $: () => ({ contains: (n) => inside.has(n) }), document: { getSelection: () => selection },
       navigator: { clipboard: { writeText: async (t) => { log.written.push(t); return writeText(t); } } },
       say: (m) => log.said.push(m), showProblem: (m, kind, ms) => log.problems.push([m, kind, ms]),
+      selectedText: (s) => s.toString(), M: { cols: 120 }, // REQ7: what the builder gives for the fake selection (test/mirror-copy.test.js covers the builder)
     };
     return { log, copy: mk(['async function copySelection()'], ctx).copySelection };
   };
@@ -3012,19 +3013,19 @@ describe('0.5: the cut and the draft note (markup and stylesheet)', () => {
     assert.match(tag('composer'), /\baria-describedby="draft-note"/);
   });
 
-  test('(+) the sprite draws every note icon: paused, long, hold, cursor, queued and suggest each have their own, and the page draws no other', () => {
-    const icons = ['paused', 'long', 'hold', 'cursor', 'queued', 'suggest'].map((k) => noteViewReal({ kind: k, reason: 'tall' }).icon);
-    assert.deepEqual(icons, ['pause', 'info', 'dialog', 'window', 'send', 'kbd']);
-    assert.equal(new Set(icons).size, 6);
+  test('(+) the sprite draws every note icon: paused, long, hold, cursor, queued, suggest and partial each have their own, and the page draws no other', () => {
+    const icons = ['paused', 'long', 'hold', 'cursor', 'queued', 'suggest', 'partial'].map((k) => noteViewReal({ kind: k, reason: 'tall' }).icon);
+    assert.deepEqual(icons, ['pause', 'info', 'dialog', 'window', 'send', 'kbd', 'warn']);
+    assert.equal(new Set(icons).size, 7);
     for (const n of icons) assert.match(HTML, new RegExp(`<symbol id="i-${n}"`), n);
   });
 
-  test('(+) the strip is muted terminal ink on its own row; each note kind has its own colour (paused, long, hold, cursor, queued, suggest) and a bold word', () => {
+  test('(+) the strip is muted terminal ink on its own row; each note kind has its own colour (paused, long, hold, cursor, queued, suggest, partial) and a bold word', () => {
     assert.match(css, /\.tl\.cut\s*\{[^}]*display:\s*flex[^}]*color:\s*var\(--a8\)/);
-    const KINDS = ['paused', 'long', 'hold', 'cursor', 'queued', 'suggest'];
+    const KINDS = ['paused', 'long', 'hold', 'cursor', 'queued', 'suggest', 'partial'];
     for (const k of KINDS) assert.match(css, new RegExp(`\\.dnote\\[data-k="${k}"\\]\\s*\\{[^}]*color:\\s*var\\(--[a-z-]+\\)`), k);
     const colours = KINDS.map((k) => new RegExp(`\\.dnote\\[data-k="${k}"\\]\\s*\\{[^}]*color:\\s*(var\\(--[a-z-]+\\))`).exec(css)[1]);
-    assert.equal(new Set(colours).size, 6, `six kinds, six colours: ${colours}`);
+    assert.equal(new Set(colours).size, 7, `seven kinds, seven colours: ${colours}`);
     assert.doesNotMatch(css, /\.dnote\[data-k="wait"\]/, 'the old wait rule is gone');
     for (const [k, fg, bg] of [['hold', '--attn', '--attn-soft'], ['cursor', '--fit-other', '--fit-other-soft'], ['queued', '--busy', '--busy-soft']]) {
       assert.match(css, new RegExp(`\\.dnote\\[data-k="${k}"\\]\\s*\\{[^}]*color:\\s*var\\(${fg}\\)[^}]*background:\\s*var\\(${bg}\\)`), `${k}: ${fg} on ${bg}`);
@@ -3034,7 +3035,7 @@ describe('0.5: the cut and the draft note (markup and stylesheet)', () => {
   });
 
   test('(+) SF-1: the over note has its own rule: --danger on --danger-soft, a colour no other note kind uses, and its icon i-error is drawn by the page', () => {
-    const KINDS = ['paused', 'long', 'hold', 'cursor', 'queued', 'suggest'];
+    const KINDS = ['paused', 'long', 'hold', 'cursor', 'queued', 'suggest', 'partial'];
     assert.match(css, /\.dnote\[data-k="over"\]\s*\{[^}]*color:\s*var\(--danger\)[^}]*background:\s*var\(--danger-soft\)/);
     for (const k of KINDS) {
       const rule = new RegExp(`\\.dnote\\[data-k="${k}"\\]\\s*\\{([^}]*)\\}`).exec(css)[1];
@@ -3049,7 +3050,7 @@ describe('0.5: the cut and the draft note (markup and stylesheet)', () => {
   test('(+) SF-5 (N-b): the comment above the note rules names every kind with its colour, the over note included', () => {
     const note = /\/\*\s*the draft sync note[^*]*\*\//.exec(CSS)?.[0] ?? '';
     assert.ok(note.length > 0, 'the comment is there');
-    for (const word of ['paused (amber)', 'not mirrored (ink)', 'on hold (attention pink)', 'cursor (blue)', 'queued (green)', 'suggestion (accent)', 'over 16 KB (danger)']) assert.ok(note.includes(word), word);
+    for (const word of ['paused (amber)', 'not mirrored (ink)', 'on hold (attention pink)', 'cursor (blue)', 'queued (green)', 'suggestion (accent)', 'over 16 KB (danger)', 'not copied (magenta)']) assert.ok(note.includes(word), word);
   });
 
   test('(−) no inline style anywhere for the new parts, and the new files stay out of the sinks', () => {
@@ -3410,7 +3411,7 @@ describe('0.5: the note, the pull and the edits (wiring)', () => {
 
   test('(+) every user edit of the box tells the sync: typing, composing, Clear, the Commands button, the palette insert and the Shell toggle', () => {
     const wire = fnOf('function wireComposer()');
-    assert.match(wire, /addEventListener\('input', \(\) => \{ grow\(\); updateChip\(\); DS\.edited\(\); sizeLineGone\(\); \}\)/); // 0.5.4 (final, S2): the size line goes with the same edit
+    assert.match(wire, /addEventListener\('input', \(e\) => \{ grow\(\); updateChip\(\); DS\.edited\(e\.inputType\); sizeLineGone\(\); \}\)/); // 0.5.4 (final, S2): the size line goes with the same edit; 0.6.0 (REQ7, round 3): its inputType tells a paste or a drop from typing
     assert.match(wire, /addEventListener\('compositionstart', \(\) => DS\.composition\(true\)\)/);
     assert.match(wire, /addEventListener\('compositionend', \(\) => DS\.composition\(false\)\)/);
     assert.match(wire, /\$\('paste-clear'\)\.addEventListener\('click', \(\) => \{[^}]*DS\.edited\(\);/);
@@ -3426,15 +3427,15 @@ describe('0.5: the note, the pull and the edits (wiring)', () => {
     const ta = { ...el('composer'), value: '', selectionStart: 0, selectionEnd: 0 };
     const ctx = {
       composer: () => ta, $: el, grow: () => calls.push('grow'), updateChip: () => calls.push('chip'), sizeLineGone: () => calls.push('size'), wirePalette() {}, endArrows() {}, sendComposer() {}, setShell: (on) => calls.push(`shell ${on}`), S: { on: false },
-      DS: { edited: () => calls.push('edited'), composition: (on) => calls.push(`composition ${on}`) },
+      DS: { edited: (inputType) => calls.push(`edited ${inputType}`), composition: (on) => calls.push(`composition ${on}`) },
     };
     vm.runInNewContext(`${fnOf('function wireComposer()')}; wireComposer`, ctx)();
-    listeners['composer:input']();
+    listeners['composer:input']({ inputType: 'insertFromPaste' }); // the sync gets the event's inputType: it decides what a paste or a drop is (REQ7, round 3)
     listeners['composer:compositionstart']();
     listeners['composer:compositionend']();
     listeners['shell-toggle:click']();
     listeners['paste-clear:click']();
-    assert.deepEqual(calls, ['grow', 'chip', 'edited', 'size', 'composition true', 'composition false', 'shell true', 'edited', 'grow', 'chip', 'edited']);
+    assert.deepEqual(calls, ['grow', 'chip', 'edited insertFromPaste', 'size', 'composition true', 'composition false', 'shell true', 'edited undefined', 'grow', 'chip', 'edited undefined']);
   });
 
   test('(+) a lost connection ends with a retry that follows the first-capture rule; a gone pane stops the sync', () => {
@@ -3481,6 +3482,7 @@ describe('0.5: Send with the synced box (design W5, section 4)', () => {
       DS: {
         screen: () => screen,
         restoring: () => false,
+        partial: () => false,
         beginSend: () => log.order.push('begin'), endSend: () => log.order.push('end'), sent: () => log.order.push('sent'),
         submitted: (r) => { log.order.push('submitted'); log.told.push(jsonClone(r)); },
         send: async (text) => { log.order.push('push'); log.pushed.push(text); return pushAnswer; },
@@ -3491,6 +3493,25 @@ describe('0.5: Send with the synced box (design W5, section 4)', () => {
     return { log, ta, ctx, send: mk(SEND_FUNCS, ctx).sendComposer };
   };
   const SUBMIT = (base) => [['submit', base === undefined ? {} : { base }]];
+
+  test('(+) REQ7: after a write that stopped part-way, Send over the part refuses and sends nothing; the text stays in the box', async () => {
+    const r = rig({ value: 'one\n\ntwo', screen: D('text', 'one') });
+    r.ctx.DS.partial = () => true;
+    await r.send();
+    assert.equal(r.log.problems.length, 1);
+    assert.match(r.log.problems[0][0], /nika stopped part-way.*Nothing was sent/);
+    assert.deepEqual([r.log.order, r.log.sent, r.log.pushed], [[], [], []]);
+    assert.equal(r.ta.value, 'one\n\ntwo');
+  });
+
+  test('(+) REQ7: once Claude\'s input is empty, Send takes the paste road, never the sync\'s own typing', async () => {
+    const r = rig({ value: 'one\n\ntwo', screen: D('empty') });
+    r.ctx.DS.partial = () => true;
+    await r.send();
+    assert.deepEqual(r.log.pushed, []);
+    assert.deepEqual(r.log.order, ['begin', 'keys', 'submit', 'submitted', 'sent', 'end']);
+    assert.deepEqual(r.log.problems, []);
+  });
 
   test('(+) 0.5 attachments pending: sendComposer hands the box text to ATT.send and sends nothing itself (no keys, no submit, no push, no begin/end, the box is left to ATT)', async () => {
     const handed = [];
@@ -4207,7 +4228,7 @@ describe('W4: Claude\'s prompt suggestion in the message box (wiring)', () => {
   });
 
   test('(+) it follows every change: a capture, any change of the box text (updateChip), the Shell toggle, the input being enabled', () => {
-    assert.match(fnOf('function handleCapture(r)'), /DS\.capture\(M\.draft, cols\);[\s\S]*renderSuggestion\(\)/);
+    assert.match(fnOf('function handleCapture(r)'), /DS\.capture\(M\.draft, cols, r\.seq, r\.t0\);[\s\S]*renderSuggestion\(\)/);
     assert.match(fnOf('function updateChip()'), /renderSuggestion\(\)/);
     assert.match(fnOf('function setShell(on)'), /renderSuggestion\(\)/);
     assert.match(fnOf('function setInputEnabled('), /renderSuggestion\(\)/);
@@ -5847,7 +5868,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
 
   test('(+) setGone closes the planner and handleCapture is guarded: the hooks are in the source where the design puts them', () => {
     assert.match(fnOf('function setGone()'), /M\.gone = true;[\s\S]*FIT\.planner\?\.close\(\);/);
-    assert.match(fnOf('function handleCapture(r)'), /try \{\s*fitCaptured\(\);\s*\} catch \{[^}]*\}\s*try \{\s*scrollCaptured\(r\.body\);\s*\} catch \{[^}]*\}\s*if \(!M\.frozen\) term\.scrollTop = term\.scrollHeight;/);
+    assert.match(fnOf('function handleCapture(r)'), /try \{\s*fitCaptured\(\);\s*\} catch \{[^}]*\}\s*try \{\s*scrollCaptured\(r\.body\);\s*\} catch \{[^}]*\}\s*if \(!M\.frozen && !M\.sel\?\.held\(\)\) term\.scrollTop = term\.scrollHeight;/);
     assert.match(fnOf('function boot()'), /FIT\.planner\?\.beat\(\);/);
   });
 
@@ -7299,6 +7320,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
       HOLD: hold, HOLD_POLL_MS: 100, M: { timer: 0, gone: false, fatal: false, busy: false, sent: 0, errors: 0, etag: null, waiters: [] },
       document: { hidden: false }, paneId: '%12', encodeURIComponent, call: async () => answers.shift(), kickMirror: (ms) => log.kicks.push(ms),
       cleanDraft: cleanDraftReal, handleCapture: (r) => log.handled.push(r), applyHeld: (r) => log.applied.push(r),
+      DS: { needsCapture: () => false },
       setPaneState() {}, setInputEnabled() {}, showOverlay() {}, setTimeout, clearTimeout, Date,
     };
     const fns = runFns(['function nextCapture(ms = 2500)', 'function captureHandled(n)', 'function handleHeld(r, n)', 'async function tickMirror()'], ['nextCapture', 'captureHandled', 'handleHeld', 'tickMirror'], ctx);
@@ -7412,6 +7434,59 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     return { ...r, calls, listeners, edit, capture, M: r.ctx.M };
   };
   const typingHeader = (call) => call[1].headers['X-Nika-Typing'];
+
+  // 0.6.0, REQ7: after a draft write that stopped, the sync takes only a capture that was asked for after it, so each answer carries its request's number
+  test('(+) REQ7: every capture answer carries the number of its request, and one the redraw hold keeps back keeps its own', async () => {
+    const r = tickRig();
+    const plain = [shot(120, 30), shot(120, 30)];
+    r.answers.push(...plain);
+    await r.tickMirror();
+    await r.tickMirror();
+    r.hold.start({ want: { cols: 145, rows: 21 }, plainBefore: true });
+    const kept = shot(171, 45, { draft: BOXED });
+    r.answers.push(kept);
+    await r.tickMirror();
+    assert.deepEqual([...plain, kept].map((x) => x.seq), [1, 2, 3]);
+    assert.equal(r.log.handled.length, 2, 'the third one was kept back');
+  });
+
+  test('(+) REQ7: while the draft sync waits for such a capture, the screen is asked for in full: no If-None-Match, so no 304', async () => {
+    const t = typingRig();
+    let waiting = true;
+    t.ctx.DS = { needsCapture: () => waiting };
+    t.M.etag = 'ab12';
+    assert.equal((await t.capture())[1].headers['If-None-Match'], undefined);
+    waiting = false;
+    t.M.etag = 'ab12';
+    assert.equal((await t.capture())[1].headers['If-None-Match'], '"ab12"');
+  });
+
+  test('(+) REQ7: handleCapture hands the number to the sync, and the sync reads the newest number issued from M.sent', () => {
+    const seen = [];
+    const ctx = {
+      recovered() {}, noteScreen() {}, $: () => ({ style: {}, scrollTop: 0, scrollHeight: 9 }), M: { frozen: false }, setLive() {}, MID: ' - ', TIMES: 'x', ETAG: /^[0-9a-f]{1,64}$/,
+      cleanDraft: cleanDraftReal, Q: { queued: false }, renderQuick() {}, DS: { capture: (d, cols, seq) => seen.push(seq) }, drawMirror() {}, renderSuggestion() {}, ATT: { sending: () => false },
+      setGone() {}, serverMessage: () => '', setPaneState() {}, setInputEnabled() {}, showOverlay() {},
+    };
+    vm.runInNewContext(`${fnOf('function handleCapture(r)')}; handleCapture`, ctx)({ status: 200, seq: 7, body: { ...BODY, etag: 'ab12' } });
+    assert.deepEqual(seen, [7]);
+    assert.match(SRC, /const DS = createDraftSync\(\{[\s\S]{0,900}?captureSeq: \(\) => M\.sent,\s*\}\);/);
+  });
+
+  test('(+) REQ7 round 4 (S1): handleCapture hands the request\'s start with its number, and tickMirror takes it from the clock the sync\'s `now` uses', () => {
+    const seen = [];
+    const ctx = {
+      recovered() {}, noteScreen() {}, $: () => ({ style: {}, scrollTop: 0, scrollHeight: 9 }), M: { frozen: false }, setLive() {}, MID: ' - ', TIMES: 'x', ETAG: /^[0-9a-f]{1,64}$/,
+      cleanDraft: cleanDraftReal, Q: { queued: false }, renderQuick() {}, DS: { capture: (d, cols, seq, startedAt) => seen.push([seq, startedAt]) }, drawMirror() {}, renderSuggestion() {}, ATT: { sending: () => false },
+      setGone() {}, serverMessage: () => '', setPaneState() {}, setInputEnabled() {}, showOverlay() {},
+    };
+    vm.runInNewContext(`${fnOf('function handleCapture(r)')}; handleCapture`, ctx)({ status: 200, seq: 7, t0: 1_700_000_000_123, body: { ...BODY, etag: 'ab12' } });
+    assert.deepEqual(seen, [[7, 1_700_000_000_123]]);
+    const tick = fnOf('async function tickMirror()');
+    assert.match(tick, /const t0 = Date\.now\(\);/);
+    assert.match(tick, /r\.seq = sent;[^\n]*\n\s*r\.t0 = t0;/);
+    assert.match(SRC, /const DS = createDraftSync\(\{\s*now: \(\) => Date\.now\(\),/, 'the sync\'s clock is Date.now, the clock of t0');
+  });
 
   test('(+) 12: an input and a compositionstart each add X-Nika-Typing: 1 to the NEXT capture only (as do compositionupdate and compositionend)', async () => {
     for (const type of ['input', 'compositionstart', 'compositionupdate', 'compositionend']) {
@@ -8042,7 +8117,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
 
   test('(+) F11: drawMirror keeps the cut it drew, the planner\'s send keeps the asked columns, and holdTimeout passes the room gain', () => {
     assert.match(fnOf('function drawMirror()'), /M\.cut = on \? cut : null;/);
-    assert.match(fnOf('function drawMirror()'), /if \(!M\.frozen\) term\.scrollTop = term\.scrollHeight;/);
+    assert.match(fnOf('function drawMirror()'), /if \(!M\.frozen && !held\) term\.scrollTop = term\.scrollHeight;/);
     assert.match(fnOf('function wireFit()'), /send: \(body\) => \{[^}]*FIT\.sentCols = body\.cols;[^}]*FIT\.sentRows = body\.rows;/);
     assert.match(fnOf('function holdTimeout(pending, ctx)'), /gain: [a-z.]*rows > FIT\.sentRows/);
     assert.match(fnOf('function holdTimeout(pending, ctx)'), /fillSize\(frame, true, FIT\.d, FIT\.hide, FIT\.strip\)/);
@@ -9033,7 +9108,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
   });
 
   test('(+) R2: the page asks for the layout where the design puts it: after every drawn capture (before the pin), at every panel change, and with the attention note', () => {
-    assert.match(fnOf('function drawMirror()'), /paintStrip\(M\.crop\?\.kind \?\? \(M\.cut !== null \? 'input' : null\)\);\s*renderLayout\(\);[^\n]*\n\s*const term = \$\('term'\);\s*if \(!M\.frozen\) term\.scrollTop = term\.scrollHeight;/);
+    assert.match(fnOf('function drawMirror()'), /paintStrip\(M\.crop\?\.kind \?\? \(M\.cut !== null \? 'input' : null\)\);\s*renderLayout\(\);[^\n]*\n\s*const term = \$\('term'\);\s*if \(!M\.frozen && !held\) term\.scrollTop = term\.scrollHeight;/);
     assert.match(fnOf('function panelsChanged()'), /renderBar\(\);\s*renderLayout\(\);[^\n]*\n\s*if \(!M\.body\) return;/);
     assert.match(fnOf('function renderAttn()'), /attnNote\(A\.name, A\.attention, passKeyLabel\(MAC\)\);\s*renderLayout\(\);[^\n]*\n\}/);
     assert.match(fnOf('function renderLayout()'), /layoutOf\(\{ measured: FIT\.frame !== null && FIT\.free === true, panelShown: boxShortened\(\), crop: M\.crop \}\)/);
@@ -10488,7 +10563,7 @@ describe('W3-T3: scroll in the session window (wiring)', () => {
 
   // -- the hooks, where the design puts them
   test('(+) the hooks sit where the design puts them: S3 handleCapture, S4 setFrozen, S5 jumpToLive, S6 setGone, the 403 branch and wireTerminal', () => {
-    assert.match(SRC, /try \{\s*fitCaptured\(\);\s*\} catch \{[^}]*\}\s*try \{\s*scrollCaptured\(r\.body\);\s*\} catch \{[^}]*\}\s*if \(!M\.frozen\) term\.scrollTop = term\.scrollHeight;/);
+    assert.match(SRC, /try \{\s*fitCaptured\(\);\s*\} catch \{[^}]*\}\s*try \{\s*scrollCaptured\(r\.body\);\s*\} catch \{[^}]*\}\s*if \(!M\.frozen && !M\.sel\?\.held\(\)\) term\.scrollTop = term\.scrollHeight;/);
     assert.match(fnOf('function setFrozen(on)'), /M\.frozen = on;\s*renderNote\(\);/);
     assert.doesNotMatch(fnOf('function setFrozen(on)'), /\.hidden = /, 'renderNote owns both elements now');
     assert.match(fnOf('function jumpToLive()'), /if \(SC\.scrolled && !M\.gone && !M\.fatal\) SC\.planner\?\.jump\('bottom'\);\s*setFrozen\(false\);/);
@@ -11253,7 +11328,7 @@ describe('W1-T3: question dialogs and plan approvals in the session window (hook
       sending: false, composer: () => ta, DF: form, SV: null, S: { on: false }, W: { promptOpen: true, prompt, pane: 'ok' }, A: { kind: 'attn' }, M: { cols: 120, gone: false },
       sendGate: sendGateReal, hasAnswerButtons: hasAnswerButtonsReal, planShell: planShellReal, planSend: planSendReal, draftSendPlan: draftSendPlanReal,
       showProblem: (m, k) => log.problems.push([m, k]), $: () => el(), say() {}, paneId: '%12', setShell() {}, grow() {}, updateChip() {},
-      DS: { screen: () => null, beginSend() {}, endSend() {}, sent() {}, submitted() {}, restoring: () => false },
+      DS: { screen: () => null, beginSend() {}, endSend() {}, sent() {}, submitted() {}, restoring: () => false, partial: () => false },
       ATT: { pending: att.pending, send: (v) => { log.atts.push(v); } },
       ...sendIo(log),
     };
@@ -11291,7 +11366,7 @@ describe('W1-T3: question dialogs and plan approvals in the session window (hook
       sending: false, composer: () => ta, DF: null, SV: null, S: { on: false }, W: { promptOpen: false, prompt: null, pane: 'ok', mode: 'default', confirmed: true }, A: { kind: 'idle' }, M: { cols: 120, gone: false },
       sendGate: sendGateReal, hasAnswerButtons: hasAnswerButtonsReal, planShell: planShellReal, planSend: planSendReal, draftSendPlan: draftSendPlanReal,
       showProblem() {}, $: () => el(), say() {}, paneId: '%12', setShell() {}, grow() {}, updateChip() {},
-      DS: { screen: () => null, beginSend() {}, endSend() {}, sent() {}, submitted() {}, restoring: () => false }, ATT: { pending: () => false },
+      DS: { screen: () => null, beginSend() {}, endSend() {}, sent() {}, submitted() {}, restoring: () => false, partial: () => false }, ATT: { pending: () => false },
       ...sendIo(log),
     };
     await mk(SEND_FUNCS, ctx).sendComposer();
@@ -14388,13 +14463,13 @@ describe('0.5.4 final: the problem line keeps its owner (S3) and Send\'s size li
     const nodes = {};
     const $ = (id) => (nodes[id] ??= fake());
     const listeners = {};
-    const ta = { value, disabled: false, selectionStart: 0, selectionEnd: 0, addEventListener(type, f) { listeners[type] = f; } };
+    const ta = { value, disabled: false, selectionStart: 0, selectionEnd: 0, addEventListener(type, f) { listeners[type] = (e = {}) => f(e); } }; // a real `input` event always carries an event object (its inputType, REQ7 round 3)
     const ctx = {
       sending: false, composer: () => ta, DF: null, SV: null, S: { on: shell }, W: { promptOpen: false, prompt: null, pane: 'ok', mode: 'default', confirmed: true }, A: { kind }, M: { cols: 120, gone: false },
       sendGate: sendGateReal, hasAnswerButtons: hasAnswerButtonsReal, planShell: planShellReal, planSend: planSendReal, draftSendPlan: draftSendPlanReal,
       $, say: (m) => log.said.push(m), paneId: '%12', setShell() {}, grow() {}, updateChip() {}, wirePalette() {}, document: { querySelectorAll: () => [] },
       DS: {
-        screen: () => screen, restoring: () => false, beginSend() {}, endSend() {}, sent() {}, edited() {}, composition() {},
+        screen: () => screen, restoring: () => false, partial: () => false, beginSend() {}, endSend() {}, sent() {}, edited() {}, composition() {},
         submitted: (r) => { log.told.push(jsonClone(r)); },
         send: async (text) => { log.order.push('push'); log.pushed.push(text); return pushAnswer; },
       },
@@ -14461,9 +14536,10 @@ describe('0.5.4 final: the problem line keeps its owner (S3) and Send\'s size li
     const listeners = {};
     const el = (id) => ({ addEventListener(type, f) { listeners[`${id}:${type}`] = f; }, dataset: {}, scrollHeight: 0, scrollTop: 0, clientHeight: 0, setAttribute() {} });
     const M = { gone: true, fatal: true, inputOff: true, etag: 'x' };
+    const hold = { createMirrorHold: () => null, window: {}, holdChanged() {}, holdKey() {}, copyEvent() {} }; // REQ7: wireTerminal wires the selection hold too
     const W = { got: true };
     const ctx = {
-      $: el, M, W, setFrozen() {}, jumpToLive() {}, wireScroll() {}, wirePassthrough() {}, document: { querySelectorAll: () => [] }, storeGet: () => null, storeSet() {}, paneId: '%1', DOTS: '...',
+      $: el, M, W, setFrozen() {}, jumpToLive() {}, wireScroll() {}, wirePassthrough() {}, document: { querySelectorAll: () => [], addEventListener() {} }, storeGet: () => null, storeSet() {}, paneId: '%1', DOTS: '...', ...hold,
       DS: { reset: () => calls.push('DS.reset') }, ATT: { retryRestore: () => calls.push('ATT.retryRestore') },
       setPaneState: (s) => calls.push(`state ${s}`), setInputEnabled: (on) => calls.push(`input ${on}`), showOverlay: () => calls.push('overlay'), kickMirror: (ms) => calls.push(`kick ${ms}`),
     };

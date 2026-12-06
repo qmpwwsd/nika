@@ -3,14 +3,17 @@
 // pull, 250 ms before a push) is asserted exactly. Fixtures are synthetic (acme-api, demo-api).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   normDraft, sameDraft, inEnvelope, fits, canon, screenCanon, cleanDraft, cutAt, caretAfter, noteView, draftSendPlan, createDraftSync,
   suggestionFor, submitResult, QUIET_MS, PUSH_MS,
   keepForm, cleanKept, keyOf, KEEP_MS, RESTORING_TEXT, RESTORED_TEXT, RESTORE_TEXT_FAILED, RESTORE_TEXT_SKIPPED, KEEP_FAILED, KEEP_NO_PROJECT,
 } from '../public/draft-sync.js';
+import * as SYNC from '../public/draft-sync.js';
 import { normDraft as srcNorm, sameDraft as srcSame, inEnvelope as srcEnvelope } from '../src/draft.js';
 
 const sig = (n) => String(n).padStart(16, '0'); // 16 lowercase hex, like the server's
+const FRESH_MS = 150; // REQ7 round 4: a capture counts after a refusal only when its request started this long after the answer (the server keeps a screen for 100 ms)
 const BOX = { top: 30, bottom: 32 };
 const text = (t, over = {}) => ({ state: 'text', mode: 'prompt', text: t, sig: sig(1), box: BOX, cursorAtEnd: true, suggestion: null, queued: false, ...over });
 const empty = (over = {}) => ({ state: 'empty', mode: 'prompt', text: '', sig: sig(9), box: BOX, cursorAtEnd: true, suggestion: null, queued: false, ...over });
@@ -451,7 +454,7 @@ describe('draftSendPlan: the Send table (design 4)', () => {
 
 /** A fake box, a fake PUT route and a manual clock. `type()` is the user typing in nika; `answer` scripts the route. */
 function rig({ value = '', shell = false } = {}) {
-  const st = { t: 5_000_000, timers: [], box: { value, shell } };
+  const st = { t: 5_000_000, timers: [], box: { value, shell }, asked: 0 }; // asked: the number of the newest capture request (REQ7)
   // keeps / fetches / announces / problemMs: the kept text of 0.5.4 (LT), recorded apart from the draft PUTs; keepAnswer / fetchAnswer script its routes; setBoxError: the next setBox throws it (once)
   const log = { puts: [], sets: [], notes: [], problems: [], gone: 0, suggests: [], keeps: [], fetches: 0, announces: [], problemMs: [] };
   const r = { st, log, answer: null, suggestAnswer: null, keepAnswer: null, fetchAnswer: null, setBoxError: null };
@@ -476,8 +479,13 @@ function rig({ value = '', shell = false } = {}) {
     keep: async (body) => { log.keeps.push(body); return r.keepAnswer(body); },
     fetchKept: async () => { log.fetches += 1; return r.fetchAnswer(); },
     announce: (m) => log.announces.push(m),
+    captureSeq: () => st.asked,
   };
   r.ds = createDraftSync(io);
+  r.ask = () => { st.asked += 1; return st.asked; }; // a capture request leaves; its number goes with the answer
+  // asked for and answered at once. Its request counts as started FRESH_MS after now (the rig answers at once; the rule that a capture started less than that after a refusal
+  // does not count has its own tests, which pass the start time themselves, REQ7 round 4)
+  r.cap = (draft, cols = 120, startedAt = st.t + FRESH_MS) => r.ds.capture(draft, cols, r.ask(), startedAt);
   const flush = () => new Promise((res) => { setImmediate(res); });
   r.flush = flush;
   r.advance = async (ms) => {
@@ -495,6 +503,7 @@ function rig({ value = '', shell = false } = {}) {
     await flush();
   };
   r.type = (v, s = st.box.shell) => { st.box = { value: v, shell: s }; r.ds.edited(); };
+  r.input = (v, inputType) => { st.box = { value: v, shell: st.box.shell }; r.ds.edited(inputType); }; // an `input` event of that inputType (REQ7, fix round 3)
   r.lastNote = () => log.notes.at(-1) ?? null;
   return r;
 }
@@ -5222,5 +5231,791 @@ describe('kept text (0.5.4, LT)', () => {
         });
       });
     });
+  });
+});
+
+// ---- a write that stopped part-way (0.6.0, REQ7): the box is the user's; Claude's input holds part of nika's own text -----------------
+
+describe('a write that stopped after part of it was typed (REQ7)', () => {
+  const WHOLE = 'Design\n\n  - one\n  - two';
+  const part = () => text('Design', { sig: sig(7) });
+  const stopped = (over = {}) => ({ status: 409, body: { error: 'screen-changed', typed: 8, draft: part(), ...over } });
+  /** The box holds WHOLE, its write answered `answer`, and the next capture shows `screen`. */
+  const setup = async (answer = stopped(), screen = part()) => {
+    const r = rig();
+    r.cap(empty());
+    r.answer = () => answer;
+    r.type(WHOLE);
+    await r.advance(PUSH_MS);
+    if (screen) r.cap(screen);
+    return r;
+  };
+  const kept = async (r) => {
+    await r.advance(10_000);
+    assert.deepEqual(r.log.sets, [], 'the box is not replaced');
+    assert.equal(r.st.box.value, WHOLE);
+    assert.equal(r.log.puts.length, 1, 'nothing is typed again');
+    assert.equal(r.ds.partial(), true);
+    assert.equal(r.lastNote().kind, 'partial');
+  };
+
+  for (const [name, answer] of [
+    ['409 screen-changed', stopped()],
+    ['409 draft-mismatch after the last piece', stopped({ error: 'draft-mismatch', typed: WHOLE.length })],
+    ['409 draft-mismatch with an unreadable box', stopped({ error: 'draft-mismatch', draft: unreadable('pasted') })],
+    ['502 tmux', { status: 502, body: { error: 'tmux', typed: 8, draft: part() } }],
+    ['409 screen-changed after only the keys that clear (typed 0)', stopped({ typed: 0 })],
+  ]) {
+    test(`(+) ${name} with \`typed\`: the text stays, the note says it was not copied`, async () => {
+      await kept(await setup(answer, answer.body.draft.state === 'unreadable' ? answer.body.draft : part()));
+    });
+  }
+
+  test('(+) an answer with no draft: nika does not trust the screen it had before until the next capture, so Send refuses', async () => {
+    const r = await setup({ status: 502, body: { error: 'tmux', typed: 8 } }, null);
+    assert.equal(r.ds.screen(), null);
+    assert.equal(draftSendPlan({ value: WHOLE, screen: r.ds.screen(), cols: 120, partial: r.ds.partial() }).act, 'refuse');
+  });
+
+  test('(-) the same 409 from a write that sent no key (no `typed`) is adopted as before', async () => {
+    const r = await setup(stopped({ typed: undefined }), null);
+    assert.deepEqual(r.log.sets, [['Design', false]]);
+    assert.equal(r.ds.partial(), false);
+  });
+
+  test('(-) a clear that stopped with nothing typed is retried as before: it is not a code that replaces the box', async () => {
+    const r = await setup(stopped({ error: 'clear-stopped', typed: 0 }), null);
+    await r.advance(10_000);
+    assert.equal(r.ds.partial(), false);
+    assert.equal(r.log.puts.length, 3);
+    assert.deepEqual(r.log.sets, []);
+  });
+
+  test('(+) the note: Not copied, its own icon and colour, and what to do', async () => {
+    const r = await setup();
+    assert.deepEqual(r.lastNote(), { kind: 'partial', icon: 'warn', label: 'Not copied:', text: "nika stopped part-way. Clear Claude's input in the terminal, then Send." });
+    r.cap(empty({ sig: sig(3) }));
+    assert.deepEqual(r.lastNote(), { kind: 'partial', icon: 'warn', label: 'Not copied:', text: "Claude's input is empty now. Send puts your text in." });
+    assert.deepEqual(r.log.sets, [], 'an emptied terminal does not empty the box');
+    assert.equal(r.log.puts.length, 1);
+    const css = fs.readFileSync(new URL('../public/session.css', import.meta.url), 'utf8');
+    assert.match(css, /\.dnote\[data-k="partial"\]\s*\{[^}]*color:\s*var\(--m-dontask\)/);
+  });
+
+  test('(+) the user\'s next edits stay in nika: nothing more is typed over the part', async () => {
+    const r = await setup();
+    r.type(`${WHOLE} and more`);
+    await r.advance(10_000);
+    r.ds.reset();
+    r.cap(part());
+    await r.advance(10_000);
+    assert.equal(r.log.puts.length, 1);
+    assert.deepEqual(r.log.sets, []);
+    assert.equal(r.ds.partial(), true);
+  });
+
+  test('(+) the text is kept for the next visit like any text that is not mirrored', async () => {
+    const r = await setup();
+    await r.advance(KEEP_MS + 10);
+    assert.deepEqual(r.log.keeps.at(-1), { text: WHOLE, shell: false });
+  });
+
+  test('(+) emptying the box still clears Claude\'s input, and that ends the state', async () => {
+    const r = await setup();
+    r.answer = () => ({ status: 200, body: { draft: empty({ sig: sig(4) }), typed: 0 } });
+    r.type('');
+    await r.advance(PUSH_MS);
+    assert.deepEqual(r.log.puts.at(-1), { text: '', base: sig(7) });
+    assert.equal(r.ds.partial(), false);
+    assert.equal(r.lastNote(), null);
+  });
+
+  test('(+) the user emptied the box and the connection came back: the part is not pulled into the empty box, and the clear still goes', async () => {
+    const r = await setup();
+    r.answer = () => ({ status: 200, body: { draft: empty({ sig: sig(4) }), typed: 0 } });
+    r.type('');
+    r.ds.reset();
+    r.cap(part());
+    await r.advance(PUSH_MS);
+    assert.deepEqual(r.log.sets, []);
+    assert.deepEqual(r.log.puts.at(-1), { text: '', base: sig(7) });
+  });
+
+  test('(+) ends when Claude\'s input reads like the box, after a Send, and after a submit that was taken', async () => {
+    const same = await setup();
+    same.cap(text(WHOLE, { sig: sig(8) }));
+    assert.equal(same.ds.partial(), false);
+    const gone = await setup();
+    gone.ds.sent();
+    assert.equal(gone.ds.partial(), false);
+    const taken = await setup();
+    taken.ds.submitted({ status: 200, body: { draft: empty({ sig: sig(4) }) } });
+    assert.equal(taken.ds.partial(), false);
+    const refused = await setup();
+    refused.ds.submitted({ status: 409, body: { error: 'draft-changed', draft: part() } });
+    assert.equal(refused.ds.partial(), true, 'a refused submit changes nothing');
+  });
+
+  test('(+) Send\'s own push stopping part-way says so and keeps the text; a second push is refused', async () => {
+    const r = rig();
+    r.cap(empty());
+    r.answer = () => stopped();
+    r.st.box = { value: WHOLE, shell: false };
+    r.ds.beginSend();
+    const first = await r.ds.send(WHOLE);
+    assert.equal(first.ok, false);
+    assert.match(first.message, /nika stopped part-way/);
+    assert.match(first.message, /Nothing was sent/);
+    const second = await r.ds.send(WHOLE);
+    assert.equal(second.ok, false);
+    assert.match(second.message, /nika stopped part-way/);
+    r.ds.endSend();
+    await r.advance(10_000);
+    assert.equal(r.log.puts.length, 1);
+    assert.deepEqual(r.log.sets, []);
+  });
+
+  test('(+) draftSendPlan under it: refused over the part; typed by the paste road onto an empty prompt; Enter only when the screen is the box', () => {
+    const plan = (over) => draftSendPlan({ value: WHOLE, screen: part(), cols: 120, partial: true, ...over });
+    assert.deepEqual([plan({}).act, /nika stopped part-way.*Nothing was sent/.test(plan({}).message)], ['refuse', true]);
+    assert.equal(plan({ screen: empty() }).act, 'legacy', 'a text that would fit is not typed again either');
+    assert.equal(plan({ screen: text(WHOLE) }).act, 'enter');
+    assert.equal(plan({ screen: null }).act, 'refuse');
+    const none = plan({ value: '' });
+    assert.deepEqual([none.act, /nika stopped part-way.*Nothing was sent/.test(none.message)], ['refuse', true], 'an empty box must not send the part by itself');
+    assert.equal(plan({ value: '', screen: empty() }).act, 'none');
+    assert.equal(plan({ value: '', screen: null }).act, 'refuse');
+  });
+
+  // -- the paste race (fix round 1): only a capture asked for after the failure says what Claude's input holds now ----------------------
+
+  const planNow = (r, value = WHOLE) => draftSendPlan({ value, screen: r.ds.screen(), cols: 120, partial: r.ds.partial() });
+  /** The write of WHOLE is on its way and a capture request has left; then the write fails with `answer`. `early`: that request's number. */
+  const raced = async (answer = stopped()) => {
+    const r = rig();
+    r.cap(empty());
+    let finish;
+    r.answer = () => new Promise((res) => { finish = res; });
+    r.type(WHOLE);
+    await r.advance(PUSH_MS);
+    const early = r.ask();
+    finish(answer);
+    await r.flush();
+    return { r, early };
+  };
+
+  test('(-) a capture asked for before the failure and answered after it, showing an empty prompt: Send still refuses, nothing is pasted', async () => {
+    const { r, early } = await raced();
+    r.ds.capture(empty(), 120, early);
+    assert.equal(planNow(r).act, 'refuse');
+    assert.match(planNow(r).message, /nika stopped part-way.*Nothing was sent/);
+    assert.equal(r.ds.screen(), null);
+    assert.equal(r.lastNote().text, "nika stopped part-way. Clear Claude's input in the terminal, then Send.", 'not "empty now"');
+    assert.equal((await r.ds.send(WHOLE)).ok, false);
+    await r.advance(10_000);
+    assert.equal(r.log.puts.length, 1);
+  });
+
+  test('(-) nor does that old capture end the state when the box has been emptied meanwhile', async () => {
+    const { r, early } = await raced();
+    r.type('');
+    r.ds.capture(empty(), 120, early);
+    assert.equal(r.ds.partial(), true);
+  });
+
+  test('(+) a capture asked for after the failure with an empty prompt: Send takes the paste road', async () => {
+    const { r, early } = await raced();
+    r.ds.capture(empty(), 120, early);
+    r.cap(empty({ sig: sig(3) }));
+    assert.equal(planNow(r).act, 'legacy');
+    assert.equal(r.lastNote().text, "Claude's input is empty now. Send puts your text in.");
+  });
+
+  test('(-) neither the draft in the refusal itself nor a capture with no number counts as asked for after it', async () => {
+    const own = await raced(stopped({ draft: empty() }));
+    assert.equal(planNow(own.r).act, 'refuse');
+    own.r.ds.capture(empty(), 120);
+    assert.equal(planNow(own.r).act, 'refuse');
+  });
+
+  test('(-) after a second stop, a capture asked for between the two does not count', async () => {
+    const r = await setup();
+    let finish;
+    r.answer = () => new Promise((res) => { finish = res; });
+    r.type(''); // the clear of the part
+    await r.advance(PUSH_MS);
+    assert.equal(r.log.puts.length, 2);
+    const between = r.ask();
+    finish(stopped({ typed: 0, draft: empty() }));
+    await r.flush();
+    r.ds.capture(empty(), 120, between);
+    assert.deepEqual([r.ds.partial(), r.ds.screen()], [true, null]);
+    r.cap(empty({ sig: sig(3) }));
+    assert.equal(r.ds.partial(), false, 'the empty box and the empty input agree');
+  });
+
+  test('(+) needsCapture: only between a stop and the first capture asked for after it (the page then asks for the whole screen)', async () => {
+    assert.equal(rig().ds.needsCapture(), false);
+    const { r, early } = await raced();
+    assert.equal(r.ds.needsCapture(), true);
+    r.ds.capture(empty(), 120, early);
+    assert.equal(r.ds.needsCapture(), true);
+    r.cap(null); // a dialog covers the box: still an answer about the screen as it is now
+    assert.equal(r.ds.needsCapture(), false);
+    assert.equal(r.ds.partial(), true);
+  });
+});
+
+// ---- a pasted text whose push is refused stays in the box (0.6.0, REQ7 fix round 3; owner answer REQ7-1 "Keep my text") ---------------------
+
+describe('a pasted text whose push Claude\'s input refused stays in the box (REQ7, fix round 3)', () => {
+  const PASTED = 'Plan:\n\n  - one\n  - two';
+  const THEIRS = 'typed in the terminal';
+  const theirs = () => text(THEIRS, { sig: sig(9) });
+  const refused = (error = 'draft-changed', over = {}) => ({ status: 409, body: { error, draft: theirs(), ...over } });
+  const CODES = ['draft-changed', 'screen-changed', 'draft-mismatch'];
+  const HELD_NOTE = { kind: 'partial', icon: 'warn', label: 'Not copied:', text: "Claude's input has other text. Clear it in the terminal and nika copies yours." };
+  const OK = () => ({ status: 200, body: { draft: text(PASTED, { sig: sig(5) }), typed: PASTED.length } });
+  /** Claude's input and the box are empty; PASTED enters the box as an `input` event of `inputType`; its push answers `answer`. */
+  const setup = async (answer, inputType = 'insertFromPaste') => {
+    const r = rig();
+    r.cap(empty());
+    r.answer = () => answer;
+    r.input(PASTED, inputType);
+    await r.advance(PUSH_MS);
+    return r;
+  };
+  const adopted = (r) => {
+    assert.deepEqual(r.log.sets, [[THEIRS, false]], 'the terminal wins: its text is pulled into the box');
+    assert.equal(r.st.box.value, THEIRS);
+    assert.equal(r.ds.partial(), false);
+    assert.equal(r.lastNote(), null);
+  };
+
+  for (const code of CODES) {
+    test(`(+) a paste, then 409 ${code} with no \`typed\`: the box keeps the whole text, the note says Not copied, nothing is typed over Claude's input, Send is refused`, async () => {
+      const r = await setup(refused(code));
+      await r.advance(10_000);
+      assert.deepEqual(r.log.sets, [], 'the box is not replaced');
+      assert.equal(r.st.box.value, PASTED);
+      assert.equal(r.log.puts.length, 1, 'nothing is typed again');
+      assert.equal(r.ds.partial(), 'pasted');
+      assert.deepEqual(r.lastNote(), HELD_NOTE);
+      assert.equal(r.ds.needsCapture(), true, 'the page asks for the whole screen');
+      r.cap(theirs()); // a capture asked for after the refusal: Claude's input holds text
+      await r.advance(10_000);
+      assert.equal(r.log.puts.length, 1, 'nothing is written over a non-empty Claude input');
+      assert.deepEqual(r.log.sets, []);
+      assert.equal(r.ds.partial(), 'pasted');
+      assert.deepEqual(r.lastNote(), HELD_NOTE);
+      const plan = draftSendPlan({ value: PASTED, screen: r.ds.screen(), cols: 120, partial: r.ds.partial() });
+      assert.deepEqual([plan.act, /^Claude's input has other text\. Clear it in the terminal, then send again\. Nothing was sent\. Your text is kept\.$/.test(plan.message)], ['refuse', true]);
+      r.ds.beginSend();
+      const sent = await r.ds.send(PASTED);
+      r.ds.endSend();
+      assert.equal(sent.ok, false);
+      assert.match(sent.message, /^Claude's input has other text\. Clear it in the terminal, then send again\. Nothing was sent\. Your text is kept\.$/);
+      assert.equal(r.log.puts.length, 1);
+      await r.advance(KEEP_MS + 10);
+      assert.deepEqual(r.log.keeps.at(-1), { text: PASTED, shell: false }, 'kept for the next visit like any text nika does not mirror');
+    });
+
+    test(`(+) ${code}: Claude's input then reads empty (a capture asked for after the refusal): the sync resumes and the box text is typed`, async () => {
+      const r = await setup(refused(code));
+      r.cap(theirs());
+      await r.advance(5000);
+      assert.equal(r.log.puts.length, 1);
+      r.answer = OK;
+      r.cap(empty({ sig: sig(3) }));
+      await r.advance(0);
+      assert.equal(r.ds.partial(), false);
+      assert.equal(r.log.puts.length, 2);
+      assert.deepEqual(r.log.puts[1], { text: PASTED, base: sig(3) });
+      assert.deepEqual(r.log.sets, []);
+      assert.equal(r.st.box.value, PASTED);
+      assert.equal(r.lastNote(), null);
+    });
+
+    test(`(\u2212) typed, not pasted: the same 409 ${code} with no \`typed\` is adopted, the terminal wins as before`, async () => {
+      adopted(await setup(refused(code), 'insertText'));
+    });
+  }
+
+  test('(+) a drop counts as a paste', async () => {
+    const r = await setup(refused(), 'insertFromDrop');
+    assert.equal(r.ds.partial(), 'pasted');
+    assert.deepEqual(r.log.sets, []);
+    assert.equal(r.st.box.value, PASTED);
+  });
+
+  test('(\u2212) any other input type is typing: the terminal wins', async () => {
+    for (const kind of ['insertText', 'insertCompositionText', 'insertLineBreak', 'insertReplacementText', 'deleteContentBackward', 'historyUndo', null, '']) {
+      adopted(await setup(refused(), kind));
+    }
+  });
+
+  test('(+) the refused paste is not pushed again within a second of the refusal, even when Claude\'s input reads empty at once', async () => {
+    const r = await setup(refused());
+    r.answer = OK;
+    r.cap(empty({ sig: sig(3) }));
+    await r.advance(900);
+    assert.equal(r.log.puts.length, 1);
+    await r.advance(100);
+    assert.equal(r.log.puts.length, 2);
+    assert.equal(r.ds.partial(), false);
+  });
+
+  test('(+) a push that is refused again after the resume goes back to the kept state, and only a capture asked for after it can end it', async () => {
+    const r = await setup(refused());
+    r.cap(empty({ sig: sig(3) }));
+    await r.advance(1500);
+    assert.equal(r.log.puts.length, 2, 'the resume pushed the text');
+    assert.equal(r.ds.partial(), 'pasted', 'and was refused again');
+    assert.deepEqual(r.log.sets, []);
+    assert.equal(r.ds.needsCapture(), true);
+    r.ds.capture(empty({ sig: sig(4) }), 120, 1); // asked for before the second refusal
+    await r.advance(5000);
+    assert.equal(r.log.puts.length, 2);
+    assert.equal(r.ds.partial(), 'pasted');
+  });
+
+  test('(+) Send\'s own push of a pasted text, refused: the line is the partial one, the box stays whole and the terminal is not adopted', async () => {
+    const r = rig();
+    r.cap(empty());
+    r.answer = () => refused();
+    r.input(PASTED, 'insertFromPaste');
+    r.ds.beginSend();
+    const out = await r.ds.send(PASTED);
+    r.ds.endSend();
+    assert.equal(out.ok, false);
+    assert.match(out.message, /^Claude's input has other text\. Clear it in the terminal, then send again\. Nothing was sent\. Your text is kept\.$/);
+    assert.equal(r.ds.partial(), 'pasted');
+    assert.deepEqual(r.log.sets, []);
+    assert.equal(r.st.box.value, PASTED);
+    await r.advance(10_000);
+    assert.equal(r.log.puts.length, 1);
+  });
+
+  test('(+) a paste that lands while the push is on its way keeps the mark through that 200', async () => {
+    const r = rig();
+    r.cap(empty());
+    let finish;
+    r.answer = () => new Promise((res) => { finish = res; });
+    r.input(PASTED, 'insertFromPaste');
+    await r.advance(PUSH_MS);
+    r.input(`${PASTED}\nmore`, 'insertFromPaste'); // lands after the request left
+    finish(OK());
+    await r.flush();
+    r.answer = () => refused();
+    await r.advance(PUSH_MS + 10);
+    assert.equal(r.log.puts.length, 2);
+    assert.equal(r.ds.partial(), 'pasted', 'the newer paste is still unsynced, so the refusal keeps it');
+    assert.deepEqual(r.log.sets, []);
+    assert.equal(r.st.box.value, `${PASTED}\nmore`);
+  });
+
+  // -- where the mark ends --------------------------------------------------------------------------------------------------------
+
+  test('(\u2212) the mark is gone after a 200 of the sync: a later typed edit refused the same way is adopted', async () => {
+    const r = rig();
+    r.cap(empty());
+    r.input(PASTED, 'insertFromPaste');
+    await r.advance(PUSH_MS);
+    assert.equal(r.log.puts.length, 1, 'the default answer is a 200');
+    r.answer = () => refused();
+    r.type(`${PASTED} and more`);
+    await r.advance(PUSH_MS);
+    adopted(r);
+  });
+
+  test('(\u2212) the mark is gone after a 200 that carries no draft either (nothing else would end it)', async () => {
+    const r = rig();
+    r.cap(empty());
+    r.answer = () => ({ status: 200, body: { typed: PASTED.length } });
+    r.input(PASTED, 'insertFromPaste');
+    await r.advance(PUSH_MS);
+    assert.equal(r.log.puts.length, 1);
+    r.answer = () => refused();
+    r.type(`${PASTED} and more`);
+    await r.advance(PUSH_MS);
+    adopted(r);
+  });
+
+  test('(\u2212) the mark is gone when the box is emptied', async () => {
+    const r = rig();
+    r.cap(empty());
+    r.answer = () => refused();
+    r.input(PASTED, 'insertFromPaste');
+    r.type('');
+    r.type('typed again');
+    await r.advance(PUSH_MS);
+    adopted(r);
+  });
+
+  test('(\u2212) the mark is gone when the box is emptied while the push is on its way and Claude\'s input holds other text: the typed text that follows is not kept', async () => {
+    const r = rig();
+    r.cap(text('earlier text')); // Claude's input is not empty: the in-sync branch cannot end the mark, only the clear can
+    let finish;
+    r.answer = () => new Promise((res) => { finish = res; });
+    r.input(PASTED, 'insertFromPaste');
+    await r.advance(PUSH_MS);
+    assert.equal(r.log.puts.length, 1, 'the push of the paste is on its way');
+    r.type('');
+    r.type('my own words'); // typed after the clear: not a paste
+    r.answer = (body) => ({ status: 200, body: { draft: text(body.text, { sig: sig(7) }), typed: body.text.length } });
+    finish(refused()); // 409 draft-changed, no `typed`
+    await r.flush();
+    await r.advance(PUSH_MS + 10);
+    assert.equal(r.ds.partial(), false, 'the typed text is not held as a refused paste');
+    assert.equal(r.lastNote(), null);
+    assert.equal(r.log.puts.length, 2, 'the terminal-wins rule of 0.5: the typed text goes again');
+    assert.equal(r.log.puts[1].text, 'my own words');
+    assert.equal(r.st.box.value, 'my own words');
+  });
+
+  test('(\u2212) the mark is gone after a Send', async () => {
+    const r = rig();
+    r.cap(empty());
+    r.answer = () => refused();
+    r.input(PASTED, 'insertFromPaste');
+    r.st.box = { value: '', shell: false };
+    r.ds.sent();
+    r.type('next one');
+    await r.advance(PUSH_MS);
+    adopted(r);
+  });
+
+  test('(\u2212) the mark is gone when the screen reads like the box', async () => {
+    const r = rig();
+    r.cap(empty());
+    r.answer = () => refused();
+    r.input('hello', 'insertFromPaste');
+    r.cap(text('hello', { sig: sig(4) })); // the same text is already in Claude's input
+    r.type('hello world');
+    await r.advance(PUSH_MS);
+    adopted(r);
+  });
+
+  test('(\u2212) no edit pending: a refused push of Send is adopted as before', async () => {
+    const r = rig();
+    r.cap(empty());
+    r.answer = () => refused();
+    r.st.box = { value: PASTED, shell: false }; // text no edit told the sync about: no mark
+    r.ds.beginSend();
+    const out = await r.ds.send(PASTED);
+    assert.equal(out.ok, false);
+    assert.match(out.message, /nika shows what it holds now/);
+    r.ds.endSend();
+    adopted(r);
+  });
+
+  test('(\u2212) a draft that came with a refused submit is not a capture asked for after the refusal: an empty one does not end the state', async () => {
+    const r = await setup(refused());
+    r.ds.submitted({ status: 409, body: { error: 'draft-changed', draft: empty({ sig: sig(3) }) } });
+    r.type(`${PASTED} and more`); // a step runs on the screen the submit's answer left
+    await r.advance(5000);
+    assert.equal(r.log.puts.length, 1);
+    assert.equal(r.ds.partial(), 'pasted');
+    assert.equal(r.ds.needsCapture(), true);
+  });
+
+  test('(\u2212) a part-way stop is not a refused paste: no `typed` is the only difference, and `typed` still wins', async () => {
+    const r = await setup({ status: 409, body: { error: 'screen-changed', typed: 8, draft: text('Plan:', { sig: sig(7) }) } });
+    assert.equal(r.ds.partial(), true);
+    r.cap(empty({ sig: sig(3) }));
+    await r.advance(5000);
+    assert.equal(r.log.puts.length, 1, 'nika typed part of it itself: only Send puts the text in (unchanged)');
+    assert.equal(r.lastNote().text, "Claude's input is empty now. Send puts your text in.");
+  });
+
+  test('(\u2212) a paste into a box held by a part-way stop does not make it resume by itself', async () => {
+    const r = await setup({ status: 409, body: { error: 'screen-changed', typed: 8, draft: text('Plan:', { sig: sig(7) }) } }, 'insertText');
+    r.input(`${PASTED}\nmore`, 'insertFromPaste');
+    r.cap(empty({ sig: sig(3) }));
+    await r.advance(5000);
+    assert.equal(r.log.puts.length, 1);
+    assert.equal(r.ds.partial(), true);
+    assert.deepEqual(r.log.sets, []);
+  });
+});
+
+// ---- REQ7 fix round 4: S1 (the server's cache), S2 (an emptied box over a kept paste), S3 (the words) -------------------------------------
+
+describe('REQ7 round 4: shared fixtures', () => {
+  test('(+) FRESH_AFTER_MS is 150 and the server keeps a screen for less (src/mirror.js TTL_MS)', () => {
+    assert.equal(SYNC.FRESH_AFTER_MS, 150);
+    const src = fs.readFileSync(new URL('../src/mirror.js', import.meta.url), 'utf8');
+    const ttl = Number(/^const TTL_MS = (\d+);/m.exec(src)?.[1]);
+    assert.ok(Number.isInteger(ttl) && ttl > 0, 'the cache TTL is a literal the test can read');
+    assert.ok(ttl < SYNC.FRESH_AFTER_MS, `a capture that starts ${SYNC.FRESH_AFTER_MS} ms after the answer cannot be served from a screen the server read ${ttl} ms or less ago`);
+  });
+});
+
+describe('S1: a capture counts after a refusal only when its request started FRESH_AFTER_MS after the answer (REQ7, fix round 4)', () => {
+  const WHOLE = 'Design\n\n  - one\n  - two';
+  const PASTED = 'Plan:\n\n  - one\n  - two';
+  const partWay = () => ({ status: 409, body: { error: 'screen-changed', typed: 8, draft: text('Design', { sig: sig(7) }) } });
+  const refusedPaste = () => ({ status: 409, body: { error: 'draft-changed', draft: text('typed in the terminal', { sig: sig(9) }) } });
+  /** The box was edited, its push was refused at the clock `r.st.t` (the answer's time) in the way `kind` says. */
+  const stopped = async (kind) => {
+    const r = rig();
+    r.cap(empty());
+    if (kind === 'part-way') { r.answer = partWay; r.type(WHOLE); } else { r.answer = refusedPaste; r.input(PASTED, 'insertFromPaste'); }
+    await r.advance(PUSH_MS);
+    return r;
+  };
+  const value = (kind) => (kind === 'part-way' ? WHOLE : PASTED);
+  const plan = (r, kind) => draftSendPlan({ value: value(kind), screen: r.ds.screen(), cols: 120, partial: r.ds.partial() });
+
+  for (const kind of ['part-way', 'paste']) {
+    test(`(\u2212) ${kind}: seq above the mark but the request started 60 ms after the answer, empty prompt: it does not count (no paste, no note change, Send still refused)`, async () => {
+      const r = await stopped(kind);
+      const answered = r.st.t;
+      const note = r.lastNote();
+      r.ds.capture(empty({ sig: sig(3) }), 120, r.ask(), answered + 60);
+      assert.equal(r.ds.screen(), null);
+      assert.equal(r.ds.needsCapture(), true, 'the page keeps asking for the whole screen');
+      assert.deepEqual(r.lastNote(), note);
+      assert.equal(plan(r, kind).act, 'refuse');
+      assert.equal((await r.ds.send(value(kind))).ok, false);
+      await r.advance(10_000);
+      assert.equal(r.log.puts.length, 1, 'nothing is typed on the strength of it');
+    });
+
+    test(`(+) ${kind}: a capture whose request started 150 ms after the answer counts; 149 does not`, async () => {
+      const r = await stopped(kind);
+      const answered = r.st.t;
+      r.ds.capture(empty({ sig: sig(3) }), 120, r.ask(), answered + 149);
+      assert.equal(r.ds.needsCapture(), true);
+      r.ds.capture(empty({ sig: sig(4) }), 120, r.ask(), answered + 150);
+      assert.equal(r.ds.needsCapture(), false);
+      if (kind === 'part-way') {
+        assert.equal(plan(r, kind).act, 'legacy');
+        assert.equal(r.lastNote().text, "Claude's input is empty now. Send puts your text in.");
+      } else {
+        assert.equal(r.ds.partial(), false, 'a kept paste over an input that reads empty ends: the sync resumes');
+      }
+    });
+
+    test(`(+) ${kind}: the next poll counts after one that did not`, async () => {
+      const r = await stopped(kind);
+      const answered = r.st.t;
+      r.ds.capture(empty({ sig: sig(3) }), 120, r.ask(), answered + 60);
+      assert.equal(r.ds.needsCapture(), true);
+      r.ds.capture(empty({ sig: sig(4) }), 120, r.ask(), answered + 310);
+      assert.equal(r.ds.needsCapture(), false);
+    });
+
+    test(`(\u2212) ${kind}: a capture with no start time never counts`, async () => {
+      const r = await stopped(kind);
+      r.ds.capture(empty({ sig: sig(3) }), 120, r.ask());
+      r.ds.capture(empty({ sig: sig(4) }), 120, r.ask(), Number.NaN);
+      r.ds.capture(empty({ sig: sig(5) }), 120, r.ask(), '9999999999999');
+      assert.equal(r.ds.needsCapture(), true);
+      assert.equal(r.ds.screen(), null);
+    });
+  }
+
+  test('(+) the time is taken again at every refusal: a second stop counts from its own answer', async () => {
+    const r = await stopped('part-way');
+    r.cap(text('Design', { sig: sig(7) })); // the first stop is over: a capture that counts
+    r.answer = () => ({ status: 409, body: { error: 'screen-changed', typed: 0, draft: text('Design', { sig: sig(8) }) } });
+    r.type(''); // the clear of the part stops as well
+    await r.advance(PUSH_MS);
+    const second = r.st.t;
+    assert.equal(r.ds.needsCapture(), true);
+    r.ds.capture(empty({ sig: sig(3) }), 120, r.ask(), second - 100); // started after the first answer, before the second
+    r.ds.capture(empty({ sig: sig(4) }), 120, r.ask(), second + 60);
+    assert.equal(r.ds.needsCapture(), true);
+    r.ds.capture(empty({ sig: sig(5) }), 120, r.ask(), second + 150);
+    assert.equal(r.ds.needsCapture(), false);
+  });
+
+  test('(\u2212) a capture with no refusal to wait for is taken whatever its start time', () => {
+    const r = rig();
+    r.ds.capture(text('hello', { sig: sig(2) }), 120, r.ask(), r.st.t - 10_000);
+    assert.equal(r.ds.screen().text, 'hello');
+    r.ds.capture(text('hello again', { sig: sig(3) }), 120);
+    assert.equal(r.ds.screen().text, 'hello again');
+  });
+});
+
+describe('S2: an emptied box over a kept paste never clears Claude\'s input (REQ7, fix round 4)', () => {
+  const PASTED = 'Plan:\n\n  - one\n  - two';
+  const THEIRS = 'typed in the terminal';
+  const theirs = () => text(THEIRS, { sig: sig(9) });
+  const refused = () => ({ status: 409, body: { error: 'draft-changed', draft: theirs() } });
+  /** The paste was refused because Claude's input holds THEIRS. */
+  const kept = async () => {
+    const r = rig();
+    r.cap(empty());
+    r.answer = refused;
+    r.input(PASTED, 'insertFromPaste');
+    await r.advance(PUSH_MS);
+    return r;
+  };
+  const noPutOfNothing = (r) => assert.deepEqual(r.log.puts.filter((b) => b.text === ''), [], 'no PUT of ""');
+
+  test('(+) the box emptied before any capture that counts: no PUT of "", the box takes Claude\'s text from the first one, the kept state ends, the note goes', async () => {
+    const r = await kept();
+    r.type('');
+    await r.advance(5000);
+    noPutOfNothing(r);
+    assert.equal(r.ds.partial(), 'pasted');
+    r.cap(theirs());
+    await r.advance(5000);
+    noPutOfNothing(r);
+    assert.deepEqual(r.log.sets, [[THEIRS, false]]);
+    assert.equal(r.st.box.value, THEIRS);
+    assert.equal(r.ds.partial(), false);
+    assert.equal(r.lastNote(), null);
+    assert.equal(r.log.puts.length, 1, 'nothing else was typed');
+  });
+
+  test('(+) the box emptied while a counted capture already shows Claude\'s text: no PUT of "", the text is pulled once the user has been quiet', async () => {
+    const r = await kept();
+    r.cap(theirs());
+    r.type('');
+    assert.deepEqual(r.log.sets, [], 'not at the moment of the edit: the user may be about to type');
+    await r.advance(QUIET_MS);
+    noPutOfNothing(r);
+    assert.deepEqual(r.log.sets, [[THEIRS, false]]);
+    assert.equal(r.ds.partial(), false);
+    assert.equal(r.lastNote(), null);
+  });
+
+  test('(+) the box emptied over a counted capture that reads empty: in sync, nothing is typed, the state ends', async () => {
+    const r = await kept();
+    r.type('');
+    r.cap(empty({ sig: sig(3) }));
+    await r.advance(5000);
+    assert.equal(r.ds.partial(), false);
+    assert.equal(r.log.puts.length, 1);
+    assert.deepEqual(r.log.sets, []);
+  });
+
+  test('(\u2212) a capture that does not count changes nothing for an emptied box', async () => {
+    const r = await kept();
+    r.type('');
+    r.ds.capture(theirs(), 120, r.ask(), r.st.t + 60);
+    await r.advance(5000);
+    assert.deepEqual(r.log.sets, []);
+    assert.equal(r.ds.partial(), 'pasted');
+    noPutOfNothing(r);
+  });
+
+  test('(\u2212) typing again before the quiet time is over keeps the kept state: the new text is not typed over Claude\'s', async () => {
+    const r = await kept();
+    r.cap(theirs());
+    r.type('');
+    await r.advance(500);
+    r.type('a new text');
+    await r.advance(10_000);
+    assert.deepEqual(r.log.sets, []);
+    assert.equal(r.st.box.value, 'a new text');
+    assert.equal(r.log.puts.length, 1);
+    assert.equal(r.ds.partial(), 'pasted');
+  });
+
+  test('(\u2212) a part-way stop (typed above 0): the emptied box is pushed as before and clears nika\'s own part', async () => {
+    const r = rig();
+    r.cap(empty());
+    r.answer = () => ({ status: 409, body: { error: 'screen-changed', typed: 8, draft: text('Plan:', { sig: sig(7) }) } });
+    r.type(PASTED);
+    await r.advance(PUSH_MS);
+    assert.equal(r.ds.partial(), true);
+    r.answer = () => ({ status: 200, body: { draft: empty({ sig: sig(4) }), typed: 0 } });
+    r.cap(text('Plan:', { sig: sig(7) }));
+    r.type('');
+    await r.advance(PUSH_MS);
+    assert.deepEqual(r.log.puts.at(-1), { text: '', base: sig(7) });
+    assert.equal(r.ds.partial(), false);
+  });
+
+  test('(\u2212) the kept-paste flag ends with the kept state: afterwards an emptied box is pushed as in 0.5', async () => {
+    const r = await kept();
+    r.cap(theirs());
+    r.type('');
+    await r.advance(QUIET_MS); // the box shows Claude's text and the state is over
+    assert.equal(r.ds.partial(), false);
+    r.answer = () => ({ status: 200, body: { draft: empty({ sig: sig(4) }), typed: 0 } });
+    r.type('');
+    await r.advance(PUSH_MS);
+    assert.deepEqual(r.log.puts.at(-1), { text: '', base: sig(9) }, 'the box is the terminal\'s text, emptied by the user: it clears, as in 0.5');
+  });
+
+  test('(\u2212) after a resume (the input read empty) and a 200, the flag is gone as well', async () => {
+    const r = await kept();
+    r.answer = () => ({ status: 200, body: { draft: text(PASTED, { sig: sig(5) }), typed: PASTED.length } });
+    r.cap(empty({ sig: sig(3) }));
+    await r.advance(1500);
+    assert.equal(r.ds.partial(), false);
+    r.answer = () => ({ status: 200, body: { draft: empty({ sig: sig(6) }), typed: 0 } });
+    r.type('');
+    await r.advance(PUSH_MS);
+    assert.deepEqual(r.log.puts.at(-1), { text: '', base: sig(5) });
+  });
+});
+
+describe('S3: the words for a kept paste (REQ7, fix round 4)', () => {
+  const PASTED = 'Plan:\n\n  - one\n  - two';
+  const NOTE = "Claude's input has other text. Clear it in the terminal and nika copies yours.";
+  const LINE = "Claude's input has other text. Clear it in the terminal, then send again. Nothing was sent.";
+  const PART_NOTE = "nika stopped part-way. Clear Claude's input in the terminal, then Send.";
+  const PART_LINE = "nika stopped part-way in Claude's input. Clear it in the terminal, then send again. Nothing was sent.";
+  const BOX = { top: 30, bottom: 32 };
+
+  test('(+) the note for a kept paste keeps the label and the kind, with its own text', () => {
+    assert.deepEqual(noteView({ kind: 'partial', reason: 'pasted' }), { kind: 'partial', icon: 'warn', label: 'Not copied:', text: NOTE });
+  });
+
+  test('(\u2212) the part-way texts are unchanged: held and empty', () => {
+    assert.deepEqual(noteView({ kind: 'partial', reason: 'held' }), { kind: 'partial', icon: 'warn', label: 'Not copied:', text: PART_NOTE });
+    assert.deepEqual(noteView({ kind: 'partial', reason: 'empty' }), { kind: 'partial', icon: 'warn', label: 'Not copied:', text: "Claude's input is empty now. Send puts your text in." });
+  });
+
+  test('(+) the controller shows the kept-paste note, and Send\'s plan and send() refuse with the kept-paste line', async () => {
+    const r = rig();
+    r.cap(empty());
+    r.answer = () => ({ status: 409, body: { error: 'draft-changed', draft: text('typed in the terminal', { sig: sig(9) }) } });
+    r.input(PASTED, 'insertFromPaste');
+    await r.advance(PUSH_MS);
+    assert.equal(r.lastNote().text, NOTE);
+    r.cap(text('typed in the terminal', { sig: sig(9) }));
+    assert.equal(r.lastNote().text, NOTE);
+    const screen = r.ds.screen();
+    const partial = r.ds.partial();
+    assert.equal(partial, 'pasted');
+    assert.deepEqual(draftSendPlan({ value: PASTED, screen, cols: 120, partial }), { act: 'refuse', message: `${LINE} Your text is kept.` });
+    assert.deepEqual(draftSendPlan({ value: PASTED, screen: null, cols: 120, partial }), { act: 'refuse', message: `${LINE} Your text is kept.` });
+    assert.deepEqual(draftSendPlan({ value: '', screen, cols: 120, partial }), { act: 'refuse', message: LINE });
+    assert.equal(draftSendPlan({ value: PASTED, screen: empty(), cols: 120, partial }).act, 'legacy');
+    const sent = await r.ds.send(PASTED);
+    assert.deepEqual(sent, { ok: false, message: `${LINE} Your text is kept.` });
+  });
+
+  test('(\u2212) the part-way refusals keep today\'s two lines, in the plan and in send()', async () => {
+    const screen = { state: 'text', mode: 'prompt', text: 'Plan:', sig: sig(7), box: BOX, cursorAtEnd: true, suggestion: null, queued: false };
+    assert.deepEqual(draftSendPlan({ value: PASTED, screen, cols: 120, partial: true }), { act: 'refuse', message: `${PART_LINE} Your text is kept.` });
+    assert.deepEqual(draftSendPlan({ value: PASTED, screen: null, cols: 120, partial: true }), { act: 'refuse', message: `${PART_LINE} Your text is kept.` });
+    assert.deepEqual(draftSendPlan({ value: '', screen, cols: 120, partial: true }), { act: 'refuse', message: PART_LINE });
+    const r = rig();
+    r.cap(empty());
+    r.answer = () => ({ status: 409, body: { error: 'screen-changed', typed: 8, draft: screen } });
+    r.type(PASTED);
+    await r.advance(PUSH_MS);
+    assert.equal(r.lastNote().text, PART_NOTE);
+    assert.deepEqual(await r.ds.send(PASTED), { ok: false, message: `${PART_LINE} Your text is kept.` });
+  });
+
+  test('(+) Send\'s own push of a pasted box, refused, says the kept-paste line', async () => {
+    const r = rig();
+    r.cap(empty());
+    r.answer = () => ({ status: 409, body: { error: 'screen-changed', draft: text('typed in the terminal', { sig: sig(9) }) } });
+    r.input(PASTED, 'insertFromPaste');
+    r.ds.beginSend();
+    const out = await r.ds.send(PASTED);
+    r.ds.endSend();
+    assert.deepEqual(out, { ok: false, message: `${LINE} Your text is kept.` });
   });
 });

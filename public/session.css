@@ -240,7 +240,7 @@ button.fit:hover, button.fit[aria-expanded="true"] { border-color: currentColor;
 .problem-alert { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }   /* 0.6.0 (FU-2, C2): the one alert holds the word and the message; a flex row keeps them two columns as they were, so a long message wraps beside the word, not under it */
 .problem { overflow-wrap: anywhere; }
 .shell-hint, .arg-hint { color: var(--text); font-weight: 600; }
-/* the draft sync note (W5, W13): one line under the box. Each state has its own colour, icon and word: paused (amber), not mirrored (ink), on hold (attention pink), cursor (blue), queued (green), suggestion (accent), over 16 KB (danger) */
+/* the draft sync note (W5, W13): one line under the box. Each state has its own colour, icon and word: paused (amber), not mirrored (ink), on hold (attention pink), cursor (blue), queued (green), suggestion (accent), over 16 KB (danger), not copied (magenta) */
 .dnote { display: inline-flex; align-items: flex-start; gap: 6px; padding: 1px 8px 1px 6px; border-radius: var(--r-sm); color: var(--text); background: var(--surface-3); overflow-wrap: anywhere; }
 .dnote .ic { margin-top: 3px; }
 .dnote b { font-weight: 600; }
@@ -251,6 +251,7 @@ button.fit:hover, button.fit[aria-expanded="true"] { border-color: currentColor;
 .dnote[data-k="queued"] { color: var(--busy); background: var(--busy-soft); }
 .dnote[data-k="suggest"] { color: var(--accent); background: var(--accent-soft); }
 .dnote[data-k="over"] { color: var(--danger); background: var(--danger-soft); } /* 0.5.4 LT: a text over 16 KB (not kept, cannot be sent) */
+.dnote[data-k="partial"] { color: var(--m-dontask); background: var(--m-dontask-soft); } /* REQ7: a write stopped part-way; the text is not copied */
 
 /* command palette (spec 9.7): opens upward from the message box, anchored to its left and right edges; focus never leaves the textarea */
 .btn.ghost { border-color: transparent; background: transparent; }
@@ -367,6 +368,7 @@ button.fit:hover, button.fit[aria-expanded="true"] { border-color: currentColor;
 
 /* scrolling Claude's own view (W3): the corner note draws an icon and words, so it lays them out in a row; Claude's view scrolled up has its own colour (accent), nika's own Paused keeps the idle pair */
 .paused-note { display: inline-flex; align-items: center; gap: 5px; }
+.paused-note[data-k="held"] { color: var(--m-plan); background: var(--m-plan-soft); pointer-events: none; } /* REQ7: a drag may end under it */
 .paused-note[data-k="scrolled"] { color: var(--accent); background: var(--accent-soft); }
 
 /* attachments (0.5, W2): a tray of chips above the message box. Every state has its own icon and words as well as its colour; tokens only, so light and dark come along. */

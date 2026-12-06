@@ -115,6 +115,7 @@ function rig(opts = {}) {
     },
     ds: {
       screen: () => state.screen,
+      partial: () => state.partial === true,
       send: async (text) => {
         log.ds.push(['send', text]);
         if (state.pushed) return state.pushed;
@@ -2077,6 +2078,28 @@ describe('Send with attachments: the table of section 6', () => {
     assert.deepEqual(sends(r)[0].json, { ids: [uploadId(1)], base: SIG2 });
   });
 
+  // 0.6.0, REQ7: after a write that stopped part-way, Claude's input holds part of the message: no attachment send goes on top of it
+  test('(-) REQ7: over a part in Claude\'s input, or with a message that was never copied, nothing is pushed and nothing is sent', async () => {
+    const held = rig({ screen: screenOf({ state: 'text', text: 'Design', sig: SIG2 }) });
+    held.io.ds.partial = () => true;
+    await held.add(file('a.md'));
+    await held.att.send('Design and the rest');
+    assert.match(held.log.problem.at(-1)[0], /nika stopped part-way.*Nothing was sent/);
+    await held.att.send('');
+    assert.match(held.log.problem.at(-1)[0], /nika stopped part-way.*Nothing was sent/, 'an empty message must not send the part');
+
+    const cleared = rig();
+    cleared.io.ds.partial = () => true;
+    await cleared.add(file('b.md'));
+    await cleared.att.send('Design and the rest');
+    assert.equal(cleared.log.problem.at(-1)[0], "nika couldn't copy this message into Claude's input, so it can't go with attachments. Remove them, send the text, then add them again.");
+
+    for (const r of [held, cleared]) {
+      assert.deepEqual([sends(r).length, r.log.jobs, r.log.clear], [0, 0, []]);
+      assert.equal(r.chips().length, 1, 'the chip stays');
+    }
+  });
+
   test('(−) W13: the old refusal is gone from the page: no `working` in attach.js, no "when Claude is waiting" line', () => {
     assert.doesNotMatch(code(SRC), /\bworking\b/);
     assert.doesNotMatch(SRC, /Attachments go when Claude is waiting|Wait for this turn to end/);
@@ -2582,7 +2605,7 @@ describe('the hooks in session.js (H6)', () => {
   });
 
   test('(+) the sync is not fed while the tray sends (H4), the tray follows the input being on or off, and boot wires it', () => {
-    assert.match(src, /if \(!ATT\.sending\(\)\) DS\.capture\(M\.draft, cols\);/);
+    assert.match(src, /if \(!ATT\.sending\(\)\) DS\.capture\(M\.draft, cols, r\.seq, r\.t0\);/);
     assert.match(src, /function setInputEnabled\(on, why\) \{[\s\S]*?ATT\.enable\(on\);[\s\S]*?\n\}/);
     assert.match(src, /wireComposer\(\);\s*ATT\.wire\(\);/);
   });

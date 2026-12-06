@@ -12,7 +12,7 @@ import { h, icon, roleTagEl, ctxEl, subStateEl, subagentItemEl, labelEl, placeMe
 import { acView, cleanNote } from './ctx.js';
 import { isApp, appFetch, getJSON, applyTheme, windowCommand } from './api.js';
 import { roleTag, savedPick, subagentView, subagentGroups, subagentHref, SUBAGENT_ID, agentLabelView, subLabelView, joinGroups } from './dash-model.js';
-import { toRenderModel, cutCursor, applyMirror, planSend, planPaste, chunkText, keyForEvent, KEY_LABEL, arrowEcho } from './mirror-render.js';
+import { toRenderModel, cutCursor, applyMirror, planSend, planPaste, chunkText, keyForEvent, KEY_LABEL, arrowEcho, selectedText, createMirrorHold } from './mirror-render.js';
 import { createDraftSync, cleanDraft, cutAt, caretAfter, draftSendPlan, suggestionFor, submitResult, submitMessage, STILL_SENDING, STILL_SENDING_MS, RESTORING_TEXT } from './draft-sync.js';
 import { MODE_META, MODE_TARGETS, modeKey, modeEl, bypassTag, switcherState, modeNote, switchFailure } from './modes.js';
 import {
@@ -24,7 +24,7 @@ import { openEndDialog } from './end-dialog.js';
 import { paletteQuery, cleanCommands, paletteView, commandsButton, shouldFetch, sourceLabel, insertion, moveActive } from './palette.js';
 import { isMac, isTextEntry, wantsHelp, wantsBack, wantsHistToggle, navKey, backHint, helpHint, histHint, passKeyLabel, openShortcuts, wireWindowKeys } from './shortcuts.js';
 import { panelSize, panelFrame, createFitPlanner, fitPanelView, stillOffSay, remeasure, hiddenRows, fillSize, drawnScale, roomStep, refitFrom, createRedrawHold, HOLD_POLL_MS, REFIT_MS, GROW_IDLE, growStep, growRebase, growAsk, scaleRows, growWanted } from './fit-ui.js';
-import { createScrollPlanner, routeFor, wheelRows, scrollGate, viewRowsOf, pageRowsOf, refusalLine, noteView, scrolledSay, NOTE_MS } from './scroll.js';
+import { createScrollPlanner, routeFor, wheelRows, scrollGate, viewRowsOf, pageRowsOf, refusalLine, noteView, scrolledSay, heldSay, NOTE_MS } from './scroll.js';
 import { createGlideArm, frameOf, glideFrom, matrixY, paneWriteDisarms, GLIDE_MS } from './glide.js';
 import { panelOf, cropOf, layoutOf, INPUT_TEXT, CROP_TEXT } from './crop.js';
 import { createAttachTray } from './attach.js';
@@ -1611,7 +1611,7 @@ function startHistoryPoll() {
 
 // ---- terminal mirror ---------------------------------------------------------------------------------------------
 
-const M = { etag: null, timer: 0, busy: false, gone: false, frozen: false, errors: 0, cols: 0, rows: 0, fatal: false, inputOff: false, sent: 0, waiters: [], body: null, draft: null, cut: null, crop: null, stripKind: null, typedAt: 0, typingSent: 0 };
+const M = { etag: null, timer: 0, busy: false, gone: false, frozen: false, errors: 0, cols: 0, rows: 0, fatal: false, inputOff: false, sent: 0, waiters: [], body: null, draft: null, cut: null, crop: null, stripKind: null, typedAt: 0, typingSent: 0, sel: null, stale: false, escUsed: false, heldSaid: false };
 
 function setLive(state, text) {
   $('term-head').dataset.s = state;
@@ -1692,6 +1692,7 @@ function recovered() {
  * Claude's box and footer, or the strip, without waiting for the next capture).
  * 0.5.1 E: while nika's own panel answers what Claude asks (crop.js), the mirror also ends above Claude's version of it, at the smaller of that row and the cut. M.crop is
  * the crop drawn ({ top, kind } or null). It never feeds M.cut, so the fit (F11, F16) sees exactly the input-box cut it saw before.
+ * REQ7: while the user selects in the rows (M.sel.held()) they are neither rebuilt nor moved; M.stale says a draw is owed (holdChanged).
  */
 function drawMirror() {
   const body = M.body;
@@ -1701,11 +1702,16 @@ function drawMirror() {
   M.cut = on ? cut : null;
   M.crop = cropFor(body, M.cut);
   const end = M.crop?.top ?? M.cut;
-  applyMirror($('term-rows'), toRenderModel(body, { cutAt: end }), cutCursor(body.cursor, end));
+  const held = M.sel?.held() === true;
+  M.stale = held;
+  if (!held) {
+    applyMirror($('term-rows'), toRenderModel(body, { cutAt: end }), cutCursor(body.cursor, end));
+    M.drawnCols = body.cols; // the width a copy of these rows is read with
+  }
   paintStrip(M.crop?.kind ?? (M.cut !== null ? 'input' : null));
   renderLayout(); // R2: the column's layout follows the crop, before the pin below, so the pin applies to the new layout
   const term = $('term');
-  if (!M.frozen) term.scrollTop = term.scrollHeight;
+  if (!M.frozen && !held) term.scrollTop = term.scrollHeight;
 }
 
 /**
@@ -1775,13 +1781,13 @@ function handleCapture(r) {
     drawMirror();
     if (glide?.act === 'glide') {
       try {
-        startGlide(glide);
+        if (!M.sel?.held()) startGlide(glide); // REQ7: held rows are the old screen: nothing slides
       } catch {
         endGlide();
       }
     }
     try {
-      if (!ATT.sending()) DS.capture(M.draft, cols); // the box holds placeholders for a moment while attachments go in: no paused note then
+      if (!ATT.sending()) DS.capture(M.draft, cols, r.seq, r.t0); // the box holds placeholders for a moment while attachments go in: no paused note then
       renderSuggestion(); // the placeholder follows the screen's draft
     } catch {
       // the mirror keeps working without the sync
@@ -1802,7 +1808,7 @@ function handleCapture(r) {
     } catch {
       // the mirror keeps working without scrolling
     }
-    if (!M.frozen) term.scrollTop = term.scrollHeight; // a paused mirror still applies captures but keeps the reader's place
+    if (!M.frozen && !M.sel?.held()) term.scrollTop = term.scrollHeight; // a paused or held mirror still applies captures but keeps the reader's place
     return;
   }
   if (r.status === 404) {
@@ -1845,12 +1851,14 @@ async function tickMirror() {
   const sent = M.sent;
   const t0 = Date.now();
   try {
-    const headers = M.etag ? { 'If-None-Match': `"${M.etag}"` } : {};
+    const headers = M.etag && !DS.needsCapture() ? { 'If-None-Match': `"${M.etag}"` } : {};
     if (M.typedAt > M.typingSent) { // 0.5.4 AC (design 2.3): the first capture after an edit of nika's box tells the server the user is typing; once per edit
       headers['X-Nika-Typing'] = '1';
       M.typingSent = M.typedAt;
     }
     const r = await call(`/api/app/pane/${encodeURIComponent(paneId)}/capture`, { headers });
+    r.seq = sent; // the number of this capture's request, for the draft sync (REQ7); a capture the redraw hold keeps back keeps it
+    r.t0 = t0; // and when it left, on the clock the sync's `now` reads (Date.now): the sync counts a capture after a refusal only if it left FRESH_AFTER_MS after the answer (the server keeps a screen for 100 ms)
     let applied = true; // R2 #7: a capture the redraw hold kept back was not drawn, so it is no look at where a mode switch stopped
     try {
       applied = handleHeld(r, sent) !== false;
@@ -1869,6 +1877,7 @@ async function tickMirror() {
 }
 
 function jumpToLive() {
+  M.sel?.release(); // REQ7: live again means the selection goes and the newest capture is drawn
   const term = $('term');
   M.etag = null;
   term.scrollTop = term.scrollHeight;
@@ -2079,7 +2088,7 @@ function fitResizes() {
 function fitResize() {
   const next = fitProbe();
   if (next && !remeasure(FIT.frame, next)) {
-    if (!M.frozen) $('term').scrollTop = $('term').scrollHeight;
+    if (!M.frozen && !M.sel?.held()) $('term').scrollTop = $('term').scrollHeight;
     return;
   }
   fitCommit();
@@ -2462,9 +2471,9 @@ function scrollCall(body) {
   return call(`/api/app/pane/${encodeURIComponent(paneId)}/scroll`, { method: 'POST', json: body, signal: ctl.signal }).finally(() => clearTimeout(timer));
 }
 
-/** Jump to live and the corner note follow nika's own Paused (M.frozen) and Claude's scrolled-up view (SC.scrolled): each state its own colour (data-k), icon and words. */
+/** Jump to live and the corner note follow a selection held in the rows (REQ7), nika's own Paused (M.frozen) and Claude's scrolled-up view (SC.scrolled): each state its own colour (data-k), icon and words. */
 function renderNote() {
-  const v = noteView({ frozen: M.frozen, scrolled: SC.scrolled });
+  const v = noteView({ frozen: M.frozen, scrolled: SC.scrolled, held: M.sel?.picked() === true });
   const el = $('paused-note');
   $('jump-live').hidden = !v.jump;
   el.hidden = v.note === null;
@@ -2739,7 +2748,7 @@ async function sendComposer() {
   if (ATT.pending()) return ATT.send(composer().value); // chips under the box: the text and the files go together (attach.js)
   const value = ta.value;
   // the box is mirrored in Claude's input box: when the screen already holds this text only Enter goes out, else the text is copied over first (design W5, section 4)
-  const route = draftSendPlan({ value, shell: S.on, screen: DS.screen(), cols: M.cols, footerKnown: W.confirmed === true && W.mode !== 'unknown' }); // an unknown footer (a menu, Claude's agent list) and no readable box: refused before any key is typed
+  const route = draftSendPlan({ value, shell: S.on, screen: DS.screen(), cols: M.cols, footerKnown: W.confirmed === true && W.mode !== 'unknown', partial: DS.partial() }); // an unknown footer (a menu, Claude's agent list) and no readable box: refused before any key is typed
   if (route.act === 'refuse') {
     showProblem(route.message, 'error'); // nothing is sent and the text stays in the box
     return;
@@ -2899,6 +2908,7 @@ const DS = createDraftSync({
   keep: putKept,
   fetchKept: getKept,
   announce,
+  captureSeq: () => M.sent,
 });
 
 // ---- attachments (0.5, design W2): chips under the message box; the logic and the copy: attach.js ----------------------------
@@ -3160,11 +3170,49 @@ function setPass(on, keepFocus = false) {
   }
 }
 
-/** Ctrl+Shift+C in the mirror: the selected text goes to the clipboard. Only a selection that lies inside the mirror counts. */
+// ---- selecting and copying in the mirror (0.6.0, REQ7) ----------------------------------------------------------------
+
+/** The hold on the rows changed: the corner note follows, and what was kept back is drawn at once (an unchanged screen would never redraw it). */
+function holdChanged() {
+  renderNote();
+  const picked = M.sel?.picked() === true; // the announcement follows the selection, as the note does: a press that selects nothing says nothing
+  if (picked !== M.heldSaid) {
+    M.heldSaid = picked;
+    announce(heldSay(picked)); // once per change, never per selectionchange
+  }
+  if (M.stale && M.sel.held() !== true) drawMirror();
+}
+
+/**
+ * Escape ends the hold: the selection goes. The press is used up on that: it reaches nothing else, Claude least of all, and
+ * neither do its repeats (Type into pane has no repeat check of its own).
+ */
+function holdKey(e) {
+  if (e.key !== 'Escape') return;
+  const picked = M.sel?.picked() === true;
+  if (!e.repeat) M.escUsed = picked; // a new press belongs to the hold only when there is a selection to end
+  if (!picked && !M.escUsed) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (picked) M.sel.release();
+}
+
+/** A copy that starts in the mirror takes the clean text of the selected rows (mirror-render.js), as text/plain only. Any other copy is the browser's. */
+function copyEvent(e) {
+  const sel = document.getSelection();
+  if (!sel || sel.isCollapsed || !$('term').contains(sel.anchorNode)) return;
+  const text = selectedText(sel, $('term-rows'), M.drawnCols ?? M.cols);
+  if (text === null) return;
+  e.preventDefault();
+  e.clipboardData.setData('text/plain', text);
+}
+
+/** Ctrl+Shift+C in the mirror: the selected rows go to the clipboard as clean text. Only a selection that lies inside the mirror counts. */
 async function copySelection() {
   const sel = document.getSelection();
   const term = $('term');
-  const text = sel && !sel.isCollapsed && term.contains(sel.anchorNode) && term.contains(sel.focusNode) ? sel.toString() : '';
+  const inside = sel && !sel.isCollapsed && term.contains(sel.anchorNode) && term.contains(sel.focusNode);
+  const text = (inside && selectedText(sel, $('term-rows'), M.drawnCols ?? M.cols)) || '';
   if (!text) {
     showProblem('Select text in the terminal first, then press Ctrl+Shift+C to copy it.', 'warn', 3000);
     return;
@@ -3238,7 +3286,7 @@ function wireTyping() {
 
 function wireComposer() {
   const ta = composer();
-  ta.addEventListener('input', () => { grow(); updateChip(); DS.edited(); sizeLineGone(); });
+  ta.addEventListener('input', (e) => { grow(); updateChip(); DS.edited(e.inputType); sizeLineGone(); });
   ta.addEventListener('compositionstart', () => DS.composition(true));
   ta.addEventListener('compositionend', () => DS.composition(false));
   ta.addEventListener('keydown', (e) => {
@@ -3285,6 +3333,9 @@ function wireTerminal() {
   term.addEventListener('scroll', () => setFrozen(term.scrollHeight - term.scrollTop - term.clientHeight >= 8));
   $('jump-live').addEventListener('click', jumpToLive);
   wireScroll();
+  M.sel = createMirrorHold({ doc: document, win: window, box: $('term-rows'), changed: holdChanged });
+  document.addEventListener('keydown', holdKey, true);
+  term.addEventListener('copy', copyEvent);
   $('over-retry').addEventListener('click', () => {
     M.gone = false;
     M.fatal = false;

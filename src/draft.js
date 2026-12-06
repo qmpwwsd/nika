@@ -159,7 +159,7 @@ function splitRow(body, start) {
  * exactly `w` cells followed by a hard newline (the newline reads as a space); a full row that is one word of exactly `w` followed
  * by a space and a word, and the same at a wide junction (read as a cut word: the space is lost); a double space at a wrap (it
  * reads as one); a full row, a space and a word that does not fit behind it (Claude draws an empty row between; it reads as
- * newlines). The page adopts a misread text after the 409, so the next replace writes it back: one character is really changed.
+ * newlines). Since 0.6.0 (REQ7) the page does not adopt a misread text after that 409: it keeps the user's and says so.
  */
 function joinRows(bodies, w) {
   let text = bodies[0];

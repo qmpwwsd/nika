@@ -929,6 +929,10 @@ the other control routes. Checks and steps, in this order (every step fails clos
 A key send that fails (for example 429, or a tmux error) stops the sequence and answers that status and body plus the `draft` of one
 more fresh read (best effort). Every key counts toward the keys route's 20 requests per second per pane.
 
+**`typed` on a refusal (0.6.0, REQ7).** An answer other than 200 that comes after this write sent a key (or after a key send that failed
+with a 5xx, which may have landed) also carries `typed`: the characters of the request's text that went out, `0` when only keys that
+clear or probe did. A refusal without `typed` changed nothing in Claude's input.
+
 **`draft` in the answers.** It is the parse the page needs for its next `base` (an object of the capture's shape, with `edit`, or
 `null`); it is the only draft-derived data the server returns, and it is the screen's, never the request's text.
 - Present: the 200s, 409 `draft-unreadable` (with `reason`), `draft-changed`, `screen-changed` (`null` when the box is gone or the
@@ -938,7 +942,25 @@ more fresh read (best effort). Every key counts toward the keys route's 20 reque
 - Absent: 400, 404, 409 `busy-switching`, a failed capture, and `not-idle`, `mode-unknown` and `input-unreadable` of steps 4 and 5
   (nothing was read or nothing is a plain box) and `not-idle` of the registry-state check right before an `Escape`.
 
-The page adopts the `draft` of `draft-changed`, `screen-changed` and `draft-mismatch`: the terminal wins. It does **not** adopt the
+The page adopts the `draft` of `draft-changed`, `screen-changed` and `draft-mismatch` when the answer carries no `typed` (nothing was
+sent): the terminal wins, **except for a pasted text (0.6.0, REQ7, owner answer 2026-12-06)**. A box that holds a paste or a drop (an `input`
+event of inputType `insertFromPaste` or `insertFromDrop`) that no 200 of the sync has carried yet is kept as below, whether the user typed
+on or not: the `Not copied` note ("Claude's input has other text. Clear it in the terminal and nika copies yours."), nothing typed over
+Claude's input, Send refusing ("Claude's input has other text. Clear it in the terminal, then send again. Nothing was sent. Your text is
+kept."). The mark ends at a 200 of the sync, a clear, a Send or a box that reads like the screen, and a capture that counts (below) and
+reads an empty input ends the state, so the sync types the text (a second push waits 1 s after a refusal). Emptying the box in this state
+never pushes `""`: nika typed nothing, so it has no part of its own to clear, and an empty push would clear the terminal's text. After the
+usual 1.5 s of quiet the box takes Claude's text from the first capture that counts, the note goes and the state ends: the terminal wins,
+as for a typed edit. (After a part-way stop, `typed` above `0`, an emptied box is still pushed and clears nika's own part.) Typed edits
+are never marked: the terminal wins there, as in 0.5.
+**With `typed` (0.6.0, REQ7)**, a `screen-changed` or `draft-mismatch`, and any refusal with `typed` above
+`0`, never replaces the message box: it keeps the user's text, says it was not copied (the `Not copied` note), types nothing over what
+Claude's input holds, and Send refuses until that input is empty (the text then goes by one paste) or reads like the box. Only a
+capture whose request left after that answer came, and at least 150 ms later (the server keeps a screen for 100 ms, so a poll right
+after the answer may get the refusal's own screen again), says what the input holds: an older or an earlier one, and the answer's own
+`draft`, do not count, and until such a capture the page sends no `If-None-Match`. Both times come from one clock, the page's
+`Date.now()`: the request's start and the moment the answer was settled. The page
+does **not** adopt the
 `draft` of `clear-stopped` (that text is half-cleared by nika itself): it keeps its text and tries again. For `cursor-not-at-end` it
 keeps its text, shows the `Cursor` note and tries again after 3 s.
 
@@ -958,7 +980,7 @@ the code only. The route exists on the app tier only.
 The message box's unsent text that the draft sync did not copy into Claude's input, kept for the session window so that it is back when the window opens
 again (ADR 0016, amendment 2026-11-20; `docs/security.md`, the LT rows). It is the text outside the sync's envelope (step 8 above: over 1024 characters,
 over 12 newlines or 13 rows, a long run of spaces), text the draft route refused with `400`, text that waits (no readable box, a paused sync, a held or
-failing write) and text the page itself put back. The text sits in the pane's tray in memory (the attachment store, AT above): **one text and its Shell
+failing write, a write that stopped part-way) and text the page itself put back. The text sits in the pane's tray in memory (the attachment store, AT above): **one text and its Shell
 flag per pane**, bound to the pane's project key and to the Claude in the pane like the tray's files (pid or session, so `/clear` and `/compact` keep it),
 and it goes when the tray goes (the session ends, another Claude or project claims the pane, an app restart, or the 65th tray forgets the oldest). App tier
 only (the browser tier answers `404`). **Memory only:** nothing of the text is written to disk, put in argv or env, served on :3335 or logged (a store

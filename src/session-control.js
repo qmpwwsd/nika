@@ -984,15 +984,24 @@ export function createSessionControl({
    * Every answer that has a box carries `draft` (the parse plus `edit`): 200 { draft, typed }, 409 not-idle | mode-unknown |
    * input-unreadable | draft-unreadable { reason } | draft-changed | screen-changed | draft-mismatch | cursor-not-at-end |
    * clear-stopped, 400 invalid, or a failed capture or key send's own status and body.
+   * A refusal that comes after a key went out (or after a key send that failed with a 5xx, which may have landed) also carries `typed` (REQ7): the
+   * characters of this write's text that went out, 0 when only keys that clear or probe did. Claude's input may then hold a part of nika's own
+   * text, so the page keeps the user's text and does not take the screen's draft over it. No `typed`: this write changed nothing.
    */
   function writeDraft(pane, body) {
     const bad = checkDraftBody(body);
     if (bad) return Promise.resolve(bad);
     const { base } = body;
     const text = body.text.replace(/[ \t]+$/, ''); // trailing spaces are invisible on screen and never read back: they are not typed
+    let typed = 0; // characters of the text that went out
+    let keyed = false; // a key of any kind went out
     return exclusive(pane, async (ctx) => {
-      const { view, reply, refused, check, press, idleNow, intake } = draftTools(pane, ctx);
-      let typed = 0;
+      const { view, reply, refused, check, press: tap, idleNow, intake } = draftTools(pane, ctx);
+      const press = async (keyBody) => {
+        const res = await tap(keyBody);
+        if (res === null || res.status >= 500) keyed = true; // a tmux error may come after the key landed
+        return res;
+      };
       let onScreen = ''; // what the box should hold now, in the page's form (a `!` box reads `!` + its text)
 
       // Waits up to `ms` (steps of draftPollMs, counted by the sleeps, not by a clock): every poll is a pre-key check;
@@ -1151,10 +1160,12 @@ export function createSessionControl({
         const parts = chunks(part);
         for (let k = 0; k < parts.length; k += 1) {
           if (k > 0) await sleep(chunkGapMs);
-          const res = await send([onScreen], /[\n\t]/.test(parts[k]) ? { paste: parts[k] } : { text: parts[k] });
+          const gate = (await check([onScreen])).res;
+          if (gate) return gate;
+          const res = await press(/[\n\t]/.test(parts[k]) ? { paste: parts[k] } : { text: parts[k] });
+          if (!res || res.status >= 500) typed += [...parts[k]].length;
           if (res) return res;
           onScreen += parts[k];
-          typed += [...parts[k]].length;
         }
         return null;
       };
@@ -1211,7 +1222,7 @@ export function createSessionControl({
       if (back.res) return back.res;
       if (back.rows) return { status: 200, body: { draft: await view(back.seen), typed } };
       return reply(409, 'draft-mismatch', back.lastSeen);
-    });
+    }).then((res) => (keyed && res.status !== 200 ? { status: res.status, body: { ...res.body, typed } } : res));
   }
 
   /**

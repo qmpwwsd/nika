@@ -635,6 +635,8 @@ Grid per line: old no (3.5em) · new no (3.5em) · marker (1.5em) · text. Mono 
 |---|---|
 | live | rows rendered from capture; cursor block; header "● Live · 92 × 30" |
 | paused | user scrolled up > 8 px from bottom: header dot turns to an amber square + "Paused"; "Jump to live ↓" button bottom-right; new captures are applied but scroll position is kept |
+| held (0.6.0, REQ7) | while the mouse is down on the mirror's rows, or a selection lives in them, the rows are not redrawn (captures keep coming and the newest is kept); the corner note says "Held while you select" (`i-copy`, section 9.15), the change is announced once (section 9.15) and "Jump to live" shows; it ends when the selection collapses, on Escape (that press only ends the hold, section 4.3) or on Jump to live, and the newest capture is drawn then |
+| copy (0.6.0, REQ7) | copying a selection that starts in the mirror (the browser's copy, or Ctrl+Shift+C) puts plain text only on the clipboard: only the selected rows (never nika's strip), without the pad spaces at the end of rows, with indentation and blank rows kept; a row that is plainly the wrapped rest of the row above (a deeper hanging indent, no list marker, the next word would not have fitted) is joined to it, and when unsure the line break stays |
 | passthrough | 2 px `--accent` inset outline + accent banner "Typing goes to pane %12. Ctrl+] to stop." |
 | input box mirrored (0.5) | with a readable draft and Type into pane off, the rows from Claude's input box down are not drawn (Claude's prompt suggestion is a row of that box, so it is cut with it and the message box shows it as its placeholder); a one-row strip "Input box · mirrored in the message box below" ends the mirror (§9.12) |
 | unfocused | cursor becomes a hollow outline |
@@ -1197,7 +1199,7 @@ empty (owner decision 2026-11-09). One pure function holds the rules: `composerK
 | Enter | send text + Enter (empty box: Enter alone); a held Enter sends once; not while a prompt is open (§9.5). **(0.5, W13)** Also while Claude works: Claude queues the message (§9.12) | Enter |
 | Shift+Enter | new line | Enter (no distinction in a terminal) |
 | Esc | closes the model popover, then the palette; else sends Escape (a held Esc sends once) | Escape |
-| Ctrl+C | with a selection: the browser's (copy on Linux); while Claude works: Stop (`/stop` route, §9.4); otherwise nothing is sent and the problem line says why for 3 s | C-c |
+| Ctrl+C | with a selection: the browser's (copy on Linux; of a mirror selection the clean text of section 3.9, 0.6.0); while Claude works: Stop (`/stop` route, §9.4); otherwise nothing is sent and the problem line says why for 3 s | C-c |
 | Shift+Tab | sends BTab: Claude's next permission mode (a held key sends once); nothing is sent before the window has read the pane once, or while it is gone or tmux fails (the pane's reason shows for 3 s, such as "Connecting to the pane…"), while a prompt is open (§9.5), or while a mode switch runs ("Wait for the mode switch to finish.") | BTab |
 | Tab | moves focus forward (palette option active: inserts it). **(0.5)** In an empty box that shows Claude's suggestion as its placeholder, a bare Tab accepts it instead (§9.12; a held key accepts once). Once it is accepted the box holds text, so Tab moves focus again: the box is not a keyboard trap (WCAG 2.1.2). Ctrl+Shift+Tab always moves back | Tab |
 | Ctrl+Shift+Tab | moves focus back, to the Shell toggle | not sent (not on the allow-list) |
@@ -1205,7 +1207,7 @@ empty (owner decision 2026-11-09). One pure function holds the rules: `composerK
 | Home End PgUp PgDn ⌫ Del | edit the box. **(0.5, W3)** The terminal mirror, focused with Type into pane off, scrolls Claude's view with PgUp, PgDn, Home and End instead (below, §9.15) | sent as KEY_NAME |
 | Ctrl+U/K/A/E/L/R | box editing | sent as C-u … C-r |
 | Ctrl+W | Linux: closes the window (§4.1); macOS: left to the browser | sent as C-w (Close is not a window key here) |
-| Ctrl+Shift+C | **(0.4.0)** left to the text field (no engine copies with it there), never Stop; Ctrl+C is Stop only with nothing selected | **(built amendment 2026-11-13 (0.4.0, F2))** copies the text selected in the mirror to the clipboard; sends nothing. "Select text in the terminal first, …" (3 s) when nothing in the mirror is selected |
+| Ctrl+Shift+C | **(0.4.0)** left to the text field (no engine copies with it there), never Stop; Ctrl+C is Stop only with nothing selected | **(built amendment 2026-11-13 (0.4.0, F2))** copies the text selected in the mirror to the clipboard (since 0.6.0 as clean text, section 3.9); sends nothing. "Select text in the terminal first, …" (3 s) when nothing in the mirror is selected |
 | Ctrl+Q, Ctrl+=, Ctrl++, Ctrl+-, Ctrl+0 (Linux) | window keys (§4.1) | window keys (§4.1), not sent to the pane and no "Not sent" message |
 | Ctrl+] | enter passthrough | **leave** passthrough (the only key nika keeps) |
 | ⌘ shortcuts (macOS) | app shortcuts | still app shortcuts (not sent) |
@@ -1227,6 +1229,8 @@ Leaving passthrough: Ctrl+], the banner's "Stop" button, clicking outside the mi
 ### 4.3 Esc ladder
 
 Esc closes the **nearest nika layer**; only when nothing is open does it reach the pane.
+
+**(0.6.0, REQ7)** Before all of the steps below: while a selection is held in the live terminal, Esc only ends that hold. That press and its repeats reach nothing else: not the pane, and not an open menu or dialog, which the next press closes.
 
 1. Open row menu → close it, focus its button.
 2. Open dialog (rules, spawn, palette, confirm) → cancel it, focus the opener. Not while a write is in flight.
@@ -2053,6 +2057,7 @@ words of the panel's kind); the input-box cut above is unchanged and stays what 
 | cursor | `i-window` | `--fit-other` on `--fit-other-soft` | **Cursor:** Claude is working and the cursor in its input is not at the end. Move it to the end in the terminal, or wait: your text goes in when Claude waits. | the last write was refused with 409 `cursor-not-at-end`: Claude is not idle, its cursor is on an earlier row of its box, and only `Escape` could clear that (it would interrupt the turn); tried again every 3 s. Like the hold note it survives a `busy-switching` or 429 answer (0.5, final review) |
 | queued | `i-send` | `--busy` on `--busy-soft` | **Queued:** Claude takes your message at its next step. | both boxes are empty and in sync and Claude's box shows its queued-messages placeholder (`draft.queued`, `api-app.md`): Claude holds a message nika sent while it works. Never together with the suggest note (Claude's queued placeholder is no suggestion) |
 | suggest | `i-kbd` | `--accent` on `--accent-soft` | **Suggestion:** Tab or → accepts what Claude suggests. | the message box and Claude's input box are in sync, both empty, and Claude's box shows a prompt suggestion (below) |
+| partial | `i-warn` | `--m-dontask` on `--m-dontask-soft` | **Not copied:** nika stopped part-way. Clear Claude's input in the terminal, then Send. When Claude's input is empty: **Not copied:** Claude's input is empty now. Send puts your text in. For a kept paste (reason `pasted`): **Not copied:** Claude's input has other text. Clear it in the terminal and nika copies yours. | (0.6.0, REQ7) a write stopped after nika had sent keys, so Claude's input may hold a part of the text. The message box keeps the user's text, nothing is typed over the part and the screen's text is never pulled over the box; emptying the box still clears Claude's input. It goes when Claude's input reads like the box, or after a Send; the over note wins over it. The same state keeps a pasted or dropped text whose push Claude's input refused (a 409 with a draft and no `typed`; owner answer 2026-12-06): it also goes when a capture that counts reads Claude's input empty, and the sync then types the text; an emptied message box does not push `""` there, and after the 1.5 s quiet it takes Claude's text from the first capture that counts, which ends the state (a part-way stop still pushes it). A capture counts only when its request left after the refusal's answer and at least 150 ms later (the server keeps a screen for 100 ms). Typed text is not kept this way: the terminal wins |
 
 The reasons: `pasted` "a pasted block nika can't read back"; `tall` "a draft longer than 14 rows"; `trailing` "text that ends in
 spaces"; `history` "a prompt-history entry"; `layout` "text nika can't read back exactly" (a row shape nika does not know, or a wrap that could be read two ways: a word cut at the box width looks the same as two long words with a space between them, and nika does not guess). While paused the message box stays
@@ -2102,7 +2107,7 @@ pane's width, no control character but newline and tab; `public/draft-sync.js` `
 | no answer | "nika did not answer." |
 | anything else | "nika couldn't accept the suggestion." |
 
-A refusal that carries a `draft` is adopted like any other 409 of the sync (the terminal wins); the suggestion then follows the screen.
+A refusal that carries a `draft` is adopted like a 409 of the sync that sent no key (the terminal wins); the suggestion then follows the screen.
 
 **Send** (after the permission-prompt gate of §9.5; the text is the message box's, Shell adds its `!`). Claude working does not gate Send:
 Claude queues the message. Every Send ends in one `Enter` through `POST /api/app/pane/:id/submit` (W13), never the keys route: the server
@@ -2116,6 +2121,9 @@ last saw or just wrote), only while Claude's input still reads that. What "Enter
 | text that fits | readable, different | copies the text into Claude's input first (`PUT …/draft`), then `Enter` against the `sig` of that write; a copy that fails sends no `Enter` and shows its line, and the text stays |
 | text that does not fit | readable and empty (prompt mode) | as before 0.5: one paste, then `Enter` |
 | text that does not fit | readable with other text | refused: "Claude's input already holds text; it would be sent together with yours. Clear it in the terminal or shorten your message." |
+| any | (0.6.0, REQ7) after a write that stopped part-way: other text, no readable box, or no screen that counts since the stop yet (one whose request left at least 150 ms after the answer) | refused: "nika stopped part-way in Claude's input. Clear it in the terminal, then send again. Nothing was sent. Your text is kept." (an empty message box: the same without the last sentence) |
+| any | (0.6.0, REQ7) after a push of a pasted text that Claude's input refused: other text, no readable box, or no screen that counts since the refusal yet | refused: "Claude's input has other text. Clear it in the terminal, then send again. Nothing was sent. Your text is kept." (an empty message box: the same without the last sentence) |
+| text | (0.6.0, REQ7) after such a write, in a screen asked for after the stop: readable and empty again (prompt mode) | one paste, then `Enter`; the sync never types that text again |
 | text | unreadable | refused: "Claude's input holds <reason>. Send or clear it in the terminal." |
 | text | no plain box, footer known | as before 0.5 (the paste or Shell path through the keys route, which types the text), then the guarded `Enter` with no `base` |
 | text, Shell text, or an empty box | no plain box and the footer unknown (a menu, Claude's agent list, the shells pill) **(0.5, F1)** | refused before any key: "nika can't read Claude's input box right now (a menu may be open). Nothing was sent. Your text is kept." (for an empty box the line ends at "Nothing was sent.") The legacy road would type the text before the submit route could refuse, and a typed key there leaves the pill or runs as a message (`claude-tui.md` §1). Shell on with an empty box still does nothing (§9.6) |
@@ -2745,6 +2753,7 @@ view or not read yet, nothing at all.
 | scrolled up (Paused) | at the bottom | `i-pause`, "Paused while you scroll", `--idle` on `--idle-soft` | shown: native bottom |
 | at the bottom | scrolled up | `i-up`, "Scrolled up in Claude's view", `--accent` on `--accent-soft` | shown: native bottom, then `{ to: 'bottom' }` |
 | scrolled up | scrolled up | the "Scrolled up" note (it says more) | shown: both |
+| a selection in the rows (0.6.0, REQ7) | any | `i-copy` (its own icon: Paused uses `i-pause`, Scrolled up `i-up`), "Held while you select", `--m-plan` on `--m-plan-soft`; it wins over the notes above | shown: ends the selection, then as above |
 
 Claude's view counts as scrolled when the capture's `scrolled` is true (Claude's own pill is on screen); after a request the route's
 answer sets it at once. Jump to live returns the mirror to the bottom and column 0, sends `{ to: 'bottom' }` when Claude is scrolled, and
@@ -2753,7 +2762,10 @@ column without moving focus. The header stays "Live · C × R" when only Claude 
 the mirror is still the live screen. Claude's pill row stays in the mirror (an honest copy of the screen). Contrast: both note pairs are in §5.1.
 
 **Announcements** (polite, only on a change of `scrolled`): "Scrolled up in Claude's view. Jump to live returns to the bottom." and "Back
-at the live bottom."
+at the live bottom." A selection held in the rows (0.6.0, REQ7) is announced the same way, once per change and never per
+`selectionchange`: "Held while you select. Escape or Jump to live returns to the live view." when a selection starts to hold the rows and
+"Back at the live view." when it ends. A press that selects nothing says nothing. Also: the sprite of `session.html` carries `i-copy`, an
+exact copy of the one in `index.html`.
 
 **When it does not go.** A refusal drops the queue (never keys behind a refusal) and shows one fixed line, at most once per 3 s, in the
 problem slot (warning, 3 s). The server's words never show:

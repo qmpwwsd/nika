@@ -109,11 +109,12 @@ export function refusalLine({ status, code } = {}) {
 
 /**
  * What the corner of the mirror shows for nika's own Paused (`frozen`: the mirror's overflow is scrolled up) and Claude's scrolled-up
- * view (`scrolled`): { jump, note }. Jump to live shows while either holds. The note is { kind, icon, text } (icon: a symbol of
+ * view (`scrolled`), or for a selection held in the rows (`held`, REQ7, which wins): { jump, note }. Jump to live shows while any holds. The note is { kind, icon, text } (icon: a symbol of
  * session.html's sprite), or null; Claude's view being scrolled says more than Paused, so it wins. Each state has its own colour
  * (session.css, data-k), icon and words, never colour alone.
  */
-export function noteView({ frozen, scrolled } = {}) {
+export function noteView({ frozen, scrolled, held } = {}) {
+  if (held === true) return { jump: true, note: { kind: 'held', icon: 'copy', text: 'Held while you select' } }; // REQ7: the rows stand still under a selection; its own icon (Paused: pause, Scrolled up: up)
   if (scrolled === true) return { jump: true, note: { kind: 'scrolled', icon: 'up', text: "Scrolled up in Claude's view" } };
   if (frozen === true) return { jump: true, note: { kind: 'paused', icon: 'pause', text: 'Paused while you scroll' } };
   return { jump: false, note: null };
@@ -121,6 +122,9 @@ export function noteView({ frozen, scrolled } = {}) {
 
 /** The polite announcement for a change of `scrolled`. */
 export const scrolledSay = (on) => (on ? "Scrolled up in Claude's view. Jump to live returns to the bottom." : 'Back at the live bottom.');
+
+/** The polite announcement for a change of the selection held in the rows (REQ7, nit 3). */
+export const heldSay = (on) => (on ? 'Held while you select. Escape or Jump to live returns to the live view.' : 'Back at the live view.');
 
 // ---- the requests ----------------------------------------------------------------------------------------------------------
 

@@ -659,8 +659,9 @@ typed. These cases are read as the other thing on purpose and end in a 409 `draf
 - a double space at a wrap (it reads as one);
 - a full row, a space and a word that does not fit behind it (Claude draws an empty row between them; it reads as newlines).
 
-The page adopts the screen's text after such a 409, so the next replace writes that text back: one character of the draft is
-really changed (a space, or a line break).
+Since 0.6.0 (REQ7) the page does not adopt the screen's text after such a 409, because it comes after nika typed (`typed`,
+`api-app.md`, the draft route): the message box keeps the user's text and says it was not copied, and Send refuses until Claude's
+input is empty or reads like the box. Before, the page adopted the screen's text and one space or line break was really changed.
 
 The number of rows a text needs (the 13-row bound of §10.9) uses the same break model.
 

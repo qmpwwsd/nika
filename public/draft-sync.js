@@ -12,6 +12,12 @@ import { SURVEY_UNDO_LINE } from './quick-actions.js';
 
 export const QUIET_MS = 1500; // local quiet before the terminal's text is pulled into the box
 export const PUSH_MS = 250; // after the last local edit, the box is pushed
+/**
+ * REQ7 round 4: after a refusal that keeps the box, a capture counts as "asked for after it" only when its request also STARTED this long after the answer was settled. The
+ * server keeps a screen it read for 100 ms (src/mirror.js TTL_MS) and hands it to a request that starts inside that time, so a request that follows the refusal at once can
+ * carry the very frame the refusal read. Both times are in the clock of the page's `now` (Date.now): the page hands the request's start to capture().
+ */
+export const FRESH_AFTER_MS = 150;
 export const KEEP_MS = 500; // after the last change of what should be kept; above PUSH_MS, so a text the sync pushes is never kept
 const KEEP_MAX = LIMITS.paste; // 16 KB of UTF-8, Send's paste limit: a copy that Send could not send is not kept
 const KEEP_RETRY_MS = 2000; // after a failed keep write
@@ -211,7 +217,8 @@ export function caretAfter(before, after, caret) {
  * { kind, icon, label, text } for the one note, or null. kind: paused (the screen's draft cannot be read), long (outside the envelope),
  * hold (a write is refused: a prompt is open or Stop runs), cursor (a write is refused: Claude works and its cursor is not at the end of the
  * input), queued (Claude holds our message and takes it at its next step), suggest (Claude offers a prompt suggestion: Tab accepts it).
- * over (the text is above 16 KB: Send cannot send it and nika cannot keep it; 0.5.4 LT). Every kind has its own colour (session.css), icon and word.
+ * over (the text is above 16 KB: Send cannot send it and nika cannot keep it; 0.5.4 LT), partial (a write stopped after nika had sent keys, so
+ * Claude's input may hold part of the text, or, reason `pasted` (round 4), a pasted text was refused because Claude's input holds other text; REQ7). Every kind has its own colour (session.css), icon and word.
  */
 export function noteView(note) {
   if (!note) return null;
@@ -231,6 +238,12 @@ export function noteView(note) {
       text: 'Claude is working and the cursor in its input is not at the end. Move it to the end in the terminal, or wait: your text goes in when Claude waits.',
     };
   }
+  if (note.kind === 'partial') {
+    const next = note.reason === 'empty' ? "Claude's input is empty now. Send puts your text in."
+      : note.reason === 'pasted' ? "Claude's input has other text. Clear it in the terminal and nika copies yours."
+        : "nika stopped part-way. Clear Claude's input in the terminal, then Send.";
+    return { kind: 'partial', icon: 'warn', label: 'Not copied:', text: next };
+  }
   if (note.kind === 'queued') return { kind: 'queued', icon: 'send', label: 'Queued:', text: 'Claude takes your message at its next step.' };
   if (note.kind === 'suggest') return { kind: 'suggest', icon: 'kbd', label: 'Suggestion:', text: 'Tab or \u2192 accepts what Claude suggests.' };
   return null;
@@ -244,6 +257,10 @@ const STALE_SUGGESTION = "Claude's suggestion changed. Nothing was sent.";
 const CANT_READ_LINE = "nika can't read Claude's input box right now (a menu may be open). Nothing was sent.";
 const CANT_READ = `${CANT_READ_LINE} Your text is kept.`;
 const BUSY_SWITCHING = 'Another action is running on this session. Try again in a moment. Your text is kept.';
+const PARTIAL_LINE = "nika stopped part-way in Claude's input. Clear it in the terminal, then send again. Nothing was sent.";
+const PARTIAL = `${PARTIAL_LINE} Your text is kept.`;
+const PASTED_LINE = "Claude's input has other text. Clear it in the terminal, then send again. Nothing was sent."; // a kept paste (REQ7 round 4): nika typed nothing
+const PASTED = `${PASTED_LINE} Your text is kept.`;
 
 /** The body of Send's Enter against the screen `s`: its sig as `base` (the route presses Enter only while the box still reads so), or none. */
 const submitBase = (s) => (typeof s?.sig === 'string' && SIG.test(s.sig) ? { base: s.sig } : {});
@@ -262,15 +279,18 @@ const submitBase = (s) => (typeof s?.sig === 'string' && SIG.test(s.sig) ? { bas
  *   { act: 'refuse', message }
  * No plan carries an Enter key: the page's Send presses Enter only through the submit route (W13). The sendGate (a permission prompt)
  * runs before this; Claude working does not gate Send: Claude queues the message, and the route refuses a prompt that opened after the
- * page looked.
+ * page looked. `partial` (REQ7): Claude's input may hold part of an earlier text, so no Enter alone unless the screen reads exactly like the
+ * box, and no push: the text goes in only by the legacy road onto an empty prompt.
  */
-export function draftSendPlan({ value, shell = false, screen = null, cols = 0, footerKnown = true } = {}) {
+export function draftSendPlan({ value, shell = false, screen = null, cols = 0, footerKnown = true, partial = false } = {}) {
   const v = String(value ?? '').replace(/\r\n?/g, '\n').replace(/\n+$/, '');
   if (v.trim() === '') {
+    if (partial && screen?.state !== 'empty') return { act: 'refuse', message: partial === 'pasted' ? PASTED_LINE : PARTIAL_LINE }; // an Enter alone would send the part
     if (shell) return { act: 'legacy' };
     if (!screen && !footerKnown) return { act: 'refuse', message: CANT_READ_LINE }; // an empty box: there is no text to keep
     return screen?.state === 'empty' ? { act: 'none' } : { act: 'enter', ok: true, submit: submitBase(screen), summary: 'Enter' };
   }
+  if (!screen && partial) return { act: 'refuse', message: partial === 'pasted' ? PASTED : PARTIAL }; // what Claude's input holds is not known: pasting could glue the text to the part
   if (!screen) return footerKnown ? { act: 'legacy' } : { act: 'refuse', message: CANT_READ };
   if (screen.state === 'unreadable') return { act: 'refuse', message: pausedLine(screen.reason) };
   const want = canon(v, shell);
@@ -279,6 +299,7 @@ export function draftSendPlan({ value, shell = false, screen = null, cols = 0, f
   const textSummary = shell ? `a shell command (${n} characters) + Enter` : `${n} characters + Enter`;
   // `textSummary`: what the message was, for the echo of a message Claude queued (an Enter alone says only "Enter")
   if (sameDraft(screenCanon(screen).replace(/\n+$/, ''), want)) return { act: 'enter', ok: true, submit: submitBase(screen), summary: 'Enter', textSummary };
+  if (partial) return screen.state === 'empty' && screen.mode === 'prompt' ? { act: 'legacy' } : { act: 'refuse', message: partial === 'pasted' ? PASTED : PARTIAL };
   if (fits(text, cols)) return { act: 'push', ok: true, text, summary: textSummary, textSummary };
   if (screen.state === 'empty' && screen.mode === 'prompt') return { act: 'legacy' };
   return { act: 'refuse', message: LONG_REFUSAL };
@@ -287,8 +308,10 @@ export function draftSendPlan({ value, shell = false, screen = null, cols = 0, f
 /**
  * The line for a Send whose push did not land. Fixed copy: only the status and the server's `error` code pick it. `kept`: the terminal's change was not
  * pulled over the box (the user had edited it since the last capture), so the line says the text is kept instead of saying nika shows Claude's.
+ * `partial` (REQ7): the push stopped after nika had sent keys, or ('pasted', round 4) a pasted text was refused; that line wins over the others.
  */
-function sendMessage({ status, code, reason, kept = false }) {
+function sendMessage({ status, code, reason, kept = false, partial = false }) {
+  if (partial) return partial === 'pasted' ? PASTED : PARTIAL;
   if (status === 409) {
     if (code === 'draft-changed' || code === 'screen-changed' || code === 'draft-mismatch') {
       return kept
@@ -382,11 +405,11 @@ const unreadableDraft = (reason, like) => ({
 /**
  * io: now() -> ms; after(fn, ms) -> handle; cancel(handle); box() -> { value, shell }; setBox(value, shell) (a pull: no `input` event);
  * put({ text, base }) -> Promise<{ status, body }> (never rejects); suggest({ text }) -> Promise<{ status, body }> (the accept route; never rejects);
- * note(view | null); problem(message, ms?); gone() (the route said 404).
+ * note(view | null); problem(message, ms?); gone() (the route said 404); captureSeq() -> the number of the newest capture request the page has made (REQ7).
  * 0.5.4 (LT): keep({ text, shell }) -> Promise<{ status, body }> (the kept-text PUT; never rejects); fetchKept() -> Promise<{ status, body }> (the bounded GET; never
  * rejects); announce(message) (for screen readers).
- * The page calls capture() with every handled capture, edited() at every edit of the box (typing, the Shell toggle, a palette insert,
- * Clear), composition(on) around an IME composition, reset() when the connection came back, stop() when the pane is gone, restore() when the window opens
+ * The page calls capture() with every handled capture and the number of its request, edited(inputType) at every edit of the box (typing, the Shell toggle, a palette insert,
+ * Clear; inputType is the `input` event's, and insertFromPaste or insertFromDrop mark the box as pasted, REQ7), composition(on) around an IME composition, reset() when the connection came back, stop() when the pane is gone, restore() when the window opens
  * (and on a back/forward return), flushKeep() when it is left.
  */
 export function createDraftSync(io) {
@@ -397,11 +420,23 @@ export function createDraftSync(io) {
   // last write left / the last capture was applied. retryAt: no push before.
   const D = {
     seenSig: null, adopted: false, screen: null, cols: 0, dirty: false, editedAt: -Infinity, sentAt: 0, capturedAt: -Infinity, flight: null, timer: null, composing: false,
-    sending: false, stopped: false, retryAt: 0, fails: 0, told: false, held: null, blocked: false, shown: '', // held: null | 'hold' | 'cursor' (the last write was refused); told: the problem line already showed in this run of failures
+    sending: false, stopped: false, retryAt: 0, fails: 0, told: false, held: null, blocked: false, partial: false, mark: 0, markAt: 0, waiting: false, pasted: false, pastedAt: -Infinity, keptPaste: false, shown: '', // held: null | 'hold' | 'cursor' (the last write was refused); told: the problem line already showed in this run of failures
     // The kept text (0.5.4, LT). keeping: the latch (what is kept stays kept until the text is mirrored, pulled, sent or emptied); kept: the copy the server holds ('' nothing,
     // keyOf of a copy, null unknown); keepTimer / keepFor: the armed write and the copy it is armed for; keepFlight / keepSoon: a write is on its way / a clear was asked meanwhile;
     // keepFails / keepTold / keepRetryAt: failures in a row, the problem line was shown, no write before; keepOff: the route cannot be used (404, 409); keepHold: a restore failed, no
     // write until the first edit (the server's copy stays); restoring: the GET runs; restoreAgain: the last restore ended on 404 or a throw, so the next reset() asks again; restored: the box holds put-back text; edits: edited() calls so far.
+    // partial (REQ7): a write stopped after nika had sent keys, so Claude's input may hold part of the text. The box is the user's: nothing is pulled over it
+    // and nothing is typed over the part. It ends when the screen reads like the box, at a Send that went (sent(), a 200 of submit).
+    // mark / waiting (REQ7): while partial, only a capture asked for after the stop counts (its request number is above mark), and until one came, screen is null: an
+    // older capture, or the refusal's own draft, may show an empty prompt that the part is about to fill, and Send would paste behind it. waiting: none came yet.
+    // markAt (round 4, S1): when that answer was settled (the sync's `now`); a capture must also have started FRESH_AFTER_MS after it, so it is no copy of the screen the server read for the answer.
+    // keptPaste (round 4, S2): the partial state was set by a refused paste, not by keys nika sent (partial() says 'pasted'): Claude's input holds the user's own text, so an emptied box is never
+    // pushed (it would clear that text, which nika's page never showed); the box takes that text once a capture counts and the user has been quiet, and the state ends. Cleared wherever partial ends.
+    // pasted / pastedAt (REQ7, round 3; owner answer REQ7-1 "Keep my text"): the box holds a paste or a drop (an `input` event of inputType insertFromPaste or insertFromDrop) that no 200
+    // of the sync has carried yet, and when it came. A refused push of such a box (a 409 whose draft is the terminal's, with no `typed`: nika sent no key) is not adopted: it goes to the
+    // partial state above with the mark still set, and a capture asked for after it that reads an empty Claude input ends that state, so the sync types the box text. The mark ends at a
+    // 200 of the sync (a paste that came after the request left stays marked), a clear, a Send, and wherever dirty goes false (a pull, a box that reads like the screen). A
+    // part-way stop ends it too: then nika's own part is in Claude's input and only Send puts the text in. Typed edits are never marked: the terminal wins there, as in 0.5.
     // The copies this page wrote itself (MF-2, owner answer A): own: the keys of its writes, the newest 6 (a write that failed or whose answer is lost may have landed, so it counts as its own);
     // saved: the last copy the page knows the server held for its box: its own confirmed write, a leave-time write that answered 200, or what a restore found and settled on ('' at the start: an empty box matches it);
     // after a Send the copy this page knew the server held joins own, and saved is the empty copy the Send's clear writes (SF-1).
@@ -416,6 +451,11 @@ export function createDraftSync(io) {
   const cancelTimer = () => {
     if (D.timer !== null) io.cancel(D.timer);
     D.timer = null;
+  };
+  /** The kept state ends (a part-way stop's or a refused paste's). */
+  const endKept = () => {
+    D.partial = false;
+    D.keptPaste = false;
   };
   const arm = (ms) => {
     cancelTimer();
@@ -450,26 +490,42 @@ export function createDraftSync(io) {
     if (D.restoring) return; // no pull, no push, no note change while the kept text is being brought back
     const over = D.dirty && isOver(keepForm(io.box().value)); // a text over 16 KB can be neither kept nor sent: its note wins in every state of the screen (SF-5)
     const d = D.screen;
-    if (d === null) { show(over ? { kind: 'over' } : null); return; } // no box on screen (a prompt, a dialog): the text stays, the push waits
-    if (d.state === 'unreadable') { show(over ? { kind: 'over' } : { kind: 'paused', reason: d.reason }); return; } // never pulled over, never written over
+    const part = D.partial ? { kind: 'partial', reason: d?.state === 'empty' ? 'empty' : D.keptPaste ? 'pasted' : 'held' } : null;
+    if (d === null) { show(over ? { kind: 'over' } : part); return; } // no box on screen (a prompt, a dialog): the text stays, the push waits
+    if (d.state === 'unreadable') { show(over ? { kind: 'over' } : part ?? { kind: 'paused', reason: d.reason }); return; } // never pulled over, never written over
+    // REQ7, round 3: a paste that Claude's input refused is kept; once a capture asked for after the refusal reads an empty input, nothing is left to protect (nika sent no key), so the sync resumes
+    if (D.keptPaste && !D.waiting && d.state === 'empty') endKept();
+    // REQ7, round 4 (S2): the user emptied the box over a kept paste: Claude's text is theirs, so nothing is pushed over it; the terminal wins, as for a typed edit, after the usual quiet time
+    if (D.keptPaste && !D.waiting && d.state === 'text' && io.box().value === '') {
+      const wait = D.editedAt + QUIET_MS - now();
+      if (wait > 0) { arm(wait); return; }
+      endKept();
+      pull(d);
+      syncStep();
+      return;
+    }
     const box = io.box();
     const want = canon(box.value, box.shell);
     if (sameDraft(screenCanon(d), want)) { // in sync
       D.dirty = false;
+      D.pasted = false;
       D.seenSig = d.sig;
       D.fails = 0;
       D.told = false;
       D.held = null;
       D.blocked = false;
+      endKept();
       // an empty box over an empty screen: Claude's suggestion (Tab accepts it), or our message that Claude holds in its queue
       show(suggestionFor(d, box) !== null ? { kind: 'suggest' } : d.state === 'empty' && d.queued === true ? { kind: 'queued' } : null);
       return;
     }
     const text = pushText(want);
     const long = !fits(text, D.cols);
-    // put-back text (0.5.4, LT) is pushed by itself only into an empty Claude input: over Claude's other text it waits for the user's first edit, and for Send
-    const hold = D.blocked || (D.restored && d.state !== 'empty');
-    if (D.dirty && (long || hold)) show({ kind: over ? 'over' : 'long' }); // over: its own note, recomputed at every step (0.5.4, LT)
+    // put-back text (0.5.4, LT) is pushed by itself only into an empty Claude input: over Claude's other text it waits for the user's first edit, and for Send.
+    // A part that nika left (REQ7) is never typed over; only an emptied box is still pushed, which clears it
+    const hold = D.blocked || (D.restored && d.state !== 'empty') || (D.partial && (want !== '' || D.keptPaste));
+    if (D.partial) show(over ? { kind: 'over' } : part);
+    else if (D.dirty && (long || hold)) show({ kind: over ? 'over' : 'long' }); // over: its own note, recomputed at every step (0.5.4, LT)
     else if (D.dirty && D.held !== null) show({ kind: D.held });
     else show(null);
     if (D.flight || D.composing || D.sending || D.stopped) return; // our own write is landing, an IME is open, a Send runs: its end runs step again
@@ -480,7 +536,7 @@ export function createDraftSync(io) {
     if (D.seenSig === null) { // the first readable capture of this connection: an empty box takes the screen; text already there is never wiped
       if (!chain) {
         D.seenSig = d.sig;
-        if (box.value === '' && !box.shell) { pull(d); return; }
+        if (box.value === '' && !box.shell && !D.partial) { pull(d); return; }
       }
     } else if (d.sig !== D.seenSig && !D.dirty && !chain) { // the terminal changed and nothing unsent is here
       const wait = D.editedAt + QUIET_MS - now();
@@ -530,6 +586,11 @@ export function createDraftSync(io) {
     const keep = typedSince || (own && Number.isFinite(D.editedAt) && D.editedAt >= D.capturedAt);
     const d = cleanDraft(body.draft);
     const out = { ok: r.status === 200, status: r.status, code, reason: body.reason, sig: r.status === 200 && d?.sig ? d.sig : null };
+    // REQ7: `typed` is on a refusal only after nika had sent a key (0: only keys that clear). Then the screen may show nika's own part, not the terminal's text
+    const typed = Number.isInteger(body.typed) ? body.typed : null;
+    const part = r.status !== 200 && r.status !== 404 && typed !== null && (ADOPT.has(code) || typed > 0);
+    // REQ7, round 3 (owner answer REQ7-1): a refused push of a pasted box (the terminal changed under it; nika sent no key) keeps the paste, whether the user typed on or not
+    const pasteKept = r.status === 409 && ADOPT.has(code) && d !== null && typed === null && D.pasted;
     if (d) D.screen = d; // every answer that carries a draft says where the screen is
     // the note names the last refusal: a later answer of another kind ends it. busy-switching and a 429 are not an answer about the draft: the note stays through them (R2 #6)
     if (code !== 'busy-switching' && r.status !== 429) D.held = code === 'not-idle' ? 'hold' : code === 'cursor-not-at-end' ? 'cursor' : null;
@@ -540,6 +601,19 @@ export function createDraftSync(io) {
       D.told = false;
       D.blocked = false;
       D.retryAt = 0;
+      D.pasted = D.pasted && D.pastedAt >= D.sentAt; // a paste that came after the request left is not carried by this 200
+    } else if (part || pasteKept) { // never adopted: the box stays as the user left it, and the note says it was not copied
+      D.partial = true;
+      D.dirty = true;
+      D.pasted = pasteKept; // a part-way stop is nika's own part in Claude's input: only Send puts the text in
+      D.keptPaste = pasteKept;
+      if (pasteKept) D.retryAt = now() + 1000; // a screen that keeps changing cannot make the page push, be refused and push again faster than once a second
+      out.kept = true;
+      out.partial = pasteKept ? 'pasted' : true;
+      D.mark = io.captureSeq();
+      D.markAt = now();
+      D.waiting = true;
+      D.screen = null; // what Claude's input holds now is not known until a capture asked for from here on
     } else if (ADOPT.has(code) && d) {
       if (!keep) { // the terminal wins: forget the edit; the next step pulls the screen's text
         D.dirty = false;
@@ -579,9 +653,13 @@ export function createDraftSync(io) {
     return out;
   }
 
-  function edited() {
+  function edited(inputType = '') {
     D.dirty = true;
     D.editedAt = now();
+    if (io.box().value === '') D.pasted = false; // a clear
+    else if (!D.partial || D.keptPaste) { // a paste into a box that a part-way stop holds is not marked: that state ends only as the part-way rules say
+      if (inputType === 'insertFromPaste' || inputType === 'insertFromDrop') { D.pasted = true; D.pastedAt = D.editedAt; }
+    }
     D.edits += 1;
     D.retryAt = 0;
     D.fails = 0;
@@ -614,7 +692,7 @@ export function createDraftSync(io) {
     const text = keepForm(box.value);
     if (text.trim() === '') return { want: null };
     const waiting = D.screen === null || D.screen.state === 'unreadable' || D.held !== null || D.fails >= 3;
-    const notMirrored = !fits(pushText(canon(box.value, box.shell)), D.cols) || D.blocked || D.restored || waiting;
+    const notMirrored = !fits(pushText(canon(box.value, box.shell)), D.cols) || D.blocked || D.restored || D.partial || waiting;
     if (!D.keeping && !notMirrored) return { want: null };
     if (isOver(text)) return { want: null, over: true };
     return { want: { text, shell: box.shell === true } };
@@ -804,8 +882,10 @@ export function createDraftSync(io) {
   }
 
   return {
-    /** Every handled 200 capture: `draft` is cleanDraft's answer (null: no readable box). */
-    capture(draft, cols) {
+    /** Every handled 200 capture: `draft` is cleanDraft's answer (null: no readable box), `seq` the number of its request, `startedAt` when that request started, in the clock of `io.now()` (REQ7 round 4). */
+    capture(draft, cols, seq, startedAt) {
+      if (D.partial && !(seq > D.mark && Number.isFinite(startedAt) && startedAt >= D.markAt + FRESH_AFTER_MS)) return; // asked for before the write stopped, or started while the server could still serve the screen it read for the refusal: it says nothing about what Claude's input holds now (REQ7)
+      D.waiting = false;
       D.screen = draft;
       D.capturedAt = now();
       D.cols = Number.isInteger(cols) ? cols : 0;
@@ -857,6 +937,7 @@ export function createDraftSync(io) {
       if (D.flight) {
         try { await D.flight; } catch { /* write() already took the answer */ }
       }
+      if (D.partial) return { ok: false, message: D.keptPaste ? PASTED : PARTIAL };
       if (!D.screen || D.screen.state === 'unreadable') {
         return { ok: false, message: D.screen ? pausedLine(D.screen.reason) : CANT_READ };
       }
@@ -874,6 +955,7 @@ export function createDraftSync(io) {
     submitted({ status, body } = {}) {
       const d = cleanDraft(body?.draft);
       if (status === 200 || d) D.screen = d;
+      if (status === 200) { endKept(); D.pasted = false; } // Enter went: what nika left in Claude's input went with it
     },
     /**
      * The text went to Claude and the box was cleared: nothing of it is unsent any more. The sync forgets the screen it last matched
@@ -882,6 +964,8 @@ export function createDraftSync(io) {
     sent() {
       D.dirty = false;
       D.held = null;
+      endKept();
+      D.pasted = false;
       D.seenSig = '';
       D.adopted = false;
       cancelTimer();
@@ -927,5 +1011,9 @@ export function createDraftSync(io) {
       return { ok: false, status: r.status, message: acceptMessage({ status: r.status, code, reason: body.reason }) };
     },
     screen: () => D.screen,
+    /** Claude's input may hold part of the text, left by a write that stopped (REQ7): Send neither pushes over it nor presses Enter on it. `true`; `'pasted'` for a kept paste (round 4: nika typed nothing, Claude's input holds other text); `false`. */
+    partial: () => (D.partial ? (D.keptPaste ? 'pasted' : true) : false),
+    /** No capture asked for since the stop has come yet: the page then asks for the whole screen, since a 304 would never reach capture() (REQ7). */
+    needsCapture: () => D.partial && D.waiting,
   };
 }

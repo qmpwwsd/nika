@@ -167,9 +167,9 @@ Accepted, with the reason.
   2. *Wrap cases that read differently from what was typed.* Rows alone cannot always tell a hard newline from a soft wrap
      (`claude-tui.md` §10.4): a newline where the next word would not have fitted (a hard line of exactly the usable width
      included), a word of exactly that width followed by a space and a word, a double space at a wrap, an empty row after a full
-     one. The text then reads differently from what was typed, the read-back fails, and the answer is 409 `draft-mismatch`; the
-     page then adopts the screen's text, so the next replace writes it back: one line break or space of the draft has really
-     changed. Nothing is typed wrongly. The one wrap that cannot be told from rows at all (N-3: a soft wrap between two long words
+     one. The text then reads differently from what was typed, the read-back fails, and the answer is 409 `draft-mismatch`. Since
+     0.6.0 (REQ7) the page does not adopt that text: the message box keeps the user's, nothing more is typed over Claude's input,
+     and Send refuses until that input is empty or reads like the box. Nothing is typed wrongly. The one wrap that cannot be told from rows at all (N-3: a soft wrap between two long words
      that together are wider than the box looks exactly like a word cut at the box width) is not guessed: nika reads that draft as
      unreadable `layout` and pauses the sync, so it never writes over it. The rule that holds in every case: nika's message box
      shows exactly what nika would send, so a text that lost a space on screen is what Send copies back, never a different text
