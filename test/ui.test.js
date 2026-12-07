@@ -1670,8 +1670,11 @@ describe('0.6.0 (LC): every @container width is in rem, so a query switches at t
     ['session.css', 'composer', 'max-width', 360], ['session.css', 'composer', 'max-width', 560],
   ];
 
-  test('(+) the eleven conditions are the old pixel widths divided by 16, one value each', () => {
-    assert.deepEqual(queries(), WIDTHS.map(([f, name, feature, px]) => `${f}: ${name} (${feature}: ${px / 16}rem)`));
+  // 0.6.0 (PSUX): the list table's four width steps (design 2.5) are written in rem from the start, so they have no pixel original
+  const PSHOST = [32.5, 40, 25, 32.5].map((w) => `app.css: pshost (width < ${w}rem)`);
+  test('(+) the eleven conditions are the old pixel widths divided by 16, one value each, and the four list steps follow the Settings step in rem', () => {
+    const old = WIDTHS.map(([f, name, feature, px]) => `${f}: ${name} (${feature}: ${px / 16}rem)`);
+    assert.deepEqual(queries(), [...old.slice(0, 6), ...PSHOST, ...old.slice(6)]);
   });
 
   test('(\u2212) no container condition of any stylesheet is written in px', () => {

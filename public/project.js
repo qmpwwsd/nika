@@ -762,11 +762,13 @@ async function loadPsSummary(key) {
 function openPS(p) {
   $('#pl-h').textContent = `Plugins and skills for ${trunc(p.name, 32)}`;
   psPanel = createPanel({
-    level: 'project', project: { key: p.key, name: p.name }, hosts: { plugins: $('#pl-plugins'), skills: $('#pl-skills') }, sub: 'h4',
+    level: 'project', project: { key: p.key, name: p.name }, hosts: { plugins: $('#pl-plugins'), skills: $('#pl-skills') },
+    onCount: (sec, n) => { $(`#pl-n-${sec}`).textContent = n === null ? '' : String(n); },
     onSaved: (body) => { psLearn(p.key, body); render(true); },
     onApply: () => { $('#dlg-plugins').close(); openRules(p); }, // the rules dialog replaces this one
     busyHost: $('#dlg-plugins'),
   });
+  psSelectTab('plugins', false); // the tab, like each list's sort, page and size, lasts until the dialog closes
   openDialog($('#dlg-plugins'), { focus: $('#pl-h'), ...overSetup() });
   loadPanel(psPanel).then((cfg) => {
     if (!cfg) return;
@@ -775,10 +777,37 @@ function openPS(p) {
   });
 }
 
+const PS_TABS = ['plugins', 'skills'];
+
+/** 0.6.0 (PSUX): shows one of the dialog's two tabs: the roving tabindex, aria-selected and the panels (both lists stay drawn, so each keeps its place). */
+function psSelectTab(which, focus) {
+  for (const t of PS_TABS) {
+    const on = t === which;
+    $(`#pl-tab-${t}`).setAttribute('aria-selected', String(on));
+    $(`#pl-tab-${t}`).setAttribute('tabindex', on ? '0' : '-1');
+    $(`#pl-panel-${t}`).hidden = !on;
+  }
+  if (focus) $(`#pl-tab-${which}`).focus();
+}
+
+/** 0.6.0 (PSUX): Left and Right move between the tabs (and wrap), Home and End go to the first and the last; a tab is shown as it gets the focus. */
+function psTabKey(e, from) {
+  const to = e.key === 'ArrowRight' ? PS_TABS[(PS_TABS.indexOf(from) + 1) % PS_TABS.length]
+    : e.key === 'ArrowLeft' ? PS_TABS[(PS_TABS.indexOf(from) + PS_TABS.length - 1) % PS_TABS.length]
+      : e.key === 'Home' ? PS_TABS[0] : e.key === 'End' ? PS_TABS.at(-1) : null;
+  if (!to) return;
+  e.preventDefault();
+  psSelectTab(to, true);
+}
+
 /** Esc with a row's state menu open closes only that menu (ui.js leaves Esc alone while a dialog is open), as in the drawer. */
 function wirePS() {
   menuEscape($('#dlg-plugins'), () => psPanel?.swallow === true);
   $('#dlg-plugins').addEventListener('close', () => { if (psPanel) dropPanel(psPanel); }); // a late answer after Close draws nothing
+  for (const t of PS_TABS) {
+    $(`#pl-tab-${t}`).addEventListener('click', () => psSelectTab(t, false));
+    $(`#pl-tab-${t}`).addEventListener('keydown', (e) => psTabKey(e, t));
+  }
   // 0.6.0 (PSUX): "Settings > Plugins" in the head closes the dialog first; the link itself goes on (a middle or modifier click is the browser's)
   $('#pl-set').addEventListener('click', (e) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;

@@ -40,6 +40,8 @@
   <symbol id="i-check" viewBox="0 0 16 16"><path d="m3 8.5 3 3 7-7"/></symbol>
   <symbol id="i-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
   <symbol id="i-panel" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M10 2.5v11"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 16 16"><path d="m5 6.5 3-3 3 3M5 9.5l3 3 3-3"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 16 16"><path d="M13.6 2.9 11.4 5.1l-1.9-.6-.6-1.9 2.2-2.2a3.6 3.6 0 0 0-4.6 4.6L1.9 9.6a1.6 1.6 0 0 0 2.3 2.3L8.8 7.3a3.6 3.6 0 0 0 4.8-4.4z"/></symbol>
   <symbol id="i-m-manual" viewBox="0 0 16 16"><path d="M4.5 9V5.5M7 8V3M9.5 8V3.5M12 9V5.5M4.5 9v1.5a4 4 0 0 0 4 4h.5a3 3 0 0 0 3-3V9M4.5 11 2.9 9.4"/></symbol>
   <symbol id="i-m-edits" viewBox="0 0 16 16"><path d="M10.5 2.8l2.7 2.7L6 12.7l-3.3.6.6-3.3zM9 4.3l2.7 2.7"/></symbol>
   <symbol id="i-m-plan" viewBox="0 0 16 16"><path d="M1.8 4.2 5.6 2.6l4.8 1.6 3.8-1.6v9.2l-3.8 1.6-4.8-1.6-3.8 1.6zM5.6 2.6v9.2M10.4 4.2v9.2"/></symbol>
@@ -307,11 +309,14 @@
 
 <dialog id="dlg-plugins" class="dlg-plugins" aria-labelledby="pl-h" aria-describedby="pl-d" data-app-only data-outside="close">
   <div class="dlg-head"><div><h2 id="pl-h" tabindex="-1"></h2><p id="pl-d">Each pick is saved at once. Apply rules writes them into <code>.claude/settings.local.json</code>.</p><p class="muted">Defaults for every project are in <a href="#settings/plugins" id="pl-set">Settings &rsaquo; Plugins</a>.</p></div><button type="button" class="btn icon ghost" data-close id="pl-x" data-fk="pl-x" aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-  <div class="dlg-body">
-    <section class="ps-sec" aria-labelledby="pl-plugins-h"><h3 id="pl-plugins-h">Plugins</h3><div id="pl-plugins"></div></section>
-    <section class="ps-sec" aria-labelledby="pl-skills-h"><h3 id="pl-skills-h">Skills</h3><div id="pl-skills"></div></section>
+  <div class="ps-tabs" role="tablist" aria-label="Plugins and skills">
+    <button type="button" class="btn ghost" role="tab" id="pl-tab-plugins" data-fk="pl-tab-plugins" aria-controls="pl-panel-plugins" aria-selected="true" tabindex="0"><span>Plugins</span> <span class="ps-tabn" id="pl-n-plugins"></span></button>
+    <button type="button" class="btn ghost" role="tab" id="pl-tab-skills" data-fk="pl-tab-skills" aria-controls="pl-panel-skills" aria-selected="false" tabindex="-1"><span>Skills</span> <span class="ps-tabn" id="pl-n-skills"></span></button>
   </div>
-  <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn lg" data-close id="pl-close" data-fk="pl-close">Close</button></div>
+  <div class="dlg-body">
+    <div role="tabpanel" id="pl-panel-plugins" aria-labelledby="pl-tab-plugins"><div id="pl-plugins"></div></div>
+    <div role="tabpanel" id="pl-panel-skills" aria-labelledby="pl-tab-skills" hidden><div id="pl-skills"></div></div>
+  </div>
 </dialog>
 
 <dialog id="dlg-models" class="dlg-models" aria-labelledby="md-h" aria-describedby="md-d" data-app-only data-outside="ask">

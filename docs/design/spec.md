@@ -771,6 +771,18 @@ scrolls); a help line; footer Cancel · **Save plugins**.
 - Keys: Tab order × → alert → filter → boxes (Space) → Clear filter → Cancel → Save. Esc in a filter with text clears it, else
   closes. Mod+Enter saves. Focus returns to **Choose plugins…**.
 
+**(0.6.0, PSUX) Plugins and skills lists.** In Settings and in the project's Plugins and skills dialog each list is one native
+`<table>`: Plugin or Skill, Marketplace or Source, State and a Configure column (a wrench button, name
+"Configure <name>", opens the details dialog). The first three headers are sort buttons: `aria-sort` sits on the sorted `th`
+only, the caption follows the sort, and there is no Description sort. Plugin skills stay in collapsed groups after the other rows
+and sort among themselves. A pick in a State sort or under a State filter leaves its row in place until **Update list**. Pages
+hold 10 rows (25, 50 or 100 on request); a filter change, a sort, Clear and Update list return to page 1, a size change keeps the
+first visible entry, and a group is never split. The filter bar and the header row stick. Widths are those of the list's own
+container, in rem: below 32.5 rem the bar wraps to two rows and the header row stops sticking; below 32.5 rem in Settings and
+below 40 rem in the dialog the Marketplace or Source column folds into the name cell and a Sort menu joins the bar (the header
+buttons stay); the bar itself stops sticking below 25 rem in Settings and below 32.5 rem in the dialog. Page size, sort and
+filters live in memory only. The dialog has a Plugins tab and a Skills tab (each with its count) and one X.
+
 **(0.4) Models block and Choose models dialog.** Under the Plugins block the card has a **Models** block (same `h3` shape, with
 "<n> set here" when n > 0): a `dl.kv` (`data-fk="setup-models"`) listing only the roles this project sets, in the order
 Orchestrator, Reasoner, Builder, Scout; each `dd` shows the catalog label ("Opus 5.5") with the id in its `title`, and a Custom ID

@@ -422,8 +422,15 @@ dialog.dlg-models[open] { display: flex; flex-direction: column; }
 .md-fields { display: grid; gap: 16px; }
 
 /* ---------- plugins and skills dialog (0.6.0 (PS, P2a); design-060-ps.md 6.2): the body scrolls between the head and the foot ---------- */
-dialog.dlg-plugins { width: min(720px, calc(100vw - 32px)); height: min(640px, calc(100vh - 32px)); }
+dialog.dlg-plugins { width: min(960px, calc(100vw - 32px)); height: min(720px, calc(100vh - 32px)); }
 dialog.dlg-plugins[open] { display: flex; flex-direction: column; }
+/* 0.6.0 (PSUX): two tabs under the head, one list per tab; the body scrolls and keeps room above a focused row for the sticky bar and header row (WCAG 2.4.11) */
+.ps-tabs { display: flex; gap: 4px; padding: 0 var(--sp-4); border-bottom: 1px solid var(--line); }
+.ps-tabs [role="tab"] { border-radius: var(--r-sm) var(--r-sm) 0 0; color: var(--text-muted); }
+.ps-tabs [role="tab"][aria-selected="true"] { color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.ps-tabn { font-weight: 400; font-variant-numeric: tabular-nums; color: var(--text-muted); }
+dialog.dlg-plugins .dlg-body { padding-top: 0; scroll-padding-top: 96px; }
+dialog.dlg-plugins .ps-host { margin-top: 16px; }
 
 /* ---------- settings ---------- */
 /* 0.6.0 (PSUX, design-060-psux 1.5): one page at a time, picked from a 160 px list beside it; the Save bar is the screen's footer */
@@ -449,7 +456,7 @@ dialog.dlg-plugins[open] { display: flex; flex-direction: column; }
    the scroll area itself (a container), not on the window, so the sidebar's width and the zoom both count */
 /* 0.6.0 (PSUX): the Save bar sits outside this scroll area, so below a focused field it keeps only the focus ring's reach (--sp-1:
    2px outline, 2px offset); .scroll's 64px left too little room to show the whole field in a short area (200 % zoom) */
-#set-scroll { container: setmain / inline-size; scroll-padding-bottom: var(--sp-1); }
+#set-scroll { container: setmain / inline-size; scroll-padding-bottom: var(--sp-1); scroll-padding-top: 96px; }   /* 0.6.0 (PSUX): room above a focused list row for the filter bar and the header row that stick */
 .set-secmenu { display: none; margin: 0 0 var(--sp-4); }
 .set-secmenu .menu-wrap { max-width: 100%; }
 .set-secmenu .menu-val { max-width: 100%; white-space: normal; flex-wrap: wrap; justify-content: flex-start; text-align: left; padding-block: 4px; }   /* "Section: <page>" and its marker wrap inside a narrow column */
@@ -531,22 +538,111 @@ dialog.dlg-removed[open] { display: flex; flex-direction: column; }
   .rm-item .btn { margin-left: 0; }
 }
 
-/* ---------- plugins and skills (0.6.0 (PS, P2a); design-060-ps.md 6): rows, state chips, the project dialog and the Configure modal ---------- */
-.ps-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-/* one rule set for Settings and the dialog, always stacked (0.6.0 (PS, P2AF), owner answer 2026-11-30): the name block takes the whole
-   first line at every width and the tail (chips, state, Configure) sits on the line under it, wrapping inside itself when it must */
-.ps-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 6px 8px; border-radius: var(--r-md); }
-.ps-name { flex: 1 1 100%; min-width: 0; font-family: var(--mono); font-size: var(--fs-small); overflow-wrap: anywhere; }
+/* ---------- plugins and skills (0.6.0 (PS, P2a), (PSUX)): the list table with its bars and pages, state chips, the project dialog and the details dialog ---------- */
+/* the list host (a Settings page, a tab of the project dialog) is its own width container: every width step below is in rem on it, so the sidebar and the zoom both count */
+.ps-host { container: pshost / inline-size; display: grid; gap: var(--sp-3); min-width: 0; }
+.ps-sum { margin: 0; font-size: var(--fs-small); color: var(--text-muted); }
+.ps-sumrow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); }
 .ps-also { display: block; font-family: var(--font); }
-.ps-tail { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; max-width: 100%; }
-.ps-chips { display: flex; flex-wrap: wrap; gap: 4px; }
-.ps-chips .chip { gap: 4px; }
-.ps-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .ps-note { font-size: var(--fs-small); }
-.ps-cfg { min-width: 32px; min-height: 32px; }
-.ps-sub { margin: 8px 0 0; font-size: var(--fs-small); color: var(--text-muted); }
-.ps-search { width: 100%; }
-.ps-count { margin: 0; }
+.col-state .ps-note, .col-state .from-set { display: block; margin-top: 2px; }
+
+/* the filter bar sticks at the top of its scroll area: one 44px row from a 520px list up, two rows below it */
+.ps-filter { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--sp-2); min-height: 44px; background: var(--bg); }
+.dlg-plugins .ps-filter { background: var(--surface); }
+.ps-qrow { display: flex; flex: 1 1 12rem; align-items: center; gap: var(--sp-2); min-width: 0; }
+.ps-filter .search { flex: 1 1 auto; width: auto; min-width: 0; }
+.ps-sel { display: inline-flex; }
+.ps-filter select { width: auto; min-height: var(--h-ctl); padding: 0 8px; }
+.ps-sortctl { display: none; }
+.ps-sortbtn { gap: 6px; }
+.ps-sortbtn .ic { width: 14px; height: 14px; }
+.ps-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0; font-size: var(--fs-small); color: var(--text-muted); }
+.ps-resort { min-height: 24px; padding: 0 4px; }
+.ps-resort .ic { width: 14px; height: 14px; }
+.ps-nomatch { display: grid; justify-items: start; gap: var(--sp-2); }
+
+/* the table: a native table, sorted by its header buttons; its header row sticks under the filter bar */
+.ps-table { width: 100%; border: 1px solid var(--line); border-radius: var(--r-md); border-collapse: separate; border-spacing: 0; background: var(--surface); }
+.ps-table th, .ps-table td { padding: 4px 8px; text-align: left; vertical-align: middle; border-top: 1px solid var(--line); font-weight: 400; }
+.ps-table tr > :first-child { padding-left: 12px; }
+.ps-table tr > :last-child { padding-right: 8px; }
+.ps-table thead th { position: sticky; top: 44px; z-index: 2; height: 32px; border-top: 0; background: var(--surface-2); font-size: var(--fs-small); font-weight: 600; color: var(--text-muted); white-space: nowrap; }
+.ps-host[data-filter="off"] .ps-table thead th { top: 0; }
+.ps-table thead th:first-child { border-top-left-radius: calc(var(--r-md) - 1px); }
+.ps-table thead th:last-child { border-top-right-radius: calc(var(--r-md) - 1px); }
+.ps-sort { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 4px; margin-left: -4px; border: 0; border-radius: var(--r-sm); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.ps-sort:hover { background: var(--surface-3); color: var(--text); }
+.ps-sort .ic { width: 14px; height: 14px; }
+th[aria-sort] .ps-sort { color: var(--text); }
+th[aria-sort] .ps-sort .ic, th[aria-sort] .ps-dir { color: var(--accent); }
+th[aria-sort="ascending"] .ps-sort .ic { transform: rotate(180deg); }
+.ps-dir { font-weight: 400; }
+.col-name { width: 100%; }
+.col-mkt, .col-src { width: 1%; white-space: nowrap; font-size: var(--fs-small); color: var(--text-muted); }
+td.col-mkt { font-family: var(--mono); }
+.col-state { width: 1%; white-space: nowrap; }
+.col-act { width: 1%; text-align: right; }
+
+/* the name cell: the name (mono), a skill's menu name and its one-line description, then the exception chips */
+.ps-namecell { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; }
+.ps-nm { font-family: var(--mono); font-size: var(--fs-body); color: var(--text); overflow-wrap: anywhere; }
+.ps-mn { font-family: var(--mono); font-size: var(--fs-small); color: var(--text-muted); }
+.ps-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+/* width 0 + min-width 100%: a description never widens the column; it takes the cell's width and ends in an ellipsis */
+.ps-desc { display: block; flex: 1 0 100%; width: 0; min-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-small); color: var(--text-muted); }
+.ps-fold { display: none; font-size: var(--fs-small); color: var(--text-muted); }
+.ps-namecell .chip { font-family: var(--font); gap: 4px; min-height: 22px; }
+.ps-namecell .chip .ic { width: 14px; height: 14px; }
+/* the Configure button: its own last column, the same x on every row */
+.ps-cfg .ic { color: var(--text-muted); }
+.ps-cfg:hover .ic { color: var(--text); }
+
+/* plugin skills: a band, then one collapsed group per plugin; a skill of an open group is indented under its toggle */
+.ps-band th { background: var(--surface-2); font-size: var(--fs-small); color: var(--text-muted); font-weight: 400; }
+.ps-band b { color: var(--text); font-weight: 600; }
+.ps-tog { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.ps-tog .ic { width: 14px; height: 14px; color: var(--text-muted); }
+.ps-tog[aria-expanded="false"] > .ic { transform: rotate(-90deg); }
+.ps-tog .ps-gcount { font-size: var(--fs-small); color: var(--text-muted); }
+.ps-tog .ps-gend { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-small); color: var(--text-muted); }
+.ps-plgrp .ps-row th { padding-left: 34px; }
+
+/* the pages bar under the table, and the footnotes */
+.ps-pages { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); font-size: var(--fs-small); color: var(--text-muted); }
+.ps-per { display: inline-flex; align-items: center; gap: 6px; }
+.ps-per select { width: auto; min-height: var(--h-ctl); padding: 0 8px; color: var(--text); }
+.ps-range { margin: 0; }
+.ps-pgs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 0 0 0 auto; padding: 0; list-style: none; }
+.ps-pg { min-width: var(--h-ctl); padding: 0 6px; font-variant-numeric: tabular-nums; color: var(--text); }
+.ps-pg[aria-current="page"] { position: relative; background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+.ps-pg[aria-current="page"]::after { content: ""; position: absolute; inset: 2px; border: 1px solid var(--accent); border-radius: 3px; pointer-events: none; }
+.ps-step[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.ps-prev .ic { transform: rotate(90deg); }
+.ps-next .ic { transform: rotate(-90deg); }
+.ps-gap { display: inline-flex; min-width: 16px; justify-content: center; }
+.ps-notes { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: var(--fs-small); color: var(--text-muted); }
+.ps-notes li { display: flex; gap: 6px; align-items: flex-start; }
+.ps-notes .ic { width: 14px; height: 14px; flex: none; margin-top: 1px; }
+
+/* width steps, by the list's own width (design-060-psux.md 2.5): only whole columns, the fold, the filter bar and the stickiness change */
+@container pshost (width < 32.5rem) {
+  .ps-filter { flex-wrap: wrap; }
+  .ps-qrow { flex: 1 0 100%; }
+  .ps-sel { flex: 1 1 0; min-width: 0; }
+  .ps-filter select { width: 100%; min-width: 0; }
+  .ps-table thead th { position: static; }
+  .ps-host[data-level="settings"] :is(.col-mkt, .col-src) { display: none; }
+  .ps-host[data-level="settings"] .ps-fold { display: inline; }
+  .ps-host[data-level="settings"] .ps-sortctl { display: block; }
+}
+@container pshost (width < 40rem) {
+  .ps-host[data-level="project"] :is(.col-mkt, .col-src) { display: none; }
+  .ps-host[data-level="project"] .ps-fold { display: inline; }
+  .ps-host[data-level="project"] .ps-sortctl { display: block; }
+}
+@container pshost (width < 25rem) { .ps-host[data-level="settings"] .ps-filter { position: static; } }
+@container pshost (width < 32.5rem) { .ps-host[data-level="project"] .ps-filter { position: static; } }
 .ps-status, .ps-alert { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: var(--fs-small); }
 .ps-alert { color: var(--danger); }
 .ps-st { display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 0 7px 0 5px; border-radius: var(--r-sm); font-size: var(--fs-small); font-weight: 700; border: 1px solid transparent; white-space: nowrap; }
@@ -558,12 +654,10 @@ dialog.dlg-removed[open] { display: flex; flex-direction: column; }
 .ps-st[data-st="unset"] { color: var(--text); background: var(--surface-2); border-color: var(--line-strong); }
 .ps-st[data-st="inherit"] { color: var(--text-muted); background: var(--surface-2); border-color: var(--line); }
 .ps-pair { display: inline-flex; align-items: center; gap: 2px; }
-.ps-sec { display: grid; gap: 10px; }
 .ps-list { display: grid; gap: 8px; }
 .ps-list > p { margin: 0; }
 .ps-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .ps-diff { display: grid; gap: 8px; }
-.ps-sec > h3 { margin: 0; font-size: var(--fs-h2); }
 dialog.dlg-ps-item { width: min(560px, calc(100vw - 32px)); }
 dialog.dlg-ps-item[open] { display: flex; flex-direction: column; }
 .ps-state { display: grid; gap: 8px; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-md); }

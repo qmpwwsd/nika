@@ -16,6 +16,7 @@ import { menuEl, errText } from '../public/ui.js';
 import { spawnLimits, effectiveAgents } from '../public/dash-model.js';
 import { settingModeEl, MODE_META } from '../public/modes.js';
 import { sortIds, countText, filterNote } from '../public/plugin-view.js';
+import * as PV from '../public/ps-view.js';
 import { stateItems, stateChip, installChip, rowsView, menuName, rowNote, summaryText } from '../public/ps-view.js';
 import { diffEl, saveErrorText } from '../public/save-view.js';
 import { fillModelSelect, CUSTOM, MODEL_ID, MODEL_HINT, ROLES, ROLE_LABEL, modelLabel, fillRoleOverride, effectiveRoleModels } from '../public/models-ui.js';
@@ -154,6 +155,8 @@ class El {
   byFk(fk) { return this.all((n) => n.attrs['data-fk'] === fk)[0] ?? null; }
 }
 const withClass = (cls) => (n) => n.className.split(' ').includes(cls);
+/** The table rows of a list (0.6.0, PSUX): every `tr` that carries a data-key; the group toggle rows and the band do not. */
+const keyRows = (host) => host.all((n) => n.tag === 'tr' && n.attrs['data-key'] !== undefined);
 const txt = (n) => n.accName.replace(/\s+/g, ' ').trim();
 /** A load or read failure's alert: its sentence and the labels of its buttons (Retry), apart, as the page joins them without a space. */
 const failOf = (n) => {
@@ -240,7 +243,7 @@ function timerBox() {
 /** ps.js in a vm; `extra` gives appFetch, $ and announce. */
 function psModule(extra) {
   const ctx = {
-    h, icon, setDirtyCheck, menuEl, errText, diffEl, saveErrorText, stateItems, stateChip, installChip, rowsView, menuName, rowNote, countText, filterNote,
+    h, icon, setDirtyCheck, menuEl, errText, diffEl, saveErrorText, ...PV, countText, filterNote,
     URLSearchParams, announce: () => {}, document: { get activeElement() { return focused; } },
     setTimeout: () => 0, clearTimeout: () => {}, ...extra,
   };
@@ -290,14 +293,15 @@ function psRig({ level = 'project', routes = {}, installed = INSTALLED, skills =
   const api = psModule({ appFetch, $: (sel) => nodes[sel] ?? null, announce: (m) => announced.push(m), setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout });
   const hosts = { plugins: new El('div'), skills: new El('div') };
   const panel = api.createPanel({
-    level, project: level === 'project' ? { key: KEY, name: 'demo-api' } : null, hosts, sub: 'h4',
+    level, project: level === 'project' ? { key: KEY, name: 'demo-api' } : null, hosts,
     onSaved: (b) => savedBodies.push(plain(b)), onApply: () => applied.push(true), busyHost,
   });
   const r = {
     api, panel, hosts, nodes, calls, applied, savedBodies, announced, states, table, timers: clock.timers,
     dlg: nodes['#dlg-ps-item'], body: nodes['#psi-body'],
     load: async (o) => { const pr = api.loadPanel(panel, o ?? (level === 'settings' ? { states: DEFAULTS } : {})); await settle(); return pr; },
-    rows: (sec) => hosts[sec].all(withClass('ps-row')),
+    rows: (sec) => hosts[sec].all((n) => n.tag === 'tr' && n.attrs['data-key'] !== undefined),
+    row: (key) => [hosts.plugins, hosts.skills].map((x) => x.all((n) => n.tag === 'tr' && n.attrs['data-key'] === key)[0]).find(Boolean) ?? null,
     fk: (fk) => hosts.plugins.byFk(fk) ?? hosts.skills.byFk(fk),
     items: (kind, name) => hosts[kind === 'plugin' ? 'plugins' : 'skills'].all((n) => n.tag === 'button' && (n.attrs['data-fk'] ?? '').startsWith(`ps-pick:${kind}:${name}:`)),
     pick: async (kind, name, st) => { r.items(kind, name).find((b) => b.attrs['data-fk'] === `ps-pick:${kind}:${name}:${st}`).click(); await settle(); },
@@ -310,6 +314,10 @@ const sts = (node) => node.all(withClass('ps-st')).map((n) => [n.attrs['data-st'
 const pairs = (flat) => flat.reduce((out, v, i) => (i % 2 ? [...out.slice(0, -1), [out.at(-1)[0], v]] : [...out, [v]]), []);
 
 describe('the rows (ps.js)', () => {
+  const colOf = (row, cls) => row.all(withClass(cls))[0];
+  const nameOf = (row) => txt(row.all(withClass('ps-nm'))[0]);
+  const chipsOf = (row) => row.all(withClass('ps-chips'))[0].all(withClass('chip')).map((c) => [txt(c), withClass('missing')(c), c.all((x) => x.tag === 'use')[0].attrs.href]);
+
   test('(+) a project panel says "Loading plugins\u2026" and "Loading skills\u2026" (aria-busy) and asks for the installed plugins, the skills and its config', async () => {
     const r = psRig();
     const pending = r.api.loadPanel(r.panel);
@@ -323,22 +331,24 @@ describe('the rows (ps.js)', () => {
     assert.equal(r.panel.el.skills.list.attrs['aria-busy'], 'false');
   });
 
-  test('(+) plugin rows, A to Z: the id, the install chips, the state menu and Configure; a saved plugin that is gone is "Not installed"', async () => {
+  test('(+) plugin rows, A to Z: the name, the exception chips, Marketplace, the state menu and Configure; a saved plugin that is gone is "Not installed"', async () => {
     const r = psRig();
     await r.load();
     const rows = r.rows('plugins');
-    assert.deepEqual(rows.map((n) => n.attrs['data-fk']), [A, B, C, GONE].map((id) => `ps-row:plugin:${id}`));
-    assert.deepEqual(rows.map((n) => txt(n.all(withClass('ps-name'))[0])), [A, B, C, GONE]);
-    const chips = (n) => n.all(withClass('chip')).map((c) => [txt(c), withClass('missing')(c), c.all((x) => x.tag === 'use')[0].attrs.href]);
-    assert.deepEqual(rows.map(chips), [
-      [['Installed for you', false, '#i-apps']], [['In this project', false, '#i-folder']],
+    assert.deepEqual(rows.map((n) => n.attrs['data-key']), [A, B, C, GONE].map((id) => `plugin:${id}`));
+    assert.deepEqual(rows.map(nameOf), ['alpha-lint', 'beta-fmt', 'gamma-ci', 'lint-kit']);
+    assert.deepEqual(rows.map((n) => txt(colOf(n, 'col-mkt'))), ['demo-market', 'demo-market', 'other-market', 'demo-market']);
+    assert.deepEqual(rows.map(chipsOf), [
+      [], [['In this project', false, '#i-folder']],
       [['Only in another project', true, '#i-warn']], [['Not installed', true, '#i-warn']],
-    ]);
+    ], '"Installed for you" is the plain case and a row never says it');
     const cfg = r.fk(`ps-cfg:plugin:${A}`);
     assert.equal(cfg.tag, 'button');
     assert.equal(cfg.attrs['aria-label'], `Configure ${A}`);
+    assert.equal(cfg.attrs.title, 'Configure');
     assert.equal(cfg.attrs['aria-haspopup'], 'dialog');
-    assert.equal(cfg.all((x) => x.tag === 'use')[0].attrs.href, '#i-panel', 'not the gear: the gear marks Use Settings');
+    assert.equal(cfg.all((x) => x.tag === 'use')[0].attrs.href, '#i-wrench', 'the wrench: not the gear (Use Settings) and not the panel');
+    assert.equal(cfg.parent, colOf(rows[0], 'col-act'), 'in the last column of its own row');
   });
 
   test('(+) project states: the menu offers "Use Settings \u00b7 <what Settings gives>", On, Off; its button is named "<id>: <state>, <where>"; notes say where', async () => {
@@ -349,7 +359,7 @@ describe('the rows (ps.js)', () => {
     assert.equal(r.fk(`ps-st:plugin:${A}`).attrs['aria-label'], `${A}: Off, set for this project`);
     assert.equal(r.fk(`ps-st:plugin:${B}`).attrs['aria-label'], `${B}: Use Settings ${DOT} On, from Settings`);
     assert.deepEqual(r.items('plugin', B).map(txt), [`Use Settings ${DOT} On`, 'On', 'Off']);
-    const note = (id) => r.fk(`ps-row:plugin:${id}`).all((n) => withClass('ps-note')(n) || withClass('from-set')(n)).map((n) => [n.className, n.textContent]);
+    const note = (id) => r.row(`plugin:${id}`).all((n) => withClass('ps-note')(n) || withClass('from-set')(n)).map((n) => [n.className, n.textContent]);
     assert.deepEqual(note(A), [['muted ps-note', 'set for this project']]);
     assert.deepEqual(note(B), [['muted from-set', 'from Settings']]);
   });
@@ -363,57 +373,90 @@ describe('the rows (ps.js)', () => {
     assert.deepEqual(sts(r.fk(`ps-st:skill:tidy`)), [['name-only', '#i-eye-off', 'Name only']]);
   });
 
-  test('(+) skill rows offer Use Settings, On, Name only, Slash only, Off; plugin skills sit under "From plugins (follow their plugin)" with no menu', async () => {
+  test('(+) skill rows offer Use Settings, On, Name only, Slash only, Off; plugin skills sit in a collapsed group after the other rows, under "From plugins", with no menu', async () => {
     const r = psRig();
     await r.load();
-    assert.deepEqual(r.rows('skills').map((n) => n.attrs['data-fk']), ['ps-row:skill:notes', 'ps-row:skill:tidy', `ps-row:plugin-skill:${B}:fmt`]);
+    assert.deepEqual(r.rows('skills').map((n) => n.attrs['data-key']), ['skill:notes', 'skill:tidy'], 'a plugin\'s skills show once its group is open');
     assert.deepEqual(r.items('skill', 'tidy').map(txt), [`Use Settings ${DOT} Not set`, 'On', 'Name only', 'Slash only', 'Off']);
     assert.deepEqual(r.items('skill', 'notes').map(txt)[0], `Use Settings ${DOT} On`);
-    assert.deepEqual(r.fk('ps-row:skill:tidy').all(withClass('chip')).map(txt), ['Yours', 'This project']);
-    assert.deepEqual(r.hosts.skills.all((n) => n.tag === 'h4').map((n) => n.textContent), ['From plugins (follow their plugin)']);
-    const fmt = r.fk(`ps-row:plugin-skill:${B}:fmt`);
+    assert.deepEqual(['skill:tidy', 'skill:notes'].map((k) => txt(colOf(r.row(k), 'col-src'))), [`This project ${DOT} also yours`, 'Yours']);
+    const bodies = r.hosts.skills.all((n) => n.tag === 'tbody').map((n) => n.className);
+    assert.deepEqual(bodies, ['ps-main', 'ps-sep', 'ps-plgrp'], 'the own rows first, then the band, then one group per plugin');
+    assert.equal(txt(r.hosts.skills.all(withClass('ps-band'))[0]), `From plugins 1 ${DOT} Each follows its plugin.`);
+    const tog = r.fk(`ps-tog:${B}`);
+    assert.equal(tog.attrs['aria-expanded'], 'false');
+    assert.ok(txt(tog).startsWith('beta-fmt:1 skill'), 'the group says its plugin and how many skills');
+    assert.ok(txt(tog).includes('Follows its plugin'));
+    tog.click();
+    assert.equal(r.fk(`ps-tog:${B}`).attrs['aria-expanded'], 'true');
+    const fmt = r.row(`plugin-skill:${B}:fmt`);
     assert.equal(fmt.all((n) => n.attrs['data-menu-btn'] !== undefined).length, 0);
-    assert.deepEqual(fmt.all(withClass('chip')).map((c) => [txt(c), c.all((x) => x.tag === 'use')[0].attrs.href]), [[B, '#i-grid']]);
+    assert.equal(txt(colOf(fmt, 'col-src')), B);
+    assert.equal(txt(colOf(fmt, 'col-state')), 'Follows plugin');
     assert.equal(fmt.byFk(`ps-cfg:plugin-skill:${B}:fmt`).attrs['aria-label'], `Configure fmt from ${B}`);
+  });
+
+  // 0.6.0 (PSUX-2a fix1, MF2): the fold span and the Source cell each get their own nodes (a real DOM moves a node to its new parent)
+  test('(+) the fold and the Source cell of a skill row hold their own chips: a saved-but-gone skill, and "also yours" at a project; no node is in both', async () => {
+    const g = await listRig(INSTALLED, SKILLS, {}, { gone: 'on' });
+    const goneRow = g.row('skill:gone');
+    const gFold = goneRow.all(withClass('ps-fold'))[0];
+    const gCell = colOf(goneRow, 'col-src');
+    assert.ok(txt(gFold).includes('Not found'), 'the fold shows the chip');
+    assert.ok(txt(gCell).includes('Not found'), 'the cell shows the chip');
+    assert.ok(gFold.kids.every((k) => !gCell.kids.includes(k)), 'the fold holds no node of the cell');
+    const p = psRig();
+    await p.load();
+    const tidy = p.row('skill:tidy');
+    const tFold = tidy.all(withClass('ps-fold'))[0];
+    const tCell = colOf(tidy, 'col-src');
+    assert.ok(txt(tFold).includes('also yours'), 'the fold shows "also yours"');
+    assert.ok(txt(tCell).includes('also yours'), 'the cell shows "also yours"');
+    assert.ok(tFold.kids.every((k) => !tCell.kids.includes(k)), 'the fold holds no node of the cell');
   });
 
   test('(\u2212) a plugin row never offers Name only or Slash only, and a plugin skill row has no state items', async () => {
     const r = psRig();
     await r.load();
     for (const id of [A, B, C, GONE]) assert.deepEqual(r.items('plugin', id).map((b) => b.attrs['data-fk'].split(':').at(-1)), ['inherit', 'on', 'off'], id);
+    r.fk(`ps-tog:${B}`).click();
     assert.equal(r.hosts.skills.all((n) => (n.attrs['data-fk'] ?? '').startsWith('ps-pick:plugin-skill:')).length, 0);
     assert.equal(r.hosts.skills.all((n) => (n.attrs['data-fk'] ?? '').startsWith('ps-pick:skill:fmt:')).length, 0);
   });
 
-  test('(+) a row is the name and then one tail with the chips, the state and Configure, so the tail moves under the name as one block', async () => {
+  test('(+) a row is one table row: a name cell (th scope=row) that holds one block, then Marketplace or Source, State and Configure cells', async () => {
     const r = psRig();
     await r.load();
+    r.fk(`ps-tog:${B}`).click();
     const rows = [...r.rows('plugins'), ...r.rows('skills')];
     assert.equal(rows.length, 7);
     for (const row of rows) {
-      assert.equal(row.kids.length, 2, row.attrs['data-fk']);
-      assert.ok(withClass('ps-name')(row.kids[0]), row.attrs['data-fk']);
-      assert.ok(withClass('ps-tail')(row.kids[1]), row.attrs['data-fk']);
-      assert.deepEqual(row.kids[1].kids.map((k) => ['ps-chips', 'ps-ctl', 'ps-cfg'].find((c) => withClass(c)(k)) ?? k.className), ['ps-chips', 'ps-ctl', 'ps-cfg'], row.attrs['data-fk']);
+      const key = row.attrs['data-key'];
+      assert.equal(row.tag, 'tr', key);
+      assert.deepEqual(row.kids.map((k) => k.tag), ['th', 'td', 'td', 'td'], key);
+      assert.equal(row.kids[0].attrs.scope, 'row', key);
+      assert.deepEqual(row.kids[0].kids.map((k) => k.className), ['ps-namecell'], key);
+      assert.ok(withClass(key.startsWith('plugin:') ? 'col-mkt' : 'col-src')(row.kids[1]), key);
+      assert.ok(withClass('col-state')(row.kids[2]), key);
+      assert.ok(withClass('col-act')(row.kids[3]), key);
+      assert.equal(row.kids[3].all((n) => n.tag === 'button').length, 1, `${key}: one Configure button`);
     }
   });
 
-  // 0.6.0 (PS, P2AF): a user or project row is keyed by its folder; the frontmatter name is a muted line; a folder nika cannot name is read only
+  const READ_ONLY = 'nika can set a skill only when its folder name is plain letters, digits, dots, underscores and dashes, with no space or hidden character.';
+  // 0.6.0 (PS, P2AF): a user or project row is keyed by its folder; the frontmatter name is a muted mark; a folder nika cannot name is read only
   const KEYED = [
     { name: 'odd-folder', menuName: 'odd-name', sources: ['project'], description: 'Odd', userInvocable: true, modelInvocable: true },
     { name: 'odd X', menuName: 'odd-skill', settable: false, sources: ['project'], description: 'Escaped', userInvocable: true, modelInvocable: true },
     ...SKILLS,
   ];
-  const READ_ONLY = 'nika can set a skill only when its folder name is plain letters, digits, dots, underscores and dashes, with no space or hidden character.';
 
-  test('(+) a skill row\'s first line is its folder in mono; with a menuName a muted line under it reads "In the / menu as /<menuName>"; the menu, Configure and the PUT use the folder', async () => {
+  test('(+) a skill row\'s first line is its folder; with a menuName a muted mark beside it reads "/<menuName>" (screen readers: "in the / menu as /<menuName>"); the menu, Configure and the PUT use the folder', async () => {
     const r = psRig({ skills: KEYED });
     await r.load();
-    const row = r.fk('ps-row:skill:odd-folder');
-    const [name, tail] = row.kids;
-    assert.deepEqual([withClass('ps-name')(name), withClass('mono')(name), withClass('ps-tail')(tail)], [true, true, true]);
-    assert.equal(name.kids[0].textContent, 'odd-folder', 'the folder is the first line');
-    assert.deepEqual(name.all(withClass('ps-also')).map((n) => [n.className, n.textContent]), [['muted ps-also', 'In the / menu as /odd-name']]);
+    const row = r.row('skill:odd-folder');
+    assert.equal(nameOf(row), 'odd-folder', 'the folder is the name');
+    assert.deepEqual(row.all(withClass('ps-mn')).map((n) => [n.className, txt(n)]), [['ps-mn muted', 'in the / menu as /odd-name']]);
     assert.equal(r.fk('ps-st:skill:odd-folder').attrs['aria-label'], 'odd-folder: Use Settings \u00b7 Not set, from Settings');
     assert.equal(r.fk('ps-cfg:skill:odd-folder').attrs['aria-label'], 'Configure odd-folder');
     await r.pick('skill', 'odd-folder', 'off');
@@ -421,7 +464,7 @@ describe('the rows (ps.js)', () => {
   });
 
   // 0.6.0 (PS, P2AF): the rows come from nika's own listing of synthetic folders, so the page shows what the server would send
-  test('(\u2212) a skill hidden from the / menu (user-invocable: false) whose frontmatter name differs from its folder shows no "In the / menu" line', async () => {
+  test('(\u2212) a skill hidden from the / menu (user-invocable: false) whose frontmatter name differs from its folder shows no menu mark', async () => {
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nika-ps-menu-')));
     try {
       const claudeDir = path.join(tmp, 'claude');
@@ -436,33 +479,35 @@ describe('the rows (ps.js)', () => {
       const rows = await listSkills({ claudeDir, projectDir });
       const r = psRig({ skills: rows });
       await r.load();
-      assert.equal(r.fk('ps-row:skill:quiet-folder').all(withClass('ps-also')).length, 0, 'no menu line for a skill the / menu does not list');
-      assert.equal(r.fk('ps-row:skill:quiet-folder').kids[0].textContent, 'quiet-folder');
-      assert.deepEqual(r.fk('ps-row:skill:loud-folder').all(withClass('ps-also')).map(txt), ['In the / menu as /loud']);
+      assert.equal(r.row('skill:quiet-folder').all(withClass('ps-mn')).length, 0, 'no menu mark for a skill the / menu does not list');
+      assert.equal(nameOf(r.row('skill:quiet-folder')), 'quiet-folder');
+      assert.deepEqual(r.row('skill:loud-folder').all(withClass('ps-mn')).map(txt), ['in the / menu as /loud']);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  test('(\u2212) a skill row with no menuName has the folder alone: no second line', async () => {
+  test('(\u2212) a skill row with no menuName has the folder alone: no menu mark', async () => {
     const r = psRig({ skills: KEYED });
     await r.load();
-    for (const n of ['tidy', 'notes']) assert.equal(r.fk(`ps-row:skill:${n}`).all(withClass('ps-also')).length, 0, n);
-    assert.equal(r.fk('ps-row:skill:tidy').kids[0].textContent, 'tidy');
+    for (const n of ['tidy', 'notes']) assert.equal(r.row(`skill:${n}`).all(withClass('ps-mn')).length, 0, n);
+    assert.equal(nameOf(r.row('skill:tidy')), 'tidy');
   });
 
-  test('(\u2212) a read-only row (settable false): its name and menu line, its chips and the muted sentence; no state menu, no Configure; its focus key is the cleaned name', async () => {
+  test('(\u2212) a read-only row (settable false): its name and menu mark, its source, "Can\'t be set" in the State cell and a Configure button; no state menu; it sorts after the others and its key is the cleaned name and its place', async () => {
     const r = psRig({ skills: KEYED });
     await r.load();
-    const row = r.fk('ps-row:skill:odd X');
-    assert.ok(row, 'focus key ps-row:skill:<cleaned name>');
-    assert.deepEqual(row.kids.map((k) => k.className), ['ps-name mono', 'ps-tail']);
-    assert.equal(row.kids[0].textContent, 'odd XIn the / menu as /odd-skill');
-    assert.deepEqual(row.kids[1].kids.map((k) => [k.className, k.textContent]), [['ps-chips', 'This project'], ['ps-ctl muted', READ_ONLY]]);
-    assert.equal(row.all((n) => n.tag === 'button').length, 0, 'no menu button and no Configure');
+    const row = r.row('readonly:odd X:0');
+    assert.ok(row, 'key readonly:<cleaned name>:<place>');
+    assert.equal(nameOf(row), 'odd X');
+    assert.deepEqual(row.all(withClass('ps-mn')).map(txt), ['in the / menu as /odd-skill']);
+    assert.equal(txt(colOf(row, 'col-src')), 'This project');
+    assert.equal(txt(colOf(row, 'col-state')), "Can't be set");
+    assert.equal(row.all((n) => n.attrs['data-menu-btn'] !== undefined).length, 0, 'no state menu');
     assert.equal(r.items('skill', 'odd X').length, 0);
-    assert.equal(r.fk('ps-cfg:skill:odd X'), null);
-    assert.deepEqual(r.rows('skills').map((n) => n.attrs['data-fk']), ['ps-row:skill:notes', 'ps-row:skill:odd X', 'ps-row:skill:odd-folder', 'ps-row:skill:tidy', `ps-row:plugin-skill:${B}:fmt`]);
+    assert.equal(r.fk('ps-cfg:readonly:odd X:0').attrs['aria-label'], 'Configure odd X');
+    assert.deepEqual(r.rows('skills').map((n) => n.attrs['data-key']), ['skill:notes', 'skill:odd-folder', 'skill:tidy', 'readonly:odd X:0'], 'read-only rows last');
+    assert.ok(r.hosts.skills.all(withClass('ps-notes'))[0].textContent.includes(READ_ONLY), 'the footnote says why');
   });
 
   test('(+) Settings: Not set, On, Off; the button says "default"; no "from Settings" note', async () => {
@@ -474,7 +519,7 @@ describe('the rows (ps.js)', () => {
     assert.equal(r.fk(`ps-st:plugin:${B}`).attrs['aria-label'], `${B}: Not set, default`);
     assert.deepEqual(r.items('skill', 'notes').map(txt), ['Not set', 'On', 'Name only', 'Slash only', 'Off']);
     assert.equal(r.hosts.plugins.all((n) => withClass('from-set')(n) || withClass('ps-note')(n)).length, 0);
-    assert.deepEqual(r.rows('plugins').map((n) => n.all(withClass('chip')).map(txt)), [['Installed for you'], ['In projects only'], ['In projects only']]);
+    assert.deepEqual(r.rows('plugins').map((n) => n.all(withClass('ps-chips'))[0].all(withClass('chip')).map(txt)), [[], ['In projects only'], ['In projects only']]);
   });
 });
 
@@ -582,7 +627,7 @@ describe('loading, empty and error states, and the filter', () => {
   test('(+) nothing installed and no skills: "No plugins installed." and the skills sentence of the level', async () => {
     const r = psRig({ installed: [], skills: [], routes: { [`GET ${CFG_URL}`]: () => ({ status: 200, body: { plugins: {}, skills: {}, effective: {} } }) } });
     await r.load();
-    assert.equal(txt(r.panel.el.plugins.list), 'No plugins installed.');
+    assert.equal(txt(r.panel.el.plugins.list), 'No plugins installed yet. Install one in Claude Code with /plugin, then come back here.');
     assert.equal(txt(r.panel.el.skills.list), 'No skills found in your skills folder or this project.');
     const s = psRig({ level: 'settings', installed: [], skills: [] });
     s.api.loadPanel(s.panel, { states: {} });
@@ -594,7 +639,7 @@ describe('loading, empty and error states, and the filter', () => {
     const r = psRig({ routes: { [`GET /api/app/plugins/installed?project=${KEY}`]: () => ({ status: 500, body: { message: 'nope' } }) } });
     await r.load();
     assert.deepEqual(failOf(r.panel.el.plugins.list), ['Could not load the plugins: nope', ['Retry']]);
-    assert.equal(r.rows('skills').length, 3, 'the skills still came');
+    assert.equal(r.rows('skills').length, 2, 'the skills still came (a plugin\'s skills sit in a group, closed)');
     r.table[`GET /api/app/plugins/installed?project=${KEY}`] = () => ({ status: 200, body: { plugins: INSTALLED } });
     r.panel.el.plugins.list.byFk('ps-retry:plugins').click();
     await settle();
@@ -609,30 +654,35 @@ describe('loading, empty and error states, and the filter', () => {
     assert.equal(r.rows('plugins').length + r.rows('skills').length, 0);
   });
 
-  test('(+) more than 8 plugins show the filter and the count line; the filter is a substring of the id; no match says so', async () => {
+  test('(+) more than 8 plugins show the filter bar and the summary line; the filter is a substring of the id; no match says so; 8 or fewer have no bar', async () => {
     const many = Array.from({ length: 10 }, (_, i) => ({ id: `p${i}-kit@demo-market`, version: '1.0.0', user: true, here: null, other: false }));
     const r = psRig({ level: 'settings', installed: many });
     await r.load({ states: {} }); // no saved defaults, so the rows are the ten installed plugins
     const e = r.panel.el.plugins;
-    assert.equal(e.search.hidden, false);
-    assert.equal(e.count.textContent, `0 on ${DOT} 10 installed`);
-    e.filter.value = 'P3';
-    e.filter.fire('input');
-    assert.deepEqual(r.rows('plugins').map((n) => n.attrs['data-fk']), ['ps-row:plugin:p3-kit@demo-market']);
-    assert.equal(e.count.textContent, `Showing 1 of 10 ${DOT} 0 on`);
-    e.filter.value = 'zzz';
-    e.filter.fire('input');
-    assert.equal(txt(e.list), 'No plugin matches \u201czzz\u201d.');
+    assert.equal(e.filter.hidden, false);
+    assert.equal(e.host.attrs['data-filter'], undefined);
+    assert.equal(e.sum.textContent, `10 installed for you ${DOT} 10 not set`);
+    assert.equal(e.showing.textContent, '', 'no filter set: nothing to say');
+    e.search.value = 'P3';
+    e.search.fire('input');
+    assert.deepEqual(r.rows('plugins').map((n) => n.attrs['data-key']), ['plugin:p3-kit@demo-market']);
+    assert.equal(e.showing.textContent, 'Showing 1 of 10');
+    assert.equal(e.sum.textContent, `10 installed for you ${DOT} 10 not set`, 'the summary counts the whole list, not the filter');
+    e.search.value = 'zzz';
+    e.search.fire('input');
+    assert.equal(e.list.all(withClass('muted'))[0].textContent, 'No plugin matches \u201czzz\u201d.');
+    assert.deepEqual(e.list.all((n) => n.tag === 'button').map((n) => n.textContent), ['Clear filters']);
     const few = psRig({ level: 'settings' });
     await few.load();
-    assert.equal(few.panel.el.plugins.search.hidden, true, '8 or fewer rows need no filter');
-    assert.equal(few.panel.el.plugins.count.textContent, '');
+    assert.equal(few.panel.el.plugins.filter.hidden, true, '8 or fewer rows need no filter bar');
+    assert.equal(few.panel.el.plugins.host.attrs['data-filter'], 'off');
+    assert.equal(few.panel.el.plugins.showing.textContent, '');
   });
 
-  test('(+) a query is announced 400 ms after typing stops: "<k> plugins shown", "1 plugin shown" or "No plugin matches"', async () => {
+  test('(+) a query is announced 400 ms after typing stops: "<k> of <n> plugins shown" or "No plugin matches"', async () => {
     const r = psRig({ level: 'settings', installed: MANY });
     await r.load({ states: {} });
-    const type = (v) => { r.panel.el.plugins.filter.value = v; r.panel.el.plugins.filter.fire('input'); };
+    const type = (v) => { r.panel.el.plugins.search.value = v; r.panel.el.plugins.search.fire('input'); };
     type('p');
     type('p3');
     type('p3-kit');
@@ -641,21 +691,21 @@ describe('loading, empty and error states, and the filter', () => {
     assert.equal(live.length, 1, 'earlier timers were cancelled');
     assert.equal(live[0].ms, 400);
     live[0].fn();
-    assert.deepEqual(r.announced, ['1 plugin shown']);
+    assert.deepEqual(r.announced, ['1 of 10 plugins shown']);
     type('kit');
     r.timers.filter((t) => !t.done).at(-1).fn();
     type('zzz');
     r.timers.filter((t) => !t.done).at(-1).fn();
-    assert.deepEqual(r.announced, ['1 plugin shown', '10 plugins shown', 'No plugin matches']);
+    assert.deepEqual(r.announced, ['1 of 10 plugins shown', '10 of 10 plugins shown', 'No plugin matches']);
   });
 
   test('(\u2212) a query with no match is named as text, never as markup', async () => {
     const r = psRig({ level: 'settings', installed: MANY });
     await r.load({ states: {} });
     const e = r.panel.el.plugins;
-    e.filter.value = '<img src=x onerror=alert(1)>';
-    e.filter.fire('input');
-    assert.equal(txt(e.list), 'No plugin matches \u201c<img src=x onerror=alert(1)>\u201d.');
+    e.search.value = '<img src=x onerror=alert(1)>';
+    e.search.fire('input');
+    assert.equal(e.list.all(withClass('muted'))[0].textContent, 'No plugin matches \u201c<img src=x onerror=alert(1)>\u201d.');
     assert.deepEqual(e.list.all((n) => n.tag === 'img'), []);
   });
 
@@ -664,7 +714,7 @@ describe('loading, empty and error states, and the filter', () => {
     const r = psRig({ installed: [{ id: odd, version: '1.0.0', user: true, here: null, other: false }], skills: [{ name: '<b>x</b>', sources: ['user'], description: '<script>1</script>', userInvocable: true, modelInvocable: true }] });
     await r.load();
     const all = [...r.hosts.plugins.all(() => true), ...r.hosts.skills.all(() => true)];
-    assert.equal(all.some((n) => ['img', 'b', 'script'].includes(n.tag)), false);
+    assert.equal(all.some((n) => ['img', 'script'].includes(n.tag) || (n.tag === 'b' && n.textContent === 'x')), false, 'no element is made from the text');
     assert.ok(r.hosts.plugins.textContent.includes('<img src=x onerror=alert(1)>'));
     assert.ok(r.hosts.skills.textContent.includes('<b>x</b>'));
   });
@@ -1110,13 +1160,13 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     await o.saveText(renamed);
     assert.deepEqual(r.calls.at(-1), { method: 'GET', url: `/api/app/skills?project=${KEY}`, json: undefined }, 'a fresh listing after the save');
     assert.deepEqual(o.line(), menuAs('odd-new'));
-    assert.deepEqual(r.fk('ps-row:skill:odd-folder').all(withClass('ps-also')).map(txt), ['In the / menu as /odd-new'], 'the row behind the dialog too');
+    assert.deepEqual(r.row('skill:odd-folder').all(withClass('ps-mn')).map(txt), ['in the / menu as /odd-new'], 'the row behind the dialog too');
     assert.ok(r.body.all((n) => n.attrs.role === 'status').some((n) => txt(n) === `Saved ${o.oddPath}.`), 'the editor and its Saved line stay');
     assert.equal(r.body.byFk('psi-text').value, renamed);
     next = null; // name: is the folder again: the palette lists it by the folder, so no line
     await o.saveText('---\nname: odd-folder\ndescription: Odd\n---\n');
     assert.deepEqual([r.nodes['#psi-d'].kids.length, r.nodes['#psi-d'].textContent], [0, 'Skill']);
-    assert.deepEqual(r.fk('ps-row:skill:odd-folder').all(withClass('ps-also')), []);
+    assert.deepEqual(r.row('skill:odd-folder').all(withClass('ps-mn')), []);
     r.dlg.close();
     assert.equal(focused, r.fk('ps-cfg:skill:odd-folder'), 'Close gives the focus to the redrawn row\'s Configure');
   });
@@ -1135,7 +1185,7 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     await o.saveText(`${o.oddText}again\n`);
     assert.equal(r.calls.at(-1).url, `/api/app/skills?project=${KEY}`);
     assert.deepEqual(o.line(), menuAs('odd-name'), 'a failed listing leaves the line');
-    assert.deepEqual(r.fk('ps-row:skill:odd-folder').all(withClass('ps-also')).map(txt), ['In the / menu as /odd-name']);
+    assert.deepEqual(r.row('skill:odd-folder').all(withClass('ps-mn')).map(txt), ['in the / menu as /odd-name']);
     let release;
     const gate = new Promise((res) => { release = res; });
     r.table[o.listing] = () => gate.then(() => ({ status: 200, body: { skills: [o.oddRow(), ...SKILLS] } }));
@@ -1162,10 +1212,10 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     menu = 'odd-new';
     r.table[o.listing] = () => ({ status: 200, body: { skills: [o.oddRow(), ...SKILLS] } });
     await r.load();
-    assert.deepEqual(r.fk('ps-row:skill:odd-folder').all(withClass('ps-also')).map(txt), ['In the / menu as /odd-new'], 'the panel loaded again');
+    assert.deepEqual(r.row('skill:odd-folder').all(withClass('ps-mn')).map(txt), ['in the / menu as /odd-new'], 'the panel loaded again');
     release();
     await settle();
-    assert.deepEqual(r.fk('ps-row:skill:odd-folder').all(withClass('ps-also')).map(txt), ['In the / menu as /odd-new'], 'the late answer leaves the newer rows');
+    assert.deepEqual(r.row('skill:odd-folder').all(withClass('ps-mn')).map(txt), ['in the / menu as /odd-new'], 'the late answer leaves the newer rows');
     assert.notDeepEqual(o.line(), menuAs('odd-old'), 'and never reaches the open dialog');
   });
 
@@ -1185,6 +1235,7 @@ describe('the Configure modal (#dlg-ps-item)', () => {
   test('(+) a plugin skill: its state group is shown but off, with "Follows its plugin." and no Save; Settings asks without a project', async () => {
     const r = psRig({ routes: { [`GET /api/app/skills/info?name=fmt&project=${KEY}&plugin=beta-fmt%40demo-market`]: () => ({ status: 200, body: { name: 'fmt', sources: [], plugin: B, headers: [{ source: 'plugin', name: 'fmt', description: 'from beta', userInvocable: true, modelInvocable: true }] } }) } });
     await r.load();
+    r.fk(`ps-tog:${B}`).click(); // the plugin's group opens: its skill row and its Configure button show
     await r.configure(`ps-cfg:plugin-skill:${B}:fmt`);
     const set = r.body.all((n) => n.tag === 'fieldset')[0];
     assert.equal(set.disabled, true);
@@ -1307,8 +1358,8 @@ describe('Project setup card', () => {
     assert.deepEqual(r.opened, [r.dlg]);
     assert.equal(r.node('#pl-h').textContent, 'Plugins and skills for demo-api');
     assert.deepEqual(r.calls.map((c) => `${c.method} ${c.url}`), [`GET /api/app/plugins/installed?project=${KEY}`, `GET /api/app/skills?project=${KEY}`, `GET ${CFG_URL}`]);
-    assert.equal(r.node('#pl-plugins').all(withClass('ps-row')).length, 4);
-    assert.equal(r.node('#pl-skills').all(withClass('ps-row')).length, 3);
+    assert.equal(keyRows(r.node('#pl-plugins')).length, 4);
+    assert.equal(keyRows(r.node('#pl-skills')).length, 2, 'the plugin skill sits in a group, closed');
     assert.deepEqual(r.location.hashSets, []);
     assert.ok(r.renders.includes(true), 'the card under the dialog learns the loaded config');
   });
@@ -1367,7 +1418,7 @@ describe('Project setup card', () => {
     r.card().byFk('ps-open').click();
     await settle();
     const host = r.node('#pl-plugins');
-    return { r, f: host.byFk('ps-filter'), rows: () => host.all(withClass('ps-row')).length };
+    return { r, f: host.byFk('ps-filter:plugins'), rows: () => keyRows(host).length };
   };
 
   test('(+) Esc in the filter with text clears it, brings every row back and keeps the dialog open: the key is taken and a cancel for the same Esc is swallowed', async () => {
@@ -1410,13 +1461,589 @@ describe('Project setup card', () => {
     r.dlg.close();
     release();
     await settle();
-    assert.equal(r.node('#pl-plugins').all(withClass('ps-row')).length + r.node('#pl-skills').all(withClass('ps-row')).length, 0, 'nothing is drawn for a closed dialog');
+    assert.equal(keyRows(r.node('#pl-plugins')).length + keyRows(r.node('#pl-skills')).length, 0, 'nothing is drawn for a closed dialog');
     assert.deepEqual(r.renders, []);
     assert.equal(r.card().byFk('setup-ps'), null, 'the card did not learn the late config');
     r.card().byFk('ps-open').click();
     await settle();
-    assert.equal(r.node('#pl-plugins').byFk('ps-filter').value, '', 'the filter starts empty');
-    assert.equal(r.node('#pl-plugins').all(withClass('ps-row')).length, 4);
+    assert.equal(r.node('#pl-plugins').byFk('ps-filter:plugins').value, '', 'the filter starts empty');
+    assert.equal(keyRows(r.node('#pl-plugins')).length, 4);
+  });
+});
+
+// ---- the list table (0.6.0 (PSUX), 2a): sort, filter, pages, groups, stale rows, Configure, tabs ----------------------------------
+
+const plug = (i, market = 'demo-market') => ({ id: `p${String(i).padStart(2, '0')}-kit@${market}`, version: '1.0.0', user: true, here: null, other: false });
+const PLUGINS12 = Array.from({ length: 12 }, (_, i) => plug(i));
+const PLUGINS25 = Array.from({ length: 25 }, (_, i) => plug(i));
+const PLUGINS60 = Array.from({ length: 60 }, (_, i) => plug(i));
+const pluginKey = (i) => `plugin:${plug(i).id}`;
+/** A skills listing: `own` skills of the user, and `groups` plugins with `per` skills each (the plugin ids g00-kit@demo-market ...). */
+const skillList = (own, groups, per = 3) => [
+  ...Array.from({ length: own }, (_, i) => ({ name: `own${String(i).padStart(2, '0')}`, sources: ['user'], description: `Own ${i}`, userInvocable: true, modelInvocable: true })),
+  ...Array.from({ length: groups }, (_, g) => Array.from({ length: per }, (_, j) => ({ name: `s${j}`, sources: [], plugin: `g${String(g).padStart(2, '0')}-kit@demo-market`, description: `Group ${g}`, userInvocable: true, modelInvocable: true }))).flat(),
+];
+const keysOf = (r, sec) => r.rows(sec).map((n) => n.attrs['data-key']);
+const rangeOf = (r, sec) => r.panel.el[sec].range.kids[0].textContent;
+const currentPages = (r, sec) => r.panel.el[sec].pgs.all((n) => n.attrs['aria-current'] === 'page').map((n) => n.textContent);
+const goTo = (r, sec, n) => r.fk(`ps-pg:${sec}:${n}`).click();
+const typeIn = (e, text) => { e.search.value = text; e.search.fire('input'); };
+const sortedTh = (r, sec) => r.hosts[sec].all((n) => n.tag === 'th' && n.attrs['aria-sort'] !== undefined);
+/** A Settings-level panel on `installed` plugins and `skills`; `states` is the saved plugin map, `skillStates` the saved skill map. */
+const listRig = async (installed, skills = SKILLS, states = {}, skillStates = {}) => {
+  const r = psRig({ level: 'settings', installed, skills });
+  r.states.plugins = { ...states };
+  r.states.skills = { ...skillStates };
+  await r.load({ states: { plugins: r.states.plugins, skills: r.states.skills } });
+  return r;
+};
+
+describe('the list table: pages (2.12)', () => {
+  test('(+) a page holds 10 rows of the whole list; the bar says the range and marks exactly one page with aria-current', async () => {
+    const r = await listRig(PLUGINS25);
+    assert.deepEqual(keysOf(r, 'plugins'), Array.from({ length: 10 }, (_, i) => pluginKey(i)));
+    assert.equal(rangeOf(r, 'plugins'), '1\u201310 of 25');
+    assert.deepEqual(currentPages(r, 'plugins'), ['1']);
+    goTo(r, 'plugins', 3);
+    assert.deepEqual(keysOf(r, 'plugins'), Array.from({ length: 5 }, (_, i) => pluginKey(20 + i)));
+    assert.equal(rangeOf(r, 'plugins'), '21\u201325 of 25');
+    assert.deepEqual(currentPages(r, 'plugins'), ['3'], 'one button only, and it is the page shown');
+    assert.equal(r.panel.el.plugins.pages.hidden, false);
+    assert.equal(r.panel.el.plugins.pages.attrs['aria-label'], 'Plugin list pages');
+  });
+
+  test('(\u2212) no pages bar for 10 entries or fewer, and none while the list is empty', async () => {
+    const ten = await listRig(PLUGINS12.slice(0, 10));
+    assert.equal(ten.panel.el.plugins.pages.hidden, true);
+    assert.equal(ten.rows('plugins').length, 10);
+    const none = await listRig([], []);
+    assert.equal(none.panel.el.plugins.pages.hidden, true);
+  });
+
+  // 0.6.0 (PSUX-2a fix1, SF3): pins design 2.12 "When the bar shows"; ps.js drawPages sets pages.hidden from the whole list's total
+  test('(+) the pages bar follows the whole list: 25 plugins, filter down to 3: the bar stays, reads 1-3 of 3, Previous and Next are aria-disabled', async () => {
+    const list = Array.from({ length: 25 }, (_, i) => plug(i, i < 3 ? 'rare-market' : 'demo-market'));
+    const r = await listRig(list);
+    const e = r.panel.el.plugins;
+    e.selSource.value = 'market:rare-market';
+    e.selSource.fire('change');
+    assert.equal(keysOf(r, 'plugins').length, 3);
+    assert.equal(e.pages.hidden, false, 'the bar stays');
+    assert.equal(rangeOf(r, 'plugins'), '1\u20133 of 3');
+    assert.equal(r.fk('ps-prev:plugins').attrs['aria-disabled'], 'true');
+    assert.equal(r.fk('ps-next:plugins').attrs['aria-disabled'], 'true');
+  });
+
+  test('(+) a filter runs on the whole list, not on the page: from page 3 a query for a row of page 1 finds it', async () => {
+    const r = await listRig(PLUGINS25);
+    goTo(r, 'plugins', 3);
+    assert.ok(!keysOf(r, 'plugins').includes(pluginKey(1)));
+    typeIn(r.panel.el.plugins, 'p01');
+    assert.deepEqual(keysOf(r, 'plugins'), [pluginKey(1)], 'found, though it was on another page');
+    assert.equal(r.panel.el.plugins.showing.textContent, 'Showing 1 of 25');
+  });
+
+  test('(+) a filter change returns to page 1, and so do Clear, a sort and Update list; a page or size change does not clear the filter', async () => {
+    const r = await listRig(PLUGINS25, SKILLS, { [plug(3).id]: 'on' });
+    const e = r.panel.el.plugins;
+    goTo(r, 'plugins', 2);
+    typeIn(e, 'kit');
+    assert.deepEqual(currentPages(r, 'plugins'), ['1'], 'a text filter');
+    goTo(r, 'plugins', 2);
+    e.selSource.value = 'market:demo-market';
+    e.selSource.fire('change');
+    assert.deepEqual(currentPages(r, 'plugins'), ['1'], 'a Marketplace filter');
+    goTo(r, 'plugins', 2);
+    r.fk('ps-clear:plugins').click();
+    assert.deepEqual(currentPages(r, 'plugins'), ['1'], 'Clear');
+    assert.equal(e.search.value, '');
+    goTo(r, 'plugins', 2);
+    r.fk('ps-sort:plugins:name').click();
+    assert.deepEqual(currentPages(r, 'plugins'), ['1'], 'a sort');
+    typeIn(e, 'p');
+    goTo(r, 'plugins', 2);
+    assert.equal(e.search.value, 'p', 'a page change keeps the filter');
+    assert.deepEqual(currentPages(r, 'plugins'), ['2']);
+    e.per.value = '25';
+    e.per.fire('change');
+    assert.equal(e.search.value, 'p', 'a size change keeps the filter');
+    assert.equal(e.showing.textContent, 'Showing 25 of 25');
+    assert.equal(e.sortText.textContent, 'Sort: Plugin, Z to A', 'and the sort (the click on Plugin above reversed it)');
+  });
+
+  test('(+) Per page keeps the first entry on screen: from page 4 of 10 (entry 31), 25 per page shows page 2 and that entry', async () => {
+    const r = await listRig(PLUGINS60);
+    goTo(r, 'plugins', 4);
+    assert.equal(keysOf(r, 'plugins')[0], pluginKey(30));
+    const e = r.panel.el.plugins;
+    e.per.value = '25';
+    e.per.fire('change');
+    assert.deepEqual(currentPages(r, 'plugins'), ['2'], 'not page 1');
+    assert.equal(rangeOf(r, 'plugins'), '26\u201350 of 60');
+    assert.ok(keysOf(r, 'plugins').includes(pluginKey(30)), 'the entry that was first is still on the page');
+    assert.equal(keysOf(r, 'plugins').length, 25);
+    assert.equal(e.per.value, '25');
+  });
+
+  test('(\u2212) Previous is aria-disabled on page 1 and Next on the last page, and pressing either does nothing', async () => {
+    const r = await listRig(PLUGINS25);
+    const prev = () => r.fk('ps-prev:plugins');
+    const next = () => r.fk('ps-next:plugins');
+    assert.equal(prev().attrs['aria-disabled'], 'true');
+    assert.equal(next().attrs['aria-disabled'], undefined);
+    prev().click();
+    assert.deepEqual(currentPages(r, 'plugins'), ['1']);
+    next().click();
+    assert.deepEqual(currentPages(r, 'plugins'), ['2']);
+    assert.equal(prev().attrs['aria-disabled'], undefined);
+    next().click();
+    assert.deepEqual(currentPages(r, 'plugins'), ['3']);
+    assert.equal(next().attrs['aria-disabled'], 'true');
+    const before = keysOf(r, 'plugins');
+    next().click();
+    assert.deepEqual(currentPages(r, 'plugins'), ['3']);
+    assert.deepEqual(keysOf(r, 'plugins'), before);
+    assert.equal(next().attrs.disabled, undefined, 'aria-disabled, not disabled: the button keeps its place in the tab order');
+  });
+
+  test('(+) Previous and Next have a title and a name; the page buttons are named "Page <n>"; the live region says the page', async () => {
+    const r = await listRig(PLUGINS25);
+    assert.deepEqual(['ps-prev:plugins', 'ps-next:plugins'].map((k) => [r.fk(k).attrs['aria-label'], r.fk(k).attrs.title]), [['Previous page', 'Previous page'], ['Next page', 'Next page']]);
+    assert.equal(r.fk('ps-pg:plugins:2').attrs['aria-label'], 'Page 2');
+    goTo(r, 'plugins', 2);
+    assert.match(r.panel.el.plugins.live.textContent, /^Page 2 of 3/);
+  });
+
+  test('(+) both lists are paged on their own, and a redraw gives the focus back to the page button that had it', async () => {
+    const r = await listRig(PLUGINS25, skillList(14, 0));
+    goTo(r, 'skills', 2);
+    assert.deepEqual([currentPages(r, 'plugins'), currentPages(r, 'skills')], [['1'], ['2']]);
+    assert.deepEqual(keysOf(r, 'skills'), ['skill:own10', 'skill:own11', 'skill:own12', 'skill:own13']);
+    r.fk('ps-pg:plugins:2').focus();
+    goTo(r, 'plugins', 2);
+    assert.equal(focused, r.fk('ps-pg:plugins:2'), 'the page button is a new one, and has the focus');
+    assert.deepEqual(currentPages(r, 'skills'), ['2'], 'the other list did not move');
+  });
+
+  test('(+) a plugin\'s skill group is one entry, never split: 4 own rows and 8 groups of 3 skills are 12 entries, 10 on page 1 and 2 on page 2', async () => {
+    const r = await listRig([], skillList(4, 8));
+    for (const g of r.hosts.skills.all(withClass('ps-tog'))) g.click(); // open every group on this page
+    const onPage = () => r.hosts.skills.all((n) => n.className === 'ps-plgrp');
+    assert.equal(r.rows('skills').length, 4 + 6 * 3, '4 own rows and 6 groups of 3 skills');
+    assert.deepEqual(onPage().map((g) => g.attrs['data-plugin']), Array.from({ length: 6 }, (_, i) => `g0${i}-kit@demo-market`));
+    for (const g of onPage()) assert.equal(keyRows(g).length, 3, `${g.attrs['data-plugin']} keeps all its skills`);
+    assert.equal(rangeOf(r, 'skills'), '1\u201310 of 12');
+    goTo(r, 'skills', 2);
+    for (const g of r.hosts.skills.all(withClass('ps-tog'))) g.click();
+    assert.deepEqual(onPage().map((g) => g.attrs['data-plugin']), ['g06-kit@demo-market', 'g07-kit@demo-market']);
+    for (const g of onPage()) assert.equal(keyRows(g).length, 3);
+    assert.equal(r.rows('skills').length, 6);
+  });
+});
+
+describe('the list table: sort (2.4)', () => {
+  const headers = (r, sec) => r.hosts[sec].all((n) => n.tag === 'th' && n.attrs.scope === 'col');
+
+  test('(+) the header buttons are Plugin, Marketplace, State and Skill, Source, State; there is no Description button; Configure has no sort', async () => {
+    const r = await listRig(PLUGINS12);
+    assert.deepEqual(r.hosts.plugins.all(withClass('ps-sort')).map((b) => txt(b.kids[0])), ['Plugin', 'Marketplace', 'State']);
+    const s = await listRig(PLUGINS12, skillList(3, 1));
+    assert.deepEqual(s.hosts.skills.all(withClass('ps-sort')).map((b) => txt(b.kids[0])), ['Skill', 'Source', 'State']);
+    for (const x of [r, s]) assert.equal(x.hosts.plugins.all((n) => n.tag === 'button' && /Description/.test(n.textContent)).length, 0);
+    assert.deepEqual(headers(r, 'plugins').map((th) => th.className), ['col-name', 'col-mkt', 'col-state', 'col-act']);
+    assert.equal(headers(r, 'plugins').at(-1).all((n) => n.tag === 'button').length, 0, 'the Configure header is no button');
+    assert.equal(txt(headers(r, 'plugins').at(-1)), 'Configure', 'but it has a name for a screen reader');
+  });
+
+  test('(+) the first click on a column sorts it A to Z, the next reverses it, another column starts at A to Z; the row order follows', async () => {
+    const r = await listRig([plug(0, 'zeta-market'), plug(1, 'alpha-market'), plug(2, 'mid-market')]);
+    const names = () => keysOf(r, 'plugins').map((k) => k.slice('plugin:'.length, 'plugin:'.length + 3));
+    assert.deepEqual(names(), ['p00', 'p01', 'p02'], 'Plugin A to Z at the start');
+    r.fk('ps-sort:plugins:name').click();
+    assert.deepEqual(names(), ['p02', 'p01', 'p00'], 'the same column again: Z to A');
+    assert.equal(sortedTh(r, 'plugins')[0].attrs['aria-sort'], 'descending');
+    r.fk('ps-sort:plugins:name').click();
+    assert.deepEqual(names(), ['p00', 'p01', 'p02']);
+    assert.equal(sortedTh(r, 'plugins')[0].attrs['aria-sort'], 'ascending');
+    r.fk('ps-sort:plugins:market').click();
+    assert.deepEqual(names(), ['p01', 'p02', 'p00'], 'Marketplace A to Z: alpha, mid, zeta');
+    assert.equal(sortedTh(r, 'plugins')[0].attrs['aria-sort'], 'ascending');
+    r.fk('ps-sort:plugins:market').click();
+    assert.deepEqual(names(), ['p00', 'p02', 'p01'], 'and Z to A');
+  });
+
+  test('(\u2212) aria-sort sits on the sorted header only, and the caption follows the sort', async () => {
+    const r = await listRig(PLUGINS12);
+    const caption = () => r.hosts.plugins.all((n) => n.tag === 'caption')[0].textContent;
+    assert.equal(sortedTh(r, 'plugins').length, 1);
+    assert.equal(sortedTh(r, 'plugins')[0].className, 'col-name');
+    assert.equal(caption(), 'Plugins, sorted by Plugin, A to Z.');
+    r.fk('ps-sort:plugins:state').click();
+    assert.deepEqual(sortedTh(r, 'plugins').map((th) => th.className), ['col-state'], 'the old header lost it');
+    assert.equal(caption(), 'Plugins, sorted by State, On first.');
+    assert.equal(r.hosts.plugins.all((n) => n.tag === 'th' && n.attrs['aria-sort'] === 'none').length, 0, 'no aria-sort="none" either');
+    assert.match(r.panel.el.plugins.live.textContent, /^Sorted by State, On first\./);
+  });
+
+  test('(+) a filter keeps the sort, and the counts and the summary line are the same before and after a sort', async () => {
+    const r = await listRig(PLUGINS25, SKILLS, { [plug(2).id]: 'on', [plug(7).id]: 'off' });
+    const e = r.panel.el.plugins;
+    const counts = () => [e.sum.textContent, e.selState.kids.map((n) => n.textContent).join('|'), e.selSource.kids.map((n) => n.textContent).join('|')];
+    const before = counts();
+    r.fk('ps-sort:plugins:state').click();
+    assert.deepEqual(counts(), before, 'a sort changes no count');
+    typeIn(e, 'p1');
+    assert.equal(sortedTh(r, 'plugins')[0].className, 'col-state', 'a filter change leaves the sort alone');
+    assert.equal(e.sortText.textContent, 'Sort: State, On first');
+    assert.equal(e.sum.textContent, before[0], 'the summary counts the whole list, not the filter');
+  });
+
+  // 0.6.0 (PSUX-2a fix1, SF3): pins a rule the code already keeps; ps.js setSort (its reset and sort lines) must not clear the filters
+  test('(+) a sort keeps the filters: the query, the Source, the counts and the visible rows are the same after a sort', async () => {
+    const r = await listRig(PLUGINS25, SKILLS, { [plug(2).id]: 'on', [plug(7).id]: 'off' });
+    const e = r.panel.el.plugins;
+    typeIn(e, 'p1');
+    e.selSource.value = 'market:demo-market';
+    e.selSource.fire('change');
+    e.selState.value = 'unset';
+    e.selState.fire('change');
+    const seen = () => ({ query: e.search.value, source: e.selSource.value, state: e.selState.value, sum: e.sum.textContent, showing: e.showing.textContent, rows: keysOf(r, 'plugins').sort() });
+    const before = seen();
+    assert.ok(before.rows.length >= 2, 'the filters leave at least 2 rows to sort');
+    r.fk('ps-sort:plugins:state').click();
+    assert.equal(sortedTh(r, 'plugins')[0].className, 'col-state', 'the sort did change');
+    assert.deepEqual(seen(), before, 'the filters, the counts and the rows are kept');
+  });
+
+  test('(+) plugin skills stay after the other rows in every sort, and the groups sort among themselves: by plugin A to Z, then Z to A', async () => {
+    const r = await listRig([], [...skillList(2, 0), ...skillList(0, 3)]);
+    const bodies = () => r.hosts.skills.all((n) => n.tag === 'tbody').map((n) => n.className + (n.attrs['data-plugin'] ? `:${n.attrs['data-plugin'].slice(0, 3)}` : ''));
+    assert.deepEqual(bodies(), ['ps-main', 'ps-sep', 'ps-plgrp:g00', 'ps-plgrp:g01', 'ps-plgrp:g02']);
+    r.fk('ps-sort:skills:name').click();
+    assert.deepEqual(bodies(), ['ps-main', 'ps-sep', 'ps-plgrp:g02', 'ps-plgrp:g01', 'ps-plgrp:g00'], 'the groups reverse among themselves and stay last');
+    assert.deepEqual(keysOf(r, 'skills'), ['skill:own01', 'skill:own00'], 'the own rows reverse, and no group row is among them');
+    r.fk('ps-sort:skills:state').click();
+    assert.equal(bodies()[0], 'ps-main');
+    assert.equal(bodies()[1], 'ps-sep');
+  });
+
+  test('(+) a group that is open stays open through a sort and through a page change', async () => {
+    const r = await listRig([], skillList(0, 12));
+    r.fk('ps-tog:g00-kit@demo-market').click();
+    assert.equal(r.fk('ps-tog:g00-kit@demo-market').attrs['aria-expanded'], 'true');
+    r.fk('ps-sort:skills:name').click();
+    r.fk('ps-sort:skills:name').click(); // back to A to Z: g00 is on page 1 again
+    assert.equal(r.fk('ps-tog:g00-kit@demo-market').attrs['aria-expanded'], 'true', 'open after two sorts');
+    goTo(r, 'skills', 2);
+    goTo(r, 'skills', 1);
+    assert.equal(r.fk('ps-tog:g00-kit@demo-market').attrs['aria-expanded'], 'true', 'open after a page and back');
+    assert.equal(keyRows(r.hosts.skills.all((n) => n.attrs['data-plugin'] === 'g00-kit@demo-market')[0]).length, 3);
+  });
+
+  test('(+) the Sort menu has an item per column and direction, marks the current one with aria-checked, and a pick sorts and returns the focus to the button', async () => {
+    const r = await listRig(PLUGINS12);
+    const e = r.panel.el.plugins;
+    assert.deepEqual(e.sortItems.map((i) => txt(i.b)), ['Plugin, A to Z', 'Plugin, Z to A', 'Marketplace, A to Z', 'Marketplace, Z to A', 'State, On first', 'State, Not set first']);
+    assert.deepEqual(e.sortItems.map((i) => i.b.attrs['aria-checked']), ['true', 'false', 'false', 'false', 'false', 'false']);
+    assert.ok(e.sortItems.every((i) => i.b.attrs.role === 'menuitemradio'));
+    assert.equal(e.sortBtn.attrs['aria-haspopup'], 'menu');
+    e.sortItems[3].b.click();
+    assert.deepEqual(e.sortItems.map((i) => i.b.attrs['aria-checked']), ['false', 'false', 'false', 'true', 'false', 'false']);
+    assert.equal(e.sortText.textContent, 'Sort: Marketplace, Z to A');
+    assert.equal(focused, e.sortBtn);
+    assert.deepEqual(sortedTh(r, 'plugins').map((th) => th.className), ['col-mkt']);
+  });
+});
+
+describe('the list table: the Sort menu by keyboard (2.5)', () => {
+  const menuOf = (r) => r.hosts.plugins.all((n) => n.tag === 'ul' && n.attrs.role === 'menu')[0];
+
+  test('(+) the button opens the shared menu (data-menu-btn, aria-controls the menu, collapsed) and the menu is labelled and starts hidden', async () => {
+    const r = await listRig(PLUGINS12);
+    const btn = r.panel.el.plugins.sortBtn;
+    const menu = menuOf(r);
+    assert.notEqual(btn.attrs['data-menu-btn'], undefined, 'the shared menu handler finds the button by this attribute');
+    assert.equal(btn.attrs['aria-haspopup'], 'menu');
+    assert.equal(btn.attrs['aria-expanded'], 'false');
+    assert.equal(btn.attrs['aria-controls'], menu.attrs.id);
+    assert.equal(menu.attrs['aria-label'], 'Sort order');
+    assert.equal(menu.hidden, true);
+    assert.equal(menu.kids.every((li) => li.attrs.role === 'none'), true);
+  });
+
+  test('(+) Down and Up move between the items and wrap; Home and End go to the first and the last; the key is taken', async () => {
+    const r = await listRig(PLUGINS12);
+    const items = r.panel.el.plugins.sortItems.map((i) => i.b);
+    const menu = menuOf(r);
+    items[0].focus();
+    assert.equal(menu.fire('keydown', { key: 'ArrowDown' }).defaultPrevented, true);
+    assert.equal(focused, items[1]);
+    menu.fire('keydown', { key: 'ArrowUp' });
+    menu.fire('keydown', { key: 'ArrowUp' });
+    assert.equal(focused, items.at(-1), 'Up from the first wraps to the last');
+    menu.fire('keydown', { key: 'ArrowDown' });
+    assert.equal(focused, items[0], 'Down from the last wraps to the first');
+    menu.fire('keydown', { key: 'End' });
+    assert.equal(focused, items.at(-1));
+    menu.fire('keydown', { key: 'Home' });
+    assert.equal(focused, items[0]);
+  });
+
+  test('(\u2212) another key moves nothing and is not taken; Escape is the shared menu handler\'s (ui.js closes the menu and focuses its button)', async () => {
+    const r = await listRig(PLUGINS12);
+    const items = r.panel.el.plugins.sortItems.map((i) => i.b);
+    items[2].focus();
+    const e = menuOf(r).fire('keydown', { key: 'x' });
+    assert.equal(e.defaultPrevented, false);
+    assert.equal(focused, items[2]);
+    assert.doesNotMatch(read('ps.js'), /key === 'Escape'[^;]*sortBtn/, 'ps.js adds no Escape of its own to the menu');
+    assert.match(read('ui.js'), /e\.key !== 'Escape' \|\| \$\('dialog\[open\]'\)[\s\S]*closeMenu\(m\)/);
+  });
+});
+
+describe('the list table: rows stay in place until Update list (2.4)', () => {
+  const stateSort = async () => {
+    const r = await listRig(PLUGINS12, SKILLS, { [plug(0).id]: 'on' });
+    r.fk('ps-sort:plugins:state').click(); // On first
+    return r;
+  };
+
+  test('(+) a pick in a State sort leaves the row where it was, says so in the status line and shows Update list in the filter bar', async () => {
+    const r = await stateSort();
+    const before = keysOf(r, 'plugins');
+    assert.equal(before[0], pluginKey(0), 'On first');
+    assert.equal(r.panel.el.plugins.resort.hidden, true);
+    await r.pick('plugin', plug(5).id, 'on');
+    assert.deepEqual(keysOf(r, 'plugins'), before, 'the row did not move');
+    assert.equal(txt(r.panel.el.plugins.status), `Saved. Rows stay in place until you press Update list.`);
+    assert.equal(r.panel.el.plugins.resort.hidden, false);
+    assert.equal(r.panel.el.plugins.resort.textContent, 'Update list');
+    assert.equal(r.panel.el.plugins.resortMeta.hidden, true, 'one Update list at a time');
+    assert.equal(r.fk('ps-st:plugin:' + plug(5).id).attrs['aria-label'], `${plug(5).id}: On, default`, 'but the row shows the new state');
+  });
+
+  test('(+) Update list sorts again, hides itself, clears the status line, says so and puts the focus on the sorted header button', async () => {
+    const r = await stateSort();
+    await r.pick('plugin', plug(5).id, 'on');
+    r.panel.el.plugins.resort.click();
+    assert.deepEqual(keysOf(r, 'plugins').slice(0, 2), [pluginKey(0), pluginKey(5)], 'On rows first now');
+    assert.equal(r.panel.el.plugins.resort.hidden, true, 'it hides itself');
+    assert.equal(txt(r.panel.el.plugins.status), '');
+    assert.equal(focused, r.fk('ps-sort:plugins:state'));
+    assert.equal(r.panel.el.plugins.live.textContent, 'List updated.');
+  });
+
+  test('(+) a pick made on page 2 does not change the page; Update list then goes back to page 1', async () => {
+    const r = await stateSort();
+    goTo(r, 'plugins', 2);
+    assert.deepEqual(keysOf(r, 'plugins'), [pluginKey(10), pluginKey(11)]);
+    await r.pick('plugin', plug(11).id, 'on');
+    assert.deepEqual(currentPages(r, 'plugins'), ['2'], 'a pick never changes the page');
+    assert.deepEqual(keysOf(r, 'plugins'), [pluginKey(10), pluginKey(11)], 'and the row stays');
+    r.panel.el.plugins.resort.click();
+    assert.deepEqual(currentPages(r, 'plugins'), ['1'], 'Update list returns to page 1');
+    assert.deepEqual(keysOf(r, 'plugins').slice(0, 2), [pluginKey(0), pluginKey(11)]);
+    assert.equal(r.panel.el.plugins.resort.hidden, true);
+  });
+
+  test('(\u2212) under a name sort a pick moves nothing and adds neither the sentence nor Update list', async () => {
+    const r = await listRig(PLUGINS12);
+    await r.pick('plugin', plug(5).id, 'on');
+    assert.equal(txt(r.panel.el.plugins.status), 'Saved.');
+    assert.equal(r.panel.el.plugins.resort.hidden, true);
+    assert.equal(r.panel.el.plugins.resortMeta.hidden, true);
+  });
+
+  test('(+) with a State filter the row stays after a pick that no longer matches, until Update list drops it', async () => {
+    const r = await listRig(PLUGINS12, SKILLS, { [plug(0).id]: 'on' });
+    const e = r.panel.el.plugins;
+    e.selState.value = 'unset';
+    e.selState.fire('change');
+    assert.equal(rangeOf(r, 'plugins'), '1\u201310 of 11');
+    await r.pick('plugin', plug(3).id, 'on');
+    assert.ok(keysOf(r, 'plugins').includes(pluginKey(3)), 'still listed, though it is not Not set any more');
+    assert.equal(e.resort.hidden, false);
+    r.panel.el.plugins.resort.click();
+    assert.ok(!keysOf(r, 'plugins').includes(pluginKey(3)), 'gone after Update list');
+    assert.equal(e.resort.hidden, true);
+  });
+
+  test('(+) a list with no filter bar (8 rows or fewer) shows Update list on the meta line instead', async () => {
+    const r = await listRig(PLUGINS12.slice(0, 5), SKILLS, { [plug(0).id]: 'on' });
+    r.fk('ps-sort:plugins:state').click();
+    assert.equal(r.panel.el.plugins.filter.hidden, true);
+    await r.pick('plugin', plug(3).id, 'on');
+    assert.equal(r.panel.el.plugins.meta.hidden, false);
+    assert.equal(r.panel.el.plugins.resortMeta.hidden, false);
+    assert.equal(r.panel.el.plugins.resort.hidden, true);
+    r.panel.el.plugins.resortMeta.click();
+    assert.equal(r.panel.el.plugins.meta.hidden, true, 'the meta line has nothing left to say');
+    assert.deepEqual(keysOf(r, 'plugins').slice(0, 2), [pluginKey(0), pluginKey(3)]);
+  });
+
+  test('(\u2212) a new sort drops the stale cue: the list is made again from the data and Update list hides', async () => {
+    const r = await stateSort();
+    await r.pick('plugin', plug(5).id, 'on');
+    assert.equal(r.panel.el.plugins.resort.hidden, false);
+    r.fk('ps-sort:plugins:name').click();
+    assert.equal(r.panel.el.plugins.resort.hidden, true);
+    assert.equal(keysOf(r, 'plugins')[5], pluginKey(5));
+  });
+
+  test('(\u2212) a new filter drops the stale cue: the rows are placed again, the picked row where the sort puts it', async () => {
+    const r = await stateSort();
+    await r.pick('plugin', plug(5).id, 'on');
+    assert.equal(r.panel.el.plugins.resort.hidden, false);
+    typeIn(r.panel.el.plugins, 'kit');
+    assert.equal(r.panel.el.plugins.resort.hidden, true, 'Update list is gone');
+    assert.deepEqual(keysOf(r, 'plugins').slice(0, 2), [pluginKey(0), pluginKey(5)], 'On first, the pick is in its place');
+  });
+
+  test('(\u2212) Clear drops the stale cue the same way', async () => {
+    const r = await stateSort();
+    typeIn(r.panel.el.plugins, 'kit');
+    await r.pick('plugin', plug(5).id, 'on');
+    assert.equal(r.panel.el.plugins.resort.hidden, false);
+    r.fk('ps-clear:plugins').click();
+    assert.equal(r.panel.el.plugins.search.value, '');
+    assert.equal(r.panel.el.plugins.resort.hidden, true);
+    assert.deepEqual(keysOf(r, 'plugins').slice(0, 2), [pluginKey(0), pluginKey(5)]);
+  });
+});
+
+describe('the list table: Configure and the status of a list (2.13, 2.7)', () => {
+  test('(+) every row has one Configure button named "Configure <id or name>", titled Configure, with the wrench and no gear or panel', async () => {
+    const r = psRig({ skills: [...SKILLS, { name: 'odd X', settable: false, sources: ['project'], description: 'x', userInvocable: true, modelInvocable: true }] });
+    await r.load();
+    r.fk(`ps-tog:${B}`).click();
+    const rows = [...r.rows('plugins'), ...r.rows('skills')];
+    assert.equal(rows.length, 4 + 4);
+    for (const row of rows) {
+      const btns = row.all((n) => n.attrs['data-fk']?.startsWith('ps-cfg:'));
+      assert.equal(btns.length, 1, row.attrs['data-key']);
+      assert.match(btns[0].attrs['aria-label'], /^Configure \S/);
+      assert.equal(btns[0].attrs.title, 'Configure');
+      assert.deepEqual(btns[0].all((n) => n.tag === 'use').map((n) => n.attrs.href), ['#i-wrench']);
+    }
+    assert.deepEqual(rows.map((row) => row.all((n) => n.attrs['data-fk']?.startsWith('ps-cfg:'))[0].attrs['aria-label']), [
+      `Configure ${A}`, `Configure ${B}`, `Configure ${C}`, `Configure ${GONE}`, 'Configure notes', 'Configure tidy', 'Configure odd X', `Configure fmt from ${B}`,
+    ]);
+  });
+
+  test('(+) the sprite has the wrench and the sort symbols, and every icon ps.js draws is a symbol of the sprite', () => {
+    assert.match(HTML, /<symbol id="i-wrench" viewBox="0 0 16 16"><path d="[^"]+"\/><\/symbol>/);
+    assert.match(HTML, /<symbol id="i-sort" viewBox="0 0 16 16"><path d="[^"]+"\/><\/symbol>/);
+    const used = new Set([...read('ps.js').matchAll(/icon\('([a-z0-9-]+)'/g)].map((m) => m[1]));
+    for (const id of used) assert.ok(HTML.includes(`<symbol id="i-${id}"`), `ps.js draws i-${id}`);
+  });
+
+  test('(+) the status and the alert line of a list sit above the filter bar, so they show from the top of the list', async () => {
+    const r = await listRig(PLUGINS12);
+    const order = r.hosts.plugins.kids.map((k) => k.className.split(' ')[0]);
+    assert.ok(order.indexOf('ps-status') < order.indexOf('ps-filter') && order.indexOf('ps-alert') < order.indexOf('ps-filter'), order.join(' '));
+    assert.ok(order.indexOf('ps-filter') < order.indexOf('ps-list') && order.indexOf('ps-list') < order.indexOf('ps-pages'));
+  });
+});
+
+describe('the list table: footnotes (2.3)', () => {
+  test('(+) a footnote shows once, and only while a row it is about is on the page: the read-only sentence is on page 2 with its row (read-only rows sort last)', async () => {
+    const r = await listRig([], [...skillList(11, 0), { name: 'odd X', settable: false, sources: ['user'], description: 'x', userInvocable: true, modelInvocable: true }]);
+    const notes = () => r.panel.el.skills.notes.kids.map((li) => li.textContent);
+    assert.equal(r.rows('skills').length, 10);
+    assert.deepEqual(notes(), [], 'no read-only row on page 1: no sentence');
+    goTo(r, 'skills', 2);
+    assert.deepEqual(keysOf(r, 'skills'), ['skill:own10', 'readonly:odd X:0']);
+    const list = notes().filter((t) => t.includes('folder name'));
+    assert.equal(list.length, 1, 'once');
+    assert.equal(r.panel.el.skills.notes.all((n) => n.tag === 'li').length, notes().length);
+  });
+});
+
+describe('the project dialog: tabs (2.9)', () => {
+  const open = async (installed = MANY) => {
+    const r = projectRig({ installed });
+    r.api.wirePS();
+    r.card().byFk('ps-open').click();
+    await settle();
+    return r;
+  };
+  const tab = (r, which) => r.node(`#pl-tab-${which}`);
+  const state = (r) => ['plugins', 'skills'].map((t) => [tab(r, t).attrs['aria-selected'], tab(r, t).attrs.tabindex, r.node(`#pl-panel-${t}`).hidden]);
+  const key = (r, which, k) => tab(r, which).fire('keydown', { key: k });
+
+  test('(+) the dialog opens on Plugins: aria-selected on that tab only, tabindex 0 on it only, the Skills panel hidden; each tab shows its row count', async () => {
+    const r = await open();
+    assert.deepEqual(state(r), [['true', '0', false], ['false', '-1', true]]);
+    assert.equal(r.node('#pl-n-plugins').textContent, '12', '10 installed plus the 2 saved choices of the fixture that name no installed plugin');
+    assert.equal(r.node('#pl-n-skills').textContent, '3', 'the count of all skills, plugin skills included');
+  });
+
+  test('(+) Right and Left move to the other tab and show it, with the focus; they wrap; Home and End go to the first and the last', async () => {
+    const r = await open();
+    key(r, 'plugins', 'ArrowRight');
+    assert.deepEqual(state(r), [['false', '-1', true], ['true', '0', false]]);
+    assert.equal(focused, tab(r, 'skills'));
+    key(r, 'skills', 'ArrowRight');
+    assert.deepEqual(state(r), [['true', '0', false], ['false', '-1', true]], 'wraps to the first');
+    key(r, 'plugins', 'ArrowLeft');
+    assert.equal(tab(r, 'skills').attrs['aria-selected'], 'true', 'wraps to the last');
+    key(r, 'skills', 'Home');
+    assert.equal(tab(r, 'plugins').attrs['aria-selected'], 'true');
+    key(r, 'plugins', 'End');
+    assert.equal(tab(r, 'skills').attrs['aria-selected'], 'true');
+    assert.equal(focused, tab(r, 'skills'));
+  });
+
+  test('(\u2212) another key leaves the tabs alone and is not taken', async () => {
+    const r = await open();
+    const e = key(r, 'plugins', 'a');
+    assert.equal(e.defaultPrevented, false);
+    assert.deepEqual(state(r), [['true', '0', false], ['false', '-1', true]]);
+    const arrow = key(r, 'plugins', 'ArrowRight');
+    assert.equal(arrow.defaultPrevented, true, 'an arrow is taken: the page must not scroll');
+  });
+
+  test('(+) a click on the other tab shows it, makes it the tab stop and leaves the focus where the click put it (the handler never moves it)', async () => {
+    const r = await open();
+    tab(r, 'plugins').focus();
+    tab(r, 'skills').click();
+    assert.deepEqual(state(r), [['false', '-1', true], ['true', '0', false]]);
+    assert.equal(focused, tab(r, 'plugins'), 'the handler did not move the focus');
+    tab(r, 'plugins').click();
+    assert.deepEqual(state(r), [['true', '0', false], ['false', '-1', true]], 'and back');
+  });
+
+  test('(+) each tab keeps its own page and size while the dialog is open, and the tab is the one last shown; opening again starts on Plugins at page 1', async () => {
+    const r = await open(PLUGINS25);
+    const host = r.node('#pl-plugins');
+    host.byFk('ps-pg:plugins:2').click();
+    key(r, 'plugins', 'ArrowRight');
+    assert.equal(tab(r, 'skills').attrs['aria-selected'], 'true');
+    key(r, 'skills', 'ArrowLeft');
+    assert.ok(host.byFk('ps-pg:plugins:2').attrs['aria-current'] === 'page', 'the Plugins tab is still on page 2');
+    key(r, 'plugins', 'ArrowRight');
+    r.dlg.close();
+    r.card().byFk('ps-open').click();
+    await settle();
+    assert.deepEqual(state(r), [['true', '0', false], ['false', '-1', true]], 'a new open starts on Plugins');
+    assert.ok(r.node('#pl-plugins').byFk('ps-pg:plugins:1').attrs['aria-current'] === 'page', 'and on page 1');
+  });
+
+  test('(\u2212) the count of a tab is empty while its list loads and after a failed load', async () => {
+    let release;
+    const r = projectRig({ gate: new Promise((res) => { release = res; }) });
+    r.api.wirePS();
+    r.card().byFk('ps-open').click();
+    await settle();
+    assert.equal(r.node('#pl-n-plugins').textContent, '');
+    release();
+    await settle();
+    assert.equal(r.node('#pl-n-plugins').textContent, '4');
+    const bad = projectRig({ configStatus: 500 });
+    bad.api.wirePS();
+    bad.card().byFk('ps-open').click();
+    await settle();
+    assert.equal(bad.node('#pl-n-plugins').textContent, '');
   });
 });
 
@@ -1437,15 +2064,28 @@ describe('page wiring and source checks', () => {
     assert.match(src, /state\.settings, psSummary\.get\(key\) \?\? null, state\.models, state\.me\?\.tmux/);
   });
 
-  test('(+) the dialog is static markup: its title, two sections (Plugins, Skills) with their hosts, and Close; no filter, list or Save of the old picker', () => {
+  test('(+) the dialog is static markup: its title, a tablist with the Plugins and Skills tabs, a panel per tab holding its host, and one X; no Close button, no filter, list or Save of the old picker', () => {
     const dlg = /<dialog id="dlg-plugins"[\s\S]*?<\/dialog>/.exec(HTML)?.[0];
     assert.ok(dlg, 'dialog exists');
     assert.match(dlg, /<dialog id="dlg-plugins" class="dlg-plugins" aria-labelledby="pl-h" aria-describedby="pl-d" data-app-only data-outside="close">/);
     assert.match(dlg, /<h2 id="pl-h" tabindex="-1"><\/h2>/);
-    assert.match(dlg, /<section class="ps-sec" aria-labelledby="pl-plugins-h"><h3 id="pl-plugins-h">Plugins<\/h3><div id="pl-plugins"><\/div><\/section>/);
-    assert.match(dlg, /<section class="ps-sec" aria-labelledby="pl-skills-h"><h3 id="pl-skills-h">Skills<\/h3><div id="pl-skills"><\/div><\/section>/);
-    assert.match(dlg, /<button type="button" class="btn lg" data-close id="pl-close" data-fk="pl-close">Close<\/button>/);
-    assert.doesNotMatch(dlg, /pl-filter|pl-save|pl-list|pl-retry|<form\b|class="[^"]*\bprimary\b/);
+    assert.match(dlg, /<div class="ps-tabs" role="tablist" aria-label="Plugins and skills">/);
+    assert.match(dlg, /<button type="button" class="btn ghost" role="tab" id="pl-tab-plugins" data-fk="pl-tab-plugins" aria-controls="pl-panel-plugins" aria-selected="true" tabindex="0"><span>Plugins<\/span> <span class="ps-tabn" id="pl-n-plugins"><\/span><\/button>/);
+    assert.match(dlg, /<button type="button" class="btn ghost" role="tab" id="pl-tab-skills" data-fk="pl-tab-skills" aria-controls="pl-panel-skills" aria-selected="false" tabindex="-1"><span>Skills<\/span> <span class="ps-tabn" id="pl-n-skills"><\/span><\/button>/);
+    assert.match(dlg, /<div role="tabpanel" id="pl-panel-plugins" aria-labelledby="pl-tab-plugins"><div id="pl-plugins"><\/div><\/div>/);
+    assert.match(dlg, /<div role="tabpanel" id="pl-panel-skills" aria-labelledby="pl-tab-skills" hidden><div id="pl-skills"><\/div><\/div>/);
+    assert.equal((dlg.match(/data-close/g) ?? []).length, 1, 'one X is the only close control');
+    assert.match(dlg, /<button type="button" class="btn icon ghost" data-close id="pl-x" data-fk="pl-x" aria-label="Close" title="Close">/);
+    assert.doesNotMatch(dlg, /pl-close|dlg-foot|pl-filter|pl-save|pl-list|pl-retry|<form\b|class="[^"]*\bprimary\b|ps-sec/);
+  });
+
+  test('(\u2212) the tab buttons are real buttons with a visible name, and exactly one tab is a tab stop', () => {
+    const dlg = /<dialog id="dlg-plugins"[\s\S]*?<\/dialog>/.exec(HTML)[0];
+    const tabs = [...dlg.matchAll(/<button [^>]*role="tab"[^>]*>/g)].map((m) => m[0]);
+    assert.equal(tabs.length, 2);
+    assert.deepEqual(tabs.map((t) => /tabindex="(-?\d)"/.exec(t)[1]), ['0', '-1'], 'roving tabindex: the selected tab only');
+    assert.deepEqual(tabs.map((t) => /aria-selected="(\w+)"/.exec(t)[1]), ['true', 'false']);
+    assert.equal(/id="pl-panel-skills"[^>]*hidden/.test(dlg) && !/id="pl-panel-plugins"[^>]*hidden/.test(dlg), true, 'the Skills panel starts hidden');
   });
 
   test('(+) 0.6.0 (PSUX): the dialog head names where the defaults are, a muted line whose link opens Settings at its Plugins page', () => {
@@ -1503,61 +2143,120 @@ describe('page wiring and source checks', () => {
     assert.match(read('settings.js'), /from '\.\/ps\.js'/);
   });
 
-  test('(+) app.css styles the rows, the state chips by data-st, the pair, the modal and the narrow row; no inline style anywhere in the new code', () => {
-    for (const sel of ['.ps-row', '.ps-st[data-st="on"]', '.ps-st[data-st="off"]', '.ps-st[data-st="name-only"]', '.ps-st[data-st="user-invocable-only"]', '.ps-st[data-st="unset"]', '.ps-st[data-st="inherit"]', '.ps-pair', '.ps-cfg', 'dialog.dlg-ps-item']) {
+  test('(+) app.css styles the table, its bars and pages, the state chips by data-st, the pair, the modal; no inline style anywhere in the new code', () => {
+    for (const sel of ['.ps-table', '.ps-sort', '.ps-nm', '.ps-desc', '.ps-pages', '.ps-pgs', '.ps-pg', '.col-act', '.ps-filter', '.ps-meta', '.ps-notes', '.ps-sortctl', '.ps-qrow', '.ps-resort', '.ps-sumrow', '.ps-tabs',
+      '.ps-st[data-st="on"]', '.ps-st[data-st="off"]', '.ps-st[data-st="name-only"]', '.ps-st[data-st="user-invocable-only"]', '.ps-st[data-st="unset"]', '.ps-st[data-st="inherit"]', '.ps-pair', '.ps-cfg', 'dialog.dlg-ps-item']) {
       assert.ok(APP_CSS.includes(sel), `${sel} in app.css`);
     }
-    assert.match(APP_CSS, /\.ps-name \{[^}]*overflow-wrap: anywhere/);
-    assert.match(APP_CSS, /\.ps-cfg \{[^}]*min-width: 32px[^}]*min-height: 32px/);
+    assert.match(APP_CSS, /\.ps-nm \{[^}]*overflow-wrap: anywhere/);
+    // 0.6.0 (PSUX-2a fix1, Open question 1): ascending points up, so the rotated icon is the ascending one; no descending rotate remains
+    assert.match(APP_CSS, /th\[aria-sort="ascending"\] \.ps-sort \.ic \{ transform: rotate\(180deg\)/);
+    assert.doesNotMatch(APP_CSS, /th\[aria-sort="descending"\] \.ps-sort \.ic \{[^}]*rotate/);
     for (const f of ['ps.js', 'ps-view.js']) assert.doesNotMatch(code(read(f)), /\.style\b|style=|innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function/, f);
+  });
+
+  // 0.6.0 (PSUX-2a fix1, MF1): kids, attrs and tag exist only on the fake DOM (test/fake-dom.js); a real browser has none of them
+  test('(−) the draw layer reads no fake-DOM-only member (.kids, .attrs, .tag): a real browser throws on them and draws no list', () => {
+    for (const f of ['ps.js', 'project.js', 'ps-view.js']) assert.doesNotMatch(code(read(f)), /\.(kids|attrs|tag)\b/, f);
+  });
+
+  test('(\u2212) the old row rules are gone: no .ps-rows, .ps-name, .ps-tail, .ps-ctl, .ps-count, .ps-sub, .ps-sec, no flex .ps-row and no 32px .ps-cfg', () => {
+    for (const gone of ['.ps-rows', '.ps-name', '.ps-tail', '.ps-ctl', '.ps-count', '.ps-sub', '.ps-sec']) assert.ok(!new RegExp(`${gone.replace('.', '\\.')}(?![\\w-])`).test(APP_CSS), `${gone} is gone`);
+    assert.doesNotMatch(APP_CSS, /\.ps-row \{/);
+    assert.doesNotMatch(APP_CSS, /\.ps-cfg \{[^}]*32px/);
   });
 });
 
-describe('row width (app.css): one rule set for Settings and the dialog (design 6.7)', () => {
+describe('list width (app.css): @container pshost steps in rem (design 2.5)', () => {
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  /** The declarations of the top-level rule for exactly `sel` (rules inside a media query are indented, so they never match). */
+  /** The declarations of the top-level rule for exactly `sel`. */
   const rule = (sel) => {
     const m = new RegExp(`^${esc(sel)} \\{([^}]*)\\}`, 'm').exec(APP_CSS);
     assert.ok(m, `${sel} has a rule`);
     return m[1];
   };
-  /** The bodies of every @media block, by brace depth. */
-  const media = () => [...APP_CSS.matchAll(/@media[^{]*\{/g)].map((m) => {
+  /** The bodies of every block opened by `at` (an at-rule prefix), by brace depth. */
+  const blocks = (at) => [...APP_CSS.matchAll(new RegExp(`${esc(at)}[^{]*\\{`, 'g'))].map((m) => {
     let i = m.index + m[0].length;
     const start = i;
     for (let depth = 1; depth; i++) depth += APP_CSS[i] === '{' ? 1 : APP_CSS[i] === '}' ? -1 : 0;
-    return APP_CSS.slice(start, i - 1);
+    return { head: m[0], body: APP_CSS.slice(start, i - 1) };
+  });
+  const steps = () => blocks('@container pshost');
+
+  test('(+) the list host is the container (pshost, inline-size) and every step is a width in rem: 32.5, 40, 25 and 32.5', () => {
+    assert.match(rule('.ps-host'), /container: pshost \/ inline-size;/);
+    assert.deepEqual(steps().map((b) => /width < ([\d.]+rem)/.exec(b.head)[1]), ['32.5rem', '40rem', '25rem', '32.5rem']);
+    for (const b of steps()) assert.doesNotMatch(b.head, /px/);
   });
 
-  // 0.6.0 (PS, P2AF): owner answer 2026-11-30, "Always stack" (LC-P2A P2), replaces fix round 2's wrapping row (name from 12em, tail beside it)
-  test('(+) every row stacks: the name block takes the whole first line (flex 1 1 100%, min-width 0) and the tail starts on the line under it', () => {
-    assert.match(rule('.ps-row'), /display: flex;/);
-    assert.match(rule('.ps-row'), /flex-wrap: wrap;/);
-    assert.doesNotMatch(rule('.ps-row'), /grid-template-columns/);
-    assert.match(rule('.ps-name'), /flex: 1 1 100%;/);
-    assert.match(rule('.ps-name'), /min-width: 0;/);
-    assert.match(rule('.ps-tail'), /display: flex;/);
-    assert.match(rule('.ps-tail'), /flex-wrap: wrap;/);
-    assert.match(rule('.ps-tail'), /min-width: 0;/);
-    assert.match(rule('.ps-tail'), /max-width: 100%;/);
+  test('(+) a step hides only whole columns (.col-mkt, .col-src), shows the fold, shows the Sort menu, wraps the filter bar and stops its sticking', () => {
+    const [two, project, setNo, projNo] = steps().map((b) => b.body);
+    assert.match(two, /\.ps-filter \{ flex-wrap: wrap; \}/);
+    assert.match(two, /\.ps-table thead th \{ position: static; \}/);
+    assert.match(two, /\[data-level="settings"\] :is\(\.col-mkt, \.col-src\) \{ display: none; \}/);
+    assert.match(two, /\[data-level="settings"\] \.ps-fold \{ display: inline; \}/);
+    assert.match(two, /\[data-level="settings"\] \.ps-sortctl \{ display: block; \}/);
+    assert.match(project, /\[data-level="project"\] :is\(\.col-mkt, \.col-src\) \{ display: none; \}/);
+    assert.match(project, /\[data-level="project"\] \.ps-sortctl \{ display: block; \}/);
+    assert.match(setNo, /\[data-level="settings"\] \.ps-filter \{ position: static; \}/);
+    assert.match(projNo, /\[data-level="project"\] \.ps-filter \{ position: static; \}/);
+    assert.match(rule('.ps-sortctl'), /display: none;/, 'the Sort menu shows only at the fold step');
+    assert.match(rule('.ps-fold'), /display: none;/);
   });
 
-  test('(\u2212) the name never shares its line: no 12em floor or other flex basis for .ps-name; the menu line is a block in the page font', () => {
-    assert.doesNotMatch(rule('.ps-name'), /12em/);
-    assert.equal([...rule('.ps-name').matchAll(/\bflex(?:-basis)?:/g)].length, 1, 'one flex declaration');
-    assert.match(rule('.ps-also'), /display: block;/);
-    assert.match(rule('.ps-also'), /font-family: var\(--font\);/);
+  test('(\u2212) inside a step no rule that names table, thead, tbody, tr, th or td sets display (only whole columns, named by class, are hidden)', () => {
+    let seen = 0;
+    for (const b of steps()) {
+      for (const m of b.body.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        const sel = m[1].trim();
+        if (!/(?<![\w.#-])(?:table|thead|tbody|tr|th|td)\b/.test(sel)) continue;
+        seen += 1;
+        assert.doesNotMatch(m[2], /display:/, sel);
+      }
+    }
+    assert.ok(seen >= 1, 'the scan sees the header row rule');
   });
 
-  test('(\u2212) no width query changes a row: no @media block names .ps-row, .ps-name, .ps-tail or .ps-chips', () => {
-    const blocks = media();
-    assert.ok(blocks.length > 3);
-    for (const b of blocks) assert.doesNotMatch(b, /\.ps-(?:row|name|tail|chips)\b/);
+  test('(\u2212) a column is dropped only at its own width: Name, State and Configure are never hidden, and Marketplace/Source only inside the two first steps', () => {
+    for (const b of steps()) assert.doesNotMatch(b.body, /\.col-(?:name|state|act)\b[^{}]*\{[^{}]*display:\s*none/, 'a step never hides Name, State or Configure');
+    assert.doesNotMatch(APP_CSS, /\.col-(?:name|state|act)\b[^{}]*\{[^{}]*display:\s*none/, 'nor does any other rule');
+    const outside = APP_CSS.replace(/@container pshost[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, '');
+    assert.doesNotMatch(outside, /\.col-(?:mkt|src)\b[^{}]*\{[^{}]*display:\s*none/, 'Marketplace and Source drop only inside a pshost step');
+    const hides = steps().map((b) => /:is\(\.col-mkt, \.col-src\) \{ display: none; \}/.test(b.body));
+    assert.deepEqual(hides, [true, true, false, false], 'steps 1 and 2 drop them; the two "bar does not stick" steps do not touch columns');
   });
 
-  test('(+) the dialog keeps one width rule: dialog.dlg-plugins is min(720px, 100vw - 32px), with no doubled class', () => {
-    assert.match(rule('dialog.dlg-plugins'), /width: min\(720px, calc\(100vw - 32px\)\);/);
+  test('(\u2212) no @media block names the table, a row or a cell, and a sticky header row sticks only while the bar does', () => {
+    for (const b of blocks('@media')) assert.doesNotMatch(b.body, /\.ps-(?:table|row|nm|namecell|filter|sort)\b|\.col-(?:mkt|src|name|state|act)\b/);
+    assert.match(rule('.ps-table thead th'), /position: sticky;[^}]*top: 44px;/);
+    assert.match(APP_CSS, /\.ps-host\[data-filter="off"\] \.ps-table thead th \{ top: 0; \}/);
+    assert.match(rule('.ps-filter'), /position: sticky;[^}]*top: 0;/);
+  });
+
+  test('(+) the Settings scroll area and the dialog body keep 96px of scroll padding above a focused row (the bar and the header row stick over it)', () => {
+    assert.match(rule('#set-scroll'), /scroll-padding-top: 96px;/);
+    assert.match(rule('dialog.dlg-plugins .dlg-body'), /scroll-padding-top: 96px;/);
+  });
+
+  // 0.6.0 (PSUX-2a fix1, SF1): the dialog body's 16 px top padding moved under the sticky bar; the 16 px is now a margin of the list host only
+  test('(+) the dialog body has no top padding and its list host sits 16px down, with the 96px scroll padding kept', () => {
+    assert.match(rule('dialog.dlg-plugins .dlg-body'), /padding-top: 0;/);
+    assert.match(rule('dialog.dlg-plugins .dlg-body'), /scroll-padding-top: 96px;/);
+    assert.match(rule('dialog.dlg-plugins .ps-host'), /margin-top: 16px;/);
+  });
+
+  test('(−) the 16px list margin is the dialog\'s only: no margin-top rule reaches the Settings host (#set-scroll) or any other .ps-host outside the dialog', () => {
+    const marg = [...APP_CSS.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => /margin-top\s*:/.test(m[2])).map((m) => m[1].trim());
+    assert.ok(marg.every((sel) => !/#set-scroll/.test(sel)), 'no margin on #set-scroll');
+    assert.ok(marg.filter((sel) => /\.ps-host\b/.test(sel)).every((sel) => sel.startsWith('dialog.dlg-plugins')), marg.join(' | '));
+  });
+
+  test('(+) the dialog is 960 by 720 (capped by the window), with its tabs under the head and a coloured edge on the selected one; no doubled class', () => {
+    assert.match(rule('dialog.dlg-plugins'), /width: min\(960px, calc\(100vw - 32px\)\);/);
+    assert.match(rule('dialog.dlg-plugins'), /height: min\(720px, calc\(100vh - 32px\)\);/);
     assert.doesNotMatch(APP_CSS, /dlg-plugins\.dlg-plugins/);
+    assert.match(APP_CSS, /\.ps-tabs \[role="tab"\]\[aria-selected="true"\] \{[^}]*font-weight: 600;[^}]*box-shadow: inset 0 -2px 0 var\(--accent\);/);
   });
 });
 
@@ -1748,9 +2447,9 @@ describe('Settings holds defaults only', () => {
     const s = settingsRig({ settings: { defaults: DEFAULTS } });
     await s.enter();
     await settle();
-    assert.equal(s.node('#ps-set-plugins').all(withClass('ps-row')).length, 3);
-    assert.equal(s.node('#ps-set-skills').all(withClass('ps-row')).length, 3);
-    assert.equal(s.form.all(withClass('ps-row')).length, 0);
+    assert.equal(keyRows(s.node('#ps-set-plugins')).length, 3);
+    assert.equal(keyRows(s.node('#ps-set-skills')).length, 2, 'the plugin skill sits in a group, closed');
+    assert.equal(keyRows(s.form).length, 0);
   });
 
   test('(+) one grid holds the whole page: the section list in column 1 and, in column 2, the narrow menu, the form and then the Plugins and Skills sections; the list ends with Rules template, Plugins and Skills; the Save bar is the screen\'s footer', () => {
