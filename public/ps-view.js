@@ -66,6 +66,92 @@ export function stateChip(level, kind, ownState, eff) {
   return { ...chipOf('inherit'), result, srText: `Use Settings ${DOT} ${result.label}` };
 }
 
+// ---- the state switcher's values and words (0.6.0, PSUX, 2b; design 3.1, 3.3)
+
+/**
+ * The values of a switcher, in order (design 3.1): Not set (Settings) or Use Settings (a project), then the kind's stored values, each
+ * with its own data-st, sprite icon and label. A plugin skill, or any other kind, has none. `value` is what the save sends (null for
+ * Not set / Use Settings).
+ * @returns {{ value: string|null, st: string, icon: string, label: string }[]}
+ */
+export function switchValues(level, kind) {
+  return stateItems(level, kind).map((v) => ({ ...v, icon: CHIP[v.st][0], label: CHIP[v.st][1] }));
+}
+
+const deepFreeze = (o) => {
+  for (const v of Object.values(o)) if (typeof v === 'object' && v !== null) deepFreeze(v);
+  return Object.freeze(o);
+};
+const SKILL_LINES = {
+  on: 'In your / menu; Claude may also use it by itself.',
+  'name-only': 'In your / menu; Claude sees only its name, so uses it less.',
+  'user-invocable-only': 'Only when you type /{name}; Claude never uses it by itself.',
+  off: "Not in your / menu, and Claude can't see it.",
+};
+const FOLLOWS = 'Follows Settings. Settings gives the value after the arrow.';
+/**
+ * Every explanation, one frozen map keyed by level, kind and state (design 3.3). The segments' titles, the legend, the details
+ * dialog and the tests read this one map. `{name}` in the Slash only line is the row's menu name (explainLine fills it in).
+ */
+export const EXPLAIN = deepFreeze({
+  settings: {
+    plugin: {
+      unset: 'nika writes nothing and clears what it wrote before. The plugin follows your own install and enable.',
+      on: 'Turned on in your nika projects.',
+      off: 'Turned off in your nika projects.',
+    },
+    skill: { unset: "nika writes nothing and clears what it wrote before. Claude's default applies (on).", ...SKILL_LINES },
+  },
+  project: {
+    plugin: { inherit: FOLLOWS, on: 'Turned on in this project.', off: 'Turned off in this project.' },
+    skill: { inherit: FOLLOWS, ...SKILL_LINES },
+  },
+});
+
+/**
+ * The explanation of one state (design 3.3). `name` fills the Slash only line (the legend has no row: it says /name). For Use Settings,
+ * `result` (the chip of the value Settings gives) makes "Follows Settings: now On."; with no result the legend's line. A state or
+ * kind that is not offered gives ''.
+ * @param {{ name?: string, result?: { st?: string, label?: string } }} [row]
+ */
+export function explainLine(level, kind, st, row) {
+  const line = own(own(own(EXPLAIN, level), kind), st);
+  if (typeof line !== 'string') return '';
+  if (st === 'inherit' && isObj(row?.result)) {
+    const label = typeof row.result.label === 'string' && row.result.label ? row.result.label : Object.hasOwn(CHIP, row.result.st) ? CHIP[row.result.st][1] : 'Not set';
+    return row.result.st === 'unset' ? `Follows Settings: now ${label} (nika writes nothing, clears what it wrote).` : `Follows Settings: now ${label}.`;
+  }
+  return line.replace('{name}', typeof row?.name === 'string' && row.name ? row.name : 'name');
+}
+
+// ---- the details dialog's words (design 5.2, 5.3)
+
+const count = (v, one, many) => (Number.isInteger(v) && v > 0 ? `${v} ${v === 1 ? one : many}` : null);
+/** "What it adds" as one line of the non-zero items; "Nothing listed." when there are none (design 5.2.4). */
+export function addsLine(c) {
+  const o = isObj(c) ? c : {};
+  const parts = [count(o.skills, 'skill', 'skills'), count(o.commands, 'command', 'commands'), count(o.agents, 'agent', 'agents'),
+    o.hooks === true ? 'hooks' : null, o.mcpServers === true ? 'MCP servers' : null, o.lspServers === true ? 'LSP servers' : null].filter(Boolean);
+  return parts.length ? parts.join(` ${DOT} `) : 'Nothing listed.';
+}
+
+/** A skill's flag lines, only the ones that are not the default (design 5.3.4): { icon, text }. */
+export function skillFlags(row) {
+  const o = isObj(row) ? row : {};
+  return [
+    ...(o.userInvocable === false ? [{ icon: 'eye-off', text: 'Hidden from the / menu (user-invocable: false)' }] : []),
+    ...(o.modelInvocable === false ? [{ icon: 'x', text: "Claude can't use it by itself (disable-model-invocation)" }] : []),
+  ];
+}
+
+/** A description is long (cut at 4 lines with Show more) past 280 characters or 4 lines (design 5.2.2). */
+export const longText = (s) => typeof s === 'string' && (s.length > 280 || s.split('\n').length > 4);
+
+/** The status line after a saved pick (design 2.7): Settings names the item and its value, a project says where Apply writes it. */
+export function savedLine(level, name, chip) {
+  return level === 'project' ? "Saved. Apply rules to write it into the project's files." : `Saved: ${name} is ${isObj(chip) ? chip.label : ''}.`;
+}
+
 const HERE = ['local', 'project'];
 const INSTALL = {
   here: ['folder', 'In this project', false],
@@ -99,7 +185,7 @@ export function installChip(rec, level) {
 
 const SOURCE = { user: ['apps', 'Yours'], project: ['folder', 'This project'] };
 const sourceChips = (sources) => sources.filter((s) => Object.hasOwn(SOURCE, s)).map((s) => ({ kind: s, icon: SOURCE[s][0], label: SOURCE[s][1], missing: false }));
-const NOT_FOUND = () => ({ kind: 'missing', icon: 'warn', label: 'Not found', missing: true });
+export const NOT_FOUND = () => ({ kind: 'missing', icon: 'warn', label: 'Not found', missing: true });
 
 /** The state a row shows: its own value, or at a project the value Use Settings gives; null for a row with no state chip. */
 export function stateKey(row) {
@@ -148,6 +234,9 @@ const skillSourceHit = (row, src) => {
 };
 const SKILL_LABEL = { user: 'Yours', project: 'This project' };
 
+// the skills listing's two flags (design 5.3.4): a missing flag is the default, true
+const flagsOf = (s) => ({ userInvocable: s.userInvocable !== false, modelInvocable: s.modelInvocable !== false });
+
 /**
  * The rows of both sections. Plugins: every installed plugin plus every plugin with a saved choice that is no longer installed, A to
  * Z; each carries `shown` (the text, State and Marketplace filters together; `query` or `filters.query` is a case-insensitive
@@ -159,6 +248,7 @@ const SKILL_LABEL = { user: 'Yours', project: 'This project' };
  * shown only; a read-only row (`settable: false`, a folder nika cannot name) has no state and no chip and never takes a saved state: a
  * saved key with the same name is its own row, after which the read-only rows of that name follow.
  * 0.6.0 (PSUX): every row has a `key` (unique in its list), skill rows their `sourceLabel` and `alsoYours`, groups their `hit`.
+ * 0.6.0 (PSUX, 2b): every skill row also carries `userInvocable` and `modelInvocable` from the listing (a missing flag is true).
  * @param {{ level?: 'settings'|'project', installed?: object[], skills?: object[], states?: { plugins?: object, skills?: object },
  *   effective?: { plugins?: object, skills?: object }, query?: string, filters?: { query?: string, state?: string, source?: string } }} o
  */
@@ -205,12 +295,12 @@ export function rowsView({ level = 'settings', installed, skills, states, effect
     const description = typeof s.description === 'string' ? s.description : '';
     const menuName = typeof s.menuName === 'string' && s.menuName ? s.menuName : null;
     if (typeof s.plugin === 'string') {
-      pluginSkillRows.push({ key: `plugin-skill:${s.plugin}:${s.name}`, name: s.name, plugin: s.plugin, description, source: [{ kind: 'plugin', icon: 'grid', label: s.plugin, missing: false }] });
+      pluginSkillRows.push({ key: `plugin-skill:${s.plugin}:${s.name}`, name: s.name, plugin: s.plugin, description, ...flagsOf(s), source: [{ kind: 'plugin', icon: 'grid', label: s.plugin, missing: false }] });
     } else if (s.settable === false) {
       const list = readOnly.get(s.name) ?? [];
-      list.push({ key: `readonly:${s.name}:${list.length}`, name: s.name, menuName, settable: false, state: null, source: sourceChips(s.sources), sourceLabel: sourceLabel(s.sources), alsoYours: false, found: true, description });
+      list.push({ key: `readonly:${s.name}:${list.length}`, name: s.name, menuName, settable: false, state: null, source: sourceChips(s.sources), sourceLabel: sourceLabel(s.sources), alsoYours: false, found: true, description, ...flagsOf(s) });
       readOnly.set(s.name, list);
-    } else if (!found.has(s.name)) found.set(s.name, { sources: s.sources, description, menuName });
+    } else if (!found.has(s.name)) found.set(s.name, { sources: s.sources, description, menuName, ...flagsOf(s) });
   }
   const keyRow = (name) => {
     const state = saved(savedSkills, 'skill', name);
@@ -227,6 +317,8 @@ export function rowsView({ level = 'settings', installed, skills, states, effect
       alsoYours: f ? f.sources.includes('user') && f.sources.includes('project') : false,
       found: Boolean(f),
       description: f ? f.description : '',
+      userInvocable: f ? f.userInvocable : true,
+      modelInvocable: f ? f.modelInvocable : true,
     };
   };
   const keys = new Set([...found.keys(), ...Object.keys(savedSkills)]);

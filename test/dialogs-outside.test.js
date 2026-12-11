@@ -487,7 +487,7 @@ describe('the markup: every dialog says what an outside click does', () => {
     const asks = dialogsOf(INDEX).filter((d) => d.mode === 'ask');
     assert.deepEqual(asks.map((d) => d.id), ['dlg-ps-item', 'dlg-spawn', 'dlg-models']);
     for (const d of asks) {
-      const bars = [...d.inner.matchAll(/<div class="dlg-ask"[^>]*>[\s\S]*?<\/div>\s*(?=<)/g)];
+      const bars = [...d.inner.matchAll(/<div class="dlg-ask"[^>]*>[\s\S]*?<\/div>\s*(?=<|$)/g)]; // 0.6.0 (PSUX, 2b): details has no footer, so its bar ends the dialog (design-060-uireq.md 2.3)
       assert.equal(bars.length, 1, `${d.id}: one ask bar`);
       const bar = bars[0][0];
       const open = /<div class="dlg-ask"[^>]*>/.exec(bar)[0];
@@ -520,6 +520,13 @@ describe('the markup: every dialog says what an outside click does', () => {
     for (const d of dialogsOf(INDEX).filter((x) => x.mode === 'ask')) {
       const ask = d.inner.indexOf('class="dlg-ask"');
       const foot = d.inner.indexOf('class="dlg-foot"');
+      if (d.id === 'dlg-ps-item') {
+        // 0.6.0 (PSUX, 2b): the details dialog's footer Close is gone (the X is the one close control), so the bar is its last child
+        assert.equal(foot, -1, `${d.id}: no footer`);
+        assert.ok(ask > 0, `${d.id}: the bar is there`);
+        assert.equal(d.inner.slice(d.inner.indexOf('</div>', ask) + '</div>'.length).trim(), '', `${d.id}: nothing follows the bar`);
+        continue;
+      }
       assert.ok(ask > 0 && foot > ask, `${d.id}: the bar comes before the footer`);
       const between = d.inner.slice(d.inner.indexOf('</div>', ask) + '</div>'.length, foot).replace(/\s+/g, '');
       assert.equal(between, '<div', `${d.id}: nothing but the footer's own opening tag between the bar and the footer`);

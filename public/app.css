@@ -540,12 +540,10 @@ dialog.dlg-removed[open] { display: flex; flex-direction: column; }
 
 /* ---------- plugins and skills (0.6.0 (PS, P2a), (PSUX)): the list table with its bars and pages, state chips, the project dialog and the details dialog ---------- */
 /* the list host (a Settings page, a tab of the project dialog) is its own width container: every width step below is in rem on it, so the sidebar and the zoom both count */
-.ps-host { container: pshost / inline-size; display: grid; gap: var(--sp-3); min-width: 0; }
+/* grid-template-columns: minmax(0, 1fr): the one column may shrink below its content, so a nowrap cell can never widen the page (200 % zoom on 720 x 480, PSUX-2b) */
+.ps-host { container: pshost / inline-size; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); min-width: 0; }
 .ps-sum { margin: 0; font-size: var(--fs-small); color: var(--text-muted); }
 .ps-sumrow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); }
-.ps-also { display: block; font-family: var(--font); }
-.ps-note { font-size: var(--fs-small); }
-.col-state .ps-note, .col-state .from-set { display: block; margin-top: 2px; }
 
 /* the filter bar sticks at the top of its scroll area: one 44px row from a 520px list up, two rows below it */
 .ps-filter { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--sp-2); min-height: 44px; background: var(--bg); }
@@ -654,16 +652,90 @@ td.col-mkt { font-family: var(--mono); }
 .ps-st[data-st="unset"] { color: var(--text); background: var(--surface-2); border-color: var(--line-strong); }
 .ps-st[data-st="inherit"] { color: var(--text-muted); background: var(--surface-2); border-color: var(--line); }
 .ps-pair { display: inline-flex; align-items: center; gap: 2px; }
+/* the state switcher (0.6.0, PSUX-2b, design 3.1, 3.2): one radio group of native radios; the radio covers its segment and is invisible, the face is drawn */
+.ps-sw { display: inline-flex; flex-wrap: nowrap; gap: 1px; max-width: 100%; vertical-align: middle; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--line); }
+.ps-sw[aria-busy="true"] { cursor: progress; }
+.ps-seg { position: relative; display: flex; flex: 1 1 auto; min-width: 0; cursor: pointer; }
+.ps-seg input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; z-index: 1; cursor: inherit; }
+.ps-face { position: relative; display: inline-flex; flex: 1 1 auto; align-items: center; justify-content: center; gap: 4px; min-height: 26px; padding: 0 6px; background: var(--surface); color: var(--text-muted); font-size: var(--fs-small); white-space: nowrap; }
+.ps-face .ic { width: 14px; height: 14px; flex: none; }
+.ps-seg .spin { width: 14px; height: 14px; flex: none; }
+/* a label keeps the width of its bold form, so a picked segment never changes width (the alt-text line keeps the copy out of the accessibility tree) */
+.ps-lab { display: inline-flex; flex-direction: column; align-items: center; }
+.ps-lab::after { content: attr(data-text); content: attr(data-text) / ""; font-weight: 700; height: 0; overflow: hidden; visibility: hidden; user-select: none; }
+.ps-seg input:hover + .ps-face { background: var(--surface-2); color: var(--text); }
+.ps-seg input:focus-visible + .ps-face { outline: 2px solid var(--focus); outline-offset: -2px; }
+.ps-seg input:checked + .ps-face { font-weight: 700; }
+.ps-seg input:checked + .ps-face::after { content: ""; position: absolute; inset: 2px; border: 1px solid currentColor; border-radius: 3px; pointer-events: none; }
+.ps-seg[data-st="off"] input:checked + .ps-face::after { border-style: dashed; }
+/* each value: its icon in its own colour (picked or not) ... */
+.ps-seg[data-st="unset"] .ic { color: var(--text); }
+.ps-seg[data-st="on"] .ic { color: var(--accent); }
+.ps-seg[data-st="name-only"] .ic { color: var(--fit-fill); }
+.ps-seg[data-st="user-invocable-only"] .ic { color: var(--fit-set); }
+.ps-seg[data-st="off"] .ic { color: var(--text-muted); }
+.ps-seg[data-st="inherit"] .ic { color: var(--text-muted); }
+/* ... and, picked, the look of its state chip */
+.ps-seg[data-st="unset"] input:checked + .ps-face { color: var(--text); background: var(--surface-2); }
+.ps-seg[data-st="on"] input:checked + .ps-face { color: var(--accent); background: var(--accent-soft); }
+.ps-seg[data-st="name-only"] input:checked + .ps-face { color: var(--fit-fill); background: var(--fit-fill-soft); }
+.ps-seg[data-st="user-invocable-only"] input:checked + .ps-face { color: var(--fit-set); background: var(--fit-set-soft); }
+.ps-seg[data-st="off"] input:checked + .ps-face { color: var(--text-muted); background: var(--surface); }
+.ps-seg[data-st="inherit"] input:checked + .ps-face { color: var(--text-muted); background: var(--surface-2); }
+/* what Use Settings gives (a project only): small muted text after the switcher, shown while Use Settings is picked */
+.ps-res { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; font-size: var(--fs-small); color: var(--text-muted); white-space: nowrap; }
+
+/* the legend "What each state does": small muted text above the filter bar, a chip then its words (the words wrap) */
+.ps-key { font-size: var(--fs-small); color: var(--text-muted); }
+.ps-key summary { display: flex; align-items: center; gap: 6px; min-height: 24px; list-style: none; cursor: pointer; }
+.ps-key summary::-webkit-details-marker { display: none; }
+.ps-key summary .ic { width: 14px; height: 14px; flex: none; }
+.ps-key:not([open]) summary .ic { transform: rotate(-90deg); }
+.ps-key dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; align-items: start; margin: 4px 0 0; }
+.ps-key dt, .ps-key dd { margin: 0; }
+
+/* the switcher's width steps (design 2.5), by the list's own width, in rem: a skill's five or six segments wrap to two lines of a fixed width, then every value stacks */
+@container pshost (width < 39rem) { .ps-host[data-level="settings"][data-kind="skill"] .ps-sw { flex-wrap: wrap; width: 14.5rem; } }
+@container pshost (width < 54rem) { .ps-host[data-level="project"][data-kind="skill"] .ps-sw { flex-wrap: wrap; width: 16rem; } }
+@container pshost (width < 22.5rem) { .ps-host[data-level="settings"][data-kind="plugin"] .ps-sw { flex-direction: column; width: auto; } }
+@container pshost (width < 25rem) { .ps-host[data-level="settings"][data-kind="skill"] .ps-sw { flex-direction: column; flex-wrap: nowrap; width: auto; } }
+@container pshost (width < 30rem) {
+  .ps-host[data-level="project"][data-kind="plugin"] .ps-sw { flex-direction: column; width: auto; }
+  .ps-host[data-level="project"][data-kind="plugin"] .ps-res { display: flex; margin: 4px 0 0; }
+}
+@container pshost (width < 34rem) {
+  .ps-host[data-level="project"][data-kind="skill"] .ps-sw { flex-direction: column; flex-wrap: nowrap; width: auto; }
+  .ps-host[data-level="project"][data-kind="skill"] .ps-res { display: flex; margin: 4px 0 0; }
+}
 .ps-list { display: grid; gap: 8px; }
 .ps-list > p { margin: 0; }
-.ps-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .ps-diff { display: grid; gap: 8px; }
 dialog.dlg-ps-item { width: min(560px, calc(100vw - 32px)); }
 dialog.dlg-ps-item[open] { display: flex; flex-direction: column; }
-.ps-state { display: grid; gap: 8px; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-md); }
-.ps-state legend { padding: 0 4px; font-weight: 600; }
-.ps-radios { display: flex; flex-wrap: wrap; gap: 6px 14px; }
-.ps-radio { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; }
+/* the details dialog (0.6.0, PSUX-2b, design 5): a sans title that wraps, blocks one grid 12 px apart, the state block bordered */
+dialog.dlg-ps-item .dlg-head h2 { font-family: var(--font); font-size: 1rem; font-weight: 600; overflow-wrap: anywhere; }
+.psi-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); align-content: start; }
+.psi-state { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-md); }
+/* 0.6.0 (PSUX): the switcher and its result text sit in a wrapper of their own that may shrink, and the group wraps inside it, so a skill's six values never push the dialog sideways at 200 % (WCAG 1.4.10) */
+.psi-sw { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+.psi-sw .ps-sw { flex-wrap: wrap; min-width: 0; }
+.psi-sw .ps-res { margin-left: 0; }
+.psi-lab { margin: 0; font-weight: 600; }
+.psi-explain { margin: 0; color: var(--text-muted); font-size: var(--fs-small); }
+.ps-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: var(--fs-small); color: var(--text-muted); }
+.ps-descr { display: grid; justify-items: start; gap: 4px; }
+.ps-text { overflow-wrap: anywhere; }
+.ps-clamp .ps-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.psi-adds, .psi-copy { margin: 0; font-size: var(--fs-small); color: var(--text-muted); }
+.psi-adds b { color: var(--text); font-weight: 600; }
+.psi-flags { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: var(--fs-small); color: var(--text-muted); }
+.psi-flags li { display: flex; align-items: flex-start; gap: 6px; }
+.psi-flags .ic { width: 14px; height: 14px; flex: none; margin-top: 1px; }
+.psi-edit summary { display: flex; align-items: center; gap: 6px; min-height: 28px; list-style: none; cursor: pointer; }
+.psi-edit summary::-webkit-details-marker { display: none; }
+.psi-edit summary .ic { width: 14px; height: 14px; flex: none; }
+.psi-edit:not([open]) summary .ic { transform: rotate(-90deg); }
+.psi-edit > :not(summary) { margin-top: 8px; }
 .ps-save { display: flex; justify-content: flex-end; }
 .ps-opts dt { font-family: var(--mono); }
 .ps-edit { width: 100%; min-height: 220px; font-family: var(--mono); font-size: var(--fs-small); resize: vertical; }

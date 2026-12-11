@@ -303,8 +303,9 @@ function psRig({ level = 'project', routes = {}, installed = INSTALLED, skills =
     rows: (sec) => hosts[sec].all((n) => n.tag === 'tr' && n.attrs['data-key'] !== undefined),
     row: (key) => [hosts.plugins, hosts.skills].map((x) => x.all((n) => n.tag === 'tr' && n.attrs['data-key'] === key)[0]).find(Boolean) ?? null,
     fk: (fk) => hosts.plugins.byFk(fk) ?? hosts.skills.byFk(fk),
-    items: (kind, name) => hosts[kind === 'plugin' ? 'plugins' : 'skills'].all((n) => n.tag === 'button' && (n.attrs['data-fk'] ?? '').startsWith(`ps-pick:${kind}:${name}:`)),
-    pick: async (kind, name, st) => { r.items(kind, name).find((b) => b.attrs['data-fk'] === `ps-pick:${kind}:${name}:${st}`).click(); await settle(); },
+    // 0.6.0 (PSUX, 2b): a row's State cell is a radio group (design 3.1): the items are its radios and a pick is what a browser does for one
+    items: (kind, name) => radiosIn(hosts[kind === 'plugin' ? 'plugins' : 'skills'], swPrefix(kind, name)),
+    pick: async (kind, name, st) => { choose(r.items(kind, name), st); await settle(); },
     configure: async (fk) => { r.fk(fk).click(); await settle(); },
     kv: (root) => root.all((n) => n.tag === 'dl')[0].all((n) => n.tag === 'dt' || n.tag === 'dd').map((n) => n.textContent),
   };
@@ -351,34 +352,40 @@ describe('the rows (ps.js)', () => {
     assert.equal(cfg.parent, colOf(rows[0], 'col-act'), 'in the last column of its own row');
   });
 
-  test('(+) project states: the menu offers "Use Settings \u00b7 <what Settings gives>", On, Off; its button is named "<id>: <state>, <where>"; notes say where', async () => {
+  // 0.6.0 (PSUX, 2b): the State menu is a switcher; "set for this project" / "from Settings" notes and the button's aria-label are gone (design 3.1, 3.6)
+  test('(+) project states: a plugin row is a group of Use Settings, On, Off with the saved value checked; the result of Use Settings follows an arrow and a set value hides it', async () => {
     const r = psRig();
     await r.load();
-    assert.deepEqual(r.items('plugin', A).map(txt), [`Use Settings ${DOT} Not set`, 'On', 'Off']);
-    assert.deepEqual(r.items('plugin', A).map((b) => b.attrs['aria-current'] ?? null), [null, null, 'true']);
-    assert.equal(r.fk(`ps-st:plugin:${A}`).attrs['aria-label'], `${A}: Off, set for this project`);
-    assert.equal(r.fk(`ps-st:plugin:${B}`).attrs['aria-label'], `${B}: Use Settings ${DOT} On, from Settings`);
-    assert.deepEqual(r.items('plugin', B).map(txt), [`Use Settings ${DOT} On`, 'On', 'Off']);
-    const note = (id) => r.row(`plugin:${id}`).all((n) => withClass('ps-note')(n) || withClass('from-set')(n)).map((n) => [n.className, n.textContent]);
-    assert.deepEqual(note(A), [['muted ps-note', 'set for this project']]);
-    assert.deepEqual(note(B), [['muted from-set', 'from Settings']]);
+    for (const id of [A, B]) assert.deepEqual(segsOf(groupIn(r.row(`plugin:${id}`))).map(txt), ['Use Settings', 'On', 'Off'], id);
+    assert.deepEqual(checkedOf(r.items('plugin', A)), ['off']);
+    assert.deepEqual(checkedOf(r.items('plugin', B)), ['inherit']);
+    assert.equal(groupIn(r.row(`plugin:${A}`)).attrs['aria-label'], `State of ${A}`);
+    const res = (id) => r.row(`plugin:${id}`).all(withClass('ps-res'))[0];
+    assert.deepEqual(sts(res(B)), [['on', '#i-check', 'On']], 'B follows Settings: its result is after the arrow');
+    assert.equal(res(A).hidden, true, 'A is set here: no result is shown');
+    assert.match(segsOf(groupIn(r.row(`plugin:${B}`)))[0].attrs.title, /^Follows Settings: now On/);
   });
 
-  test('(+) an own state is its chip alone; Use Settings is the gear segment and then the result chip', async () => {
+  test('(+) a value set here is the checked segment and shows no result; Use Settings is checked and the result chip follows it', async () => {
     const r = psRig();
     await r.load();
-    assert.deepEqual(sts(r.fk(`ps-st:plugin:${A}`)), [['off', '#i-x', 'Off']]);
-    assert.deepEqual(sts(r.fk(`ps-st:plugin:${B}`)), [['inherit', '#i-gear', 'Use Settings'], ['on', '#i-check', 'On']]);
-    assert.deepEqual(sts(r.fk(`ps-st:plugin:${C}`)), [['inherit', '#i-gear', 'Use Settings'], ['unset', '#i-m-unknown', 'Not set']]);
-    assert.deepEqual(sts(r.fk(`ps-st:skill:tidy`)), [['name-only', '#i-eye-off', 'Name only']]);
+    const res = (kind, name) => r.row(`${kind}:${name}`).all(withClass('ps-res'))[0];
+    assert.deepEqual(checkedOf(r.items('plugin', A)), ['off']);
+    assert.equal(res('plugin', A).hidden, true);
+    assert.deepEqual(checkedOf(r.items('plugin', B)), ['inherit']);
+    assert.deepEqual(sts(res('plugin', B)), [['on', '#i-check', 'On']]);
+    assert.deepEqual(checkedOf(r.items('plugin', C)), ['inherit']);
+    assert.deepEqual(sts(res('plugin', C)), [['unset', '#i-m-unknown', 'Not set']]);
+    assert.deepEqual(checkedOf(r.items('skill', 'tidy')), ['name-only']);
+    assert.equal(res('skill', 'tidy').hidden, true, 'a skill set here shows no result: the picked segment is the state');
   });
 
   test('(+) skill rows offer Use Settings, On, Name only, Slash only, Off; plugin skills sit in a collapsed group after the other rows, under "From plugins", with no menu', async () => {
     const r = psRig();
     await r.load();
     assert.deepEqual(r.rows('skills').map((n) => n.attrs['data-key']), ['skill:notes', 'skill:tidy'], 'a plugin\'s skills show once its group is open');
-    assert.deepEqual(r.items('skill', 'tidy').map(txt), [`Use Settings ${DOT} Not set`, 'On', 'Name only', 'Slash only', 'Off']);
-    assert.deepEqual(r.items('skill', 'notes').map(txt)[0], `Use Settings ${DOT} On`);
+    assert.deepEqual(segsOf(groupIn(r.row('skill:tidy'))).map(txt), ['Use Settings', 'On', 'Name only', 'Slash only', 'Off']);
+    assert.deepEqual(sts(r.row('skill:notes').all(withClass('ps-res'))[0]), [['on', '#i-check', 'On']], 'Use Settings gives On');
     assert.deepEqual(['skill:tidy', 'skill:notes'].map((k) => txt(colOf(r.row(k), 'col-src'))), [`This project ${DOT} also yours`, 'Yours']);
     const bodies = r.hosts.skills.all((n) => n.tag === 'tbody').map((n) => n.className);
     assert.deepEqual(bodies, ['ps-main', 'ps-sep', 'ps-plgrp'], 'the own rows first, then the band, then one group per plugin');
@@ -420,8 +427,9 @@ describe('the rows (ps.js)', () => {
     await r.load();
     for (const id of [A, B, C, GONE]) assert.deepEqual(r.items('plugin', id).map((b) => b.attrs['data-fk'].split(':').at(-1)), ['inherit', 'on', 'off'], id);
     r.fk(`ps-tog:${B}`).click();
-    assert.equal(r.hosts.skills.all((n) => (n.attrs['data-fk'] ?? '').startsWith('ps-pick:plugin-skill:')).length, 0);
-    assert.equal(r.hosts.skills.all((n) => (n.attrs['data-fk'] ?? '').startsWith('ps-pick:skill:fmt:')).length, 0);
+    assert.equal(r.hosts.skills.all((n) => (n.attrs['data-fk'] ?? '').startsWith('ps-sw:plugin-skill:')).length, 0);
+    assert.equal(r.hosts.skills.all((n) => (n.attrs['data-fk'] ?? '').startsWith('ps-sw:skill:fmt:')).length, 0);
+    assert.equal(r.row(`plugin-skill:${B}:fmt`).all((n) => n.attrs.role === 'radiogroup').length, 0);
   });
 
   test('(+) a row is one table row: a name cell (th scope=row) that holds one block, then Marketplace or Source, State and Configure cells', async () => {
@@ -457,7 +465,9 @@ describe('the rows (ps.js)', () => {
     const row = r.row('skill:odd-folder');
     assert.equal(nameOf(row), 'odd-folder', 'the folder is the name');
     assert.deepEqual(row.all(withClass('ps-mn')).map((n) => [n.className, txt(n)]), [['ps-mn muted', 'in the / menu as /odd-name']]);
-    assert.equal(r.fk('ps-st:skill:odd-folder').attrs['aria-label'], 'odd-folder: Use Settings \u00b7 Not set, from Settings');
+    assert.equal(groupIn(row).attrs['aria-label'], 'State of odd-folder', 'the group is named by the folder');
+    assert.deepEqual(checkedOf(r.items('skill', 'odd-folder')), ['inherit']);
+    assert.match(segsOf(groupIn(row))[3].attrs.title, /\/odd-name/, 'the Slash only explanation names the menu name');
     assert.equal(r.fk('ps-cfg:skill:odd-folder').attrs['aria-label'], 'Configure odd-folder');
     await r.pick('skill', 'odd-folder', 'off');
     assert.deepEqual(r.calls.at(-1), { method: 'PUT', url: ITEM_URL, json: { kind: 'skill', name: 'odd-folder', state: 'off' } });
@@ -510,14 +520,14 @@ describe('the rows (ps.js)', () => {
     assert.ok(r.hosts.skills.all(withClass('ps-notes'))[0].textContent.includes(READ_ONLY), 'the footnote says why');
   });
 
-  test('(+) Settings: Not set, On, Off; the button says "default"; no "from Settings" note', async () => {
+  test('(+) Settings: Not set, On, Off with the saved default checked; no "from Settings" note and no result line', async () => {
     const r = psRig({ level: 'settings' });
     await r.load();
     assert.deepEqual(r.calls.map((c) => `${c.method} ${c.url}`), ['GET /api/app/plugins/installed', 'GET /api/app/skills']);
-    assert.deepEqual(r.items('plugin', A).map(txt), ['Not set', 'On', 'Off']);
-    assert.equal(r.fk(`ps-st:plugin:${A}`).attrs['aria-label'], `${A}: On, default`);
-    assert.equal(r.fk(`ps-st:plugin:${B}`).attrs['aria-label'], `${B}: Not set, default`);
-    assert.deepEqual(r.items('skill', 'notes').map(txt), ['Not set', 'On', 'Name only', 'Slash only', 'Off']);
+    assert.deepEqual(segsOf(groupIn(r.row(`plugin:${A}`))).map(txt), ['Not set', 'On', 'Off']);
+    assert.deepEqual(checkedOf(r.items('plugin', A)), ['on']);
+    assert.deepEqual(checkedOf(r.items('plugin', B)), ['unset']);
+    assert.deepEqual(segsOf(groupIn(r.row('skill:notes'))).map(txt), ['Not set', 'On', 'Name only', 'Slash only', 'Off']);
     assert.equal(r.hosts.plugins.all((n) => withClass('from-set')(n) || withClass('ps-note')(n)).length, 0);
     assert.deepEqual(r.rows('plugins').map((n) => n.all(withClass('ps-chips'))[0].all(withClass('chip')).map(txt)), [[], ['In projects only'], ['In projects only']]);
   });
@@ -529,7 +539,7 @@ describe('a pick saves at once (PUT .../item)', () => {
     await r.load();
     await r.pick('plugin', B, 'off');
     assert.deepEqual(r.calls.at(-1), { method: 'PUT', url: ITEM_URL, json: { kind: 'plugin', name: B, state: 'off' } });
-    assert.equal(r.fk(`ps-st:plugin:${B}`).attrs['aria-label'], `${B}: Off, set for this project`);
+    assert.deepEqual(checkedOf(r.items('plugin', B)), ['off'], 'the row shows the answer');
     await r.pick('plugin', A, 'inherit');
     assert.deepEqual(r.calls.at(-1).json, { kind: 'plugin', name: A, state: null });
     await r.pick('skill', 'tidy', 'user-invocable-only');
@@ -543,7 +553,7 @@ describe('a pick saves at once (PUT .../item)', () => {
     await r.pick('plugin', B, 'on');
     const st = r.panel.el.plugins.status;
     assert.equal(st.attrs.role, 'status');
-    assert.equal(txt(st), `Saved. Apply rules to write it into the project's files. Apply rules${ELL}`);
+    assert.equal(txt(st), `Saved. Apply rules to write it into the project's files. Apply rules${ELL}`, 'design 3.5: a project says where the choice goes, not the pick');
     st.byFk('ps-apply:plugins').click();
     assert.deepEqual(r.applied, [true]);
     assert.equal(txt(r.panel.el.skills.status), '', 'only the section of the pick');
@@ -554,7 +564,7 @@ describe('a pick saves at once (PUT .../item)', () => {
     await r.load();
     await r.pick('skill', 'notes', 'name-only');
     assert.deepEqual(r.calls.at(-1), { method: 'PUT', url: '/api/app/settings/item', json: { kind: 'skill', name: 'notes', state: 'name-only' } });
-    assert.equal(txt(r.panel.el.skills.status), 'Saved.');
+    assert.equal(txt(r.panel.el.skills.status), 'Saved: notes is Name only.', 'design 3.5: the status line speaks the pick');
     assert.equal(r.panel.el.skills.status.byFk('ps-apply:skills'), null);
   });
 
@@ -567,7 +577,7 @@ describe('a pick saves at once (PUT .../item)', () => {
     assert.equal(txt(r.panel.el.plugins.alert), full);
     assert.notEqual(txt(r.panel.el.plugins.alert), "Larger than nika's limit.");
     assert.equal(txt(r.panel.el.plugins.status), '');
-    assert.equal(r.fk(`ps-st:plugin:${B}`).attrs['aria-label'], `${B}: Use Settings ${DOT} On, from Settings`);
+    assert.deepEqual(checkedOf(r.items('plugin', B)), ['inherit'], 'the checked radio goes back to the server\'s value');
     assert.deepEqual(r.savedBodies, []);
     r.table[`PUT ${ITEM_URL}`] = () => ({ status: 409, body: { error: 'not-installed', message: 'this plugin is not installed' } });
     await r.pick('plugin', B, 'off');
@@ -577,27 +587,32 @@ describe('a pick saves at once (PUT .../item)', () => {
     assert.equal(txt(r.panel.el.plugins.alert), 'Could not reach the nika server.');
   });
 
-  test('(\u2212) a second pick of the same item while the first is on the way sends nothing', async () => {
-    let release;
+  // 0.6.0 (PSUX, 2b): design 3.5 item 3: a newer pick waits for the first answer and then goes; only the last pick's answer is applied
+  test('(\u2212) a second pick of the same item while the first is on the way waits for its answer, then goes; the row ends on the last pick', async () => {
     const r = psRig();
     await r.load();
-    const put = r.table[`PUT ${ITEM_URL}`];
-    r.table[`PUT ${ITEM_URL}`] = (json) => new Promise((res) => { release = () => res(put(json)); });
-    r.items('plugin', B).find((b) => b.attrs['data-fk'].endsWith(':off')).click();
-    r.items('plugin', B).find((b) => b.attrs['data-fk'].endsWith(':on')).click();
+    const gates = holdPuts(r, 2);
+    choose(r.items('plugin', B), 'off');
+    choose(r.items('plugin', B), 'on');
     await settle();
-    assert.equal(r.calls.filter((c) => c.method === 'PUT').length, 1);
-    release();
+    assert.equal(putCalls(r).length, 1, 'one request is on the way; the newer pick waits');
+    gates[0].go();
     await settle();
-    assert.equal(r.fk(`ps-st:plugin:${B}`).attrs['aria-label'], `${B}: Off, set for this project`);
+    assert.equal(putCalls(r).length, 2, 'the waiting pick goes after the first answer');
+    gates[1].go();
+    await settle();
+    assert.deepEqual(putCalls(r).map((c) => c.json.state), ['off', 'on']);
+    assert.deepEqual(checkedOf(r.items('plugin', B)), ['on']);
   });
 
-  test('(+) the focused menu button has the focus again after the row is drawn anew', async () => {
+  test('(+) the focused radio keeps the focus after a pick: the switcher is updated in place, never drawn anew', async () => {
     const r = psRig();
     await r.load();
-    r.fk(`ps-st:plugin:${B}`).focus();
+    const radios = r.items('plugin', B);
+    radios.find((x) => stOf(x) === 'inherit').focus();
     await r.pick('plugin', B, 'off');
-    assert.equal(focused, r.fk(`ps-st:plugin:${B}`));
+    assert.equal(focused, radios.find((x) => stOf(x) === 'inherit'), 'the radio the user is on is the same node');
+    assert.equal(r.items('plugin', B)[0], radios[0]);
   });
 });
 
@@ -729,27 +744,25 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     await r.load();
     await r.configure(`ps-cfg:plugin:${A}`);
     assert.equal(r.dlg.open, true);
-    assert.equal(r.nodes['#psi-h'].textContent, A);
+    assert.equal(r.nodes['#psi-h'].textContent, 'alpha-lint', '0.6.0 (PSUX, 2b): the title is the display name; the full id is in #psi-d');
     assert.equal(focused, r.nodes['#psi-h']);
     assert.deepEqual(r.calls.at(-1), { method: 'GET', url: `/api/app/plugins/info?name=alpha-lint%40demo-market&project=${KEY}`, json: undefined });
     assert.equal(r.body.attrs['aria-busy'], 'false');
   });
 
-  test('(+) it shows the version and marketplace, the install chips, What it adds, the warning, the state and the read-only options with the secret count', async () => {
+  test('(+) it shows the version and marketplace, the install words, What it adds, the warning, the state switcher and the read-only options with the secret count', async () => {
     const r = psRig({ routes: { [infoUrl(`name=alpha-lint%40demo-market&project=${KEY}`)]: () => ({ status: 200, body: INFO }) } });
     await r.load();
     await r.configure(`ps-cfg:plugin:${A}`);
-    const head = r.body.all(withClass('ps-head'))[0];
-    assert.deepEqual(head.all((n) => n.tag === 'p').map((n) => n.textContent), [`Version 1.2.0 ${DOT} from demo-market`]);
-    assert.deepEqual(head.all(withClass('chip')).map(txt), ['Installed for you']);
-    assert.deepEqual(r.body.kids.slice(1, 3).map((n) => [n.tag, n.textContent]), [['p', 'Lints things'], ['h3', 'What it adds']]);
-    assert.deepEqual(pairs(r.kv(r.body)), [['Skills', '2'], ['Commands', '1'], ['Agents', '0'], ['Hooks', 'Yes'], ['MCP servers', 'No'], ['LSP servers', 'No']]);
+    assert.equal(txt(r.body.all(withClass('ps-facts'))[0]), `Version 1.2.0 ${DOT} from demo-market ${DOT} Installed for you`);
+    assert.equal(txt(r.body.all(withClass('ps-descr'))[0]), 'Lints things');
+    assert.equal(txt(r.body.all(withClass('psi-adds'))[0]), `What it adds: 2 skills ${DOT} 1 command ${DOT} hooks`);
     const warn = r.body.all(withClass('limit'))[0];
     assert.equal(txt(warn), 'Plugins run code on your computer (hooks, MCP servers).');
     assert.equal(warn.all((x) => x.tag === 'use')[0].attrs.href, '#i-warn');
-    const set = r.body.all((n) => n.tag === 'fieldset')[0];
-    assert.equal(set.all((n) => n.tag === 'legend')[0].textContent, 'In this project');
-    assert.deepEqual(set.all((n) => n.tag === 'input').map((i) => [i.attrs.value, i.checked]), [['', false], ['on', false], ['off', true]]);
+    const sw = radiosIn(r.body, 'psi-sw:');
+    assert.deepEqual(sw.map((i) => [i.attrs.value, i.checked]), [['', false], ['on', false], ['off', true]]);
+    assert.equal(txt(r.body.all(withClass('psi-lab'))[0]), 'In this project');
     const opts = r.body.all(withClass('ps-opts'))[0];
     assert.deepEqual(pairs(opts.all((n) => n.tag === 'dt' || n.tag === 'dd').map((n) => n.textContent)), [['level', `Level ${DOT} string ${DOT} default strict ${DOT} required`], ['depth', 'number']]);
     const secret = r.body.all(withClass('ps-secret'))[0];
@@ -768,7 +781,7 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     assert.equal(txt(r.body.all(withClass('ps-secret'))[0]), '1 secret option: set it in Claude Code with /plugin.');
   });
 
-  test('(\u2212) the secret sentence never drops: a plugin with only secret options says it, and "No options." only when there are none at all', async () => {
+  test('(\u2212) the secret sentence never drops: a plugin with only secret options says it; one with no options at all says nothing about options', async () => {
     const url = infoUrl(`name=alpha-lint%40demo-market&project=${KEY}`);
     const r = psRig({ routes: { [url]: () => ({ status: 200, body: { ...INFO, options: [], sensitiveCount: 3 } }) } });
     await r.load();
@@ -777,7 +790,7 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     assert.equal(txt(r.body).includes('No options.'), false);
     r.table[url] = () => ({ status: 200, body: { ...INFO, options: [], sensitiveCount: 0, manifest: false, components: { ...INFO.components, customPaths: true } } });
     await r.configure(`ps-cfg:plugin:${A}`);
-    assert.ok(txt(r.body).includes('No options.'));
+    assert.equal(txt(r.body).includes('No options.'), false, 'design 5.2: no empty Options heading and no "No options." line');
     assert.ok(txt(r.body).includes('It may add more than listed here.'));
     assert.ok(txt(r.body).includes('No manifest; counted from its folders.'));
   });
@@ -797,26 +810,27 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     r.table[url] = () => ({ status: 404, body: { error: 'not-installed', message: 'this plugin is not installed' } });
     r.body.byFk('psi-retry').click();
     await settle();
-    assert.ok(txt(r.body).startsWith('Not installed. Its saved choice stays until you set it to Not set / Use Settings.'));
-    assert.equal(r.body.all((n) => n.tag === 'fieldset').length, 1, 'its saved choice can still be changed');
+    assert.deepEqual(r.body.all(withClass('ps-facts'))[0].all(withClass('chip')).map(txt), ['Not installed']);
+    assert.deepEqual(r.body.all(withClass('help')).map(txt), ['nika keeps your choice so Apply can still write it. Pick Not set (or Use Settings) and the next Apply removes it.']);
+    assert.equal(r.body.all((n) => n.attrs.role === 'radiogroup').length, 1, 'its saved choice can still be changed');
   });
 
-  test('(+) Configure on a skill nika no longer finds (404): "Not found." with the state group and no Retry; the sentence names the level\'s reset', async () => {
+  test('(+) Configure on a skill nika no longer finds (404): "Not found" with the state switcher and no Retry; the sentence names the level\'s reset', async () => {
     const url = `GET /api/app/skills/info?name=tidy&project=${KEY}`;
     const r = psRig({ routes: { [url]: () => ({ status: 404, body: { error: 'not_found', message: 'nika cannot find this skill' } }) } });
     await r.load();
     await r.configure('ps-cfg:skill:tidy');
-    const gone = r.body.all(withClass('ps-gone'));
-    assert.deepEqual(gone.map(txt), ['Not found. Its saved choice stays until you set it to Use Settings.']);
-    assert.equal(gone[0].all((x) => x.tag === 'use')[0].attrs.href, '#i-warn');
-    assert.equal(r.body.all((n) => n.tag === 'fieldset').length, 1, 'its saved choice can still be changed');
+    assert.deepEqual(r.body.all(withClass('help')).map(txt), ['Its saved choice stays until you set it to Use Settings.']);
+    assert.deepEqual(r.body.all(withClass('chip')).map(txt), ['Not found']);
+    assert.equal(r.body.all(withClass('chip'))[0].all((x) => x.tag === 'use')[0].attrs.href, '#i-warn');
+    assert.equal(r.body.all((n) => n.attrs.role === 'radiogroup').length, 1, 'its saved choice can still be changed');
     assert.equal(r.body.byFk('psi-retry'), null);
     assert.equal(r.body.all(withClass('alert')).length, 0, 'no load error');
     const s = psRig({ level: 'settings', routes: { 'GET /api/app/skills/info?name=notes': () => ({ status: 404, body: { error: 'not_found', message: 'nika cannot find this skill' } }) } });
     await s.load();
     await s.configure('ps-cfg:skill:notes');
-    assert.deepEqual(s.body.all(withClass('ps-gone')).map(txt), ['Not found. Its saved choice stays until you set it to Not set.']);
-    assert.equal(s.body.all((n) => n.tag === 'fieldset').length, 1);
+    assert.deepEqual(s.body.all(withClass('help')).map(txt), ['Its saved choice stays until you set it to Not set.']);
+    assert.equal(s.body.all((n) => n.attrs.role === 'radiogroup').length, 1);
   });
 
   test('(\u2212) any other failed skill read is the load error with Retry, not "Not found."', async () => {
@@ -824,39 +838,36 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     await r.load();
     await r.configure('ps-cfg:skill:tidy');
     assert.deepEqual(failOf(r.body), ["Could not read this skill's details: nope", ['Retry']]);
-    assert.equal(r.body.all(withClass('ps-gone')).length, 0);
+    assert.equal(r.body.all(withClass('help')).length, 0, 'not the "Not found" sentence');
   });
 
-  test('(\u2212) a state radio is named by its chip\'s words once: no sr-only copy of them in the label', async () => {
+  test('(\u2212) a state radio is named by its own words once: Use Settings, On, Name only, Slash only, Off, with no sr-only copy of them in the label', async () => {
     const r = psRig({ routes: { [`GET /api/app/skills/info?name=tidy&project=${KEY}`]: () => ({ status: 200, body: TIDY }) } });
     await r.load();
     await r.configure('ps-cfg:skill:tidy');
-    const labels = r.body.all(withClass('ps-radio'));
-    const eff = CONFIG.effective.skills.tidy;
-    const want = stateItems('project', 'skill').map((it) => (it.value === null ? stateChip('project', 'skill', null, eff) : stateChip('project', 'skill', it.value)).srText);
-    assert.equal(want[0], `Use Settings ${DOT} Not set`);
-    assert.deepEqual(labels.map(txt), want);
-    assert.deepEqual(labels.map((l) => l.all(withClass('sr-only')).map((n) => n.textContent)), [[` ${DOT} `], [], [], [], []], 'only the pair keeps its separator');
+    const segs = segsOf(groupIn(r.body));
+    assert.deepEqual(segs.map(txt), ['Use Settings', 'On', 'Name only', 'Slash only', 'Off']);
+    assert.deepEqual(segs.map((l) => l.all(withClass('sr-only')).length), [0, 0, 0, 0, 0]);
+    assert.deepEqual(r.body.all((n) => n.tag === 'fieldset' || n.tag === 'legend'), [], 'no fieldset of radios any more');
   });
 
-  test('(\u2212) Save in the modal while a row pick of the same item is on the way says "Still saving\u2026" in the status line, not the could-not-reach error', async () => {
-    let release;
+  test('(\u2212) a pick in the modal while a row pick of the same item is on the way waits for its answer, then goes: no Save, no could-not-reach error', async () => {
     const r = psRig({ routes: { [infoUrl(`name=alpha-lint%40demo-market&project=${KEY}`)]: () => ({ status: 200, body: INFO }) } });
     await r.load();
-    const put = r.table[`PUT ${ITEM_URL}`];
-    r.table[`PUT ${ITEM_URL}`] = (json) => new Promise((res) => { release = () => res(put(json)); });
-    r.items('plugin', A).find((b) => b.attrs['data-fk'].endsWith(':on')).click(); // the row pick is on the way
+    const gates = holdPuts(r, 2);
+    choose(r.items('plugin', A), 'on'); // the row pick is on the way
     await r.configure(`ps-cfg:plugin:${A}`);
-    for (const i of r.body.all((n) => n.tag === 'input')) i.checked = i.attrs.value === 'off';
-    r.body.byFk('psi-save').click();
+    assert.equal(r.body.byFk('psi-save'), null, 'the modal has no Save for a state');
+    choose(radiosIn(r.body, 'psi-sw:'), 'off');
     await settle();
-    assert.equal(r.calls.filter((c) => c.method === 'PUT').length, 1, 'nothing more is sent');
-    assert.equal(txt(r.body.all(withClass('ps-status'))[0]), `Still saving${ELL} Press Save again when it is done.`); // 0.6.0 (PS, P2AF): says what to do
+    assert.equal(putCalls(r).length, 1, 'nothing more is sent while the first is on the way');
     assert.equal(txt(r.body.all(withClass('ps-alert'))[0]), '');
-    assert.equal(r.body.byFk('psi-save').disabled, false);
-    release();
+    gates[0].go();
     await settle();
-    assert.equal(r.fk(`ps-st:plugin:${A}`).attrs['aria-label'], `${A}: On, set for this project`);
+    gates[1].go();
+    await settle();
+    assert.deepEqual(putCalls(r).map((c) => c.json.state), ['on', 'off']);
+    assert.deepEqual(checkedOf(r.items('plugin', A)), ['off'], 'the row follows the last pick');
   });
 
   // 0.6.0 (SF2): the Plugins dialog stays busy while a row pick saves, so an outside click cannot close it mid-save
@@ -882,20 +893,22 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     const put = r.table[`PUT ${ITEM_URL}`];
     r.table[`PUT ${ITEM_URL}`] = (json) => new Promise((res) => { answers.push(() => res(put(json))); });
     const conflict = { status: 409, body: { error: 'conflict', code: 'EHASH', message: 'the state changed; try again' } };
-    // 409
+    // 409: the request is answered with a refusal (0.6.0, PSUX, 2b: A is set Off, so a pick of On is a real change)
+    r.table[`PUT ${ITEM_URL}`] = () => new Promise((res) => { answers.push(() => res(conflict)); });
     await r.pick('plugin', A, 'on');
     assert.equal(host.dataset.busy, '1');
-    r.table[`PUT ${ITEM_URL}`] = () => Promise.resolve(conflict);
-    answers.shift()?.();
+    answers.shift()();
     await settle();
     assert.equal(host.dataset.busy, undefined, 'a 409 answer: not busy');
+    assert.deepEqual(checkedOf(r.items('plugin', A)), ['off'], 'the refusal puts the radio back');
     // lost connection
-    r.table[`PUT ${ITEM_URL}`] = (json) => new Promise((res) => { answers.push(() => res('throw')); });
+    r.table[`PUT ${ITEM_URL}`] = () => new Promise((res) => { answers.push(() => res('throw')); });
     await r.pick('plugin', A, 'on');
     assert.equal(host.dataset.busy, '1');
     answers.shift()();
     await settle();
     assert.equal(host.dataset.busy, undefined, 'a lost connection: not busy');
+    assert.deepEqual(checkedOf(r.items('plugin', A)), ['off']);
     // two picks of different items on the way
     r.table[`PUT ${ITEM_URL}`] = (json) => new Promise((res) => { answers.push(() => res(put(json))); });
     await r.pick('plugin', A, 'on');
@@ -909,22 +922,21 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     assert.equal(host.dataset.busy, undefined, 'both answered: not busy');
   });
 
-  test('(+) Save in the modal sends the picked state (Use Settings: null) and says "Saved."; the row is drawn again', async () => {
+  test('(+) a pick in the modal sends the picked state at once (Use Settings: null) and says it saved; the row follows', async () => {
     const r = psRig({ routes: { [infoUrl(`name=alpha-lint%40demo-market&project=${KEY}`)]: () => ({ status: 200, body: INFO }) } });
     await r.load();
     await r.configure(`ps-cfg:plugin:${A}`);
-    const radios = r.body.all((n) => n.tag === 'input');
-    for (const i of radios) i.checked = i.attrs.value === 'on';
-    r.body.byFk('psi-save').click();
+    const radios = radiosIn(r.body, 'psi-sw:');
+    choose(radios, 'on');
     await settle();
     assert.deepEqual(r.calls.at(-1), { method: 'PUT', url: ITEM_URL, json: { kind: 'plugin', name: A, state: 'on' } });
-    assert.equal(txt(r.body.all((n) => n.attrs.role === 'status').at(-1)), 'Saved.');
+    assert.equal(txt(r.body.all((n) => n.attrs.role === 'status').at(-1)), "Saved. Apply rules to write it into the project's files.");
     assert.equal(r.dlg.attrs['data-busy'], undefined);
-    assert.equal(r.fk(`ps-st:plugin:${A}`).attrs['aria-label'], `${A}: On, set for this project`);
-    for (const i of radios) i.checked = i.attrs.value === '';
-    r.body.byFk('psi-save').click();
+    assert.deepEqual(checkedOf(r.items('plugin', A)), ['on'], 'the row behind the modal follows');
+    choose(radios, 'inherit');
     await settle();
     assert.deepEqual(r.calls.at(-1).json, { kind: 'plugin', name: A, state: null });
+    assert.deepEqual(checkedOf(radios), ['inherit']);
   });
 
   test('(+) closing the modal puts the focus back on the Configure button that opened it, the one drawn now', async () => {
@@ -937,7 +949,7 @@ describe('the Configure modal (#dlg-ps-item)', () => {
   });
 
   // 0.6.0 (PS, P2AF): the title is the folder (the key); the frontmatter name is the muted line under it, in #psi-d (index.html unchanged)
-  test('(+) Configure on a skill with a menuName: the title is the folder, #psi-d says "Skill" and the muted line "In the / menu as /<menuName>"; info asks by the folder', async () => {
+  test('(+) Configure on a skill with a menuName: the title is the folder, #psi-d says "Skill \u00b7 in the / menu as /<menuName>"; info asks by the folder', async () => {
     const odd = { name: 'odd-folder', sources: ['project'], headers: [{ source: 'project', name: 'odd-folder', description: 'Odd', userInvocable: true, modelInvocable: true }], body: '---\nname: odd-name\ndescription: Odd\n---\n', editable: true };
     const r = psRig({
       skills: [{ name: 'odd-folder', menuName: 'odd-name', sources: ['project'], description: 'Odd', userInvocable: true, modelInvocable: true }, ...SKILLS],
@@ -947,8 +959,8 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     await r.configure('ps-cfg:skill:odd-folder');
     assert.equal(r.nodes['#psi-h'].textContent, 'odd-folder');
     const d = r.nodes['#psi-d'];
-    assert.deepEqual(d.kids.map((k) => [k.tag, k.className, k.textContent]), [['span', '', 'Skill'], ['#text', '', ' '], ['span', 'muted ps-also', 'In the / menu as /odd-name']]);
-    assert.equal(d.kids.map((k) => k.textContent).join(''), 'Skill In the / menu as /odd-name', 'the description is read apart (0.6.0, PS, P2AF)');
+    assert.deepEqual(d.kids.map((k) => [k.tag, k.className, k.textContent]), [['#text', '', 'Skill \u00b7 in the / menu as '], ['span', 'mono', '/odd-name']]);
+    assert.equal(d.textContent, 'Skill \u00b7 in the / menu as /odd-name', '0.6.0 (PSUX, 2b): one muted line, the menu name in mono (design 5.1)');
     assert.equal(r.calls.at(-1).url, `/api/app/skills/info?name=odd-folder&project=${KEY}`);
     assert.equal(r.body.byFk('psi-text').attrs['aria-label'], 'SKILL.md of odd-folder');
     r.dlg.close();
@@ -964,20 +976,29 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     assert.deepEqual([d.kids.length, d.textContent], [0, 'Skill']);
   });
 
-  test('(+) a skill: the header fields per source, the state, and SKILL.md as the textarea value', async () => {
+  test('(+) a skill: the sources as chips with the argument hint, the description, the state switcher, the flags that are not the default, and SKILL.md as the textarea value in a closed disclosure', async () => {
     const r = psRig({ routes: { [`GET /api/app/skills/info?name=tidy&project=${KEY}`]: () => ({ status: 200, body: TIDY }) } });
     await r.load();
     await r.configure('ps-cfg:skill:tidy');
     assert.equal(r.nodes['#psi-h'].textContent, 'tidy');
-    assert.deepEqual(r.body.all((n) => n.tag === 'h3').map((n) => n.textContent), ['Yours', 'This project', 'Edit SKILL.md']);
-    assert.deepEqual(pairs(r.kv(r.body)), [['Description', 'Tidy up'], ['Argument hint', '[path]'], ['Shown in the / menu', 'Yes'], ['Claude may use it by itself', 'No']]);
-    assert.deepEqual(r.body.all(withClass('chip')).map(txt), ['Yours', 'This project']);
-    const set = r.body.all((n) => n.tag === 'fieldset')[0];
-    assert.deepEqual(set.all((n) => n.tag === 'input').map((i) => [i.attrs.value, i.checked]), [['', false], ['on', false], ['name-only', true], ['user-invocable-only', false], ['off', false]]);
+    assert.deepEqual(r.body.all((n) => n.tag === 'h3'), [], 'no section headings');
+    assert.equal(r.body.all((n) => n.tag === 'dl').length, 0, 'no header fields: "Shown in the / menu" and "Claude may use it by itself" are flags now');
+    assert.deepEqual(r.body.all(withClass('ps-facts'))[0].all(withClass('chip')).map(txt), ['Yours', 'This project']);
+    assert.equal(txt(r.body.all(withClass('ps-takes'))[0]), 'Takes: [path]');
+    assert.equal(txt(r.body.all(withClass('ps-descr'))[0]), 'Tidy up');
+    assert.deepEqual(radiosIn(r.body, 'psi-sw:').map((i) => [i.attrs.value, i.checked]), [['', false], ['on', false], ['name-only', true], ['user-invocable-only', false], ['off', false]]);
+    assert.equal(r.body.all(withClass('psi-flags')).length, 0, 'tidy is shown in the / menu and Claude may use it: no flag lines');
+    const edit = r.body.all(withClass('psi-edit'))[0];
+    assert.equal(edit.open, false, 'SKILL.md is closed');
+    assert.equal(txt(edit.all((n) => n.tag === 'summary')[0]), 'Edit SKILL.md');
     const area = r.body.byFk('psi-text');
     assert.equal(area.tag, 'textarea');
     assert.equal(area.value, SKILL_TEXT);
     assert.equal(area.textContent, '', 'value only, never child text');
+    const n = psRig({ routes: { [`GET /api/app/skills/info?name=notes&project=${KEY}`]: () => ({ status: 200, body: { name: 'notes', sources: ['user'], headers: [{ source: 'user', name: 'notes', description: 'Notes', userInvocable: true, modelInvocable: false }] } }) } });
+    await n.load();
+    await n.configure('ps-cfg:skill:notes');
+    assert.deepEqual(n.body.all(withClass('psi-flags'))[0].all((x) => x.tag === 'li').map(txt), ["Claude can't use it by itself (disable-model-invocation)"], 'a flag that is not the default is a muted line with an icon');
   });
 
   test('(+) Review changes sends the textarea value exactly (no trim, no clean), shows the diff and its path, then Save applies with the hash', async () => {
@@ -1146,7 +1167,7 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     const line = () => r.nodes['#psi-d'].kids.map((k) => [k.tag, k.className, k.textContent]);
     return { r, oddRow, oddText, oddPath, saveText, line, listing: `GET /api/app/skills?project=${KEY}` };
   };
-  const menuAs = (name) => [['span', '', 'Skill'], ['#text', '', ' '], ['span', 'muted ps-also', `In the / menu as /${name}`]];
+  const menuAs = (name) => [['#text', '', 'Skill \u00b7 in the / menu as '], ['span', 'mono', `/${name}`]]; // 0.6.0 (PSUX, 2b): design 5.1
 
   test('(+) after a save that changes name:, the open dialog says "In the / menu as /<new>" at once and so does the row behind it; with no menuName the line goes', async () => {
     let menu = 'odd-name';
@@ -1232,21 +1253,19 @@ describe('the Configure modal (#dlg-ps-item)', () => {
     assert.deepEqual(gone(), ['Not valid UTF-8 text. Edit it in your editor.']);
   });
 
-  test('(+) a plugin skill: its state group is shown but off, with "Follows its plugin." and no Save; Settings asks without a project', async () => {
+  test('(+) a plugin skill: no switcher and no Save, only "Follows its plugin: <id> is <state> here."; Settings asks without a project and its state block names the default', async () => {
     const r = psRig({ routes: { [`GET /api/app/skills/info?name=fmt&project=${KEY}&plugin=beta-fmt%40demo-market`]: () => ({ status: 200, body: { name: 'fmt', sources: [], plugin: B, headers: [{ source: 'plugin', name: 'fmt', description: 'from beta', userInvocable: true, modelInvocable: true }] } }) } });
     await r.load();
     r.fk(`ps-tog:${B}`).click(); // the plugin's group opens: its skill row and its Configure button show
     await r.configure(`ps-cfg:plugin-skill:${B}:fmt`);
-    const set = r.body.all((n) => n.tag === 'fieldset')[0];
-    assert.equal(set.disabled, true);
-    assert.ok(txt(set).includes('Follows its plugin. Claude ignores visibility settings for plugin skills.'));
-    assert.equal(set.all((n) => n.tag === 'input').every((i) => i.disabled && !i.checked), true);
+    assert.equal(r.body.all((n) => n.attrs.role === 'radiogroup' || n.tag === 'fieldset' || n.tag === 'input').length, 0, 'no switcher and no radios');
+    assert.equal(txt(r.body.all(withClass('psi-state'))[0]), `Follows its plugin: ${B} is On here.`);
     assert.equal(r.body.byFk('psi-save'), null);
     assert.equal(r.nodes['#psi-d'].textContent, `Skill from ${B}`);
-    const s = psRig({ level: 'settings', routes: { 'GET /api/app/skills/info?name=notes': () => ({ status: 200, body: { name: 'notes', sources: ['user'], headers: [{ source: 'user', name: 'notes', description: '<b>Notes</b>', userInvocable: true, modelInvocable: false }] } }) } });
+    const s = psRig({ level: 'settings', skills: SKILLS.map((x) => (x.name === 'notes' ? { ...x, description: '<b>Notes</b>' } : x)), routes: { 'GET /api/app/skills/info?name=notes': () => ({ status: 200, body: { name: 'notes', sources: ['user'], headers: [{ source: 'user', name: 'notes', description: '<b>Notes</b>', userInvocable: true, modelInvocable: false }] } }) } });
     await s.load();
     await s.configure('ps-cfg:skill:notes');
-    assert.equal(s.body.all((n) => n.tag === 'legend')[0].textContent, 'Default for every project');
+    assert.equal(s.body.all(withClass('psi-lab'))[0].textContent, 'Default for every project');
     assert.equal(s.body.all((n) => n.tag === 'b').length, 0, 'a description is text');
     assert.ok(txt(s.body).includes('<b>Notes</b>'));
   });
@@ -1370,7 +1389,7 @@ describe('Project setup card', () => {
     r.card().byFk('ps-open').click();
     await settle();
     r.renders.length = 0;
-    r.node('#pl-plugins').byFk(`ps-pick:plugin:${B}:off`).click();
+    choose(radiosIn(r.node('#pl-plugins'), swPrefix('plugin', B)), 'off');
     await settle();
     assert.deepEqual(r.calls.at(-1), { method: 'PUT', url: ITEM_URL, json: { kind: 'plugin', name: B, state: 'off' } });
     assert.deepEqual(r.renders, [true]);
@@ -1388,7 +1407,7 @@ describe('Project setup card', () => {
     r.api.wirePS();
     r.card().byFk('ps-open').click();
     await settle();
-    r.node('#pl-plugins').byFk(`ps-pick:plugin:${B}:off`).click();
+    choose(radiosIn(r.node('#pl-plugins'), swPrefix('plugin', B)), 'off');
     await settle();
     r.node('#pl-plugins').byFk('ps-apply:plugins').click();
     await settle();
@@ -1815,11 +1834,11 @@ describe('the list table: rows stay in place until Update list (2.4)', () => {
     assert.equal(r.panel.el.plugins.resort.hidden, true);
     await r.pick('plugin', plug(5).id, 'on');
     assert.deepEqual(keysOf(r, 'plugins'), before, 'the row did not move');
-    assert.equal(txt(r.panel.el.plugins.status), `Saved. Rows stay in place until you press Update list.`);
+    assert.equal(txt(r.panel.el.plugins.status), `Saved: ${plug(5).id.split('@')[0]} is On. Rows stay in place until you press Update list.`);
     assert.equal(r.panel.el.plugins.resort.hidden, false);
     assert.equal(r.panel.el.plugins.resort.textContent, 'Update list');
     assert.equal(r.panel.el.plugins.resortMeta.hidden, true, 'one Update list at a time');
-    assert.equal(r.fk('ps-st:plugin:' + plug(5).id).attrs['aria-label'], `${plug(5).id}: On, default`, 'but the row shows the new state');
+    assert.deepEqual(checkedOf(r.items('plugin', plug(5).id)), ['on'], 'but the row shows the new state');
   });
 
   test('(+) Update list sorts again, hides itself, clears the status line, says so and puts the focus on the sorted header button', async () => {
@@ -1849,7 +1868,7 @@ describe('the list table: rows stay in place until Update list (2.4)', () => {
   test('(\u2212) under a name sort a pick moves nothing and adds neither the sentence nor Update list', async () => {
     const r = await listRig(PLUGINS12);
     await r.pick('plugin', plug(5).id, 'on');
-    assert.equal(txt(r.panel.el.plugins.status), 'Saved.');
+    assert.equal(txt(r.panel.el.plugins.status), `Saved: ${plug(5).id.split('@')[0]} is On.`);
     assert.equal(r.panel.el.plugins.resort.hidden, true);
     assert.equal(r.panel.el.plugins.resortMeta.hidden, true);
   });
@@ -2124,8 +2143,8 @@ describe('page wiring and source checks', () => {
     const first = /<dialog\b[^>]*>/.exec(HTML)[0];
     assert.equal(first, '<dialog id="dlg-ps-item" class="dlg-ps-item" aria-labelledby="psi-h" aria-describedby="psi-d" data-own-focus data-app-only data-outside="ask">');
     const dlg = /<dialog id="dlg-ps-item"[\s\S]*?<\/dialog>/.exec(HTML)[0];
-    assert.match(dlg, /<h2 id="psi-h" class="mono" tabindex="-1"><\/h2><p id="psi-d"><\/p>/);
-    assert.match(dlg, /<div class="dlg-body" id="psi-body"><\/div>/);
+    assert.match(dlg, /<h2 id="psi-h" tabindex="-1"><\/h2><p id="psi-d"><\/p>/, '0.6.0 (PSUX, 2b): the title is sans, no .mono');
+    assert.match(dlg, /<div id="psi-body" class="dlg-body psi-body"><\/div>/);
     assert.match(dlg, /data-close id="psi-x"/);
   });
 
@@ -2184,14 +2203,15 @@ describe('list width (app.css): @container pshost steps in rem (design 2.5)', ()
   });
   const steps = () => blocks('@container pshost');
 
-  test('(+) the list host is the container (pshost, inline-size) and every step is a width in rem: 32.5, 40, 25 and 32.5', () => {
+  // 0.6.0 (PSUX-2b): the four list steps come first (32.5, 40, 25 and 32.5); the switcher's six follow (39, 54, 22.5, 25, 30, 34)
+  test('(+) the list host is the container (pshost, inline-size) and every step is a width in rem: the four list steps first, then the switcher\'s six', () => {
     assert.match(rule('.ps-host'), /container: pshost \/ inline-size;/);
-    assert.deepEqual(steps().map((b) => /width < ([\d.]+rem)/.exec(b.head)[1]), ['32.5rem', '40rem', '25rem', '32.5rem']);
+    assert.deepEqual(steps().map((b) => /width < ([\d.]+rem)/.exec(b.head)[1]), ['32.5rem', '40rem', '25rem', '32.5rem', '39rem', '54rem', '22.5rem', '25rem', '30rem', '34rem']);
     for (const b of steps()) assert.doesNotMatch(b.head, /px/);
   });
 
   test('(+) a step hides only whole columns (.col-mkt, .col-src), shows the fold, shows the Sort menu, wraps the filter bar and stops its sticking', () => {
-    const [two, project, setNo, projNo] = steps().map((b) => b.body);
+    const [two, project, setNo, projNo] = steps().slice(0, 4).map((b) => b.body); // the four list steps (0.6.0, PSUX-2b: the switcher's six follow)
     assert.match(two, /\.ps-filter \{ flex-wrap: wrap; \}/);
     assert.match(two, /\.ps-table thead th \{ position: static; \}/);
     assert.match(two, /\[data-level="settings"\] :is\(\.col-mkt, \.col-src\) \{ display: none; \}/);
@@ -2224,7 +2244,7 @@ describe('list width (app.css): @container pshost steps in rem (design 2.5)', ()
     const outside = APP_CSS.replace(/@container pshost[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, '');
     assert.doesNotMatch(outside, /\.col-(?:mkt|src)\b[^{}]*\{[^{}]*display:\s*none/, 'Marketplace and Source drop only inside a pshost step');
     const hides = steps().map((b) => /:is\(\.col-mkt, \.col-src\) \{ display: none; \}/.test(b.body));
-    assert.deepEqual(hides, [true, true, false, false], 'steps 1 and 2 drop them; the two "bar does not stick" steps do not touch columns');
+    assert.deepEqual(hides, [true, true, false, false, false, false, false, false, false, false], 'steps 1 and 2 drop them; the two "bar does not stick" steps and the switcher\'s six do not touch columns');
   });
 
   test('(\u2212) no @media block names the table, a row or a cell, and a sticky header row sticks only while the bar does', () => {
@@ -2513,7 +2533,7 @@ describe('Settings holds defaults only', () => {
     const s = settingsRig({ settings: { defaults: DEFAULTS } });
     await s.enter();
     await settle();
-    s.node('#ps-set-plugins').byFk(`ps-pick:plugin:${A}:off`).click();
+    choose(radiosIn(s.node('#ps-set-plugins'), swPrefix('plugin', A)), 'off');
     await settle();
     assert.deepEqual(s.calls.at(-1), { method: 'PUT', url: '/api/app/settings/item', json: { kind: 'plugin', name: A, state: 'off' } });
     assert.equal(s.bar().hidden, true, 'the Save bar stays hidden');
@@ -2713,5 +2733,939 @@ describe('Mod+Enter and Enter (app.js initKeys)', () => {
     const r = rig({ route: 'project', barHidden: false, dialog: new El('dialog') });
     r.press();
     assert.deepEqual(r.clicks, ['dialog-primary']);
+  });
+});
+
+// ---- 0.6.0 (PSUX, 2b): the state switcher, its pick pipeline and the legend (design 3.1 to 3.6, 4) ------------------------------------
+
+const swPrefix = (kind, name) => `ps-sw:${kind}:${name}:`;
+const radiosIn = (root, prefix) => root.all((n) => n.tag === 'input' && n.attrs.type === 'radio' && (n.attrs['data-fk'] ?? '').startsWith(prefix));
+const rowRadios = (r, kind, name) => radiosIn(r.row(`${kind}:${name}`), swPrefix(kind, name));
+const stOf = (radio) => radio.attrs['data-fk'].split(':').at(-1);
+const checkedOf = (radios) => radios.filter((x) => x.checked).map(stOf);
+const groupIn = (root) => root.all((n) => n.attrs.role === 'radiogroup')[0];
+const segsOf = (group) => group.all((n) => n.tag === 'label' && withClass('ps-seg')(n));
+/** What a browser does for a pick: the others uncheck, a keydown (a key pick) or a pointerdown comes first, then change. */
+function choose(radios, st, via = 'pointer') {
+  const el = radios.find((x) => stOf(x) === st);
+  for (const x of radios) x.checked = x === el;
+  if (via === 'key') el.fire('keydown', { key: 'ArrowRight' });
+  else el.fire('pointerdown');
+  el.fire('change');
+  return el;
+}
+const gateOf = () => { let go; const p = new Promise((res) => { go = res; }); return { p, go }; };
+const putCalls = (r) => r.calls.filter((c) => c.method === 'PUT');
+const waiting = (r, from) => r.timers.slice(from).filter((t) => !t.done && t.ms === 400);
+/** The PUT route held until the test lets each answer go, in the order the requests arrive. */
+function holdPuts(r, n = 4) {
+  const gates = Array.from({ length: n }, gateOf);
+  const key = r.panel.level === 'project' ? `PUT ${ITEM_URL}` : 'PUT /api/app/settings/item';
+  const orig = r.table[key];
+  let i = 0;
+  r.table[key] = async (json) => { const g = gates[i++]; await g.p; return orig(json); };
+  return gates;
+}
+const hrefOf = (n) => n.all((x) => x.tag === 'use')[0]?.attrs.href;
+
+describe('the state switcher (design 3.1, 3.2, 3.6)', () => {
+  test('(+) a Settings plugin row is one radio group named "State of <id>": Not set, On, Off, each with its own icon, its label, its explanation as the title and a native radio', async () => {
+    const r = psRig({ level: 'settings' });
+    await r.load();
+    const g = groupIn(r.row(`plugin:${A}`));
+    assert.equal(g.attrs['aria-label'], `State of ${A}`);
+    assert.deepEqual(segsOf(g).map((s) => [s.attrs['data-st'], hrefOf(s), txt(s)]), [['unset', '#i-m-unknown', 'Not set'], ['on', '#i-check', 'On'], ['off', '#i-x', 'Off']]);
+    assert.deepEqual(segsOf(g).map((s) => s.attrs.title), [PV.EXPLAIN.settings.plugin.unset, PV.EXPLAIN.settings.plugin.on, PV.EXPLAIN.settings.plugin.off]);
+    const radios = rowRadios(r, 'plugin', A);
+    assert.deepEqual(radios.map((x) => x.attrs.value), ['', 'on', 'off']);
+    assert.deepEqual(checkedOf(radios), ['on'], 'the saved default is checked');
+    assert.equal(new Set(radios.map((x) => x.attrs.name)).size, 1, 'one name makes one native group');
+    assert.ok(radios[0].attrs.name);
+    for (const s of segsOf(g)) assert.equal(s.all(withClass('ps-lab'))[0].attrs['data-text'], txt(s), 'the label reserves its bold width');
+  });
+
+  test('(+) a project skill row offers Use Settings, On, Name only, Slash only, Off in that order and checks what the project set (Use Settings when it set nothing)', async () => {
+    const r = psRig();
+    await r.load();
+    const tidy = rowRadios(r, 'skill', 'tidy');
+    assert.deepEqual(tidy.map(stOf), ['inherit', 'on', 'name-only', 'user-invocable-only', 'off']);
+    assert.deepEqual(tidy.map((x) => x.attrs.value), ['', 'on', 'name-only', 'user-invocable-only', 'off']);
+    assert.deepEqual(checkedOf(tidy), ['name-only']);
+    assert.deepEqual(checkedOf(rowRadios(r, 'skill', 'notes')), ['inherit']);
+    assert.deepEqual(segsOf(groupIn(r.row('skill:tidy'))).map((s) => hrefOf(s)), ['#i-gear', '#i-check', '#i-eye-off', '#i-kbd', '#i-x']);
+    assert.deepEqual(rowRadios(r, 'plugin', A).map(stOf), ['inherit', 'on', 'off']);
+    const s = psRig({ level: 'settings' });
+    await s.load();
+    assert.deepEqual(rowRadios(s, 'skill', 'tidy').map(stOf), ['unset', 'on', 'name-only', 'user-invocable-only', 'off']);
+  });
+
+  test('(\u2212) a plugin never offers Name only or Slash only; a read-only row and a plugin skill have no switcher; no popup words or classes are left', async () => {
+    const r = psRig({ skills: [...SKILLS, { name: 'odd X', settable: false, sources: ['project'], description: 'x', userInvocable: true, modelInvocable: true }] });
+    await r.load();
+    for (const id of [A, B, C, GONE]) assert.deepEqual(rowRadios(r, 'plugin', id).filter((x) => ['name-only', 'user-invocable-only'].includes(stOf(x))), [], id);
+    assert.equal(groupIn(r.row('readonly:odd X:0')), undefined);
+    r.fk(`ps-tog:${B}`).click();
+    assert.equal(groupIn(r.row(`plugin-skill:${B}:fmt`)), undefined);
+    const cells = [r.hosts.plugins, r.hosts.skills].flatMap((root) => root.all(withClass('col-state')));
+    assert.ok(cells.length >= 6, 'the scan sees the State cells');
+    for (const n of cells.flatMap((td) => td.all(() => true))) {
+      for (const a of ['aria-haspopup', 'aria-controls', 'aria-expanded']) assert.equal(n.attrs[a], undefined, `no ${a} in a State cell: there is no popup`);
+      assert.notEqual(n.attrs.role, 'menuitemradio', 'no State menu');
+    }
+    for (const n of [r.hosts.plugins, r.hosts.skills].flatMap((root) => root.all(() => true))) {
+      assert.doesNotMatch(n.className, /\bps-pick\b|\bps-pair\b|\bps-note\b|\bfrom-set\b/);
+    }
+  });
+
+  test('(+) every group on the page has its own name, and the row\'s group and the same item\'s group in the details dialog never share one', async () => {
+    const r = psRig({ routes: { [`GET /api/app/plugins/info?name=alpha-lint%40demo-market&project=${KEY}`]: () => ({ status: 200, body: INFO }) } });
+    await r.load();
+    const names = [A, B, C, GONE].map((id) => rowRadios(r, 'plugin', id)[0].attrs.name);
+    const skillNames = ['tidy', 'notes'].map((n) => rowRadios(r, 'skill', n)[0].attrs.name);
+    assert.equal(new Set([...names, ...skillNames]).size, 6);
+    await r.configure(`ps-cfg:plugin:${A}`);
+    const det = radiosIn(r.body, 'psi-sw:');
+    assert.deepEqual(det.map(stOf), ['inherit', 'on', 'off']);
+    assert.equal(new Set(det.map((x) => x.attrs.name)).size, 1);
+    assert.ok(![...names, ...skillNames].includes(det[0].attrs.name));
+  });
+
+  test('(\u2212) the groups sit outside the Settings form, so the form never submits a radio', () => {
+    const form = /<form[^>]*id="set-form"[\s\S]*?<\/form>/.exec(HTML)?.[0] ?? '';
+    assert.ok(form.length > 100, 'the scan sees the Settings form');
+    assert.doesNotMatch(form, /ps-sw/);
+    assert.match(read('ps.js'), /ps-sw/, 'the switcher is built by ps.js');
+    assert.doesNotMatch(read('ps.js'), /set-form/, 'and never joins the form');
+  });
+
+  test('(+) at a project, .ps-res shows what Settings gives while Use Settings is checked and the Use Settings radio names it; a value set here hides it; Settings has none', async () => {
+    const r = psRig();
+    await r.load();
+    const res = (kind, name) => r.row(`${kind}:${name}`).all(withClass('ps-res'))[0];
+    const b = res('plugin', B);
+    assert.equal(b.hidden, false);
+    assert.deepEqual(sts(b), [['on', '#i-check', 'On']]);
+    assert.ok(b.attrs.id);
+    assert.equal(b.all(withClass('sr-only'))[0].textContent, 'Settings gives ');
+    assert.equal(rowRadios(r, 'plugin', B)[0].attrs['aria-describedby'], b.attrs.id);
+    assert.equal(res('plugin', A).hidden, true, 'A is set here (Off)');
+    assert.deepEqual(sts(res('skill', 'notes')), [['on', '#i-check', 'On']]);
+    const s = psRig({ level: 'settings' });
+    await s.load();
+    assert.equal(s.hosts.plugins.all(withClass('ps-res')).length, 0);
+  });
+
+  test('(\u2212) a pick hides .ps-res and a pick back to Use Settings shows it again, with the result from the server\'s answer', async () => {
+    const r = psRig();
+    await r.load();
+    const res = r.row(`plugin:${B}`).all(withClass('ps-res'))[0];
+    choose(rowRadios(r, 'plugin', B), 'on');
+    await settle();
+    assert.equal(res.hidden, true);
+    choose(rowRadios(r, 'plugin', B), 'inherit');
+    await settle();
+    assert.equal(res.hidden, false);
+    assert.deepEqual(sts(res), [['on', '#i-check', 'On']]);
+  });
+
+  test('(+) the Use Settings segment\'s title names the result, and the Slash only title takes the row\'s menu name', async () => {
+    const r = psRig({ skills: [{ name: 'odd-folder', menuName: 'odd-name', sources: ['project'], description: 'Odd', userInvocable: true, modelInvocable: true }, ...SKILLS] });
+    await r.load();
+    const titles = (kind, name) => segsOf(groupIn(r.row(`${kind}:${name}`))).map((s) => s.attrs.title);
+    assert.equal(titles('plugin', B)[0], 'Follows Settings: now On.');
+    assert.equal(titles('plugin', A)[0], 'Follows Settings: now Not set (nika writes nothing, clears what it wrote).');
+    assert.equal(titles('skill', 'odd-folder')[3], 'Only when you type /odd-name; Claude never uses it by itself.');
+    assert.equal(titles('skill', 'tidy')[3], 'Only when you type /tidy; Claude never uses it by itself.');
+  });
+});
+
+describe('a pick saves at once from the switcher (design 3.5, 4)', () => {
+  test('(+) a pointer pick sends one PUT with that state, and Use Settings sends null', async () => {
+    const r = psRig();
+    await r.load();
+    choose(rowRadios(r, 'plugin', B), 'on');
+    await settle();
+    assert.deepEqual(putCalls(r).map((c) => c.json), [{ kind: 'plugin', name: B, state: 'on' }]);
+    assert.equal(r.timers.filter((t) => t.ms === 400 && !t.done).length, 0, 'no waiting');
+    choose(rowRadios(r, 'plugin', B), 'inherit');
+    await settle();
+    assert.deepEqual(putCalls(r).at(-1).json, { kind: 'plugin', name: B, state: null });
+  });
+
+  test('(+) an arrow pick waits 400 ms of quiet and then sends once; three arrows in a row send one request, not three', async () => {
+    const r = psRig();
+    await r.load();
+    const t0 = r.timers.length;
+    const radios = rowRadios(r, 'plugin', B);
+    choose(radios, 'on', 'key');
+    choose(radios, 'off', 'key');
+    await settle();
+    assert.equal(putCalls(r).length, 0, 'nothing sent while the keys move');
+    assert.equal(waiting(r, t0).length, 1, 'one timer waits: each arrow replaces the one before');
+    waiting(r, t0)[0].fn();
+    await settle();
+    assert.deepEqual(putCalls(r).map((c) => c.json), [{ kind: 'plugin', name: B, state: 'off' }]);
+  });
+
+  test('(+) focus leaving the group sends the waiting pick at once; (\u2212) focus moving to another radio of the same group does not', async () => {
+    const r = psRig();
+    await r.load();
+    const t0 = r.timers.length;
+    const radios = rowRadios(r, 'plugin', B);
+    const el = choose(radios, 'on', 'key');
+    el.fire('focusout', { relatedTarget: radios[2] });
+    await settle();
+    assert.equal(putCalls(r).length, 0, 'still inside the group');
+    assert.equal(waiting(r, t0).length, 1);
+    el.fire('focusout', { relatedTarget: r.fk(`ps-cfg:plugin:${B}`) });
+    await settle();
+    assert.deepEqual(putCalls(r).map((c) => c.json), [{ kind: 'plugin', name: B, state: 'on' }]);
+    assert.equal(waiting(r, t0).length, 0, 'the timer is gone');
+  });
+
+  test('(\u2212) a pick back to the value the server already holds sends nothing and leaves no "Saving" behind', async () => {
+    const r = psRig();
+    await r.load();
+    const radios = rowRadios(r, 'plugin', B);
+    choose(radios, 'on', 'key');
+    choose(radios, 'inherit', 'key');
+    waiting(r, 0).forEach((t) => t.fn());
+    await settle();
+    assert.equal(putCalls(r).length, 0);
+    assert.equal(groupIn(r.row(`plugin:${B}`)).attrs['aria-busy'] === 'true', false);
+    assert.equal(txt(r.panel.el.plugins.status), '');
+  });
+
+  test('(+) two quick picks end with the second one checked and saved: one request at a time per item, the first answer is not applied', async () => {
+    const r = psRig();
+    await r.load();
+    const gates = holdPuts(r);
+    const radios = rowRadios(r, 'plugin', B);
+    choose(radios, 'on');
+    await settle();
+    choose(radios, 'off');
+    await settle();
+    assert.equal(putCalls(r).length, 1, 'the second waits for the first answer');
+    gates[0].go();
+    await settle();
+    assert.deepEqual(checkedOf(radios), ['off'], 'the first answer never flips the group back');
+    assert.deepEqual(r.savedBodies, [], 'and nothing is announced for it');
+    assert.deepEqual(putCalls(r).map((c) => c.json.state), ['on', 'off']);
+    gates[1].go();
+    await settle();
+    assert.deepEqual(checkedOf(radios), ['off']);
+    assert.equal(r.states.plugins[B], 'off');
+    assert.equal(r.savedBodies.length, 1);
+    assert.equal(txt(r.panel.el.plugins.status).startsWith('Saved.'), true);
+  });
+
+  test('(\u2212) the pick of one item never waits for another item\'s answer', async () => {
+    const r = psRig();
+    await r.load();
+    const gates = holdPuts(r);
+    choose(rowRadios(r, 'plugin', B), 'on');
+    choose(rowRadios(r, 'skill', 'notes'), 'off');
+    await settle();
+    assert.equal(putCalls(r).length, 2);
+    gates.forEach((g) => g.go());
+    await settle();
+  });
+
+  test('(+) a refusal shows the server\'s own text and puts the checked radio back to the server\'s value; a lost connection says so and does the same', async () => {
+    const full = "nika's settings file is full (256 KB). Remove some plugin or skill choices.";
+    const r = psRig({ routes: { [`PUT ${ITEM_URL}`]: () => ({ status: 409, body: { error: 'config-full', code: 'EFBIG', message: full } }) } });
+    await r.load();
+    const radios = rowRadios(r, 'plugin', B);
+    choose(radios, 'on');
+    await settle();
+    assert.equal(txt(r.panel.el.plugins.alert), full);
+    assert.equal(r.panel.el.plugins.alert.attrs.role, 'alert');
+    assert.equal(txt(r.panel.el.plugins.status), '');
+    assert.deepEqual(checkedOf(radios), ['inherit']);
+    assert.deepEqual(r.savedBodies, []);
+    r.table[`PUT ${ITEM_URL}`] = () => 'throw';
+    choose(radios, 'off');
+    await settle();
+    assert.equal(txt(r.panel.el.plugins.alert), 'Could not reach the nika server.');
+    assert.deepEqual(checkedOf(radios), ['inherit']);
+  });
+
+  test('(\u2212) a refused older pick does not undo a newer one that is waiting', async () => {
+    const r = psRig();
+    await r.load();
+    const key = `PUT ${ITEM_URL}`;
+    const ok = r.table[key];
+    const gate = gateOf();
+    let n = 0;
+    r.table[key] = async (json) => { n += 1; if (n === 1) { await gate.p; return { status: 409, body: { error: 'x', message: 'no' } }; } return ok(json); };
+    const radios = rowRadios(r, 'plugin', B);
+    choose(radios, 'on');
+    await settle();
+    choose(radios, 'off');
+    gate.go();
+    await settle();
+    assert.deepEqual(checkedOf(radios), ['off']);
+    assert.equal(r.states.plugins[B], 'off');
+    assert.equal(txt(r.panel.el.plugins.alert), '', 'the older refusal is not shown: the newer pick decides');
+  });
+
+  test('(+) the switcher is updated in place: the same nodes, the same row, and the focus stays on the radio the user is on', async () => {
+    const r = psRig();
+    await r.load();
+    const row = r.row(`plugin:${B}`);
+    const g = groupIn(row);
+    const radios = rowRadios(r, 'plugin', B);
+    const el = radios[1];
+    el.focus();
+    choose(radios, 'on');
+    await settle();
+    assert.equal(r.row(`plugin:${B}`), row, 'the row is not drawn again');
+    assert.equal(groupIn(r.row(`plugin:${B}`)), g);
+    assert.deepEqual(rowRadios(r, 'plugin', B), radios);
+    assert.equal(focused, el);
+    assert.deepEqual(checkedOf(radios), ['on']);
+  });
+
+  test('(\u2212) a pick does not rebuild the table, and rows other than the picked one keep their own nodes too', async () => {
+    const r = psRig();
+    await r.load();
+    const before = keyRows(r.hosts.plugins);
+    choose(rowRadios(r, 'plugin', B), 'off');
+    await settle();
+    const after = keyRows(r.hosts.plugins);
+    assert.equal(after.length, before.length);
+    after.forEach((n, i) => assert.equal(n, before[i]));
+  });
+
+  test('(+) while a pick is on the way the group is aria-busy, the picked segment shows the spinner in place of its icon, and the status says Saving', async () => {
+    const host = new El('dialog');
+    const r = psRig({ busyHost: host });
+    await r.load();
+    const gates = holdPuts(r);
+    const radios = rowRadios(r, 'plugin', B);
+    choose(radios, 'on');
+    await settle();
+    const g = groupIn(r.row(`plugin:${B}`));
+    assert.equal(g.attrs['aria-busy'], 'true');
+    assert.equal(g.all(withClass('spin')).length, 1);
+    const seg = segsOf(g).find((s) => s.attrs['data-st'] === 'on');
+    assert.equal(seg.all(withClass('spin')).length, 1, 'on the picked segment');
+    assert.equal(hrefOf(seg), undefined, 'in place of its icon');
+    assert.equal(txt(r.panel.el.plugins.status), `Saving${ELL}`);
+    assert.equal(host.attrs['data-busy'], '1', 'the host dialog stays open until the answer');
+    gates[0].go();
+    await settle();
+    assert.notEqual(g.attrs['aria-busy'], 'true');
+    assert.equal(g.all(withClass('spin')).length, 0);
+    assert.equal(hrefOf(seg), '#i-check');
+    assert.equal(host.attrs['data-busy'], undefined);
+  });
+
+  test('(+) the status after a save: Settings names the item and its value; a project says where Apply writes it and offers Apply rules', async () => {
+    const s = psRig({ level: 'settings' });
+    await s.load();
+    choose(rowRadios(s, 'plugin', A), 'off');
+    await settle();
+    assert.equal(txt(s.panel.el.plugins.status), 'Saved: alpha-lint is Off.');
+    choose(rowRadios(s, 'plugin', A), 'unset');
+    await settle();
+    assert.equal(txt(s.panel.el.plugins.status), 'Saved: alpha-lint is Not set.');
+    assert.equal(s.panel.el.plugins.status.byFk('ps-apply:plugins'), null);
+    choose(rowRadios(s, 'skill', 'tidy'), 'user-invocable-only');
+    await settle();
+    assert.equal(txt(s.panel.el.skills.status), 'Saved: tidy is Slash only.');
+    const r = psRig();
+    await r.load();
+    choose(rowRadios(r, 'plugin', B), 'on');
+    await settle();
+    assert.equal(txt(r.panel.el.plugins.status), "Saved. Apply rules to write it into the project's files. Apply rules\u2026");
+    r.panel.el.plugins.status.byFk('ps-apply:plugins').click();
+    assert.deepEqual(r.applied, [true]);
+  });
+
+  test('(+) a pick sorted by State keeps the row where it is and says so; (\u2212) a pick in the name sort adds neither the status words nor Update list', async () => {
+    const r = psRig({ level: 'settings' });
+    await r.load();
+    r.fk(`ps-sort:plugins:state`).click();
+    const order = keyRows(r.hosts.plugins).map((n) => n.attrs['data-key']);
+    choose(rowRadios(r, 'plugin', B), 'off');
+    await settle();
+    assert.deepEqual(keyRows(r.hosts.plugins).map((n) => n.attrs['data-key']), order);
+    assert.match(txt(r.panel.el.plugins.status), /Rows stay in place until you press Update list\.$/);
+    const q = psRig({ level: 'settings' });
+    await q.load();
+    choose(rowRadios(q, 'plugin', B), 'off');
+    await settle();
+    assert.doesNotMatch(txt(q.panel.el.plugins.status), /Update list/);
+  });
+
+  test('(+) a panel that is dropped sends the waiting key pick at once, and never leaves a timer to fire after it', async () => {
+    const r = psRig();
+    await r.load();
+    const t0 = r.timers.length;
+    choose(rowRadios(r, 'plugin', B), 'on', 'key');
+    assert.equal(putCalls(r).length, 0);
+    r.api.dropPanel(r.panel);
+    await settle();
+    assert.deepEqual(putCalls(r).map((c) => c.json), [{ kind: 'plugin', name: B, state: 'on' }]);
+    assert.equal(waiting(r, t0).length, 0);
+  });
+});
+
+describe('the legend "What each state does" (design 3.3)', () => {
+  const legendOf = (r, sec) => r.hosts[sec].all((n) => n.tag === 'details' && withClass('ps-key')(n))[0];
+
+  test('(+) it sits above the filter bar and the status lines, is open on first draw, and lists exactly the list\'s values: the chip, then its explanation', async () => {
+    const r = psRig();
+    await r.load();
+    const k = legendOf(r, 'skills');
+    assert.equal(k.open, true);
+    assert.equal(k.all((n) => n.tag === 'summary')[0].textContent, 'What each state does');
+    assert.deepEqual(k.all((n) => n.tag === 'dt').map((n) => sts(n)[0].slice(0, 1)[0]), ['inherit', 'on', 'name-only', 'user-invocable-only', 'off']);
+    assert.deepEqual(k.all((n) => n.tag === 'dd').map(txt), [
+      'Follows Settings. Settings gives the value after the arrow.', PV.EXPLAIN.project.skill.on, PV.EXPLAIN.project.skill['name-only'],
+      'Only when you type /name; Claude never uses it by itself.', PV.EXPLAIN.project.skill.off]);
+    assert.deepEqual(sts(k.all((n) => n.tag === 'dt')[2]), [['name-only', '#i-eye-off', 'Name only']]);
+    const kids = r.hosts.skills.kids.map((n) => n.className || n.tag);
+    assert.ok(kids.indexOf('ps-key') < kids.indexOf('ps-alert') && kids.indexOf('ps-alert') < kids.indexOf('ps-status') && kids.indexOf('ps-status') < kids.indexOf('ps-filter'), kids.join(' '));
+    const s = psRig({ level: 'settings' });
+    await s.load();
+    assert.deepEqual(legendOf(s, 'plugins').all((n) => n.tag === 'dt').map((n) => txt(n)), ['Not set', 'On', 'Off']);
+    assert.equal(legendOf(s, 'plugins').all((n) => n.tag === 'dd').map(txt)[0], PV.EXPLAIN.settings.plugin.unset);
+  });
+
+  test('(\u2212) a legend the user closed stays closed, and is the same node, after a redraw by page, sort and filter', async () => {
+    const r = psRig({ level: 'settings', installed: MANY });
+    await r.load();
+    const k = legendOf(r, 'plugins');
+    k.open = false;
+    r.fk('ps-sort:plugins:name').click();
+    r.fk('ps-pg:plugins:2').click();
+    typeIn(r.panel.el.plugins, 'p1');
+    r.api.drawPanel(r.panel);
+    assert.equal(legendOf(r, 'plugins'), k);
+    assert.equal(k.open, false);
+    assert.equal(legendOf(r, 'skills').open, true, 'the other list\'s legend is its own');
+  });
+});
+
+// ---- 0.6.0 (PSUX, 2b): the reshaped details dialog (design 5) --------------------------------------------------------------------------
+
+describe('the details dialog: head and bodies (design 5.1 to 5.4)', () => {
+  const pInfo = (body = INFO, id = 'alpha-lint%40demo-market') => ({ [`GET /api/app/plugins/info?name=${id}&project=${KEY}`]: () => ({ status: 200, body }) });
+  const sInfo = (body = TIDY, name = 'tidy') => ({ [`GET /api/app/skills/info?name=${name}&project=${KEY}`]: () => ({ status: 200, body }) });
+  const blocks = (r) => r.body.kids.map((n) => n.className || n.tag);
+  const lines = (n) => n.all((x) => x.attrs.role === 'status' || x.attrs.role === 'alert').map(txt);
+
+  test('(+) a plugin\'s head: the sans display name as the title, "Plugin" and the full id in mono as the description; one close control, no footer Close', async () => {
+    const r = psRig({ routes: pInfo() });
+    await r.load();
+    await r.configure(`ps-cfg:plugin:${A}`);
+    assert.equal(r.nodes['#psi-h'].textContent, 'alpha-lint');
+    const d = r.nodes['#psi-d'];
+    assert.equal(d.textContent, `Plugin ${DOT} ${A}`);
+    assert.deepEqual(d.all(withClass('mono')).map((n) => n.textContent), [A]);
+    const dlgHtml = /<dialog id="dlg-ps-item"[\s\S]*?<\/dialog>/.exec(HTML)[0];
+    assert.doesNotMatch(dlgHtml, /id="psi-close"/);
+    assert.doesNotMatch(dlgHtml, /dlg-foot/);
+    assert.match(dlgHtml, /<h2 id="psi-h" tabindex="-1">/);
+    assert.doesNotMatch(dlgHtml, /id="psi-h" class="mono"/);
+    assert.equal((dlgHtml.match(/data-close/g) ?? []).length, 1, 'the X is the one close control');
+    assert.match(dlgHtml, /id="psi-x"[^>]*aria-label="Close"[^>]*title="Close"|aria-label="Close"[^>]*title="Close"/);
+    assert.match(dlgHtml, /id="psi-body" class="dlg-body psi-body"/);
+  });
+
+  test('(+) a plugin\'s body, in order: facts, description, the state block, what it adds, the warning, the options, the secret count', async () => {
+    const r = psRig({ routes: pInfo() });
+    await r.load();
+    await r.configure(`ps-cfg:plugin:${A}`);
+    assert.deepEqual(blocks(r), ['ps-facts', 'ps-descr', 'psi-state', 'psi-adds', 'limit ps-warn', 'dl', 'help ps-secret'].map((c) => (c === 'dl' ? 'kv ps-opts' : c)));
+    assert.equal(txt(r.body.kids[0]), `Version 1.2.0 ${DOT} from demo-market ${DOT} Installed for you`);
+    assert.equal(txt(r.body.kids[1]), 'Lints things');
+    assert.equal(txt(r.body.kids[3]), `What it adds: 2 skills ${DOT} 1 command ${DOT} hooks`);
+    assert.equal(txt(r.body.kids[4]), 'Plugins run code on your computer (hooks, MCP servers).');
+    assert.equal(hrefOf(r.body.kids[4]), '#i-warn');
+    assert.deepEqual(pairs(r.body.kids[5].all((n) => n.tag === 'dt' || n.tag === 'dd').map((n) => n.textContent)), [['level', `Level ${DOT} string ${DOT} default strict ${DOT} required`], ['depth', 'number']]);
+    assert.equal(txt(r.body.kids[6]), '2 secret options: set them in Claude Code with /plugin.');
+  });
+
+  test('(\u2212) no table of six rows, no "What it adds" or "Options" heading, no "No options.", no fieldset of radios and no Save for a state', async () => {
+    const r = psRig({ routes: pInfo({ ...INFO, options: [], sensitiveCount: 0, components: { skills: 0, commands: 0, agents: 0, hooks: false, mcpServers: false, lspServers: false } }) });
+    await r.load();
+    await r.configure(`ps-cfg:plugin:${A}`);
+    assert.equal(r.body.all((n) => n.tag === 'h3').length, 0);
+    assert.equal(r.body.all((n) => n.tag === 'dl').length, 0);
+    assert.equal(r.body.all((n) => n.tag === 'fieldset' || n.tag === 'legend').length, 0);
+    assert.doesNotMatch(r.body.textContent, /No options\./);
+    assert.equal(r.body.byFk('psi-save'), null);
+    assert.equal(r.body.all((n) => n.tag === 'button' && n.textContent === 'Save').length, 0);
+    assert.equal(txt(r.body.all(withClass('psi-adds'))[0]), 'What it adds: Nothing listed.');
+    assert.deepEqual(blocks(r), ['ps-facts', 'ps-descr', 'psi-state', 'psi-adds', 'limit ps-warn']);
+  });
+
+  test('(+) the facts line shows a default install as words and a missing one as a chip; (\u2212) a plugin with no version or marketplace says only what it has', async () => {
+    const other = { ...INFO, id: C, installed: { user: false, here: null, other: true } };
+    const r = psRig({ routes: pInfo(other, 'gamma-ci%40other-market') });
+    await r.load();
+    await r.configure(`ps-cfg:plugin:${C}`);
+    const facts = r.body.kids[0];
+    assert.equal(facts.className, 'ps-facts');
+    assert.deepEqual(facts.all(withClass('chip')).map(txt), ['Only in another project']);
+    assert.deepEqual(facts.all(withClass('chip')).map((n) => n.className), ['chip missing']);
+    const bare = psRig({ routes: pInfo({ ...INFO, version: undefined, marketplace: undefined }) });
+    await bare.load();
+    await bare.configure(`ps-cfg:plugin:${A}`);
+    assert.equal(txt(bare.body.kids[0]), 'Installed for you');
+    assert.equal(bare.body.kids[0].className, 'ps-facts');
+    assert.deepEqual(bare.body.kids[0].all(withClass('chip')), [], 'a default install is words, not a chip');
+  });
+
+  test('(+) a description past 4 lines or 280 characters is cut with Show more (the whole text stays in the page) and Show less undoes it; (\u2212) a short one has no button', async () => {
+    const long = 'word '.repeat(80).trim();
+    const r = psRig({ routes: pInfo({ ...INFO, description: long }) });
+    await r.load();
+    await r.configure(`ps-cfg:plugin:${A}`);
+    const para = r.body.kids[1];
+    assert.equal(para.className.includes('ps-clamp'), true);
+    assert.equal(para.all(withClass('ps-text'))[0].textContent, long, 'the full text is in the DOM');
+    const more = r.body.all((n) => n.tag === 'button' && txt(n) === 'Show more')[0];
+    assert.equal(more.attrs['aria-expanded'], 'false');
+    assert.match(more.className, /\blink\b/);
+    more.click();
+    assert.equal(para.className.includes('ps-clamp'), false);
+    assert.equal(more.attrs['aria-expanded'], 'true');
+    assert.equal(txt(more), 'Show less');
+    more.click();
+    assert.equal(para.className.includes('ps-clamp'), true);
+    const short = psRig({ routes: pInfo() });
+    await short.load();
+    await short.configure(`ps-cfg:plugin:${A}`);
+    assert.equal(short.body.all((n) => n.tag === 'button' && /^Show /.test(txt(n))).length, 0);
+    assert.equal(short.body.kids[1].className.includes('ps-clamp'), false);
+  });
+
+  test('(+) the state block names where the choice applies, holds the details switcher (its own name, the row\'s checked value) and the picked value\'s explanation', async () => {
+    const r = psRig({ routes: pInfo() });
+    await r.load();
+    await r.configure(`ps-cfg:plugin:${A}`);
+    const st = r.body.all(withClass('psi-state'))[0];
+    assert.equal(txt(st.all(withClass('psi-lab'))[0]), 'In this project');
+    const g = groupIn(st);
+    assert.equal(g.attrs['aria-label'], `State of ${A}`);
+    assert.deepEqual(checkedOf(radiosIn(st, 'psi-sw:')), ['off']);
+    assert.equal(txt(st.all(withClass('psi-explain'))[0]), 'Off: Turned off in this project.');
+    assert.equal(st.all(withClass('psi-explain'))[0].tag, 'p');
+    const s = psRig({ level: 'settings', routes: { [`GET /api/app/plugins/info?name=alpha-lint%40demo-market`]: () => ({ status: 200, body: INFO }) } });
+    await s.load();
+    await s.configure(`ps-cfg:plugin:${A}`);
+    assert.equal(txt(s.body.all(withClass('psi-lab'))[0]), 'Default for every project');
+    assert.equal(txt(s.body.all(withClass('psi-explain'))[0]), 'On: Turned on in your nika projects.');
+  });
+
+  test('(+) the details group and its result text share one .psi-sw wrapper in the state block; (\u2212) neither is a direct child of the block, and a settings block has no result text', async () => {
+    const r = psRig({ routes: pInfo() });
+    await r.load();
+    await r.configure(`ps-cfg:plugin:${A}`);
+    const st = r.body.all(withClass('psi-state'))[0];
+    const wrap = st.kids.filter((k) => String(k.className).split(' ').includes('psi-sw'));
+    assert.equal(wrap.length, 1, 'one wrapper');
+    assert.deepEqual(wrap[0].kids.map((k) => k.attrs.role ?? k.className), ['radiogroup', 'ps-res'], 'the group, then the result text');
+    assert.equal(st.kids.filter((k) => k.attrs.role === 'radiogroup' || String(k.className).includes('ps-res')).length, 0, 'not direct children');
+    const s = psRig({ level: 'settings', routes: { [`GET /api/app/plugins/info?name=alpha-lint%40demo-market`]: () => ({ status: 200, body: INFO }) } });
+    await s.load();
+    await s.configure(`ps-cfg:plugin:${A}`);
+    const sw = s.body.all(withClass('psi-state'))[0].kids.find((k) => String(k.className).split(' ').includes('psi-sw'));
+    assert.deepEqual(sw.kids.map((k) => k.attrs.role), ['radiogroup']);
+  });
+
+  test('(+) a pick in the details switcher saves at once, follows the row\'s switcher, updates the explanation and says Saved in the dialog; no Save button exists', async () => {
+    const r = psRig({ routes: pInfo() });
+    await r.load();
+    await r.configure(`ps-cfg:plugin:${A}`);
+    const st = r.body.all(withClass('psi-state'))[0];
+    const det = radiosIn(st, 'psi-sw:');
+    choose(det, 'on');
+    assert.equal(txt(st.all(withClass('psi-explain'))[0]), 'On: Turned on in this project.', 'the explanation follows the pick at once');
+    await settle();
+    assert.deepEqual(putCalls(r).map((c) => c.json), [{ kind: 'plugin', name: A, state: 'on' }]);
+    assert.deepEqual(checkedOf(rowRadios(r, 'plugin', A)), ['on'], 'the row behind the dialog follows');
+    assert.deepEqual(checkedOf(det), ['on']);
+    assert.ok(lines(st).some((t) => t.startsWith('Saved. Apply rules')), lines(st).join('|'));
+    assert.equal(r.body.byFk('psi-save'), null);
+    assert.equal(r.dlg.attrs['data-busy'], undefined);
+  });
+
+  test('(+) a pick in a row moves the open details switcher and its explanation too', async () => {
+    const r = psRig({ routes: pInfo() });
+    await r.load();
+    await r.configure(`ps-cfg:plugin:${A}`);
+    choose(rowRadios(r, 'plugin', A), 'inherit');
+    await settle();
+    assert.deepEqual(checkedOf(radiosIn(r.body, 'psi-sw:')), ['inherit']);
+    assert.equal(txt(r.body.all(withClass('psi-explain'))[0]), 'Use Settings: Follows Settings: now Not set (nika writes nothing, clears what it wrote).');
+  });
+
+  test('(\u2212) a refusal in the details switcher shows the server\'s text in the dialog and checks the server\'s value again, in the dialog and in the row', async () => {
+    const r = psRig({ routes: { ...pInfo(), [`PUT ${ITEM_URL}`]: () => ({ status: 409, body: { error: 'not-installed', message: 'this plugin is not installed' } }) } });
+    await r.load();
+    await r.configure(`ps-cfg:plugin:${A}`);
+    const det = radiosIn(r.body, 'psi-sw:');
+    choose(det, 'on');
+    await settle();
+    assert.deepEqual(checkedOf(det), ['off']);
+    assert.deepEqual(checkedOf(rowRadios(r, 'plugin', A)), ['off']);
+    assert.ok(lines(r.body).includes('this plugin is not installed'));
+    assert.equal(txt(r.body.all(withClass('psi-explain'))[0]), 'Off: Turned off in this project.');
+  });
+
+  test('(+) closing the dialog sends a waiting arrow pick at once; (\u2212) it sends nothing when none waits', async () => {
+    const r = psRig({ routes: pInfo() });
+    await r.load();
+    await r.configure(`ps-cfg:plugin:${A}`);
+    r.dlg.close();
+    await settle();
+    assert.equal(putCalls(r).length, 0);
+    await r.configure(`ps-cfg:plugin:${A}`);
+    choose(radiosIn(r.body, 'psi-sw:'), 'on', 'key');
+    r.dlg.close();
+    await settle();
+    assert.deepEqual(putCalls(r).map((c) => c.json), [{ kind: 'plugin', name: A, state: 'on' }]);
+  });
+
+  test('(+) a skill\'s head and body, in order: facts (source, argument hint), description, the state block, the flags that are not the default, a closed SKILL.md, the two-copies line', async () => {
+    const rows = SKILLS.map((s) => (s.name === 'tidy' ? { ...s, userInvocable: false, modelInvocable: false } : s));
+    const r = psRig({ skills: rows, routes: sInfo() });
+    await r.load();
+    await r.configure('ps-cfg:skill:tidy');
+    assert.equal(r.nodes['#psi-h'].textContent, 'tidy');
+    assert.equal(r.nodes['#psi-d'].textContent, 'Skill');
+    assert.deepEqual(blocks(r), ['ps-facts', 'ps-descr', 'psi-state', 'psi-flags', 'psi-edit', 'psi-copy']);
+    assert.deepEqual(r.body.kids[0].all(withClass('chip')).map(txt), ['Yours', 'This project']);
+    assert.equal(txt(r.body.kids[0].all(withClass('ps-takes'))[0]), 'Takes: [path]');
+    assert.equal(txt(r.body.kids[1]), 'Tidy up');
+    const flags = r.body.all(withClass('psi-flags'))[0].all((n) => n.tag === 'li');
+    assert.deepEqual(flags.map((n) => [hrefOf(n), txt(n)]), [['#i-eye-off', 'Hidden from the / menu (user-invocable: false)'], ['#i-x', "Claude can't use it by itself (disable-model-invocation)"]]);
+    assert.equal(txt(r.body.kids[5]), "There is also a copy in your skills. This project's copy is the one Claude uses here.");
+    assert.equal(r.body.all((n) => n.tag === 'h3').length, 0);
+    assert.equal(r.body.all((n) => /Shown in the \/ menu|Claude may use it by itself/.test(n.textContent) && n.tag === 'dt').length, 0);
+  });
+
+  test('(\u2212) a skill with the default flags has no flag lines, a skill in one place has no two-copies line, and a flag can be one of the two alone', async () => {
+    const r = psRig({ routes: { ...sInfo({ ...TIDY, sources: ['user'] }, 'notes') } });
+    await r.load();
+    await r.configure('ps-cfg:skill:notes');
+    const flags = r.body.all(withClass('psi-flags'))[0].all((n) => n.tag === 'li');
+    assert.deepEqual(flags.map(txt), ["Claude can't use it by itself (disable-model-invocation)"]);
+    assert.equal(r.body.all(withClass('psi-copy')).length, 0);
+    const t = psRig({ routes: sInfo() });
+    await t.load();
+    await t.configure('ps-cfg:skill:tidy');
+    assert.equal(t.body.all(withClass('psi-flags')).length, 0);
+  });
+
+  test('(+) SKILL.md sits in a closed details disclosure with a chevron and "Edit SKILL.md", and the editor keeps working inside it; (\u2212) a plugin skill has none', async () => {
+    const r = psRig({ routes: { ...sInfo(), [`GET /api/app/skills/info?name=fmt&project=${KEY}&plugin=beta-fmt%40demo-market`]: () => ({ status: 200, body: { name: 'fmt', sources: [], plugin: B, headers: [{ source: 'plugin', name: 'fmt', description: 'from beta', userInvocable: true, modelInvocable: true }] } }) } });
+    await r.load();
+    await r.configure('ps-cfg:skill:tidy');
+    const d = r.body.all((n) => n.tag === 'details' && withClass('psi-edit')(n))[0];
+    assert.equal(d.open, false);
+    const sum = d.all((n) => n.tag === 'summary')[0];
+    assert.equal(txt(sum), 'Edit SKILL.md');
+    assert.equal(hrefOf(sum), '#i-chev');
+    assert.equal(d.all((n) => n.tag === 'textarea').length, 1);
+    assert.equal(d.byFk('psi-review').textContent, 'Review changes');
+    r.dlg.close();
+    r.fk('ps-tog:' + B).click();
+    await r.configure(`ps-cfg:plugin-skill:${B}:fmt`);
+    assert.equal(r.body.all((n) => n.tag === 'details').length, 0);
+    assert.equal(r.body.all((n) => n.tag === 'textarea').length, 0);
+  });
+
+  test('(+) a plugin skill has no switcher: its state block says it follows its plugin and what the plugin is here; (\u2212) no radio at all', async () => {
+    const r = psRig({ routes: { [`GET /api/app/skills/info?name=fmt&project=${KEY}&plugin=beta-fmt%40demo-market`]: () => ({ status: 200, body: { name: 'fmt', sources: [], plugin: B, headers: [{ source: 'plugin', name: 'fmt', description: 'from beta', userInvocable: true, modelInvocable: true }] } }) } });
+    await r.load();
+    r.fk('ps-tog:' + B).click();
+    await r.configure(`ps-cfg:plugin-skill:${B}:fmt`);
+    assert.equal(r.nodes['#psi-h'].textContent, 'fmt');
+    assert.equal(r.nodes['#psi-d'].textContent, `Skill from ${B}`);
+    assert.equal(r.body.all((n) => n.tag === 'input').length, 0);
+    assert.match(txt(r.body), new RegExp(`Follows its plugin: ${B} is On here\\.`));
+  });
+
+  test('(+) a skill nika cannot set shows its sentence instead of a switcher; (\u2212) no radio and no editor', async () => {
+    const r = psRig({ skills: [...SKILLS, { name: 'odd X', settable: false, sources: ['project'], description: 'x', userInvocable: true, modelInvocable: true }] });
+    await r.load();
+    await r.configure('ps-cfg:readonly:odd X:0');
+    assert.match(txt(r.body), /Rename the folder to set it\./);
+    assert.deepEqual(r.body.kids.map((n) => n.className || n.tag), ['ps-facts', 'ps-descr', 'help']);
+    assert.equal(r.body.all((n) => n.tag === 'input').length, 0);
+  });
+
+  test('(+) a saved plugin that is gone: "Not installed" in the facts, the sentence that says what to pick, and the switcher to reset it; (\u2212) no Save', async () => {
+    const r = psRig({ routes: { [`GET /api/app/plugins/info?name=${encodeURIComponent(GONE)}&project=${KEY}`]: () => ({ status: 404, body: { error: 'not-installed', message: 'gone' } }) } });
+    await r.load();
+    await r.configure(`ps-cfg:plugin:${GONE}`);
+    assert.equal(txt(r.body.kids[0]), 'Not installed');
+    assert.equal(hrefOf(r.body.kids[0]), '#i-warn');
+    assert.equal(txt(r.body.kids[1]), 'nika keeps your choice so Apply can still write it. Pick Not set (or Use Settings) and the next Apply removes it.');
+    assert.deepEqual(checkedOf(radiosIn(r.body, 'psi-sw:')), ['on']);
+    assert.equal(r.body.byFk('psi-save'), null);
+  });
+
+  test('(+) a saved skill that is gone: "Not found" in the facts, the sentence, and the switcher to reset it', async () => {
+    const r = psRig({ routes: { [`GET /api/app/skills/info?name=tidy&project=${KEY}`]: () => ({ status: 404, body: { error: 'not_found', message: 'nika cannot find this skill' } }) } });
+    await r.load();
+    await r.configure('ps-cfg:skill:tidy');
+    assert.equal(txt(r.body.kids[0]), 'Not found');
+    assert.equal(hrefOf(r.body.kids[0]), '#i-warn');
+    assert.equal(txt(r.body.kids[1]), 'Its saved choice stays until you set it to Use Settings.');
+    assert.deepEqual(checkedOf(radiosIn(r.body, 'psi-sw:')), ['name-only']);
+  });
+
+  test('(+) the loading line and a load error keep their shapes', async () => {
+    const gate = gateOf();
+    const r = psRig({ routes: { [`GET /api/app/plugins/info?name=alpha-lint%40demo-market&project=${KEY}`]: () => gate.p.then(() => ({ status: 500, body: { message: 'nope' } })) } });
+    await r.load();
+    const opening = r.configure(`ps-cfg:plugin:${A}`);
+    await settle();
+    assert.equal(r.nodes['#psi-h'].textContent, 'alpha-lint', 'the head is drawn at once from the row');
+    assert.equal(r.body.attrs['aria-busy'], 'true');
+    gate.go();
+    await opening;
+    await settle();
+    assert.deepEqual(failOf(r.body), ['Could not read this plugin\'s details: nope', ['Retry']]);
+  });
+
+  // 0.6.0 (PSUX, 2b): after a SKILL.md save the editor, its text and its Saved line stay; the head, facts, flags and the switcher's words follow the listing
+  test('(+) after a save that changes name:, the menu line, the Slash only title and the explanation show the new menu name at once, and the editor node is the same one', async () => {
+    let menu = 'odd-name';
+    const oddText = '---\nname: odd-name\ndescription: Odd\n---\n';
+    const oddPath = '.claude/skills/odd-folder/SKILL.md';
+    const oddRow = () => ({ name: 'odd-folder', menuName: menu, sources: ['project'], description: 'Odd', userInvocable: true, modelInvocable: true });
+    const odd = { name: 'odd-folder', sources: ['project'], headers: [{ source: 'project', name: 'odd-folder', description: 'Odd', userInvocable: true, modelInvocable: true }], body: oddText, editable: true };
+    const r = psRig({ routes: {
+      [`GET /api/app/skills?project=${KEY}`]: () => ({ status: 200, body: { skills: [oddRow(), ...SKILLS] } }),
+      [`GET /api/app/skills/info?name=odd-folder&project=${KEY}`]: () => ({ status: 200, body: odd }),
+      [`POST /api/app/projects/${KEY}/skills/preview`]: () => ({ status: 200, body: { files: [{ path: oddPath, action: 'update', diff: '@@ -1 +1 @@\n-a\n+b\n' }], hash: HASH } }),
+      [`POST /api/app/projects/${KEY}/skills/apply`]: () => { menu = 'odd-new'; return { status: 200, body: { written: [oddPath] } }; },
+    } });
+    await r.load();
+    await r.configure('ps-cfg:skill:odd-folder');
+    const slash = () => segsOf(groupIn(r.body.all(withClass('psi-state'))[0])).find((s) => s.attrs['data-st'] === 'user-invocable-only');
+    assert.equal(r.nodes['#psi-d'].textContent, `Skill ${DOT} in the / menu as /odd-name`);
+    assert.equal(slash().attrs.title, 'Only when you type /odd-name; Claude never uses it by itself.');
+    const area = r.body.byFk('psi-text');
+    area.value = oddText.replace('odd-name', 'odd-new');
+    area.fire('input');
+    r.body.byFk('psi-review').click();
+    await settle();
+    r.body.byFk('psi-skill-save').click();
+    await settle();
+    assert.equal(r.nodes['#psi-d'].textContent, `Skill ${DOT} in the / menu as /odd-new`);
+    assert.equal(slash().attrs.title, 'Only when you type /odd-new; Claude never uses it by itself.');
+    const rowSlash = segsOf(groupIn(r.row('skill:odd-folder'))).find((s) => s.attrs['data-st'] === 'user-invocable-only');
+    assert.equal(rowSlash.attrs.title, 'Only when you type /odd-new; Claude never uses it by itself.', 'the row too');
+    assert.equal(r.body.byFk('psi-text'), area, 'the editor is never drawn again');
+    assert.equal(area.value, oddText.replace('odd-name', 'odd-new'));
+    assert.ok(lines(r.body).includes(`Saved ${oddPath}.`));
+    assert.equal(r.nodes['#psi-h'].textContent, 'odd-folder', 'the title is the folder');
+  });
+
+  test('(+) after a save the flags and the facts follow the listing row; (\u2212) a failed listing leaves them as they were', async () => {
+    let flags = { userInvocable: true, modelInvocable: true };
+    const oddPath = '.claude/skills/odd-folder/SKILL.md';
+    const row = () => ({ name: 'odd-folder', sources: ['project'], description: 'Odd', ...flags });
+    let listingOk = true;
+    const odd = { name: 'odd-folder', sources: ['project'], headers: [{ source: 'project', name: 'odd-folder', description: 'Odd', userInvocable: true, modelInvocable: true }], body: 'x\n', editable: true };
+    const r = psRig({ routes: {
+      [`GET /api/app/skills?project=${KEY}`]: () => (listingOk ? { status: 200, body: { skills: [row(), ...SKILLS] } } : { status: 500, body: { message: 'down' } }),
+      [`GET /api/app/skills/info?name=odd-folder&project=${KEY}`]: () => ({ status: 200, body: odd }),
+      [`POST /api/app/projects/${KEY}/skills/preview`]: () => ({ status: 200, body: { files: [{ path: oddPath, action: 'update', diff: '@@ -1 +1 @@\n-a\n+b\n' }], hash: HASH } }),
+      [`POST /api/app/projects/${KEY}/skills/apply`]: () => ({ status: 200, body: { written: [oddPath] } }),
+    } });
+    await r.load();
+    await r.configure('ps-cfg:skill:odd-folder');
+    const save = async (text) => { const a = r.body.byFk('psi-text'); a.value = text; a.fire('input'); r.body.byFk('psi-review').click(); await settle(); r.body.byFk('psi-skill-save').click(); await settle(); };
+    assert.equal(r.body.all(withClass('psi-flags')).length, 0);
+    flags = { userInvocable: false, modelInvocable: true };
+    await save('y\n');
+    assert.deepEqual(r.body.all(withClass('psi-flags'))[0].all((n) => n.tag === 'li').map(txt), ['Hidden from the / menu (user-invocable: false)']);
+    flags = { userInvocable: true, modelInvocable: true };
+    listingOk = false;
+    await save('z\n');
+    assert.deepEqual(r.body.all(withClass('psi-flags'))[0].all((n) => n.tag === 'li').map(txt), ['Hidden from the / menu (user-invocable: false)'], 'a failed listing leaves them');
+    listingOk = true;
+    await save('w\n');
+    assert.equal(r.body.all(withClass('psi-flags')).length, 0, 'a good listing clears them');
+  });
+});
+
+// ---- 0.6.0 (PSUX, 2b): the switcher's, the legend's and the details dialog's styles (design 3.1, 3.2, 5, 7), and the 200 % rule ---------------------
+
+describe('the switcher styles and the width steps (app.css)', () => {
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rule = (sel) => {
+    const m = new RegExp(`^${esc(sel)} \\{([^}]*)\\}`, 'm').exec(APP_CSS);
+    assert.ok(m, `${sel} has a rule`);
+    return m[1];
+  };
+  const blocks = (at) => [...APP_CSS.matchAll(new RegExp(`${esc(at)}[^{]*\\{`, 'g'))].map((m) => {
+    let i = m.index + m[0].length;
+    const start = i;
+    for (let depth = 1; depth; i++) depth += APP_CSS[i] === '{' ? 1 : APP_CSS[i] === '}' ? -1 : 0;
+    return { head: m[0], body: APP_CSS.slice(start, i - 1) };
+  });
+  const steps = () => blocks('@container pshost');
+
+  // MUST-FIX carried in from PSUX-2a (owner answer PSUX2a-OPEN): no sideways scroll at 200 % zoom on a 720 x 480 window
+  test('(+) the 200 % rule: the list host is a grid with one column that may shrink, so a nowrap cell can never widen the page', () => {
+    assert.match(rule('.ps-host'), /display: grid;/);
+    assert.match(rule('.ps-host'), /grid-template-columns: minmax\(0, 1fr\);/);
+    assert.match(rule('.ps-host'), /min-width: 0;/);
+    assert.match(rule('.ps-host'), /container: pshost \/ inline-size;/);
+  });
+
+  test('(+) the six switcher steps follow the four list steps, every width in rem: 39 and 54 wrap the skills, 22.5, 25, 30 and 34 stack the values', () => {
+    const all = steps().map((b) => /width < ([\d.]+rem)/.exec(b.head)[1]);
+    assert.deepEqual(all, ['32.5rem', '40rem', '25rem', '32.5rem', '39rem', '54rem', '22.5rem', '25rem', '30rem', '34rem']);
+    for (const b of steps()) assert.doesNotMatch(b.head, /px/);
+    const [wrapS, wrapP, stackSP, stackSS, stackPP, stackPS] = steps().slice(4).map((b) => b.body);
+    assert.match(wrapS, /\.ps-host\[data-level="settings"\]\[data-kind="skill"\] \.ps-sw \{ flex-wrap: wrap; width: 14\.5rem; \}/);
+    assert.match(wrapP, /\.ps-host\[data-level="project"\]\[data-kind="skill"\] \.ps-sw \{ flex-wrap: wrap; width: 16rem; \}/);
+    assert.match(stackSP, /\[data-level="settings"\]\[data-kind="plugin"\] \.ps-sw \{ flex-direction: column; width: auto; \}/);
+    assert.match(stackSS, /\[data-level="settings"\]\[data-kind="skill"\] \.ps-sw \{ flex-direction: column; flex-wrap: nowrap; width: auto; \}/);
+    assert.match(stackPP, /\[data-level="project"\]\[data-kind="plugin"\] \.ps-sw \{ flex-direction: column; width: auto; \}/);
+    assert.match(stackPP, /\[data-level="project"\]\[data-kind="plugin"\] \.ps-res \{ display: flex; margin: 4px 0 0; \}/);
+    assert.match(stackPS, /\[data-level="project"\]\[data-kind="skill"\] \.ps-sw \{ flex-direction: column; flex-wrap: nowrap; width: auto; \}/);
+    assert.match(stackPS, /\[data-level="project"\]\[data-kind="skill"\] \.ps-res \{ display: flex; margin: 4px 0 0; \}/);
+  });
+
+  test('(\u2212) no switcher step writes a width or height in px, and none sets display on a table part or hides a label or an icon', () => {
+    assert.equal(steps().slice(4).length, 6, 'the scan sees the six steps');
+    for (const b of steps().slice(4)) {
+      assert.doesNotMatch(b.head, /px/, 'the condition is in rem');
+      assert.doesNotMatch(b.body, /(?:width|height)\s*:[^;]*\dpx/, 'no width in px: the steps follow the user\'s font size');
+      assert.doesNotMatch(b.body, /\.ps-(?:lab|face|seg)\b/);
+      assert.doesNotMatch(b.body, /display:\s*none/);
+    }
+  });
+
+  test('(+) the switcher\'s own box: one line, a 1 px edge in --line-strong, 1 px dividers over --line; the State cell keeps its nowrap and the stacked group may shrink', () => {
+    assert.match(rule('.ps-sw'), /display: inline-flex;/);
+    assert.match(rule('.ps-sw'), /flex-wrap: nowrap;/);
+    assert.match(rule('.ps-sw'), /gap: 1px;/);
+    assert.match(rule('.ps-sw'), /border: 1px solid var\(--line-strong\);/);
+    assert.match(rule('.ps-sw'), /border-radius: var\(--r-sm\);/);
+    assert.match(rule('.ps-sw'), /background: var\(--line\);/);
+    assert.match(rule('.ps-sw'), /max-width: 100%;/);
+    assert.match(rule('.col-state'), /white-space: nowrap;/);
+  });
+
+  test('(+) a native radio covers its segment and is invisible; the face is 26 px tall with a 6 px side padding and a 4 px gap, in --fs-small', () => {
+    const r = rule('.ps-seg input');
+    assert.match(r, /position: absolute;/);
+    assert.match(r, /inset: 0;/);
+    assert.match(r, /opacity: 0;/);
+    assert.match(r, /z-index: 1;/);
+    const f = rule('.ps-face');
+    assert.match(f, /min-height: 26px;/);
+    assert.match(f, /padding: 0 6px;/);
+    assert.match(f, /gap: 4px;/);
+    assert.match(f, /font-size: var\(--fs-small\);/);
+    assert.match(f, /white-space: nowrap;/);
+    assert.match(rule('.ps-face .ic'), /width: 14px; height: 14px;/);
+  });
+
+  test('(+) a label keeps the width of its bold form (an alt-text content line for the generated copy), so a picked segment never changes width', () => {
+    const r = rule('.ps-lab::after');
+    assert.match(r, /content: attr\(data-text\) \/ "";/);
+    assert.match(r, /font-weight: 700;/);
+    assert.match(r, /visibility: hidden;/);
+    assert.match(r, /height: 0;/);
+  });
+
+  test('(+) hover fills a segment with --surface-2, a keyboard focus draws the 2 px --focus ring inside it, and the picked segment is bold with an edge in its own colour (Off: dashed)', () => {
+    assert.match(rule('.ps-seg input:hover + .ps-face'), /background: var\(--surface-2\);/);
+    assert.match(rule('.ps-seg input:hover + .ps-face'), /color: var\(--text\);/);
+    assert.match(rule('.ps-seg input:focus-visible + .ps-face'), /outline: 2px solid var\(--focus\);/);
+    assert.match(rule('.ps-seg input:focus-visible + .ps-face'), /outline-offset: -2px;/);
+    assert.match(rule('.ps-seg input:checked + .ps-face'), /font-weight: 700;/);
+    assert.match(rule('.ps-seg input:checked + .ps-face::after'), /border: 1px solid currentColor;/);
+    assert.match(rule('.ps-seg input:checked + .ps-face::after'), /inset: 2px;/);
+    assert.match(rule('.ps-seg[data-st="off"] input:checked + .ps-face::after'), /border-style: dashed;/);
+  });
+
+  test('(+) each value has its own icon colour (picked or not) and its own picked fill: six values, six different looks, never colour alone', () => {
+    const icon = (st) => new RegExp(`\\.ps-seg\\[data-st="${st}"\\] \\.ic[^{]*\\{ color: var\\((--[a-z-]+)\\); \\}`).exec(APP_CSS)?.[1];
+    assert.deepEqual(['unset', 'on', 'name-only', 'user-invocable-only', 'off', 'inherit'].map(icon), ['--text', '--accent', '--fit-fill', '--fit-set', '--text-muted', '--text-muted']);
+    const picked = (st) => rule(`.ps-seg[data-st="${st}"] input:checked + .ps-face`);
+    assert.match(picked('unset'), /color: var\(--text\); background: var\(--surface-2\);/);
+    assert.match(picked('on'), /color: var\(--accent\); background: var\(--accent-soft\);/);
+    assert.match(picked('name-only'), /color: var\(--fit-fill\); background: var\(--fit-fill-soft\);/);
+    assert.match(picked('user-invocable-only'), /color: var\(--fit-set\); background: var\(--fit-set-soft\);/);
+    assert.match(picked('off'), /color: var\(--text-muted\); background: var\(--surface\);/);
+    assert.match(picked('inherit'), /color: var\(--text-muted\); background: var\(--surface-2\);/);
+  });
+
+  test('(+) .ps-res is small muted text that stays on one line, and the busy group shows the progress cursor; the spinner is as big as the icon', () => {
+    assert.match(rule('.ps-res'), /font-size: var\(--fs-small\);/);
+    assert.match(rule('.ps-res'), /color: var\(--text-muted\);/);
+    assert.match(rule('.ps-res'), /white-space: nowrap;/);
+    assert.match(rule('.ps-sw[aria-busy="true"]'), /cursor: progress;/);
+    assert.match(rule('.ps-seg .spin'), /width: 14px; height: 14px;/);
+  });
+
+  test('(\u2212) no rule is left for the old state menu, the fieldset of radios or the Save beside it', () => {
+    assert.doesNotMatch(APP_CSS, /\.ps-state\b|\.ps-radios\b|\.ps-radio\b|\.ps-pick\b|--pick-w/);
+    assert.doesNotMatch(APP_CSS, /\.col-state \.ps-note|\.col-state \.from-set/); // the project page's own `.kv dd .from-set` rule stays (project.js)
+    assert.match(APP_CSS, /\.ps-save \{/, 'the SKILL.md editor\'s button row keeps its rule');
+  });
+
+  test('(+) the legend is small muted text with a summary row of its own and a two-column list (chip, then words that wrap)', () => {
+    assert.match(rule('.ps-key'), /font-size: var\(--fs-small\);/);
+    assert.match(rule('.ps-key'), /color: var\(--text-muted\);/);
+    assert.match(rule('.ps-key dl'), /grid-template-columns: max-content minmax\(0, 1fr\);/);
+    assert.match(rule('.ps-key summary'), /cursor: pointer;/);
+    assert.match(rule('.ps-key summary'), /min-height: 24px;/);
+    assert.match(APP_CSS, /\.ps-key:not\(\[open\]\) summary \.ic \{ transform: rotate\(-90deg\); \}/);
+  });
+
+  test('(+) the details dialog: a sans 16 px 600 title that wraps, a grid body with 12 px between blocks, the state block bordered, the explanation muted, the description cut at 4 lines', () => {
+    assert.match(rule('dialog.dlg-ps-item .dlg-head h2'), /font-family: var\(--font\);/);
+    assert.match(rule('dialog.dlg-ps-item .dlg-head h2'), /font-size: 1rem;/);
+    assert.match(rule('dialog.dlg-ps-item .dlg-head h2'), /font-weight: 600;/);
+    assert.match(rule('dialog.dlg-ps-item .dlg-head h2'), /overflow-wrap: anywhere;/);
+    assert.match(rule('.psi-body'), /display: grid;/);
+    assert.match(rule('.psi-body'), /gap: var\(--sp-3\);/);
+    assert.match(rule('.psi-state'), /border: 1px solid var\(--line\);/);
+    assert.match(rule('.psi-state'), /border-radius: var\(--r-md\);/);
+    assert.match(rule('.psi-lab'), /font-weight: 600;/);
+    assert.match(rule('.psi-explain'), /color: var\(--text-muted\);/);
+    assert.match(rule('.ps-clamp .ps-text'), /-webkit-line-clamp: 4;/);
+    assert.match(rule('.ps-clamp .ps-text'), /overflow: hidden;/);
+  });
+
+  test('(+) the details dialog cannot scroll sideways at 200 %: its grids take one shrinkable column, the switcher wraps, long text breaks (WCAG 1.4.10)', () => {
+    assert.match(rule('.psi-body'), /grid-template-columns: minmax\(0, 1fr\);/);
+    assert.match(rule('.psi-state'), /grid-template-columns: minmax\(0, 1fr\);/);
+    assert.match(rule('.psi-sw'), /display: flex;/);
+    assert.match(rule('.psi-sw'), /flex-wrap: wrap;/);
+    assert.match(rule('.psi-sw'), /min-width: 0;/);
+    assert.match(rule('.psi-sw .ps-sw'), /flex-wrap: wrap;/);
+    assert.match(rule('.psi-sw .ps-res'), /margin-left: 0;/, 'the result text starts at the left edge when it wraps under the group');
+    assert.match(rule('.ps-text'), /overflow-wrap: anywhere;/);
+  });
+
+  test('(\u2212) no details rule keeps the switcher on one line or gives a box a width in px', () => {
+    for (const sel of ['.psi-sw', '.psi-sw .ps-sw', '.psi-state', '.psi-body']) {
+      assert.doesNotMatch(rule(sel), /flex-wrap: nowrap;/, `${sel} lets the group wrap`);
+      assert.doesNotMatch(rule(sel), /(?:^|[\s;-])(?:width|min-width|height)\s*:[^;]*\dpx/, `${sel} has no width in px`);
+    }
+  });
+
+  test('(+) the SKILL.md disclosure hides the native marker and turns its chevron when closed', () => {
+    assert.match(rule('.psi-edit summary'), /cursor: pointer;/);
+    assert.match(APP_CSS, /\.psi-edit summary::-webkit-details-marker \{ display: none; \}/);
+    assert.match(APP_CSS, /\.psi-edit:not\(\[open\]\) summary \.ic \{ transform: rotate\(-90deg\); \}/);
   });
 });

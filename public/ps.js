@@ -1,19 +1,24 @@
 // 0.6.0 (PS, P2a): the plugin and skill lists and the Configure modal of one plugin or skill (#dlg-ps-item). One panel draws the two
 // sections, Plugins and Skills, for one level: Settings (the defaults for every project, settings.js) or a project (its "Plugins and
-// skills" dialog, project.js). A pick in a row's state menu is saved at once (PUT .../item). App tier only: every request goes through
+// skills" dialog, project.js). A pick in a row's state switcher is saved at once (PUT .../item). App tier only: every request goes through
 // appFetch(), and every server string (names, ids, descriptions, messages, SKILL.md) is set as text through h(); SKILL.md is only ever
 // a textarea value and the diff's lines.
 // 0.6.0 (PSUX, 2a): each list is one native table, sortable by column, paged, with a sticky filter bar and a Configure button on every
 // row. ps-view.js decides everything (the filter, the sort, the page, the words); this file only draws it. The sort, the page, the page
 // size, the filters and the groups' open state last for the panel's life and are never stored. Design: design-060-psux.md 2.2 to 2.13.
+// 0.6.0 (PSUX, 2b): the State cell is a state switcher (a radio group of native radios, switcherEl), in the rows and in the details
+// dialog. Every pick saves at once, everywhere (no Save in the details); a pointer pick sends now, an arrow pick after 400 ms of quiet or
+// when the focus leaves the group, one request at a time per item, and only the last pick's answer is applied (design 3.5 and 4).
+// The words come from ps-view.js (EXPLAIN, explainLine, addsLine, skillFlags, savedLine). Design: design-060-psux.md 3 to 5.
 import { appFetch } from './api.js';
 import { h, icon, setDirtyCheck } from './dom.js';
-import { $, menuEl, errText, announce } from './ui.js';
+import { $, errText, announce } from './ui.js';
 import { diffEl, saveErrorText } from './save-view.js';
 import {
-  stateItems, stateChip, installChip, rowsView, menuName, rowNote, rowChips, listEntries, entryMap, entriesByKeys, movesOnPick, pageEntries,
-  pageNumbers, pageSize, firstIndex, pageOfIndex, PAGE_SIZES, showFilter, showPages, countsLine, showingText, filterNoteFor, sortColumns,
-  dirWord, sortCaption, sortAnnounce, sortItems, sortButtonText, stateOptions, sourceOptions, listNotes, rangeText, rangeSr, pageAnnounce, READ_ONLY,
+  switchValues, explainLine, addsLine, skillFlags, longText, savedLine, stateChip, installChip, rowsView, rowChips, listEntries, entryMap,
+  entriesByKeys, movesOnPick, pageEntries, pageNumbers, pageSize, firstIndex, pageOfIndex, PAGE_SIZES, showFilter, showPages, countsLine,
+  showingText, filterNoteFor, sortColumns, dirWord, sortCaption, sortAnnounce, sortItems, sortButtonText, stateOptions, sourceOptions,
+  listNotes, rangeText, rangeSr, pageAnnounce, READ_ONLY, NOT_FOUND,
 } from './ps-view.js';
 
 const UNREACHABLE = 'Could not reach the nika server.';
@@ -26,12 +31,14 @@ const EMPTY = {
 const isObj = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 const mapOr = (v) => (isObj(v) ? v : {});
 const ownOf = (map, key) => (isObj(map) && Object.hasOwn(map, key) ? map[key] : undefined); // never an inherited key such as constructor
-const yesNo = (b) => (b ? 'Yes' : 'No');
 const SEC = { plugin: 'plugins', skill: 'skills' };
 const KIND = { plugins: 'plugin', skills: 'skill' };
 const SECS = ['plugins', 'skills'];
 const COL_CLASS = { name: 'col-name', market: 'col-mkt', source: 'col-src', state: 'col-state' };
 const STALE = 'Rows stay in place until you press Update list.';
+const PICK_MS = 400; // an arrow pick waits this long for the next arrow before it saves (design 3.5)
+const PICK_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' ', 'Spacebar'];
+let swCount = 0; // the radio groups' names: every group on the page has its own, so a row's group and the same item's group in details never share one
 
 /* ---------- chips ---------- */
 
@@ -71,6 +78,9 @@ export function createPanel({ level, project = null, hosts, onSaved = null, onAp
     installed: [], skills: [], states: { plugins: {}, skills: {} }, effective: null,
     ui: { plugins: newUi(), skills: newUi() },
     saving: new Set(), fks: { plugins: new Map(), skills: new Map() }, seq: 0, swallow: false, el: {},
+    // 0.6.0 (PSUX, 2b): `picks` the pick of each item that is waiting or on the way; `sw` the row switchers of the drawn page by item;
+    // `gend` the plugin chip of each drawn group row by plugin id; `sig` what the drawn table holds (a pick redraws it only when that changes)
+    picks: new Map(), sw: { plugins: new Map(), skills: new Map() }, gend: { plugins: new Map(), skills: new Map() }, sig: { plugins: '', skills: '' },
   };
   for (const sec of SECS) p.el[sec] = buildHost(p, sec, hosts[sec]);
   return p;
@@ -115,11 +125,23 @@ function menuKey(buttons, ev) {
   buttons[(to + buttons.length) % buttons.length].focus();
 }
 
+/**
+ * The legend "What each state does" (design 3.3): the list's values, each as its chip and its explanation. It is made once with the
+ * list host and is never drawn again, so a legend the user closed stays closed (and is the same node) after a sort, a filter or a page.
+ */
+function legendEl(p, kind) {
+  const terms = switchValues(p.level, kind).flatMap((v) => [h('dt', null, stEl(v)), h('dd', { text: explainLine(p.level, kind, v.st, {}) })]);
+  const k = h('details', { class: 'ps-key' }, h('summary', null, icon('chev'), h('span', { text: 'What each state does' })), h('dl', null, terms));
+  k.open = true;
+  return k;
+}
+
 function buildHost(p, sec, host) {
   const kind = KIND[sec];
   const e = { sec, kind, host };
   e.sum = h('p', { class: 'ps-sum' });
   e.sumrow = h('div', { class: 'ps-sumrow' }, e.sum); // the row a later slot (Install a plugin, New skill) joins on its right
+  e.key = legendEl(p, kind);
   e.alert = h('div', { class: 'ps-alert', role: 'alert' }); // divs, always in the tree: empty means no text (tokens.css hides an empty p)
   e.status = h('div', { class: 'ps-status', role: 'status' });
   e.search = h('input', {
@@ -151,7 +173,7 @@ function buildHost(p, sec, host) {
   host.className = 'ps-host';
   host.setAttribute('data-kind', kind);
   host.setAttribute('data-level', p.level);
-  host.replaceChildren(e.sumrow, e.alert, e.status, e.filter, e.meta, e.list, e.pages, e.notes, e.live);
+  host.replaceChildren(e.sumrow, e.key, e.alert, e.status, e.filter, e.meta, e.list, e.pages, e.notes, e.live);
   return e;
 }
 
@@ -228,13 +250,17 @@ function setSize(p, sec, value) {
   p.el[sec].live.textContent = pageAnnounce(p.el[sec].pg);
 }
 
-/** Drops a panel whose dialog closed: a late answer draws nothing and its spoken filter notes are cancelled. 0.6.0 (PS, P2a). */
+/**
+ * Drops a panel whose dialog closed: a late answer draws nothing and its spoken filter notes are cancelled. 0.6.0 (PS, P2a).
+ * 0.6.0 (PSUX, 2b): an arrow pick that still waits for its 400 ms is sent now, so closing never loses a pick.
+ */
 export function dropPanel(p) {
   p.seq += 1;
   for (const sec of SECS) {
     clearTimeout(p.ui[sec].timer);
     p.ui[sec].timer = null;
   }
+  for (const r of [...p.picks.values()]) flush(p, r);
 }
 
 // rowsView takes one set of filters for both lists; the panel keeps one per list, so each list's view is made with its own
@@ -277,9 +303,12 @@ export async function loadPanel(p, { states } = {}) {
   return cfg?.status === 200 ? cfg.body : null;
 }
 
-/** Redraws both lists from the panel's data; the control that had the focus gets it back in its new place. */
-export function drawPanel(p) {
-  for (const sec of SECS) drawList(p, sec);
+/**
+ * Redraws both lists from the panel's data; the control that had the focus gets it back in its new place. `inPlace` (a saved pick):
+ * a table that would hold the same rows keeps its nodes, so the focus never leaves the radio the user is on.
+ */
+export function drawPanel(p, inPlace = false) {
+  for (const sec of SECS) drawList(p, sec, inPlace);
 }
 
 function loadFailEl(p, sec) {
@@ -312,15 +341,19 @@ function fillSelect(sel, options, value) {
  * One list, drawn from the panel's data: filter, then sort, then page (design 2.12). The filter bar, the Per page select and the
  * Sort menu stay in the page between draws (typing and the keyboard keep their place); the table and the pages are made again.
  */
-function drawList(p, sec) {
+function drawList(p, sec, inPlace = false) {
   const e = p.el[sec];
   const ui = p.ui[sec];
   const kind = e.kind;
   const had = focusedFk(p, sec);
-  p.fks[sec] = new Map();
   const phase = p.phase[sec];
   e.list.setAttribute('aria-busy', String(phase === 'loading'));
   if (phase !== 'ready') {
+    p.fks[sec] = new Map();
+    p.sw[sec] = new Map();
+    p.gend[sec] = new Map();
+    p.sig[sec] = '';
+    e.key.hidden = true;
     for (const n of [e.filter, e.meta, e.pages]) n.hidden = true;
     e.sum.textContent = '';
     p.onCount?.(sec, null);
@@ -350,16 +383,44 @@ function drawList(p, sec) {
   ui.page = pg.page;
   e.pg = pg;
 
+  // a saved pick that leaves the page with the same rows (and the same open groups) changes nothing the table holds but its switchers,
+  // which the pick has already updated: the table keeps its nodes (design 3.5, item 4)
+  const sig = tableSig(ui, totalRows, entries.length, pg.items);
+  const keep = inPlace && sig === p.sig[sec];
+  p.sig[sec] = sig;
+  if (!keep) {
+    p.fks[sec] = new Map();
+    p.sw[sec] = new Map();
+    p.gend[sec] = new Map();
+  }
+  e.key.hidden = totalRows === 0;
   drawBar(p, sec, v, bar);
   drawMeta(p, sec, v, bar);
-  let body;
-  if (totalRows === 0) body = h('p', { class: 'muted', text: kind === 'plugin' ? EMPTY.plugins : EMPTY.skills[level] ?? EMPTY.skills.project });
-  else if (entries.length === 0) body = noMatchEl(p, sec, v);
-  else body = tableEl(p, sec, v, pg.items);
-  e.list.replaceChildren(body);
+  if (keep) syncGroups(p, sec, v);
+  else {
+    let body;
+    if (totalRows === 0) body = h('p', { class: 'muted', text: kind === 'plugin' ? EMPTY.plugins : EMPTY.skills[level] ?? EMPTY.skills.project });
+    else if (entries.length === 0) body = noMatchEl(p, sec, v);
+    else body = tableEl(p, sec, v, pg.items);
+    e.list.replaceChildren(body);
+  }
   drawPages(p, sec, pg, all.size);
   drawNotes(p, sec, v, pg.items);
-  if (had) p.fks[sec].get(had)?.focus();
+  if (had && !keep) p.fks[sec].get(had)?.focus();
+}
+
+const groupOpen = (ui, g) => (ui.open.has(g.plugin) ? ui.open.get(g.plugin) : g.hit);
+
+/** What the drawn table holds, as one string: the page's rows, the open groups with the skills they show, and the sort that names the header. */
+function tableSig(ui, totalRows, matches, items) {
+  if (totalRows === 0 || matches === 0) return `none:${totalRows}:${matches}`;
+  const parts = items.map((it) => (it.type === 'row' ? it.row.key : `${it.group.key}:${groupOpen(ui, it.group) ? it.group.rows.filter((r) => r.shown).map((r) => r.key).join(',') : '-'}`));
+  return `${ui.sort.col}:${ui.sort.dir}|${parts.join('|')}`;
+}
+
+/** After a pick in place: each drawn group row says the state its plugin has now. */
+function syncGroups(p, sec, v) {
+  for (const g of v.pluginSkills.groups) p.gend[sec].get(g.plugin)?.replaceChildren(...gendKids(g));
 }
 
 function noMatchEl(p, sec, v) {
@@ -478,30 +539,20 @@ function tableEl(p, sec, v, items) {
 /** A plugin skill group: its toggle row, and its skills while it is open (a filter that matches one opens it; a click lasts for the panel's life). */
 function groupBody(p, sec, g) {
   const ui = p.ui[sec];
-  const open = ui.open.has(g.plugin) ? ui.open.get(g.plugin) : g.hit;
+  const open = groupOpen(ui, g);
   const fk = `ps-tog:${g.plugin}`;
   const count = g.shown === g.total ? `${g.total} skill${g.total === 1 ? '' : 's'}` : `${g.shown} of ${g.total} skills`;
+  const gend = h('span', { class: 'ps-gend' }, gendKids(g));
+  p.gend[sec].set(g.plugin, gend);
   const tog = h('button', { type: 'button', class: 'ps-tog', 'data-fk': fk, 'aria-expanded': String(open), onclick: () => { ui.open.set(g.plugin, !open); drawList(p, sec); } },
-    icon('chev'), h('span', { class: 'ps-nm', text: g.name }), h('span', { class: 'sr-only', text: ':' }), h('span', { class: 'ps-gcount', text: count }),
-    h('span', { class: 'ps-gend' }, h('span', { text: 'Follows its plugin' }), chipEl(g.chip)));
+    icon('chev'), h('span', { class: 'ps-nm', text: g.name }), h('span', { class: 'sr-only', text: ':' }), h('span', { class: 'ps-gcount', text: count }), gend);
   reg(p, sec, fk, tog);
   return h('tbody', { class: 'ps-plgrp', 'data-plugin': g.plugin }, h('tr', { class: 'ps-grprow' }, h('th', { scope: 'rowgroup', colspan: '4' }, tog)),
     ...(open ? g.rows.filter((r) => r.shown).map((r) => pluginSkillTr(p, sec, r)) : []));
 }
 
-/** The menu items of a row: Not set / Use Settings (with what it gives), then the kind's states; the current one is marked. */
-function itemsFor(p, kind, name, own, eff) {
-  return stateItems(p.level, kind).map((it, i) => {
-    const chip = it.value === null ? stateChip(p.level, kind, null, eff) : stateChip(p.level, kind, it.value);
-    return { text: chip.srText, content: chipEl(chip), current: it.value === own, group: i === 1, fk: `ps-pick:${kind}:${name}:${it.st}`, run: () => pickState(p, kind, name, it.value) };
-  });
-}
-
-function noteEl(p, own) {
-  const note = rowNote(p.level, own);
-  if (!note) return null;
-  return h('span', { class: own ? 'muted ps-note' : 'muted from-set', text: note });
-}
+/** A group row's end: "Follows its plugin" and the state its plugin has (the value Use Settings gives, when the plugin takes it). */
+const gendKids = (g) => [h('span', { text: 'Follows its plugin' }), stEl(g.chip.result ?? g.chip)];
 
 /** The Configure button of a row (design 2.13): a wrench, named "Configure <id or name>", the only way into the details. */
 function configureEl(p, sec, row, kind, label) {
@@ -509,16 +560,20 @@ function configureEl(p, sec, row, kind, label) {
   return reg(p, sec, fk, h('button', { type: 'button', class: 'btn icon ghost ps-cfg', 'data-fk': fk, 'aria-label': label, title: 'Configure', 'aria-haspopup': 'dialog', onclick: () => openItem(p, kind, row) }, icon('wrench')));
 }
 
-function stateMenuEl(p, sec, kind, name, row, eff) {
-  const fk = `ps-st:${kind}:${name}`;
-  const wrap = menuEl(menuName(p.level, name, row.chip), itemsFor(p, kind, name, row.state, eff), fk, [chipEl(row.chip), icon('chev')]);
-  reg(p, sec, fk, wrap.firstElementChild);
-  return wrap;
+/**
+ * The State cell's content: the row's switcher and, at a project, what Use Settings gives. Its radios are registered by data-fk, so a
+ * redraw of the table gives the focus back to the radio that had it; the switcher itself is kept by item for the in-place update.
+ */
+function stateCellEl(p, sec, kind, name, row) {
+  const own = ownOf(p.states[SEC[kind]], name);
+  const rec = switcherEl(p, { kind, name, where: 'row', menuName: row.menuName ?? null, own, eff: ownOf(p.effective?.[SEC[kind]], name) });
+  p.sw[sec].set(itemId(kind, name), rec);
+  for (const input of rec.inputs.values()) reg(p, sec, input.getAttribute('data-fk'), input);
+  return rec.nodes;
 }
 
 // 0.6.0 (PS, P2AF): a user or project skill is named by its folder (the key Claude's skillOverrides matches); `menuName` is the
-// frontmatter name when it differs and the / menu lists it, so a row (and the Configure title) says it on a muted line of its own.
-const menuLine = (row) => (row.menuName ? h('span', { class: 'muted ps-also', text: `In the / menu as /${row.menuName}` }) : null);
+// frontmatter name when it differs and the / menu lists it, so a row (and the details head) says it on a muted line of its own.
 const menuMark = (row) => (row.menuName ? h('span', { class: 'ps-mn muted' }, h('span', { class: 'sr-only', text: 'in the / menu as ' }), `/${row.menuName}`) : null);
 const descEl = (row) => (row.description ? h('span', { class: 'ps-desc', title: row.description, text: row.description }) : null);
 
@@ -527,7 +582,7 @@ function pluginTr(p, sec, r) {
     h('th', { scope: 'row', class: 'col-name' }, h('div', { class: 'ps-namecell' },
       h('span', { class: 'ps-nm', text: r.name }), h('span', { class: 'ps-chips' }, rowChips(r).map(placeEl)), h('span', { class: 'ps-fold muted', text: r.market ? `@${r.market}` : '' }))),
     h('td', { class: 'col-mkt', text: r.market }),
-    h('td', { class: 'col-state' }, stateMenuEl(p, sec, 'plugin', r.id, r, ownOf(p.effective?.plugins, r.id)), noteEl(p, r.state)),
+    h('td', { class: 'col-state' }, stateCellEl(p, sec, 'plugin', r.id, r)),
     h('td', { class: 'col-act' }, configureEl(p, sec, r, 'plugin', `Configure ${r.id}`)));
 }
 
@@ -544,7 +599,7 @@ function skillTr(p, sec, r) {
     h('td', { class: 'col-src' }, sourceCell(p, r)),
     readOnly
       ? h('td', { class: 'col-state muted', text: "Can't be set" })
-      : h('td', { class: 'col-state' }, stateMenuEl(p, sec, 'skill', r.name, r, ownOf(p.effective?.skills, r.name)), noteEl(p, r.state)),
+      : h('td', { class: 'col-state' }, stateCellEl(p, sec, 'skill', r.name, r)),
     h('td', { class: 'col-act' }, configureEl(p, sec, r, 'skill', `Configure ${r.name}`)));
 }
 
@@ -557,69 +612,246 @@ function pluginSkillTr(p, sec, r) {
     h('td', { class: 'col-act' }, configureEl(p, sec, r, 'plugin-skill', `Configure ${r.name} from ${r.plugin}`)));
 }
 
-/** The section's live lines: "Saved." (with Apply rules on a project) in the status line, or the error in the alert line. */
-function say(p, sec, error) {
-  const e = p.el[sec];
-  if (error) {
-    e.status.replaceChildren();
-    e.alert.replaceChildren(icon('warn'), h('span', { text: error }));
+/* ---------- the state switcher (design 3.1) and the pick that saves at once (design 3.5 and 4) ---------- */
+
+const itemId = (kind, name) => `${kind}:${name}`;
+/** The name a saved line says: a plugin's id without its marketplace. */
+const shortName = (kind, name) => (kind === 'plugin' && name.includes('@') ? name.slice(0, name.indexOf('@')) : name);
+const spinEl = () => h('span', { class: 'spin', 'aria-hidden': 'true' });
+/** The data-st a saved value has in its switcher: Not set / Use Settings is `null`. */
+const stOfValue = (p, value) => (value === null ? (p.level === 'project' ? 'inherit' : 'unset') : value);
+
+/** The item the open details dialog shows, when it is `kind` `name` of panel `p`. */
+const openFor = (p, kind, name) => item.panel === p && item.sw !== null && item.sw.kind === kind && item.sw.name === name;
+
+/** The switchers that show one item now: its row on the drawn page and the open details dialog. */
+function switchersOf(p, kind, name) {
+  const row = p.sw[SEC[kind]].get(itemId(kind, name));
+  return [...(row ? [row] : []), ...(openFor(p, kind, name) ? [item.sw] : [])];
+}
+
+/**
+ * One state switcher: a `radiogroup` of native radios, one label (segment) per value in the order of ps-view's switchValues() (design
+ * 3.1). The radio covers its segment and is invisible, so a click anywhere on the segment picks it and the native focus and arrow keys
+ * stay. `where` is 'row' or 'details'. It returns the record the pipeline keeps: `nodes` (what the cell holds), the radios and segments
+ * by state, `sync()` (show the value the server holds), `show()` (the details' explanation) and `busy()` (the spinner). A pick made
+ * with an arrow or Space is a key pick; any other is a pointer pick.
+ */
+function switcherEl(p, { kind, name, where, menuName = null, own, eff }) {
+  const group = `ps-sw-${++swCount}`;
+  const resId = `res-${group}`;
+  const base = where === 'details' ? 'psi-sw' : `ps-sw:${kind}:${name}`;
+  const rec = { kind, name, where, menuName, inputs: new Map(), segs: new Map(), res: null, explain: null, result: undefined, mode: 'pointer' };
+  const segs = switchValues(p.level, kind).map((v) => {
+    const input = h('input', {
+      type: 'radio', name: group, value: v.value ?? '', 'data-fk': `${base}:${v.st}`,
+      onkeydown: (ev) => { if (PICK_KEYS.includes(ev.key)) rec.mode = 'key'; },
+      onpointerdown: () => { rec.mode = 'pointer'; },
+      onchange: () => {
+        const via = rec.mode;
+        rec.mode = 'pointer';
+        rec.show(v.st); // the details' explanation follows the pick at once
+        pickState(p, kind, name, v.value, via);
+      },
+      onfocusout: (ev) => { if (![...rec.inputs.values()].includes(ev.relatedTarget)) flushItem(p, kind, name); }, // focus left the group
+    });
+    const ic = icon(v.icon);
+    const lab = h('span', { class: 'ps-lab', 'data-text': v.label, text: v.label }); // ::after reserves the bold width
+    const face = h('span', { class: 'ps-face' }, ic, lab);
+    rec.inputs.set(v.st, input);
+    rec.segs.set(v.st, { face, ic, lab, v, seg: h('label', { class: 'ps-seg', 'data-st': v.st }, input, face) });
+    return rec.segs.get(v.st).seg;
+  });
+  rec.root = h('div', { class: 'ps-sw', role: 'radiogroup', 'aria-label': `State of ${name}` }, segs);
+  if (p.level === 'project') {
+    rec.res = h('span', { class: 'ps-res', id: resId });
+    rec.inputs.get('inherit').setAttribute('aria-describedby', resId);
+  }
+  rec.nodes = rec.res ? [rec.root, rec.res] : [rec.root];
+  rec.checked = () => [...rec.inputs].find(([, input]) => input.checked)?.[0] ?? null;
+  rec.show = (st) => {
+    if (!rec.explain) return;
+    const o = rec.segs.get(st);
+    rec.explain.textContent = o ? `${o.v.label}: ${explainLine(p.level, kind, st, { name: rec.menuName ?? name, result: st === 'inherit' ? rec.result : undefined })}` : '';
+  };
+  rec.sync = (value, eff2, menu = rec.menuName) => {
+    rec.menuName = menu;
+    const chip = stateChip(p.level, kind, value, eff2);
+    rec.result = p.level === 'project' ? stateChip(p.level, kind, undefined, eff2).result : undefined;
+    for (const [st, input] of rec.inputs) input.checked = st === chip.st;
+    for (const [st, o] of rec.segs) o.seg.setAttribute('title', explainLine(p.level, kind, st, { name: menu ?? name, result: st === 'inherit' ? rec.result : undefined }));
+    if (rec.res && rec.result) {
+      rec.res.replaceChildren(h('span', { 'aria-hidden': 'true', text: '\u2192' }), h('span', { class: 'sr-only', text: 'Settings gives ' }), stEl(rec.result));
+      rec.res.hidden = chip.st !== 'inherit'; // shown only while Use Settings is the picked value
+    }
+    rec.show(chip.st);
+  };
+  rec.busy = (on, st) => {
+    if (on) rec.root.setAttribute('aria-busy', 'true');
+    else rec.root.removeAttribute('aria-busy');
+    for (const [s, o] of rec.segs) o.face.replaceChildren(on && s === st ? spinEl() : o.ic, o.lab);
+  };
+  rec.sync(own, eff);
+  return rec;
+}
+
+/** The status and alert lines of a save: Saving..., the saved line (with Apply rules on a project's list) or the server's own text. */
+function putLine(p, status, alert, line, applyFk) {
+  if (line.error) {
+    status.replaceChildren();
+    alert.replaceChildren(icon('warn'), h('span', { text: line.error }));
     return;
   }
-  e.alert.replaceChildren();
-  const stale = p.ui[sec].stale ? ` ${STALE}` : '';
-  if (p.level !== 'project') {
-    e.status.replaceChildren(h('span', { text: `Saved.${stale}` }));
+  alert.replaceChildren();
+  if (line.saving) {
+    status.replaceChildren(h('span', { text: 'Saving\u2026' }));
     return;
   }
-  const apply = h('button', { type: 'button', class: 'btn link', 'data-fk': `ps-apply:${sec}`, text: 'Apply rules\u2026', onclick: () => p.onApply?.() });
-  e.status.replaceChildren(h('span', { text: `Saved. Apply rules to write it into the project's files.${stale}` }), ' ', apply);
+  const text = h('span', { text: `${line.saved}${line.stale ? ` ${STALE}` : ''}` });
+  if (!applyFk || p.level !== 'project') status.replaceChildren(text);
+  else status.replaceChildren(text, ' ', h('button', { type: 'button', class: 'btn link', 'data-fk': applyFk, text: 'Apply rules\u2026', onclick: () => p.onApply?.() }));
+}
+
+/** A save's line, in the section's status and alert lines and, for the item the details dialog shows, in the dialog too. */
+function say(p, kind, name, line) {
+  const e = p.el[SEC[kind]];
+  putLine(p, e.status, e.alert, line, `ps-apply:${SEC[kind]}`);
+  if (openFor(p, kind, name) && item.live) putLine(p, item.live.status, item.live.alert, line, null);
 }
 
 const itemUrl = (p) => (p.level === 'project' ? `/api/app/projects/${encodeURIComponent(p.project.key)}/item` : '/api/app/settings/item');
 
+/** The saved states (and, at a project, what they give) from a PUT answer. */
+function take(p, body) {
+  p.states = { plugins: mapOr(body.plugins), skills: mapOr(body.skills) };
+  if (p.level === 'project' && isObj(body.effective)) p.effective = body.effective;
+}
+
 /**
- * Saves one item's state (null: Not set / Use Settings) with PUT .../item and redraws; a refusal (the server's own text: 409
- * config-full, not-installed, skill-missing, plugin-skill, 400 invalid) or a lost connection goes to the section's alert line and the
- * old state stays. A second pick of the same item is ignored until the first answers. Resolves with the answer (null when none).
- * 0.6.0 (PSUX): a pick never moves a row. Under the State sort or with a State filter the list keeps its rows where they are (and on
- * their page) until Update list, and says so in its status line.
+ * A pick: `value` is the state to save (null: Not set / Use Settings). A key pick (an arrow) waits 400 ms for the next one; any other pick
+ * saves now. One request runs at a time per item, and a pick made while it runs is sent after it; only the last pick's answer is applied
+ * (design 3.5). Resolves with the answer of the request it sent, or null when it sent none.
  */
-export async function pickState(p, kind, name, value) {
-  const id = `${kind}:${name}`;
+export function pickState(p, kind, name, value, via = 'pointer') {
+  if (!SEC[kind]) return Promise.resolve(null);
+  const id = itemId(kind, name);
+  if (!p.picks.has(id)) p.picks.set(id, { kind, name, want: null, has: false, timer: null, busy: false, held: null });
+  const r = p.picks.get(id);
+  r.want = value;
+  r.has = true;
+  clearTimeout(r.timer);
+  r.timer = null;
+  if (via === 'key') {
+    r.timer = setTimeout(() => flush(p, r), PICK_MS);
+    return Promise.resolve(null);
+  }
+  return flush(p, r);
+}
+
+/** Sends the waiting pick of one item now (the focus left its group). */
+function flushItem(p, kind, name) {
+  const r = p.picks.get(itemId(kind, name));
+  if (r) flush(p, r);
+}
+
+async function flush(p, r) {
+  clearTimeout(r.timer);
+  r.timer = null;
+  if (!r.has || r.busy) return null; // nothing waits, or the request that runs will come back here
+  const { kind, name } = r;
   const sec = SEC[kind];
-  if (!sec || p.saving.has(id)) return null;
+  const value = r.want;
+  r.has = false;
+  if (value === (ownOf(p.states[sec], name) ?? null)) { // the server already holds it: nothing to send, nothing to say
+    const held = r.held;
+    r.held = null;
+    if (held) applyAnswer(p, r, held); // an older answer that was left unsaid says what was saved
+    else syncItem(p, kind, name);
+    return null;
+  }
+  const id = itemId(kind, name);
+  r.busy = true;
   p.saving.add(id);
-  if (p.busyHost) p.busyHost.dataset.busy = '1'; // the host dialog stays open until the pick is answered (0.6.0, SF2)
-  let r = null;
+  working(p, r, true, value);
+  let res = null;
   try {
-    r = await appFetch(itemUrl(p), { method: 'PUT', json: { kind, name, state: value } });
+    res = await appFetch(itemUrl(p), { method: 'PUT', json: { kind, name, state: value } });
   } catch {
     // handled below as "could not reach"
   }
+  r.busy = false;
   p.saving.delete(id);
-  if (p.busyHost && p.saving.size === 0) delete p.busyHost.dataset.busy;
-  if (r?.status !== 200 || !isObj(r.body)) {
-    say(p, sec, r ? errText(r) : UNREACHABLE);
-    return r;
+  working(p, r, false, value);
+  const ok = res?.status === 200 && isObj(res.body);
+  if (r.has) { // a newer pick is waiting: its answer decides, so this one only brings the saved data up to date
+    if (ok) {
+      take(p, res.body);
+      r.held = res.body;
+    }
+    return r.timer ? res : flush(p, r);
   }
-  p.states = { plugins: mapOr(r.body.plugins), skills: mapOr(r.body.skills) };
-  if (p.level === 'project' && isObj(r.body.effective)) p.effective = r.body.effective;
-  const ui = p.ui[sec];
-  if (movesOnPick(ui.sort, ui.filters)) ui.stale = true;
-  drawPanel(p);
-  say(p, sec, null);
-  p.onSaved?.(r.body);
-  return r;
+  r.held = null;
+  if (ok) {
+    applyAnswer(p, r, res.body);
+    return res;
+  }
+  syncItem(p, kind, name); // the checked radio goes back to the server's value
+  say(p, kind, name, { error: res ? errText(res) : UNREACHABLE });
+  return res;
 }
 
-/* ---------- the Configure modal (#dlg-ps-item): stacks on the page, the Settings drawer or the project dialog ---------- */
+/** The request of one item starts or ends: the spinner, the Saving line and the dialogs that stay open until the answer (0.6.0, SF2). */
+function working(p, r, on, value) {
+  const st = stOfValue(p, value);
+  for (const rec of switchersOf(p, r.kind, r.name)) rec.busy(on, st);
+  if (on) say(p, r.kind, r.name, { saving: true });
+  if (p.busyHost) {
+    if (p.saving.size > 0) p.busyHost.dataset.busy = '1';
+    else delete p.busyHost.dataset.busy;
+  }
+  if (on && openFor(p, r.kind, r.name)) {
+    $('#dlg-ps-item').dataset.busy = '1';
+    r.dlgBusy = true;
+  } else if (!on && r.dlgBusy) { // also when the dialog closed meanwhile
+    delete $('#dlg-ps-item').dataset.busy;
+    r.dlgBusy = false;
+  }
+}
+
+/** Shows the value the server holds in every switcher of an item (the row and the open details). */
+function syncItem(p, kind, name, menu) {
+  const sec = SEC[kind];
+  for (const rec of switchersOf(p, kind, name)) rec.sync(ownOf(p.states[sec], name), ownOf(p.effective?.[sec], name), menu);
+}
+
+/**
+ * The answer of the last pick: the switchers are updated in place (never drawn again, so the focus stays on the radio the user is on), the
+ * lists redraw only what a pick changes, and the line says it. A pick never moves a row: under the State sort or with a State filter the
+ * list keeps its rows where they are (and on their page) until Update list, and says so in its status line (0.6.0, PSUX).
+ */
+function applyAnswer(p, r, body) {
+  const sec = SEC[r.kind];
+  take(p, body);
+  const ui = p.ui[sec];
+  if (movesOnPick(ui.sort, ui.filters)) ui.stale = true;
+  syncItem(p, r.kind, r.name);
+  drawPanel(p, true);
+  const chip = stateChip(p.level, r.kind, ownOf(p.states[sec], r.name), ownOf(p.effective?.[sec], r.name));
+  say(p, r.kind, r.name, { saved: savedLine(p.level, shortName(r.kind, r.name), chip), stale: ui.stale });
+  p.onSaved?.(body);
+}
+
+/* ---------- the details dialog (#dlg-ps-item): stacks on the page, the Settings drawer or the project dialog (design 5) ---------- */
 
 // kind: 'plugin' | 'skill' | 'plugin-skill'. `opener` is the data-fk of the Configure button, which gets the focus back on close
 // (the dialog has data-own-focus). `edit` holds the reviewed SKILL.md text and its hash between Review changes and Save. `editor` (0.6.0, DLG)
 // is the open SKILL.md editor, `{ area, loaded }`: `loaded` is the text it was opened with, or the text saved last.
-const item = { panel: null, kind: null, row: null, opener: null, seq: 0, edit: null, editor: null, wired: false };
+// 0.6.0 (PSUX, 2b): `sw` is the open state switcher and `live` its status and alert lines; `info` the skill's loaded header fields;
+// `keep` the nodes of a skill's body that a redraw after a SKILL.md save keeps (the state block and the closed SKILL.md editor).
+const item = { panel: null, kind: null, row: null, opener: null, seq: 0, edit: null, editor: null, wired: false, sw: null, live: null, info: null, keep: null };
 
 const itemName = (kind, row) => (kind === 'plugin' ? row.id : row.name);
+const stKind = (kind) => (kind === 'plugin' ? 'plugin' : 'skill');
 
 /** 0.6.0 (DLG): a click outside the modal asks first while the SKILL.md text in the editor differs from the text loaded (or saved last). */
 function skillDirty() {
@@ -632,8 +864,12 @@ function wireItem(dlg) {
   setDirtyCheck(dlg, skillDirty);
   dlg.addEventListener('close', () => {
     item.seq += 1; // an answer still on the way is dropped
+    if (item.panel && item.row && item.kind !== 'plugin-skill' && !(item.kind === 'skill' && item.row.settable === false)) flushItem(item.panel, stKind(item.kind), itemName(item.kind, item.row)); // a waiting arrow pick is sent now
     item.edit = null;
     item.editor = null;
+    item.sw = null;
+    item.live = null;
+    item.keep = null;
     if (item.panel) fkGet(item.panel, item.opener)?.focus();
   });
 }
@@ -642,9 +878,8 @@ function wireItem(dlg) {
 export function openItem(p, kind, row) {
   const dlg = $('#dlg-ps-item');
   wireItem(dlg);
-  const name = itemName(kind, row);
-  Object.assign(item, { panel: p, kind, row, edit: null, editor: null, opener: `ps-cfg:${row.key}` });
-  $('#psi-h').textContent = name;
+  Object.assign(item, { panel: p, kind, row, edit: null, editor: null, sw: null, live: null, info: null, keep: null, opener: `ps-cfg:${row.key}` });
+  $('#psi-h').textContent = row.name;
   describeItem(kind, row);
   if (!dlg.open) dlg.showModal();
   $('#psi-h').focus();
@@ -652,18 +887,21 @@ export function openItem(p, kind, row) {
   return loadItem();
 }
 
-/** The modal's description (#psi-d): the kind, and for a skill with a menuName the muted "In the / menu as" line. */
+/** The modal's description (#psi-d): what it is, with the plugin's full id in mono or, for a skill, the name the / menu lists when it differs. */
 function describeItem(kind, row) {
-  $('#psi-d').textContent = kind === 'plugin' ? 'Plugin' : kind === 'plugin-skill' ? `Skill from ${row.plugin}` : 'Skill';
-  // 0.6.0 (PS, P2AF): a text node ' ' between the two, so the dialog's description is read apart
-  if (kind === 'skill' && row.menuName) $('#psi-d').replaceChildren(h('span', { text: 'Skill' }), ' ', menuLine(row));
+  const d = $('#psi-d');
+  if (kind === 'plugin') d.replaceChildren('Plugin \u00b7 ', h('span', { class: 'mono', text: row.id }));
+  else if (kind === 'plugin-skill') d.textContent = `Skill from ${row.plugin}`;
+  else if (row.menuName) d.replaceChildren('Skill \u00b7 in the / menu as ', h('span', { class: 'mono', text: `/${row.menuName}` }));
+  else d.textContent = 'Skill';
 }
 
 /**
- * 0.6.0 (PS, P2AU, LC-P2AF K3): after a SKILL.md save, a fresh listing of the skills gives the panel's rows and the open modal's menu line
- * the skill's menuName as the server lists it now (a changed `name:` shows at once; no line when the / menu lists the folder). A failed
- * listing leaves both as they were; an answer that comes after the panel loaded again (`p.seq`) never replaces the newer list, and one that
- * comes after the modal closed or moved to another item never reaches it.
+ * 0.6.0 (PS, P2AU, LC-P2AF K3): after a SKILL.md save, a fresh listing of the skills gives the panel's rows and the open modal's head, facts,
+ * flags and switcher words the skill's menuName and flags as the server lists them now (a changed `name:` shows at once; no line when the
+ * / menu lists the folder). The SKILL.md editor is never drawn again. A failed listing leaves everything as it was; an answer that comes
+ * after the panel loaded again (`p.seq`) never replaces the newer list, and one that comes after the modal closed or moved to another
+ * item never reaches it.
  */
 async function refreshSkill(p, name) {
   const my = item.seq;
@@ -683,6 +921,26 @@ async function refreshSkill(p, name) {
   if (!fresh) return;
   item.row = fresh;
   describeItem('skill', fresh);
+  syncItem(p, 'skill', name, fresh.menuName);
+  if (item.info) $('#psi-body').replaceChildren(...skillNodes().filter(Boolean));
+}
+
+const factsEl = (...parts) => h('p', { class: 'ps-facts' }, parts);
+
+/** The description (design 5.2.2): the whole text is in the page; past 4 lines or 280 characters it is cut, and Show more opens it. */
+function descrEl(text) {
+  if (typeof text !== 'string' || !text) return null;
+  if (!longText(text)) return h('div', { class: 'ps-descr' }, h('span', { class: 'ps-text', text }));
+  const block = h('div', { class: 'ps-descr ps-clamp' }, h('span', { class: 'ps-text', text }));
+  const more = h('button', { type: 'button', class: 'btn link', 'aria-expanded': 'false', text: 'Show more' });
+  more.addEventListener('click', () => {
+    const open = more.getAttribute('aria-expanded') !== 'true';
+    block.className = open ? 'ps-descr' : 'ps-descr ps-clamp';
+    more.setAttribute('aria-expanded', String(open));
+    more.textContent = open ? 'Show less' : 'Show more';
+  });
+  block.append(more);
+  return block;
 }
 
 /** The details of a skill nika cannot set: what its row says, from the listing already on the page, and why it has no state. */
@@ -690,9 +948,7 @@ function showReadOnly(row) {
   const body = $('#psi-body');
   body.setAttribute('aria-busy', 'false');
   body.replaceChildren(
-    ...[h('div', { class: 'ps-head' }, h('span', { class: 'ps-chips' }, (row.source ?? []).map(placeEl))),
-      row.description ? h('p', { text: row.description }) : null,
-      h('p', { class: 'help', text: `${READ_ONLY} Rename the folder to set it.` })].filter(Boolean));
+    ...[factsEl((row.source ?? []).map(placeEl)), descrEl(row.description), h('p', { class: 'help', text: `${READ_ONLY} Rename the folder to set it.` })].filter(Boolean));
   return Promise.resolve();
 }
 
@@ -708,6 +964,10 @@ function infoUrl() {
 async function loadItem() {
   const my = ++item.seq;
   item.editor = null; // the body is drawn again: the editor of the last load is gone with it
+  item.sw = null;
+  item.live = null;
+  item.info = null;
+  item.keep = null;
   const body = $('#psi-body');
   body.setAttribute('aria-busy', 'true');
   body.replaceChildren(h('p', { class: 'muted', text: item.kind === 'plugin' ? 'Loading plugin details\u2026' : 'Loading skill details\u2026' }));
@@ -732,51 +992,22 @@ async function loadItem() {
   body.replaceChildren(...nodes.flat().filter(Boolean));
 }
 
-const kvEl = (pairs) => h('dl', { class: 'kv' }, pairs.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })]));
-
-/** The state radio group with Save (PUT .../item). `disabled`: a plugin skill's group, shown but off, with its sentence. */
-function stateGroup(kind, { disabled = false } = {}) {
+/**
+ * The state block (design 5.2.3): where the choice applies, the item's switcher (its own radio group, saved at once like the row's) and the
+ * picked value's explanation, then the lines that say the save. `kind` is 'plugin' or 'skill'.
+ */
+function stateBlock(kind) {
   const { panel: p, row } = item;
-  const stKind = kind === 'plugin' ? 'plugin' : 'skill';
   const name = itemName(kind, row);
-  const own = disabled ? undefined : ownOf(p.states[SEC[stKind]], name);
-  const eff = ownOf(p.effective?.[SEC[stKind]], name);
-  const inputs = [];
-  const radios = stateItems(p.level, stKind).map((it) => {
-    const chip = it.value === null ? stateChip(p.level, stKind, null, eff) : stateChip(p.level, stKind, it.value);
-    const input = h('input', { type: 'radio', name: 'psi-state', value: it.value ?? '', 'data-fk': `psi-st:${it.st}`, checked: !disabled && (own ?? null) === it.value, disabled });
-    inputs.push(input);
-    return h('label', { class: 'check ps-radio' }, input, chipEl(chip)); // the chip's words are the radio's name, once
-  });
+  const sec = SEC[kind];
+  const rec = switcherEl(p, { kind, name, where: 'details', menuName: row.menuName ?? null, own: ownOf(p.states[sec], name), eff: ownOf(p.effective?.[sec], name) });
+  rec.explain = h('p', { class: 'psi-explain' });
+  rec.show(rec.checked());
   const status = h('div', { class: 'ps-status', role: 'status' });
   const alert = h('div', { class: 'ps-alert', role: 'alert' });
-  const save = disabled ? null : h('button', {
-    type: 'button', class: 'btn primary', 'data-fk': 'psi-save', text: 'Save',
-    onclick: async () => {
-      const picked = inputs.find((i) => i.checked);
-      if (!picked) return;
-      if (p.saving.has(`${stKind}:${name}`)) { // a pick of this item in its row is still on the way: pickState would send nothing
-        alert.replaceChildren();
-        status.replaceChildren(h('span', { text: 'Still saving\u2026 Press Save again when it is done.' }));
-        return;
-      }
-      const dlg = $('#dlg-ps-item');
-      save.disabled = true;
-      dlg.dataset.busy = '1';
-      status.replaceChildren();
-      alert.replaceChildren();
-      const r = await pickState(p, stKind, name, picked.value === '' ? null : picked.value);
-      delete dlg.dataset.busy;
-      save.disabled = false;
-      if (r?.status === 200) status.replaceChildren(h('span', { text: 'Saved.' }));
-      else alert.replaceChildren(icon('warn'), h('span', { text: r ? errText(r) : UNREACHABLE }));
-    },
-  });
-  return h('fieldset', { class: 'ps-state', disabled },
-    h('legend', { text: LEGEND[p.level] ?? LEGEND.project }),
-    disabled ? h('p', { class: 'help', text: 'Follows its plugin. Claude ignores visibility settings for plugin skills.' }) : null,
-    h('div', { class: 'ps-radios' }, radios),
-    save ? h('div', { class: 'ps-save' }, save) : null, liveEl(status, alert));
+  item.sw = rec;
+  item.live = { status, alert };
+  return h('div', { class: 'psi-state' }, h('p', { class: 'psi-lab', text: LEGEND[p.level] ?? LEGEND.project }), h('div', { class: 'psi-sw' }, rec.nodes), rec.explain, liveEl(status, alert));
 }
 
 /** The status and alert lines in one block, so in a grid an empty pair adds one gap, not two. 0.6.0 (PS, P2a). */
@@ -791,36 +1022,33 @@ function optionLine(o) {
   return parts.join(' \u00b7 ');
 }
 
-/** "What it adds", the warning, the state and the read-only options of a plugin (GET /api/app/plugins/info). */
+/** A plugin's body (design 5.2): facts, description, the state, what it adds, the warning, and the options and secret count when it has them. */
 function pluginBody(info) {
   const { panel: p } = item;
   const c = mapOr(info.components);
-  const n = (v) => String(Number.isInteger(v) && v >= 0 ? v : 0);
   const options = Array.isArray(info.options) ? info.options.filter((o) => isObj(o) && typeof o.key === 'string') : [];
   const secret = Number.isInteger(info.sensitiveCount) && info.sensitiveCount > 0 ? info.sensitiveCount : 0;
-  const meta = [typeof info.version === 'string' && info.version ? `Version ${info.version}` : null, typeof info.marketplace === 'string' && info.marketplace ? `from ${info.marketplace}` : null].filter(Boolean);
+  const where = installChip(info.installed, p.level);
+  // the default places are words in the line; one that says it is not there (not installed, only in another project) is a chip
+  const words = [typeof info.version === 'string' && info.version ? `Version ${info.version}` : null, typeof info.marketplace === 'string' && info.marketplace ? `from ${info.marketplace}` : null,
+    ...where.filter((x) => !x.missing).map((x) => x.label)].filter(Boolean);
+  const chips = where.filter((x) => x.missing).map(placeEl);
   return [
-    h('div', { class: 'ps-head' },
-      meta.length ? h('p', { class: 'help', text: meta.join(' \u00b7 ') }) : null,
-      h('span', { class: 'ps-chips' }, installChip(info.installed, p.level).map(placeEl))),
-    typeof info.description === 'string' && info.description ? h('p', { text: info.description }) : null,
-    h('h3', { text: 'What it adds' }),
-    kvEl([['Skills', n(c.skills)], ['Commands', n(c.commands)], ['Agents', n(c.agents)], ['Hooks', yesNo(c.hooks === true)], ['MCP servers', yesNo(c.mcpServers === true)], ['LSP servers', yesNo(c.lspServers === true)]]),
-    c.customPaths === true ? h('p', { class: 'help', text: 'It may add more than listed here.' }) : null,
-    info.manifest === false ? h('p', { class: 'help', text: 'No manifest; counted from its folders.' }) : null,
+    factsEl(words.join(' \u00b7 '), words.length && chips.length ? ' \u00b7 ' : null, chips),
+    descrEl(info.description),
+    stateBlock('plugin'),
+    h('p', { class: 'psi-adds' }, h('b', { text: 'What it adds:' }), ' ', addsLine(c), c.customPaths === true ? ' It may add more than listed here.' : null, info.manifest === false ? ' No manifest; counted from its folders.' : null),
     h('p', { class: 'limit ps-warn' }, icon('warn'), h('span', { text: 'Plugins run code on your computer (hooks, MCP servers).' })),
-    stateGroup('plugin'),
-    h('h3', { text: 'Options' }),
     options.length ? h('dl', { class: 'kv ps-opts' }, options.flatMap((o) => [h('dt', { class: 'mono', text: o.key }), h('dd', { text: optionLine(o) })])) : null,
     secret ? h('p', { class: 'help ps-secret' }, icon('eye-off'), h('span', { text: `${secret} secret option${secret === 1 ? ': set it' : 's: set them'} in Claude Code with /plugin.` })) : null,
-    !options.length && !secret ? h('p', { class: 'muted', text: 'No options.' }) : null,
   ];
 }
 
 function notInstalledBody() {
   return [
-    h('p', { class: 'ps-gone' }, icon('warn'), h('span', { text: 'Not installed. Its saved choice stays until you set it to Not set / Use Settings.' })),
-    stateGroup('plugin'),
+    factsEl(placeEl(installChip(null, item.panel.level)[0])),
+    h('p', { class: 'help', text: 'nika keeps your choice so Apply can still write it. Pick Not set (or Use Settings) and the next Apply removes it.' }),
+    stateBlock('plugin'),
   ];
 }
 
@@ -828,38 +1056,61 @@ function notInstalledBody() {
 function notFoundBody() {
   const reset = item.panel.level === 'project' ? 'Use Settings' : 'Not set';
   return [
-    h('p', { class: 'ps-gone' }, icon('warn'), h('span', { text: `Not found. Its saved choice stays until you set it to ${reset}.` })),
-    stateGroup('skill'),
+    factsEl(placeEl(NOT_FOUND())),
+    h('p', { class: 'help', text: `Its saved choice stays until you set it to ${reset}.` }),
+    stateBlock('skill'),
   ];
 }
 
-const SOURCE_WORD = { user: 'Yours', project: 'This project', plugin: 'From its plugin' };
-
-/** A skill's header fields per source, its state, and for a project skill the SKILL.md editor (GET /api/app/skills/info). */
+/** A skill's body (design 5.3): facts, description, the state, the flags that are not the default, the closed SKILL.md editor, the two-copies line. */
 function skillBody(info) {
-  const { kind, row } = item;
+  const { kind } = item;
+  item.info = info;
+  const state = kind === 'plugin-skill' ? pluginSkillState() : stateBlock('skill');
+  item.keep = { state, edit: Object.hasOwn(info, 'editable') ? editorEl(info) : null };
+  return skillNodes();
+}
+
+/** The nodes of a skill's body from the row (the listing, as the page holds it now) and the loaded header fields; the state block and the editor are kept. */
+function skillNodes() {
+  const { row, info, keep } = item;
   const headers = Array.isArray(info.headers) ? info.headers.filter(isObj) : [];
-  const fields = (hd) => kvEl([
-    ['Description', typeof hd.description === 'string' && hd.description ? hd.description : '\u2013'],
-    ...(typeof hd.argumentHint === 'string' && hd.argumentHint ? [['Argument hint', hd.argumentHint]] : []),
-    ['Shown in the / menu', yesNo(hd.userInvocable !== false)],
-    ['Claude may use it by itself', yesNo(hd.modelInvocable !== false)],
-  ]);
+  const hint = [...headers].sort((a, b) => (b.source === 'project') - (a.source === 'project')).map((x) => x.argumentHint).find((x) => typeof x === 'string' && x);
+  const head = headers.find((x) => x.source === 'project') ?? headers[0];
+  const flags = skillFlags(row);
   return [
-    h('div', { class: 'ps-head' }, h('span', { class: 'ps-chips' }, (row.source ?? []).map(placeEl))),
-    headers.flatMap((hd) => [headers.length > 1 ? h('h3', { text: SOURCE_WORD[hd.source] ?? 'Header' }) : null, fields(hd)]),
-    stateGroup(kind, { disabled: kind === 'plugin-skill' }),
-    Object.hasOwn(info, 'editable') ? editorEl(info) : null,
+    factsEl((row.source ?? []).map(placeEl), hint ? h('span', { class: 'ps-takes', text: `Takes: ${hint}` }) : null),
+    descrEl(row.description || (typeof head?.description === 'string' ? head.description : '')),
+    keep.state,
+    flags.length ? h('ul', { class: 'psi-flags' }, flags.map((f) => h('li', null, icon(f.icon), h('span', { text: f.text })))) : null,
+    keep.edit,
+    row.alsoYours === true ? h('p', { class: 'psi-copy', text: "There is also a copy in your skills. This project's copy is the one Claude uses here." }) : null,
   ];
 }
 
-/** Edit SKILL.md: the text as a textarea value, Review changes (the diff), then Save (SF preview and apply with the hash). */
+/** A plugin skill has no state of its own: its block says it follows its plugin and what the plugin is here. */
+function pluginSkillState() {
+  const { panel: p, row } = item;
+  const own = ownOf(p.states.plugins, row.plugin);
+  const chip = stateChip(p.level, 'plugin', own, ownOf(p.effective?.plugins, row.plugin));
+  return h('div', { class: 'psi-state' }, h('p', { class: 'psi-explain', text: `Follows its plugin: ${row.plugin} is ${(chip.result ?? chip).label}${p.level === 'project' ? ' here' : ''}.` }));
+}
+
+/**
+ * SKILL.md (design 5.3.5): a closed `details` with a chevron and "Edit SKILL.md"; inside, the text as a textarea value, Review changes (the
+ * diff), then Save (SF preview and apply with the hash). It is made once per load and is never drawn again, so what the user typed stays.
+ */
 function editorEl(info) {
+  const wrap = (...inside) => {
+    const d = h('details', { class: 'psi-edit' }, h('summary', null, icon('chev'), h('span', { text: 'Edit SKILL.md' })), inside);
+    d.open = false;
+    return d;
+  };
   if (info.editable !== true || typeof info.body !== 'string') {
     // the server's message is a whole sentence that already says where to edit it; the reason's sentence gets the hint
     const why = typeof info.message === 'string' && info.message ? info.message
       : `${saveErrorText({ body: { code: info.reason, message: 'nika cannot keep this file as it is.' } })} Edit it in your editor.`;
-    return [h('h3', { text: 'Edit SKILL.md' }), h('p', { class: 'ps-gone' }, icon('warn'), h('span', { text: why }))];
+    return wrap(h('p', { class: 'ps-gone' }, icon('warn'), h('span', { text: why })));
   }
   const { panel: p, row } = item;
   const area = h('textarea', { class: 'ps-edit mono', 'data-fk': 'psi-text', 'aria-label': `SKILL.md of ${row.name}`, spellcheck: 'false', rows: '14' });
@@ -941,5 +1192,5 @@ function editorEl(info) {
     save.hidden = true;
     out.replaceChildren();
   });
-  return [h('h3', { text: 'Edit SKILL.md' }), area, h('div', { class: 'ps-save' }, review, save), out, liveEl(status, alert)];
+  return wrap(area, h('div', { class: 'ps-save' }, review, save), out, liveEl(status, alert));
 }

@@ -718,3 +718,130 @@ describe('the select options and the footnotes (2.3, 2.6)', () => {
     assert.deepEqual(PV.listNotes('project', [], undefined), []);
   });
 });
+
+// 0.6.0 (PSUX, 2b): the state switcher's words and values (design 3.1, 3.3, 5.2, 5.3, 8.7)
+describe('switchValues (3.1): the values of a switcher, in order', () => {
+  test('(+) Settings plugins: Not set, On, Off; project skills: Use Settings, On, Name only, Slash only, Off; every value has its icon and label', () => {
+    assert.deepEqual(PV.switchValues('settings', 'plugin').map((v) => v.st), ['unset', 'on', 'off']);
+    assert.deepEqual(PV.switchValues('project', 'plugin').map((v) => v.st), ['inherit', 'on', 'off']);
+    assert.deepEqual(PV.switchValues('settings', 'skill').map((v) => v.st), ['unset', 'on', 'name-only', 'user-invocable-only', 'off']);
+    assert.deepEqual(PV.switchValues('project', 'skill').map((v) => v.st), ['inherit', 'on', 'name-only', 'user-invocable-only', 'off']);
+    assert.deepEqual(PV.switchValues('project', 'skill').map((v) => [v.icon, v.label, v.value]), [
+      ['gear', 'Use Settings', null], ['check', 'On', 'on'], ['eye-off', 'Name only', 'name-only'], ['kbd', 'Slash only', 'user-invocable-only'], ['x', 'Off', 'off'],
+    ]);
+    assert.deepEqual(PV.switchValues('settings', 'plugin').map((v) => [v.icon, v.label, v.value]), [['m-unknown', 'Not set', null], ['check', 'On', 'on'], ['x', 'Off', 'off']]);
+  });
+  test('(\u2212) a plugin never gets Name only or Slash only, Settings never gets Use Settings, a project never gets Not set; a plugin skill or an unknown kind gets none', () => {
+    for (const level of ['settings', 'project']) {
+      const st = PV.switchValues(level, 'plugin').map((v) => v.st);
+      assert.equal(st.includes('name-only') || st.includes('user-invocable-only'), false, level);
+    }
+    assert.equal(PV.switchValues('settings', 'skill').some((v) => v.st === 'inherit'), false);
+    assert.equal(PV.switchValues('project', 'skill').some((v) => v.st === 'unset'), false);
+    assert.deepEqual(PV.switchValues('settings', 'plugin-skill'), []);
+    assert.deepEqual(PV.switchValues('project', 'nothing'), []);
+  });
+});
+
+describe('EXPLAIN (3.3): one frozen map of every explanation, keyed by level, kind and state', () => {
+  const deepFrozen = (o) => Object.isFrozen(o) && Object.values(o).every((v) => typeof v !== 'object' || v === null || deepFrozen(v));
+  test('(+) there is a line for every level x kind x state the switcher offers, and the map is frozen all the way down', () => {
+    assert.ok(PV.EXPLAIN && deepFrozen(PV.EXPLAIN), 'frozen');
+    for (const level of ['settings', 'project']) {
+      for (const kind of ['plugin', 'skill']) {
+        for (const v of PV.switchValues(level, kind)) {
+          const line = PV.EXPLAIN?.[level]?.[kind]?.[v.st];
+          assert.ok(typeof line === 'string' && line.length > 10, `${level} ${kind} ${v.st}`);
+        }
+      }
+    }
+  });
+  test('(+) the lines are the design\'s words', () => {
+    const E = PV.EXPLAIN;
+    assert.equal(E.settings.skill.unset, "nika writes nothing and clears what it wrote before. Claude's default applies (on).");
+    assert.equal(E.settings.skill.on, 'In your / menu; Claude may also use it by itself.');
+    assert.equal(E.settings.skill['name-only'], 'In your / menu; Claude sees only its name, so uses it less.');
+    assert.equal(E.settings.skill.off, "Not in your / menu, and Claude can't see it.");
+    assert.equal(E.settings.plugin.unset, 'nika writes nothing and clears what it wrote before. The plugin follows your own install and enable.');
+    assert.equal(E.settings.plugin.on, 'Turned on in your nika projects.');
+    assert.equal(E.settings.plugin.off, 'Turned off in your nika projects.');
+    assert.equal(E.project.plugin.on, 'Turned on in this project.');
+    assert.equal(E.project.plugin.off, 'Turned off in this project.');
+    assert.equal(E.project.skill.on, E.settings.skill.on);
+    assert.equal(E.project.skill.off, E.settings.skill.off);
+  });
+  test('(+) the Slash only line takes the row\'s menu name; Use Settings names what Settings gives, or says Not set writes nothing', () => {
+    assert.equal(PV.explainLine('settings', 'skill', 'user-invocable-only', { name: 'tidy' }), 'Only when you type /tidy; Claude never uses it by itself.');
+    assert.equal(PV.explainLine('project', 'skill', 'user-invocable-only', { name: 'odd-new' }), 'Only when you type /odd-new; Claude never uses it by itself.');
+    assert.equal(PV.explainLine('project', 'plugin', 'inherit', { result: { st: 'on', label: 'On' } }), 'Follows Settings: now On.');
+    assert.equal(PV.explainLine('project', 'skill', 'inherit', { result: { st: 'user-invocable-only', label: 'Slash only' } }), 'Follows Settings: now Slash only.');
+    assert.equal(PV.explainLine('project', 'skill', 'inherit', { result: { st: 'unset', label: 'Not set' } }), 'Follows Settings: now Not set (nika writes nothing, clears what it wrote).');
+    assert.equal(PV.explainLine('project', 'skill', 'inherit'), 'Follows Settings. Settings gives the value after the arrow.', 'the legend has no row, so no result');
+  });
+  test('(\u2212) no line names a real path, a plugin or a marketplace, and a state or kind that is not offered gives an empty line', () => {
+    const all = JSON.stringify(PV.EXPLAIN);
+    assert.doesNotMatch(all, /\/Users|\/home|~\/|\.claude|alpha-|demo-|[a-z0-9-]+@[a-z0-9-]+/);
+    assert.equal(PV.explainLine('settings', 'plugin', 'name-only'), '');
+    assert.equal(PV.explainLine('settings', 'skill', 'inherit'), '');
+    assert.equal(PV.explainLine('project', 'plugin', 'user-invocable-only'), '');
+    assert.equal(PV.explainLine('settings', 'plugin-skill', 'on'), '');
+    assert.equal(PV.explainLine('nowhere', 'skill', 'on'), '');
+  });
+});
+
+describe('the details words (5.2, 5.3): What it adds, the flags, long text, the Saved line', () => {
+  test('(+) What it adds is one line of the non-zero items: counts for skills, commands and agents, words for hooks and the servers', () => {
+    assert.equal(PV.addsLine({ skills: 3, commands: 2, agents: 0, hooks: true, mcpServers: true, lspServers: false }), `3 skills ${DOT} 2 commands ${DOT} hooks ${DOT} MCP servers`);
+    assert.equal(PV.addsLine({ skills: 1, commands: 0, agents: 1, hooks: false, mcpServers: false, lspServers: true }), `1 skill ${DOT} 1 agent ${DOT} LSP servers`);
+  });
+  test('(\u2212) nothing listed says so; a count that is not a whole number above 0 and a flag that is not true are left out', () => {
+    assert.equal(PV.addsLine({ skills: 0, commands: 0, agents: 0, hooks: false, mcpServers: false, lspServers: false }), 'Nothing listed.');
+    assert.equal(PV.addsLine({}), 'Nothing listed.');
+    assert.equal(PV.addsLine(null), 'Nothing listed.');
+    assert.equal(PV.addsLine({ skills: -2, commands: 1.5, agents: '3', hooks: 'yes', mcpServers: 1 }), 'Nothing listed.');
+  });
+  test('(+) a skill hidden from the / menu, and one Claude cannot use by itself, each get a flag line with its icon; both can show', () => {
+    assert.deepEqual(PV.skillFlags({ userInvocable: false, modelInvocable: true }), [{ icon: 'eye-off', text: 'Hidden from the / menu (user-invocable: false)' }]);
+    assert.deepEqual(PV.skillFlags({ userInvocable: true, modelInvocable: false }), [{ icon: 'x', text: "Claude can't use it by itself (disable-model-invocation)" }]);
+    assert.equal(PV.skillFlags({ userInvocable: false, modelInvocable: false }).length, 2);
+  });
+  test('(\u2212) the default shows no flag, and a row with no flags or nothing at all shows none', () => {
+    assert.deepEqual(PV.skillFlags({ userInvocable: true, modelInvocable: true }), []);
+    assert.deepEqual(PV.skillFlags({}), []);
+    assert.deepEqual(PV.skillFlags(null), []);
+  });
+  test('(+) a description is long past 280 characters or 4 lines; (\u2212) a short one, and a non-string, are not', () => {
+    assert.equal(PV.longText('x'.repeat(281)), true);
+    assert.equal(PV.longText('a\nb\nc\nd\ne'), true);
+    assert.equal(PV.longText('x'.repeat(280)), false);
+    assert.equal(PV.longText('a\nb\nc\nd'), false);
+    assert.equal(PV.longText(undefined), false);
+    assert.equal(PV.longText(42), false);
+  });
+  test('(+) the Saved line: Settings names the item and its value, a project says where Apply writes it', () => {
+    assert.equal(PV.savedLine('settings', 'alpha-lint', { label: 'On' }), 'Saved: alpha-lint is On.');
+    assert.equal(PV.savedLine('settings', 'tidy', { label: 'Not set' }), 'Saved: tidy is Not set.');
+    assert.equal(PV.savedLine('project', 'alpha-lint', { label: 'On' }), "Saved. Apply rules to write it into the project's files.");
+  });
+});
+
+describe('rowsView carries the skill flags (5.3): userInvocable and modelInvocable from the listing', () => {
+  test('(+) an own skill, a read-only one and a plugin skill carry both flags; a missing flag counts as the default (true)', () => {
+    const v = rowsView({
+      level: 'settings',
+      skills: [
+        { name: 'quiet', sources: ['user'], description: 'q', userInvocable: false, modelInvocable: true },
+        { name: 'manual', sources: ['user'], description: 'm', userInvocable: true, modelInvocable: false },
+        { name: 'plain', sources: ['user'], description: 'p' },
+        { name: 'bad name', settable: false, sources: ['user'], description: 'x', userInvocable: false },
+        { name: 'fmt', plugin: B, sources: [], description: 'f', userInvocable: false, modelInvocable: false },
+      ],
+    });
+    const by = (n) => v.skills.rows.find((r) => r.name === n);
+    assert.deepEqual([by('quiet').userInvocable, by('quiet').modelInvocable], [false, true]);
+    assert.deepEqual([by('manual').userInvocable, by('manual').modelInvocable], [true, false]);
+    assert.deepEqual([by('plain').userInvocable, by('plain').modelInvocable], [true, true]);
+    assert.deepEqual([by('bad name').userInvocable, by('bad name').modelInvocable], [false, true]);
+    assert.deepEqual([v.pluginSkills.rows[0].userInvocable, v.pluginSkills.rows[0].modelInvocable], [false, false]);
+  });
+});

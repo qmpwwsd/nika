@@ -265,10 +265,9 @@
 </div>
 
 <dialog id="dlg-ps-item" class="dlg-ps-item" aria-labelledby="psi-h" aria-describedby="psi-d" data-own-focus data-app-only data-outside="ask">
-  <div class="dlg-head"><div><h2 id="psi-h" class="mono" tabindex="-1"></h2><p id="psi-d"></p></div><button type="button" class="btn icon ghost" data-close id="psi-x" aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-  <div class="dlg-body" id="psi-body"></div>
+  <div class="dlg-head"><div><h2 id="psi-h" tabindex="-1"></h2><p id="psi-d"></p></div><button type="button" class="btn icon ghost" data-close id="psi-x" aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div id="psi-body" class="dlg-body psi-body"></div>
   <div class="dlg-ask" role="group" aria-labelledby="psi-ask-q" hidden><p id="psi-ask-q"><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg>Discard the changes you made here?</p><span class="dlg-ask-acts"><button type="button" class="btn" data-ask="keep">Keep editing</button><button type="button" class="btn danger" data-ask="discard">Discard</button></span></div>
-  <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn lg" data-close id="psi-close">Close</button></div>
 </dialog>
 
 <dialog id="dlg-setup" class="sheet" aria-labelledby="su-h" aria-describedby="su-d" data-app-only data-outside="close">

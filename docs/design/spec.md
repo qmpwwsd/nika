@@ -783,6 +783,19 @@ below 40 rem in the dialog the Marketplace or Source column folds into the name 
 buttons stay); the bar itself stops sticking below 25 rem in Settings and below 32.5 rem in the dialog. Page size, sort and
 filters live in memory only. The dialog has a Plugins tab and a Skills tab (each with its count) and one X.
 
+**(0.6.0, PSUX, 2b) State switcher, legend and details.** The State cell is a switcher, one radio group of native radios named
+"State of <name>" (one tab stop; the arrow keys pick). Plugins: Not set, On, Off (a project: Use Settings, On, Off); skills add
+Name only and Slash only. Each segment shows the state's icon and word and carries its explanation as its `title`; the picked one
+has the state chip's look, a heavier weight and an edge in its own colour (Off: dashed). At a project Use Settings shows what
+Settings gives after an arrow while it is picked. Every pick saves at once, in the list and in the details dialog: a click sends
+now, an arrow waits 400 ms (or until focus leaves the group), one request runs per item, the last pick wins and a refusal puts
+the old value back. Above each list a legend, "What each state does" (open at first), gives every value's chip and sentence. In
+the list the group stacks (below 22.5 rem for Settings plugins, 25 rem for Settings skills, 30 rem and 34 rem at a project) or
+wraps two lines (skills, below 39 rem in Settings and 54 rem in the dialog); no label or icon is ever cut. The details dialog has
+a sans title that wraps, one facts line, the description (cut at 4 lines with Show more), a bordered state block that holds the
+switcher and the picked value's sentence, then what the plugin adds, flags for a skill that are not the default, and SKILL.md in a
+closed disclosure (Review changes, then Save). It has one X and no footer; there is no Save for a state.
+
 **(0.4) Models block and Choose models dialog.** Under the Plugins block the card has a **Models** block (same `h3` shape, with
 "<n> set here" when n > 0): a `dl.kv` (`data-fk="setup-models"`) listing only the roles this project sets, in the order
 Orchestrator, Reasoner, Builder, Scout; each `dd` shows the catalog label ("Opus 5.5") with the id in its `title`, and a Custom ID
