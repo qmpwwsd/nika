@@ -1901,7 +1901,8 @@ function jumpToLive() {
 // FX2 (RV16 M3): short, the last commit measured the box while a panel that takes height from it was shown (fitPanelClosed takes one fresh commit when it closes).
 // R2 (0.5.2): free, the last frame fitMeasure took was measured with no panel shown (the base that a panel's commits build on, fit-ui.js panelFrame); false until then.
 // 0.5.4 P2: mode, the Fit mode the latest fit answer carried ('auto' | 'fill' | 'terminal' | 'off'; 'auto' before the first answer and after a 403); fitResizes reads it.
-const FIT = { planner: null, panel: null, frame: null, scale: 1, view: null, ui: { pending: false, note: false }, pop: false, state: null, room: false, d: 0, sentRows: 0, held: null, refitTimer: 0, hide: 0, strip: 0, sentCols: 0, scaledAt: null, base: null, short: false, free: false, mode: 'auto' };
+// R11-A fix (0.6.0): soon, a frame is queued for the observer's fit; fitResizeSoon clears it before the fit runs, so a fit that throws cannot stop the next one.
+const FIT = { planner: null, panel: null, frame: null, scale: 1, view: null, ui: { pending: false, note: false }, pop: false, state: null, room: false, d: 0, sentRows: 0, held: null, refitTimer: 0, hide: 0, strip: 0, sentCols: 0, scaledAt: null, base: null, short: false, free: false, mode: 'auto', soon: false };
 const PANEL_IDS = Object.freeze(['prompt-btns', 'dialog-form', 'survey-panel', 'attn-note']); // FX2 and R2: what shortens the terminal box
 const LAY = { v: null }; // R2: #sess-term[data-lay]: 'crop' | 'panel' | null (crop.js layoutOf)
 // R11-A (0.6.0, "Move up"): #sess-term[data-hug] ('on' or absent): with no panel up and a capture drawn, while nika is not filling the panel (these Fit states), the terminal box hugs the
@@ -2120,6 +2121,15 @@ function fitResize() {
     return;
   }
   fitCommit();
+}
+
+/** R11-A fix: the observer callback only asks for the work; it runs on the next frame, so nothing in the page changes size inside the delivery (no "ResizeObserver loop" notice). */
+function fitResizeSoon() {
+  if (FIT.soon) return; // one run per frame, however many callbacks came: it reads the box at the moment it runs
+  FIT.soon = true;
+  const run = () => { FIT.soon = false; fitResize(); };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+  else setTimeout(run, 0);
 }
 
 /**
@@ -2455,7 +2465,7 @@ function wireFit() {
   });
   wireFitPop();
   if (typeof ResizeObserver === 'function') {
-    const ro = new ResizeObserver(fitResize);
+    const ro = new ResizeObserver(fitResizeSoon);
     ro.observe($('term')); // the app's zoom changes the box too
     ro.observe($('sess-term')); // R2: under a panel #term hugs its rows, so only the column follows the window's height; fitResize still commits only on remeasure
   }

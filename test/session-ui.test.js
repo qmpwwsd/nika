@@ -5064,6 +5064,15 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
       clearTimeout(id) { timers.delete(id); },
       get now() { return now; },
       get pending() { return timers.size; },
+      /** FIX-RO-2: runs the timers due at `now`, in advance's order, without yielding (an observer's callback is synchronous): what the callback scheduled runs at once, `now` does not move. */
+      runDue() {
+        for (;;) {
+          const due = [...timers.entries()].filter(([, t]) => t.at <= now).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+          if (!due) break;
+          timers.delete(due[0]);
+          due[1].fn();
+        }
+      },
       async advance(ms) {
         const end = now + ms;
         for (;;) {
@@ -5081,7 +5090,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
   };
 
   const NAMES = [
-    'function fitCall(', 'function fitMeasure()', 'function fitScale()', 'function fitResize()', 'function fitCaptured()',
+    'function fitCall(', 'function fitMeasure()', 'function fitScale()', 'function fitResize()', 'function fitResizeSoon()', 'function fitCaptured()',
     'function drawFitPop()', 'function openFitPop()', 'function closeFitPop(refocus)', 'function fitAway(e)', 'function fitAgainEvent(e)',
     'function renderFit(view, opts)', 'function wireFitPop()', 'function wireFit()', 'function setGone()', 'function handleCapture(r)', 'function fitFocused()',
     // F10 (design F10 2 to 6)
@@ -5128,7 +5137,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
    */
   const rig = ({ pane = '%12', box: size = { w: 827, h: 562 }, cell = { w: 800, h: 18 }, replies = [], observer = true, realDraw = false, strip = 27 } = {}) => {
     const clk = fakeClock();
-    const log = { calls: [], said: [], props: [], ro: null, observed: null, events: {}, gone: 0, overlays: [], placed: [], kicks: [], noted: [], drawn: [], lives: [], scrolled: [], rowsOn: {}, classOps: [], cutRows: [], df: [], layout: [], watched: [] };
+    const log = { calls: [], said: [], props: [], ro: null, roRaw: null, observed: null, events: {}, gone: 0, overlays: [], placed: [], kicks: [], noted: [], drawn: [], lives: [], scrolled: [], rowsOn: {}, classOps: [], cutRows: [], df: [], layout: [], watched: [] };
     // F10: the page measures the border box (getBoundingClientRect), here the same numbers as the client box; scrollTop / scrollHeight show the re-pin
     const term = { clientWidth: size.w, clientHeight: size.h, scrollTop: 0, scrollHeight: 0, rectExtra: { w: 0, h: 0 }, getBoundingClientRect: () => ({ width: term.clientWidth + term.rectExtra.w, height: term.clientHeight + term.rectExtra.h }), style: { setProperty: (k, v) => log.props.push([k, v]) } };
     // F10: the mirror's rows element: the refit class (classList), the custom property (style.setProperty, never a style attribute) and the animationend listener
@@ -5185,7 +5194,8 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
       placeMenuX: (m, btn) => log.placed.push(['place', m === pop, btn === chip, pop.hidden]),
       clearMenuPlacement: (m) => log.placed.push(['clear', m === pop, pop.hidden]),
       setTimeout: clk.setTimeout, clearTimeout: clk.clearTimeout,
-      ResizeObserver: observer ? class { constructor(cb) { log.ro = cb; } observe(el) { log.watched.push(el); if (log.observed === null) log.observed = el; } } : undefined, /* R2 fix round: every observed element is kept */
+      // FIX-RO-2: log.roRaw is the observer's callback as the page gave it; log.ro runs it and then flushes the timers it scheduled, so the callers see the fit at once
+      ResizeObserver: observer ? class { constructor(cb) { log.roRaw = cb; log.ro = () => { cb(); clk.runDue(); }; } observe(el) { log.watched.push(el); if (log.observed === null) log.observed = el; } } : undefined, /* R2 fix round: every observed element is kept */
       document: {
         fonts: { ready: Promise.resolve() },
         get visibilityState() { return page.visible ? 'visible' : 'hidden'; },
@@ -5590,6 +5600,113 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
   });
 
   // fix round 2, review minor 4
+  // FIX-RO-2 (0.6.0): the observer's callback only asks for the fit; the fit runs on the next frame, so no size changes inside the delivery (WebKit's
+  // "ResizeObserver loop completed with undelivered notifications" notice). probesOf counts the box measurements a fit makes (fitProbe reads #term).
+  const probesOf = (r) => {
+    let n = 0;
+    const measure = r.term.getBoundingClientRect;
+    r.term.getBoundingClientRect = () => { n += 1; return measure(); };
+    return () => n;
+  };
+
+  test('(+) FIX-RO-2: the observer callback measures nothing and asks nothing; the fit runs on the next frame and then asks for the new size', async () => {
+    const r = rig();
+    r.wireFit();
+    r.fitCaptured();
+    await r.clk.advance(0);
+    const probes = probesOf(r);
+    r.term.clientWidth = 24 + 8 * 110 + 1;
+    r.log.roRaw();
+    assert.equal(probes(), 0, 'nothing is measured inside the delivery');
+    assert.equal(r.log.calls.length, 1, 'and nothing is asked yet');
+    r.clk.runDue();
+    assert.ok(probes() > 0, 'the frame measures the box');
+    await r.clk.advance(250);
+    assert.deepEqual(calls(r), [PUT(100, 30, true), PUT(110, 30, false)]);
+  });
+
+  test('(+) FIX-RO-2: three callbacks before the frame give one fit; a callback after that frame gives another', async () => {
+    const r = rig();
+    r.wireFit();
+    r.fitCaptured();
+    await r.clk.advance(0);
+    const probes = probesOf(r);
+    r.fitResize(); // one fit, measured directly: the unit of this test
+    const unit = probes();
+    assert.ok(unit > 0);
+    const at = probes();
+    r.log.roRaw();
+    r.log.roRaw();
+    r.log.roRaw();
+    assert.equal(probes(), at, 'nothing is measured before the frame');
+    r.clk.runDue();
+    assert.equal(probes() - at, unit, 'the three callbacks give exactly one fit');
+    const again = probes();
+    r.log.roRaw();
+    r.clk.runDue();
+    assert.equal(probes() - again, unit, 'a callback after that frame gives another fit');
+  });
+
+  test('(+) FIX-RO-2: with requestAnimationFrame the fit is queued there: one frame for two callbacks, and no zero-delay timer', async () => {
+    const r = rig();
+    r.wireFit();
+    r.fitCaptured();
+    await r.clk.advance(0);
+    const frames = [];
+    r.ctx.requestAnimationFrame = (fn) => { frames.push(fn); };
+    const queued = r.clk.pending;
+    r.log.roRaw();
+    r.log.roRaw();
+    assert.equal(frames.length, 1, 'one frame for two callbacks');
+    assert.equal(r.clk.pending, queued, 'no timer is used');
+    frames[0]();
+    r.log.roRaw();
+    assert.equal(frames.length, 2, 'a callback after that frame queues another');
+  });
+
+  test('(−) FIX-RO-2: the flag is cleared before the fit runs, so a fit that throws does not stop the next frame', async () => {
+    const r = rig();
+    r.wireFit();
+    r.fitCaptured();
+    await r.clk.advance(0);
+    const measure = r.term.getBoundingClientRect;
+    r.term.getBoundingClientRect = () => { throw new Error('box unreadable'); };
+    r.log.roRaw(); // one zero-delay timer is queued for the frame
+    assert.throws(() => r.clk.runDue(), /box unreadable/, 'the frame runs the fit, and the fit throws');
+    r.term.getBoundingClientRect = measure;
+    const queued = r.clk.pending;
+    r.log.roRaw();
+    assert.equal(r.clk.pending, queued + 1, 'the next callback queues a frame: FIT.soon was already false when the fit threw');
+  });
+
+  test('(−) FIX-RO-2: without requestAnimationFrame the fit waits for a zero-delay timer, and nothing is measured before it', async () => {
+    const r = rig();
+    r.wireFit();
+    r.fitCaptured();
+    await r.clk.advance(0);
+    assert.equal(r.ctx.requestAnimationFrame, undefined);
+    const probes = probesOf(r);
+    const queued = r.clk.pending;
+    r.log.roRaw();
+    assert.equal(r.clk.pending, queued + 1, 'one zero-delay timer');
+    assert.equal(probes(), 0, 'nothing is measured before it runs');
+    r.clk.runDue(); // runs only timers due now: the delay is 0
+    assert.ok(probes() > 0, 'the timer runs the fit');
+  });
+
+  test('(−) FIX-RO-2: a direct fitResize still commits as before: the box is asked for 250 ms after the change, not at once', async () => {
+    const r = rig();
+    r.wireFit();
+    r.fitCaptured();
+    await r.clk.advance(0);
+    r.term.clientWidth = 24 + 8 * 110 + 1;
+    r.fitResize();
+    await r.clk.advance(249);
+    assert.equal(r.log.calls.length, 1);
+    await r.clk.advance(1);
+    assert.deepEqual(calls(r), [PUT(100, 30, true), PUT(110, 30, false)]);
+  });
+
   test('(−) a webview without ResizeObserver: wireFit does not throw, watches nothing, and the fit still starts after the first capture', async () => {
     const r = rig({ observer: false });
     assert.equal(r.ctx.ResizeObserver, undefined);
@@ -9150,8 +9267,8 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     assert.deepEqual(r.log.watched, [r.term, r.col]);
     assert.equal(r.log.observed, r.term, 'the terminal box first, as before');
     const src = code(JS['session.js']);
-    assert.match(src, /const ro = new ResizeObserver\(fitResize\);\s*ro\.observe\(\$\('term'\)\);[^\n]*\n\s*ro\.observe\(\$\('sess-term'\)\);/);
-    assert.equal([...src.matchAll(/new ResizeObserver\(fitResize\)/g)].length, 1, 'one fit observer: one callback per frame for both elements');
+    assert.match(src, /const ro = new ResizeObserver\(fitResizeSoon\);\s*ro\.observe\(\$\('term'\)\);[^\n]*\n\s*ro\.observe\(\$\('sess-term'\)\);/);
+    assert.equal([...src.matchAll(/new ResizeObserver\(fitResizeSoon\)/g)].length, 1, 'one fit observer: one callback per frame for both elements');
     assert.equal([...src.matchAll(/new ResizeObserver\(/g)].length, 2, '0.6.0 (NAV): the other one is wireTabs\', on the session column (design 2.5)');
     assert.equal([...src.matchAll(/addEventListener\('resize'/g)].length, 1, 'the one window resize listener is the Fit popover\'s');
     assert.doesNotMatch(src.slice(src.indexOf("window.addEventListener('resize'"), src.indexOf("window.addEventListener('resize'") + 160), /fitResize|fitCommit|fitMeasure/);
