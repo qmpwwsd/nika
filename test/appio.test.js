@@ -1027,8 +1027,20 @@ const FIT_FORMAT = ['#{pane_id}', '#{window_id}', '#{window_panes}', '#{window_z
  */
 function fitTmux(base, { tag = '', w = 100, h = 30 } = {}) {
   const st = { tag, w, h, calls: [], gate: () => undefined };
+  // 0.6.0 (FITBGAP): every change of a fit is the one change of a fenced call, `if-shell -F -t @W <condition> '<change> ; display-message -p nika-fit-hit'
+  // 'display-message -p nika-fit-miss'`. The fake checks the condition against the tag when the call runs (after the gate), makes the change it wraps as
+  // the plain call it was and answers the hit or the miss token. `st.calls` names the change, so a fenced call is counted as the call it wraps.
+  const holds = (cond) => {
+    let m = /^#\{&&:#\{m:([0-9a-f]{16})\.\*,#\{@nika-fit\}\},1\}$/.exec(cond);
+    if (m) return st.tag.startsWith(`${m[1]}.`);
+    m = /^#\{&&:#\{==:#\{@nika-fit\},([0-9a-f.]*)\},1\}$/.exec(cond);
+    return m !== null && st.tag === m[1];
+  };
   const exec = async (cmd, args) => {
-    const a = args.slice(1);
+    let a = args.slice(1);
+    const fenced = cmd === 'tmux' && args[0] === '-u' && a[0] === 'if-shell';
+    const cond = fenced ? a[4] : null;
+    if (fenced) a = a[5].split(' ; ')[0].split(' ').map((x) => (x.startsWith("'") ? x.slice(1, -1) : x));
     const name = cmd !== 'tmux' || args[0] !== '-u' ? null
       : a[0] === 'list-panes' && a[3] === FIT_FORMAT ? 'list'
         : a[0] === 'show-options' ? 'option'
@@ -1042,14 +1054,16 @@ function fitTmux(base, { tag = '', w = 100, h = 30 } = {}) {
     st.calls.push(name);
     const held = st.gate(name);
     if (held) await held;
+    if (fenced && !holds(cond)) return { stdout: 'nika-fit-miss\n', stderr: '' };
+    const done = (out = '') => ({ stdout: fenced ? 'nika-fit-hit\n' : out, stderr: '' });
     switch (name) {
       case 'list': return { stdout: `%6\t@1\t1\t0\t1\t${st.w}\t${st.h}\t${st.w}\t${st.h}\tclaude\t${st.tag}\t\t0\n`, stderr: '' };
       case 'layout': return { stdout: `{"w":${st.w},"h":${st.h}}\n`, stderr: '' };
-      case 'tag': st.tag = a[5]; return { stdout: '', stderr: '' };
-      case 'untag': st.tag = ''; return { stdout: '', stderr: '' };
-      case 'size': st.w = Number(a[4]); st.h = Number(a[6]); return { stdout: '', stderr: '' };
-      case 'select': { const L = JSON.parse(a[4]); st.w = L.w; st.h = L.h; return { stdout: '', stderr: '' }; }
-      default: return { stdout: '', stderr: '' };
+      case 'tag': st.tag = a[5]; return done();
+      case 'untag': st.tag = ''; return done();
+      case 'size': st.w = Number(a[4]); st.h = Number(a[6]); return done();
+      case 'select': { const L = JSON.parse(a[4]); st.w = L.w; st.h = L.h; return done(); }
+      default: return done();
     }
   };
   exec.st = st;
@@ -1079,7 +1093,7 @@ describe('the fit: recover() at start, releaseAll() at finish (design W7 section
     plant(h);
     h.send(hello());
     await sleep(150);
-    assert.deepEqual(tmux.st.calls.slice(0, 3), ['list', 'layout', 'size'], 'the restore began');
+    assert.deepEqual(tmux.st.calls.slice(0, 5), ['list', 'tag', 'list', 'layout', 'size'], 'the restore began: a listing, the claim, a listing after it, then the first change'); // 0.6.0 (FITBGAP): claim first
     assert.equal(h.lines().some((l) => l.type === 'ready'), false, 'no ready while the restore runs');
     gate();
     const ready = await h.waitFor((l) => l.type === 'ready');

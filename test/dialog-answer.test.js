@@ -31,7 +31,7 @@ function safe(w, { escape = false } = {}) {
     assert.notEqual(e.slot, 'chat', 'nothing on the chat row');
     if (typeof e.text === 'string') {
       assert.ok(e.text.length <= TEXT_MAX, 'text within TEXT_MAX');
-      if (/^[1-9]$/.test(e.text)) assert.ok(['option', 'plan-option'].includes(e.slot), `a digit never on ${e.slot}`);
+      if (/^[1-9]$/.test(e.text)) assert.ok(['option', 'plan-option', 'model-option'].includes(e.slot), `a digit never on ${e.slot}`);
       else assert.equal(e.slot, 'text', 'free text only on the text row');
     }
   }
@@ -2082,5 +2082,216 @@ describe('the fake world draws what the QP live check showed (0.5.4, QPF)', () =
     assert.ok(wide.at(-1).startsWith('   <plans>/demo-api-plan-'));
     assert.equal(planTexts({ cols: 106 }).at(-1), `   ctrl+g to edit in Vim ${MID} <plans>/demo-api.md`);
     assert.equal(planTexts({ cols: 106, planPath: '<plans>/demo-api.md' }).at(-1), `   ctrl+g to edit in Vim ${MID} <plans>/demo-api.md`);
+  });
+});
+
+// ---- R8 (0.6.0): Claude's "Switch model?" confirmation answered through the plan road. Everything here runs against the scripted fake: no test ever
+// answers a real Claude (confirming there writes the model into the owner's real settings), and no Enter is ever sent for it.
+describe('answerDialog: the "Switch model?" confirmation (R8)', () => {
+  test('(+) a choice goes as its digit and nothing else, on either focus: 1 closes the fake as switched, 2 as kept', async () => {
+    const one = dialogWorld({ phase: 'model' });
+    ok(await one.answer({ choice: 1 }), 'chosen', 1);
+    assert.deepEqual(one.keysLog(), ['text:1']);
+    assert.equal(one.result, 'switched');
+    safe(one);
+    const two = dialogWorld({ phase: 'model', mf: 2 });
+    ok(await two.answer({ choice: 2 }), 'chosen', 1);
+    assert.deepEqual(two.keysLog(), ['text:2']);
+    assert.equal(two.result, 'kept');
+    safe(two);
+    const other = dialogWorld({ phase: 'model', mf: 2 });
+    ok(await other.answer({ choice: 1 }), 'chosen', 1);
+    assert.deepEqual(other.keysLog(), ['text:1'], 'the focus may be on the other option: a digit answers at once');
+    for (const w of [one, two, other]) assert.ok(!w.keysLog().some((k) => k.includes('Enter')), 'no Enter');
+  });
+
+  test('(+) a Decline goes as Escape, the "No" path of the footer (`Esc to cancel`), and nothing else', async () => {
+    const w = dialogWorld({ phase: 'model' });
+    ok(await w.answer({ cancel: true }), 'declined', 1);
+    assert.deepEqual(w.keysLog(), ['Escape']);
+    assert.equal(w.result, 'declined');
+    safe(w, { escape: true });
+  });
+
+  test('(−) a choice that is not one of the two options (3, 9) is 400 invalid, a body of another step is 409 dialog-changed; nothing sent', async () => {
+    const w = dialogWorld({ phase: 'model' });
+    assert.deepEqual(code(await w.answer({ choice: 3 })), [400, 'invalid']);
+    assert.deepEqual(code(await w.answer({ choice: 9 })), [400, 'invalid']);
+    assert.deepEqual(code(await w.answer({ picks: [1] })), [409, 'dialog-changed']);
+    assert.deepEqual(code(await w.answer({ submit: true })), [409, 'dialog-changed']);
+    assert.deepEqual(w.log, []);
+  });
+
+  test('(−) a stale sig, the sig of a plan and the sig of another model are 409 dialog-changed (the dialog route\'s word for it); nothing sent', async () => {
+    const w = dialogWorld({ phase: 'model' });
+    const sig = w.sig();
+    assert.deepEqual(code(await w.answer({ choice: 1, sig: '0123456789abcdef' })), [409, 'dialog-changed']);
+    assert.deepEqual(code(await w.answer({ choice: 1, sig: dialogWorld({ phase: 'plan' }).sig() })), [409, 'dialog-changed']);
+    w.model.name = 'model-beta';
+    assert.deepEqual(code(await w.answer({ choice: 1, sig })), [409, 'dialog-changed'], 'the page read another question');
+    assert.deepEqual(w.log, []);
+  });
+
+  test('(−) a dialog that mentions bypass is answered only in the terminal (400 terminal-only); the Decline still goes', async () => {
+    const w = dialogWorld({ phase: 'model', model: { name: 'bypass-model' } });
+    assert.equal(w.read().bypass, true);
+    assert.deepEqual(code(await w.answer({ choice: 1 })), [400, 'terminal-only']);
+    assert.deepEqual(code(await w.answer({ choice: 2 })), [400, 'terminal-only']);
+    assert.deepEqual(w.log, []);
+    ok(await w.answer({ cancel: true }), 'declined', 1);
+    assert.deepEqual(w.keysLog(), ['Escape']);
+  });
+
+  test('(−) a dialog nika cannot read (a label ending in an ellipsis) is 409 dialog-unread and nothing is sent; so is a screen with no dialog (409 no-dialog)', async () => {
+    const w = dialogWorld({ phase: 'model', model: { name: 'model-alp\u2026' } });
+    assert.equal(w.read().unreadable, 'clipped');
+    assert.deepEqual(code(await w.answer({ choice: 1, sig: '0123456789abcdef' })), [409, 'dialog-unread']);
+    assert.deepEqual(code(await w.answer({ cancel: true, sig: '0123456789abcdef' })), [409, 'dialog-unread']);
+    const gone = dialogWorld({ phase: 'idle' });
+    assert.deepEqual(code(await gone.answer({ choice: 1, sig: '0123456789abcdef' })), [409, 'no-dialog']);
+    assert.deepEqual([...w.log, ...gone.log], []);
+  });
+
+  test('(−) the dialog closes in the terminal between the read and the key: nothing goes out after it closed (no key toward the box under it)', async () => {
+    const w = dialogWorld({ phase: 'model', before: (n, world) => { if (n === 2) { world.phase = 'idle'; } } });
+    const r = await w.answer({ choice: 1 });
+    assert.equal(r.status, 409);
+    assert.deepEqual(w.leaks(), []);
+    assert.deepEqual(w.keysLog(), []);
+  });
+
+  test('(−) Send\'s Enter and the commands refuse this screen: it is a dialog on screen, so an Enter would confirm "Yes" (409, nothing sent)', async () => {
+    const w = dialogWorld({ phase: 'model' });
+    const sent = await w.ctl.submit('%2', {});
+    assert.deepEqual(code(sent), [409, 'prompt-open']);
+    const cmd = await w.ctl.runCommand('%2', '/model model-beta');
+    assert.equal(cmd.status, 409);
+    assert.deepEqual(w.log, [], 'no key at all');
+  });
+
+  test('(−) a screen with no rule row over the title is a dialog nika cannot read: Send\'s Enter, the commands and a choice all refuse it and nothing is sent', async () => {
+    const w = dialogWorld({ phase: 'model', noRule: true });
+    assert.deepEqual(w.read(), { unreadable: 'layout', kind: null });
+    assert.deepEqual(code(await w.ctl.submit('%2', {})), [409, 'prompt-open']);
+    assert.equal((await w.ctl.runCommand('%2', '/model model-beta')).status, 409);
+    const chosen = await w.answer({ sig: '0123456789abcdef', choice: 1 }); // an unreadable dialog has no sig of its own
+    assert.deepEqual(code(chosen), [409, 'dialog-unread']);
+    assert.deepEqual(w.log, [], 'no key at all');
+  });
+
+  // SF1 (review R8): an unreadable "Switch model?" has `kind: null`, which `gone` used to take as "the dialog closed". The answer must not be proven by an unreadable screen.
+  const CLIP = 'model-al\u2026'; // a redraw that shows the model name cut with an ellipsis: the labels read as clipped
+
+  test('(−) the digit is lost and a redraw then clips the label: the dialog is still up and unreadable, so 409 dialog-unread, never 200 chosen', async () => {
+    const w = dialogWorld({ phase: 'model', drop: () => true, onKey: (n, world) => { world.model = { name: CLIP }; } });
+    const r = await w.answer({ choice: 1 });
+    assert.deepEqual(code(r), [409, 'dialog-unread']);
+    assert.equal(r.body.sent, 1, 'the one key that went out is reported');
+    assert.deepEqual(w.keysLog(), ['text:1']);
+    assert.equal(w.result, null, 'the fake never closed');
+  });
+
+  test('(−) the digit is lost and the pane narrows below 20 columns: the dialog reads wide, so 409 dialog-unread, never 200 chosen', async () => {
+    const w = dialogWorld({ phase: 'model', drop: () => true, onKey: (n, world) => { world.cols = 19; } });
+    const r = await w.answer({ choice: 2 });
+    assert.deepEqual(code(r), [409, 'dialog-unread']);
+    assert.deepEqual(w.keysLog(), ['text:2']);
+    assert.equal(w.result, null);
+  });
+
+  test('(−) a lost Escape (Decline) followed by an unreadable redraw is 409 dialog-unread, never 200 declined', async () => {
+    const w = dialogWorld({ phase: 'model', drop: (body) => (body.keys ?? []).includes('Escape'), onKey: (n, world) => { world.model = { name: CLIP }; } });
+    const r = await w.answer({ cancel: true });
+    assert.deepEqual(code(r), [409, 'dialog-unread']);
+    assert.deepEqual(w.keysLog(), ['Escape']);
+    assert.equal(w.result, null);
+  });
+
+  test('(+) the partners still pass: a late redraw (the first capture after the key still shows the dialog, readable) and then the closed screen is 200 chosen, and a Decline that lands is 200 declined', async () => {
+    const late = dialogWorld({ phase: 'model', lag: 1 });
+    ok(await late.answer({ choice: 2 }), 'chosen', 1);
+    assert.equal(late.result, 'kept');
+    safe(late);
+    const decline = dialogWorld({ phase: 'model' });
+    ok(await decline.answer({ cancel: true }), 'declined', 1);
+    assert.equal(decline.result, 'declined');
+    safe(decline, { escape: true });
+  });
+});
+
+// ---- R8B (0.6.0): the same question drawn IN PLACE of the input box (Claude 2.1.337, the picker path): the footer is the screen's last row, the rule row is U+2594. Still the
+// fake only: no test answers a real Claude, no digit or Enter goes to a real pane.
+describe('answerDialog: the "Switch model?" confirmation drawn in place of the input box (R8B)', () => {
+  test('(+) it is read, and a choice goes as its digit and nothing else, on either focus: 1 closes the fake as switched, 2 as kept', async () => {
+    const one = dialogWorld({ phase: 'model', inPlace: true });
+    assert.equal(one.read().title, 'Switch model?');
+    ok(await one.answer({ choice: 1 }), 'chosen', 1);
+    assert.deepEqual(one.keysLog(), ['text:1']);
+    assert.equal(one.result, 'switched');
+    safe(one);
+    const two = dialogWorld({ phase: 'model', inPlace: true, mf: 2 });
+    ok(await two.answer({ choice: 2 }), 'chosen', 1);
+    assert.deepEqual(two.keysLog(), ['text:2']);
+    assert.equal(two.result, 'kept');
+    safe(two);
+    for (const w of [one, two]) assert.ok(!w.keysLog().some((k) => k.includes('Enter')), 'no Enter');
+  });
+
+  test('(+) a Decline goes as Escape and nothing else', async () => {
+    const w = dialogWorld({ phase: 'model', inPlace: true });
+    ok(await w.answer({ cancel: true }), 'declined', 1);
+    assert.deepEqual(w.keysLog(), ['Escape']);
+    assert.equal(w.result, 'declined');
+    safe(w, { escape: true });
+  });
+
+  test('(−) Send\'s Enter refuses it with 409 prompt-open and the commands with 409, and no key goes out (an Enter would confirm "Yes")', async () => {
+    for (const state of ['attn', 'idle']) { // the registry may say anything: the screen decides
+      const w = dialogWorld({ phase: 'model', inPlace: true, state });
+      assert.deepEqual(code(await w.ctl.submit('%2', {})), [409, 'prompt-open'], state);
+      assert.equal((await w.ctl.runCommand('%2', '/model model-beta')).status, 409, state);
+      assert.deepEqual(w.log, [], `${state}: no key at all`);
+    }
+  });
+
+  test('(−) at 16 rows option 2 is not drawn: the dialog is unreadable (`numbers`) and still a dialog on screen, so Send, the commands and every answer refuse and no key goes out', async () => {
+    const w = dialogWorld({ phase: 'model', inPlace: true, noOpt2: true });
+    assert.deepEqual(w.read(), { unreadable: 'numbers', kind: null });
+    assert.deepEqual(code(await w.ctl.submit('%2', {})), [409, 'prompt-open']);
+    assert.equal((await w.ctl.runCommand('%2', '/model model-beta')).status, 409);
+    assert.deepEqual(code(await w.answer({ sig: '0123456789abcdef', choice: 1 })), [409, 'dialog-unread']);
+    assert.deepEqual(code(await w.answer({ sig: '0123456789abcdef', cancel: true })), [409, 'dialog-unread']);
+    assert.deepEqual(w.log, [], 'no key at all');
+  });
+
+  test('(+) after the one key the screen may be a boxless menu with no dialog, no input box and no mode line (Claude back at its picker): 200 for Decline and for either digit, exactly one key, nothing after it', async () => {
+    const menu = (cols) => ({
+      rows: [[span('\u23fa All done.')], [], [span('\u2594'.repeat(cols))], [span('  Select alpha', { b: true })], [], [span('  \u276f 1. model-alpha')], [span('    2. model-beta')], [], [span('  arrows move \u00b7 Enter picks \u00b7 Esc goes back')]],
+      cursor: { x: 0, y: 0, visible: true }, cols,
+    });
+    for (const [name, opts, body, done, keys] of [['decline', {}, { cancel: true }, 'declined', ['Escape']], ['no', { mf: 2 }, { choice: 2 }, 'chosen', ['text:2']], ['yes', {}, { choice: 1 }, 'chosen', ['text:1']]]) {
+      const w = dialogWorld({ phase: 'model', inPlace: true, ...opts, onKey: (n, world) => { world.screen = () => menu(world.cols); } });
+      ok(await w.answer(body), done, 1);
+      assert.deepEqual(w.keysLog(), keys, name);
+      safe(w, { escape: body.cancel === true });
+    }
+  });
+
+  test('(−) a row under the footer is no dialog: Send\'s Enter is refused by the generic road (409 screen-unclear), a command 409, no key (and no card)', async () => {
+    const w = dialogWorld({ phase: 'model', inPlace: true });
+    const base = w.screen;
+    w.screen = () => { const s = base(); return { ...s, rows: [...s.rows, [span('  a row under the footer')]] }; };
+    assert.equal(w.read(), null, 'not read: not a dialog to nika');
+    assert.deepEqual(code(await w.ctl.submit('%2', {})), [409, 'screen-unclear']);
+    assert.equal((await w.ctl.runCommand('%2', '/model model-beta')).status, 409);
+    assert.deepEqual(w.log, [], 'no key at all');
+  });
+
+  test('(−) with no rule row over the title it is a dialog nika cannot read: refused, nothing sent', async () => {
+    const w = dialogWorld({ phase: 'model', inPlace: true, noRule: true });
+    assert.deepEqual(w.read(), { unreadable: 'layout', kind: null });
+    assert.deepEqual(code(await w.ctl.submit('%2', {})), [409, 'prompt-open']);
+    assert.deepEqual(code(await w.answer({ sig: '0123456789abcdef', choice: 1 })), [409, 'dialog-unread']);
+    assert.deepEqual(w.log, [], 'no key at all');
   });
 });

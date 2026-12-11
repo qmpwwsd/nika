@@ -4,11 +4,13 @@
 import { isApp, getJSON, windowCommand } from './api.js';
 import { h, icon, roleTagEl, ctxEl, subagentItemEl, labelEl } from './dom.js';
 import { modeEl, rowMode, rowNote, canEndRow } from './modes.js';
-import { wantsHelp, wantsBack, isTextEntry, openShortcuts, helpHint, backHint, wireWindowKeys } from './shortcuts.js';
+import { wantsHelp, wantsBack, isTextEntry, openShortcuts, helpHint, backHint, wireWindowKeys, navKey } from './shortcuts.js';
 import { copyBanner } from './app-copy.js';
-import { removeRow, removedLineEl } from './removed.js';
+import { removeRow, removedLineEl, removedButtonEl } from './removed.js';
+import { arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef, go, currentRef, backAction, SETTINGS_SECTIONS } from './nav.js';
 import {
   endedPlan, noMatchText, resetEndedState, roleTag, skippedText, statusOf, parentOf, treeRows, hasTree, subagentView, subagentHref, agentLabelView,
+  joinGroups, groupCounts as countsOf,
 } from './dash-model.js';
 import {
   $, $$, MAC, SHAPE, ORDER, state, hooks, load, loadFlag, save, timeEl, tickTimes, announce, toast, copyText,
@@ -28,34 +30,9 @@ export function sOf(a) {
 }
 const reasonOf = (a) => a.attention ?? a.state;
 
-function countsOf(list) {
-  const c = { attn: 0, idle: 0, busy: 0, ended: 0, live: 0 };
-  for (const a of list) {
-    const s = sOf(a);
-    c[s] += 1;
-    if (s !== 'ended') c.live += 1;
-  }
-  return c;
-}
-
 /** Registered projects (app tier) joined with the snapshot's groups: a project without agents still gets a group. */
 export function buildGroups() {
-  const projects = isApp ? state.projects ?? [] : [];
-  const byKey = new Map(projects.map((p) => [p.key, p]));
-  const byDir = new Map(projects.map((p) => [p.dir, p]));
-  const seen = new Set();
-  const out = [];
-  for (const [i, g] of (state.data?.groups ?? []).entries()) {
-    const project = byKey.get(g.key) ?? byDir.get(g.root) ?? null;
-    if (project) seen.add(project.key);
-    out.push({ key: project?.key ?? g.key ?? `g${i}`, project, label: project?.name ?? g.label, root: project?.dir ?? g.root, last: g.lastActivity ?? 0, hidden: g.hidden ?? 0, agents: g.agents });
-  }
-  for (const p of projects) {
-    if (!seen.has(p.key)) out.push({ key: p.key, project: p, label: p.name, root: p.dir, last: 0, hidden: 0, agents: [] });
-  }
-  for (const g of out) g.counts = countsOf(g.agents);
-  // "needs you" first everywhere, then groups with live agents, then the most recent
-  return out.sort((a, b) => Number(b.counts.attn > 0) - Number(a.counts.attn > 0) || Number(b.counts.live > 0) - Number(a.counts.live > 0) || b.last - a.last || a.label.localeCompare(b.label));
+  return joinGroups(isApp ? state.projects ?? [] : [], state.data?.groups ?? []); // 0.6.0 (NAV): the join lives in dash-model.js
 }
 
 function matches(a, g, q) {
@@ -252,7 +229,7 @@ function rowEl(a, g, { scope, showProject = false, tree = null, showEnded = stat
   if (href) {
     li.addEventListener('click', (e) => {
       if (e.target.closest('a, button, summary, details, .menu-wrap') || !document.getSelection().isCollapsed) return;
-      location.href = href;
+      go(href); // 0.6.0 (NAV): the session page's Back returns to this page
     });
   }
   return li;
@@ -348,7 +325,7 @@ function groupEl(g, q) {
 function dashboardNodes() {
   const q = state.filter.trim().toLowerCase();
   const groups = buildGroups();
-  const removed = removedLineEl(state.data?.hidden, { where: 'dash', refresh }); // 0.5.4 RM: how many are removed from the list, and Show
+  const removed = removedLineEl(state.data?.hidden); // 0.5.4 RM: how many are removed from the list (the browser tier; the app tier's is the button in the top bar)
   if (!groups.length) {
     if (isApp) {
       return [emptyEl('Add your first project',
@@ -383,12 +360,12 @@ export function interacting() {
   return Boolean(sel && !sel.isCollapsed && $('.screen:not([hidden])')?.contains(sel.anchorNode));
 }
 
-/** Replace `host`'s children, keeping keyboard focus on the same control (matched by data-fk). */
-export function swap(host, nodes) {
+/** Replace `host`'s children, keeping keyboard focus on the same control (matched by data-fk). `fallback` (0.6.0, RMV) takes the focus when the control is gone. */
+export function swap(host, nodes, fallback = null) {
   const fk = host.contains(document.activeElement) ? document.activeElement.dataset.fk : null;
   host.replaceChildren(...nodes.flat().filter(Boolean));
   if (host.hasAttribute('aria-busy')) host.setAttribute('aria-busy', 'false');
-  if (fk) $(`[data-fk="${CSS.escape(fk)}"]`, host)?.focus({ preventScroll: true });
+  if (fk) ($(`[data-fk="${CSS.escape(fk)}"]`, host) ?? fallback)?.focus({ preventScroll: true });
 }
 
 /** A muted line, not a banner, when Claude session files could not be used: the list is only short of those sessions (dash-model.js skippedText). */
@@ -404,6 +381,7 @@ function renderDashboard(force) {
   dashSig = sig;
   const body = $('#dash-body');
   swap(body, [skippedNote(), ...dashboardNodes()]);
+  if (isApp) swap($('#dash-removed'), [removedButtonEl(state.data.hidden, { refresh })], $('#dash-ended')); // 0.6.0 (RMV): the browser tier removed the host at boot; a gone button hands its focus to the Show ended box
   body.classList.toggle('stale', Boolean(state.error));
 }
 
@@ -558,30 +536,74 @@ function parseRoute() {
   if (isApp) {
     const m = /^#project\/([a-z0-9]{16})$/.exec(hash);
     if (m) return { name: 'project', key: m[1] };
-    if (hash === '#settings') return { name: 'settings' };
+    // 0.6.0 (PSUX): one address per Settings page, #settings/<id>. The id passes the closed list before s-<id> is looked up (a
+    // hash is never a selector); a bare, unknown or not yet built id is Appearance, and route() puts that address in place.
+    if (hash === '#settings' || hash.startsWith('#settings/')) {
+      const id = hash.slice('#settings/'.length);
+      return { name: 'settings', sec: SETTINGS_SECTIONS.includes(id) && document.getElementById(`s-${id}`) ? id : 'appearance' };
+    }
   }
   return { name: 'dashboard' };
 }
 
 function route(initial = false) {
+  arrive(); // 0.6.0 (NAV): this entry's Back ref, on every arrival (boot, each hashchange), before the address changes below
   // the tray's "Add project…" navigates here: act once, then leave no trace in the URL (browser tier: ignored)
   if (isApp && location.hash === '#add-project') {
-    history.replaceState(null, '', '#dashboard');
+    history.replaceState(history.state, '', '#dashboard'); // 0.6.0 (NAV): the entry keeps its Back stamp
     hooks.addProject?.();
   }
   state.route = parseRoute();
   const name = state.route.name;
+  // 0.6.0 (PSUX): the one Settings entry carries the address of the page it shows, so Back, Forward and reload come back to it;
+  // history.state is kept (the stamp arrive() just checked), never replaced with null
+  if (name === 'settings' && location.hash !== `#settings/${state.route.sec}`) history.replaceState(history.state, '', `#settings/${state.route.sec}`);
   for (const s of $$('[data-screen]')) s.hidden = s.dataset.screen !== name;
   for (const a of $$('[data-nav]')) {
     if (a.dataset.nav === name) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
+  if (name === 'project') projBack?.paint(); // 0.6.0 (NAV): the ref's label, else "Dashboard"
   if (name === 'dashboard') document.title = 'nika · Claude agents';
   if (name === 'settings') document.title = 'Settings · nika';
   if (name === 'project') hooks.enterProject?.(state.route.key);
-  if (name === 'settings') hooks.enterSettings?.();
+  if (name === 'settings') hooks.enterSettings?.(state.route.sec); // 0.6.0 (PSUX): shows that page and names it in the title
   render(true);
   if (!initial) $(`[data-screen="${name}"] h1`)?.focus();
+}
+
+/* ---------- Back through history (0.6.0 (NAV), design-060-nav 4.4 to 4.8; the mechanism is nav.js) ---------- */
+let projBack = null; // the project view's Back link, bound in the app tier only (the browser tier has no project screen)
+
+/** What this page hands to the next one: the route the user is on, a project by the name they saw. */
+function hereIndex() {
+  const r = state.route;
+  if (r?.name === 'settings') return makeRef('settings', 'Settings');
+  if (r?.name === 'project') return makeRef('project', state.projects?.find((p) => p.key === r.key)?.name || $('#proj-h')?.textContent || 'Project');
+  return makeRef('dashboard', 'Dashboard');
+}
+
+/** Boot, both tiers: describe this page, hand off on plain link clicks, bind the project Back link (app tier), and arrive again on a restore from the back/forward cache. */
+function wireNav() {
+  setHere(hereIndex);
+  wireLinks(window);
+  wireSkipLinks(document); // 0.6.0 (NAV): the skip link focuses main and keeps the screen (no hash, no entry)
+  if (isApp) {
+    const link = $('[data-screen="project"] a.back');
+    projBack = bindBack(link, {
+      onLabel: (l) => {
+        const hint = backHint({ label: l, mac: MAC });
+        link.title = hint.title;
+        link.setAttribute('aria-keyshortcuts', hint.keys);
+      },
+      fallbackLabel: 'Dashboard',
+    });
+  }
+  window.addEventListener('pageshow', (e) => {
+    if (e?.persisted !== true) return;
+    arrive();
+    projBack?.paint();
+  });
 }
 
 /* ---------- keyboard shortcuts window (docs/design/spec.md 4.6; the rules and the copy are in shortcuts.js) ---------- */
@@ -591,7 +613,13 @@ function singleKey() {
 }
 
 function openKbd(opener) {
-  openShortcuts({ window: 'dashboard', tier: isApp ? 'app' : 'browser', mac: MAC, singleKey: singleKey(), opener });
+  // 0.6.0 (PSUX): "Change in Settings" while Settings shows switches to Appearance in place (one Settings entry); elsewhere it navigates
+  const onSettings = () => {
+    if (state.route.name !== 'settings' || !hooks.showSettingsSection) return false;
+    hooks.showSettingsSection('appearance');
+    return true;
+  };
+  openShortcuts({ window: 'dashboard', tier: isApp ? 'app' : 'browser', mac: MAC, singleKey: singleKey(), opener, onSettings });
 }
 
 let hintSig = null;
@@ -629,7 +657,6 @@ function initControls() {
     state.filter = e.target.value;
     render(true);
   });
-  $('#dlg-report').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
   document.addEventListener('pointerdown', () => { pointerDown = true; });
   // pointerup is not always delivered (context menu, native select popup): clear on these too
   for (const ev of ['pointerup', 'pointercancel', 'contextmenu']) document.addEventListener(ev, () => { pointerDown = false; });
@@ -645,9 +672,6 @@ function initControls() {
     a.title = hint.title;
     a.setAttribute('aria-keyshortcuts', hint.keys);
   }
-  // key hints in the sidebar follow the platform (Cmd on macOS, Ctrl elsewhere)
-  for (const k of $$('kbd[data-mod]')) k.textContent = `${MAC ? '⌘' : 'Ctrl+'}${k.dataset.mod}`;
-  for (const a of $$('[data-nav]')) a.setAttribute('aria-keyshortcuts', `${MAC ? 'Meta' : 'Control'}+${a.dataset.nav === 'settings' ? ',' : '1'}`);
 }
 
 /** Mod = Cmd on macOS, Ctrl elsewhere. No single-character shortcuts (WCAG 2.1.4). */
@@ -656,10 +680,10 @@ function initKeys() {
     const mod = MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
     const modal = $('dialog[open]');
     if (mod && e.key === 'Enter') {
-      const go = modal ? $('.btn.primary:not(:disabled)', modal) : state.route.name === 'settings' && !$('#set-bar').hidden ? $('#set-save') : null; // Settings: only while there is something to save
-      if (go && go.getAttribute('aria-disabled') !== 'true') {
+      const btn = modal ? $('.btn.primary:not(:disabled)', modal) : state.route.name === 'settings' && !$('#set-bar').hidden ? $('#set-save') : null; // Settings: only while there is something to save
+      if (btn && btn.getAttribute('aria-disabled') !== 'true') {
         e.preventDefault();
-        go.click();
+        btn.click();
       }
       return;
     }
@@ -669,12 +693,11 @@ function initKeys() {
       return;
     }
     if (!isApp || modal) return;
-    if (mod && !e.altKey && !e.shiftKey && e.key === '1') {
+    const nav = navKey(e, { mac: MAC, passthrough: false, dialogOpen: Boolean(modal) }); // 0.6.0 (NAV): Mod+1 / Mod+, (shortcuts.js, both pages)
+    if (nav) {
       e.preventDefault();
-      location.hash = '#dashboard';
-    } else if (mod && !e.altKey && !e.shiftKey && e.key === ',') {
-      e.preventDefault();
-      location.hash = '#settings';
+      if (nav === 'dashboard') go('#dashboard'); // 0.6.0 (NAV): the next page's Back returns here
+      else if (state.route.name !== 'settings') go('#settings'); // already on Settings: nothing, no new entry
     } else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'o') {
       e.preventDefault();
       hooks.addProject?.();
@@ -683,7 +706,11 @@ function initKeys() {
       $('#dash-filter').focus();
     } else if (wantsBack(e, { mac: MAC }) && state.route.name !== 'dashboard') {
       e.preventDefault();
-      location.hash = '#dashboard';
+      // 0.6.0 (NAV): the project view takes its Back link's path; Settings, which has no Back link, goes back through history
+      // with a ref, else to the dashboard as a plain fallback (a fallback never hands off)
+      if (state.route.name === 'project') $('[data-screen="project"] a.back').click();
+      else if (backAction({ ref: currentRef(), length: history.length }) === 'history') history.back();
+      else location.hash = '#dashboard';
     }
   });
 }
@@ -697,6 +724,7 @@ async function boot() {
   document.body.dataset.tier = isApp ? 'app' : 'browser';
   // the browser tier gets no privileged markup at all (removed, not hidden)
   for (const el of $$(isApp ? '[data-browser-only]' : '[data-app-only]')) el.remove();
+  wireNav(); // 0.6.0 (NAV): before route(true), which arrives
   initDialogs();
   initMenus();
   initControls();

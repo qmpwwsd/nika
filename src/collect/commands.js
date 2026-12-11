@@ -5,7 +5,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readHead, isRealDir } from '../fsafe.js';
-import { COMMAND_NAME } from '../ids.js';
+import { COMMAND_NAME, SKILL_NAME, sortIds } from '../ids.js';
 import { clean } from '../text.js';
 import { BUILTIN_COMMANDS } from '../commands-builtin.js';
 import { listPluginDirs } from './plugins.js';
@@ -19,6 +19,8 @@ const TEXT_MAX = 200;
 const CACHE_MS = 10_000;
 const CACHE_MAX = 16; // listings kept: a listing is reused for 10 s only, so this is more projects than ever ask within that time
 const ORDERINGS_MAX = 8; // orderings kept with one scan (one per applied list asked for within its 10 s)
+const SKILL_ROWS_MAX = 500; // 0.6.0 (PS, P2a): rows of listSkills
+const SKILL_TEXT_MAX = 300; // 0.6.0 (PS, P2a): a skill's description in listSkills
 
 const KEY_LINE = /^([A-Za-z_][\w-]*):(?:[ \t]+(.*))?$/;
 const BLOCK_HEADER = /^[>|][+-]?\d?$/;
@@ -110,25 +112,31 @@ async function container(src, name) {
 }
 
 /**
+ * Calls `visit(fm, folder)` for each skill folder of one source (`<base>/skills/<folder>/SKILL.md`), in name order, while
+ * `more()` holds. A skill folder may be a symlink (skill installers link folders), but under a boundary it must resolve
+ * inside it; its SKILL.md may never be a link (fsafe). The palette and listSkills (0.6.0, PS, P2a) share this walk.
+ */
+async function eachSkill(src, scan, more, visit) {
+  const skills = await container(src, 'skills');
+  if (!skills) return;
+  for (const folder of await names(skills, (d) => d.isDirectory() || d.isSymbolicLink())) {
+    if (!more()) break;
+    const dir = src.boundary ? await realInside(path.join(skills, folder), src.boundary) : path.join(skills, folder);
+    if (!dir) continue;
+    const fm = await frontmatterOf(path.join(dir, 'SKILL.md'), scan, src.boundary);
+    if (fm) visit(fm, folder);
+  }
+}
+
+/**
  * Entries of one source (`<base>/skills/<folder>/SKILL.md`, `<base>/commands/<file>.md`), at most `limit`. A skill wins
  * over a command of the same name; a hidden skill (`user-invocable: false`) is not an entry, so it does not shadow one.
- * A skill folder may be a symlink (skill installers link folders), but under a boundary it must resolve inside it;
- * its SKILL.md may never be a link (fsafe).
  */
 async function readSource(src, scan, limit) {
   const found = new Map();
   const add = (e) => { if (e && !found.has(e.name)) found.set(e.name, e); };
   const spent = () => found.size >= limit || scan.opens >= MAX_OPENS;
-  const skills = await container(src, 'skills');
-  if (skills) {
-    for (const folder of await names(skills, (d) => d.isDirectory() || d.isSymbolicLink())) {
-      if (spent()) break;
-      const dir = src.boundary ? await realInside(path.join(skills, folder), src.boundary) : path.join(skills, folder);
-      if (!dir) continue;
-      const fm = await frontmatterOf(path.join(dir, 'SKILL.md'), scan, src.boundary);
-      if (fm) add(entryOf(fm, fm.name || folder));
-    }
-  }
+  await eachSkill(src, scan, () => !spent(), (fm, folder) => add(entryOf(fm, fm.name || folder)));
   const commands = await container(src, 'commands');
   if (commands) {
     for (const file of await names(commands, (d) => d.isFile() && d.name.endsWith('.md'))) {
@@ -236,4 +244,109 @@ export async function listCommands({ claudeDir, projectDir, applied = [], now = 
       .finally(() => inflight.delete(key)));
   }
   return ordered(await inflight.get(key), applied);
+}
+
+// 0.6.0 (PS, P2a): row -> { folder, headers } of listSkills. A WeakMap, not a property, so no answer built from a row can carry the
+// project folder (rule 5: the path part a skill route uses comes from this walk, never from a request).
+const details = new WeakMap();
+
+/** One source's header of a skill: frontmatter only, through clean(). `user-invocable: false` and `disable-model-invocation: true` are read. */
+const headerOf = (fm, name, source) => ({
+  source,
+  name,
+  description: clean(fm.description, SKILL_TEXT_MAX) ?? '',
+  argumentHint: clean(fm['argument-hint'], TEXT_MAX) ?? '',
+  userInvocable: fm['user-invocable']?.toLowerCase() !== 'false',
+  modelInvocable: fm['disable-model-invocation']?.toLowerCase() !== 'true',
+});
+
+/** `[{ name, folder, header }]` of one plugin's skills whose name (frontmatter `name`, else the folder) passes COMMAND_NAME, the first of a name winning, at most `limit`. */
+async function pluginSkillsOf(src, scan, limit) {
+  const found = new Map();
+  await eachSkill(src, scan, () => found.size < limit && scan.opens < MAX_OPENS, (fm, folder) => {
+    const name = fm.name || folder;
+    if (COMMAND_NAME.test(name) && !found.has(name)) found.set(name, { name, folder, header: headerOf(fm, name, 'plugin') });
+  });
+  return [...found.values()];
+}
+
+/**
+ * 0.6.0 (PS, P2AF): `[{ folder, name, settable, menuName, header }]` of one user or project source, one per folder (the key Claude's
+ * `skillOverrides` matches, LC-P2A L2), at most `limit`. `name` is the folder when it passes SKILL_NAME (`settable`), else the folder
+ * clean()ed to 200 (a read-only row; a folder that cleans to nothing is left out). `menuName` is the frontmatter `name` only when it
+ * differs from the folder and the palette's own rule (`entryOf`: COMMAND_NAME, not `user-invocable: false`) lists it, so the page's
+ * "In the / menu" line is true (0.6.0, PS, P2AF); COMMAND_NAME admits no control, bidi character or space and at most 100
+ * characters, so it needs no clean(). It is never a key and never checked against SKILL_NAME.
+ */
+async function folderSkillsOf(src, scan, source, limit) {
+  const found = [];
+  await eachSkill(src, scan, () => found.length < limit && scan.opens < MAX_OPENS, (fm, folder) => {
+    const settable = SKILL_NAME.test(folder);
+    const name = settable ? folder : clean(folder, TEXT_MAX);
+    if (!name) return;
+    const menuName = typeof fm.name === 'string' && fm.name !== folder && entryOf(fm, fm.name) ? fm.name : null;
+    found.push({ folder, name, settable, menuName, header: headerOf(fm, name, source) });
+  });
+  return found;
+}
+
+/**
+ * 0.6.0 (PS, P2a; keyed by folder since P2AF): the skills of Settings (no `projectDir`: user and plugin skills) or of one project, at
+ * most 500 rows: `{ name, menuName?, settable?, sources, description, userInvocable, modelInvocable }` per user or project skill
+ * folder (sources 'user' and/or 'project' for a folder of that name in each; when both, the project's header gives the rest), in
+ * sortIds order of `name` (rows of one shown name: the settable one first, then the walk's order), then `{ name, sources: [], plugin,
+ * ... }` per plugin skill (`plugin` is its `name@marketplace`), in scan order. `name` is the folder, the key of every skill route and of
+ * Apply; a folder that fails SKILL_NAME gives a read-only row (`settable: false`, its name clean()ed) that no route can name; a
+ * settable row has no `settable` field. `menuName` (see folderSkillsOf) is shown only. The same walk and boundaries as the palette
+ * (scanAll), but only skills/ folders and hidden skills kept; a plugin skill's name still passes COMMAND_NAME. `claudeDir` and
+ * `projectDir` come from nika's own config, never from a request. The project folder (none for a read-only row) and the per-source
+ * headers stay in the server: skillDetails(row).
+ */
+export async function listSkills({ claudeDir, projectDir }) {
+  const scan = { opens: 0 };
+  const byFolder = new Map();
+  const add = (list, source) => {
+    for (const s of list) {
+      const row = byFolder.get(s.folder) ?? { name: s.name, settable: s.settable, menuName: null, sources: [], headers: [], folder: null };
+      row.sources.push(source);
+      row.headers.push(s.header);
+      row.menuName = s.menuName; // the last source's (the project's when both), as the rest of the row
+      if (source === 'project' && s.settable) row.folder = s.folder;
+      byFolder.set(s.folder, row);
+    }
+  };
+  add(await folderSkillsOf({ base: claudeDir }, scan, 'user', MAX_FILES), 'user');
+  const projectReal = projectDir ? await realOrNull(projectDir) : null;
+  if (projectReal) add(await folderSkillsOf({ base: path.join(projectDir, '.claude'), boundary: projectReal, realDirs: true }, scan, 'project', MAX_FILES), 'project');
+  const out = [];
+  const push = (row, headers, folder) => {
+    out.push(row);
+    details.set(row, { folder, headers });
+  };
+  const flags = (h) => ({ description: h.description, userInvocable: h.userInvocable, modelInvocable: h.modelInvocable });
+  const byName = new Map();
+  for (const row of byFolder.values()) byName.set(row.name, [...(byName.get(row.name) ?? []), row]);
+  const ordered = sortIds([...byName.keys()]).flatMap((name) => byName.get(name).sort((a, b) => b.settable - a.settable));
+  for (const r of ordered.slice(0, SKILL_ROWS_MAX)) {
+    push({ name: r.name, ...(r.menuName ? { menuName: r.menuName } : {}), ...(r.settable ? {} : { settable: false }), sources: r.sources, ...flags(r.headers.at(-1)) }, r.headers, r.folder);
+  }
+  const cacheReal = await realOrNull(path.join(claudeDir, 'plugins', 'cache'));
+  if (cacheReal) {
+    for (const { name: id, installPath } of await listPluginDirs(claudeDir)) {
+      if (out.length >= SKILL_ROWS_MAX || scan.opens >= MAX_OPENS) break;
+      for (const s of await pluginSkillsOf({ base: installPath, boundary: cacheReal }, scan, SKILL_ROWS_MAX - out.length)) {
+        push({ name: s.name, sources: [], plugin: id, ...flags(s.header) }, [s.header], null);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 0.6.0 (PS, P2a): `{ folder, headers }` of a row listSkills returned, else null. `folder` is the project skill's folder name (its
+ * key, P2AF) and the only folder a path may use; null for a user-only, a plugin or a read-only row.
+ */
+export function skillDetails(row) {
+  const d = details.get(row);
+  return d ? { folder: d.folder, headers: d.headers.map((h) => ({ ...h })) } : null;
 }

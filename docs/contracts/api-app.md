@@ -696,7 +696,8 @@ wrap rule in `claude-tui.md` §10); the page mirrors it into the message box (sp
   or above 9; `tab`: not exactly one current tab (two marked, or none); `layout`: any other shape (a duplicate label, a header with `☐`,
   `☒` or `✔`, a footer that disagrees with the strip, a string over its maximum); `survey`: a feedback survey is on screen, or Claude's row `(Optional) Press [1] to tell us more` that it draws for a few seconds after a rating (0.5, M1: a digit typed for an option could reach that row's `1`, which opens `/feedback`). `Exit plan
   mode?` and the auto-mode nudge are `unreadable` with `kind: null` and `reason: "layout"`: nika recognises them so that every control
-  that needs a plain box fails closed, and never answers them. The page keeps its banner for every `unreadable`, after Reading (2 s, longer while it gives a cut-off question more rows, F16). An unknown `reason` cleans to `layout` on the page.
+  that needs a plain box fails closed, and never answers them. A "Switch model?" confirmation (0.6.0, R8, `claude-tui.md` section 13.11) that nika cannot read exactly is `unreadable` with `kind: null` too
+  and with its own reason (`layout`, `numbers`, `clipped`, `wide` or `survey`, never `cut`). The page keeps its banner for every `unreadable`, after Reading (2 s, longer while it gives a cut-off question more rows, F16). An unknown `reason` cleans to `layout` on the page.
 - `{ "state": "ready", "kind": "ask", "at": "question", "sig", "bypass", "tabs": [ { "header", "answered" } ], "current", "final",
   "question", "multi", "other", "options": [ { "n", "label", "description" | null, "checked" } ], "typed": null | { "text", "answered" } }`:
   one question, the current tab of Claude's strip. `final` is true for a single tab with a single-select question (the answer ends the
@@ -721,8 +722,12 @@ wrap rule in `claude-tui.md` §10); the page mirrors it into the message box (sp
 - `{ "state": "ready", "kind": "plan", "at": "plan", "sig", "bypass", "options": [ { "n", "label", "text" } ] }`: the plan approval's
   choices; `text` marks the last option, Claude's free-text one (`Tell Claude what to change`, which nika never answers). The plan text is not
   in the field.
+- **The "Switch model?" confirmation** (0.6.0, R8, `claude-tui.md` section 13.11) is a variant of that same shape, not a new kind: `{ "state": "ready", "kind": "plan", "at": "plan", "sig", "bypass", "top",
+  "title": "Switch model?", "paragraphs": [ <the explanation>, <the sentence that names the model> ], "options": [ { "n": 1, "label", "text": false }, { "n": 2, "label", "text": false } ] }`. Only this variant
+  carries `title` and `paragraphs` (a plain plan has neither). The page shows the two paragraphs as read-only text and the two options as buttons (digits `1` and `2` through the `choice` road below) beside
+  Decline. The `sig` covers the title as well. The variant is read exactly or not at all and is never `cut`.
 - `top` (0.5.1, E; every `ready` state, not in `unreadable`): the index in `rows` of the row a crop of the terminal view starts at, an integer. Question and review step: the rule
-  row directly above the tab strip (row 0 when the dialog fills the pane; **0.5.2, R1:** the page may crop at 0 for a question or review step, and leaves out the blank rows right above the crop line; a plan is cropped from row 1). Plan approval: the single plain rule row under the plan's closing dashed rule (the plan text stays above it). Display only: it is in no `sig` or
+  row directly above the tab strip (row 0 when the dialog fills the pane; **0.5.2, R1:** the page may crop at 0 for a question or review step, and leaves out the blank rows right above the crop line; a plan is cropped from row 1). Plan approval: the single plain rule row under the plan's closing dashed rule (the plan text stays above it); the "Switch model?" variant: the plain rule row directly above its title (the conversation stays above it). Display only: it is in no `sig` or
   identity, no key is decided on it and no route reads it back; the page uses it only for a dialog it reads exactly and never with bypass in the guard's window.
 - `sig` is the first 16 hex characters of sha256 over the parsed step (the strip headers, the current tab, the question, the labels and
   descriptions; or every review pair; or the visible plan rows and the choices), never over raw rows: it does not change with the focus, a tick
@@ -929,6 +934,10 @@ the other control routes. Checks and steps, in this order (every step fails clos
 A key send that fails (for example 429, or a tmux error) stops the sequence and answers that status and body plus the `draft` of one
 more fresh read (best effort). Every key counts toward the keys route's 20 requests per second per pane.
 
+**`typed` on a refusal (0.6.0, REQ7).** An answer other than 200 that comes after this write sent a key (or after a key send that failed
+with a 5xx, which may have landed) also carries `typed`: the characters of the request's text that went out, `0` when only keys that
+clear or probe did. A refusal without `typed` changed nothing in Claude's input.
+
 **`draft` in the answers.** It is the parse the page needs for its next `base` (an object of the capture's shape, with `edit`, or
 `null`); it is the only draft-derived data the server returns, and it is the screen's, never the request's text.
 - Present: the 200s, 409 `draft-unreadable` (with `reason`), `draft-changed`, `screen-changed` (`null` when the box is gone or the
@@ -938,7 +947,25 @@ more fresh read (best effort). Every key counts toward the keys route's 20 reque
 - Absent: 400, 404, 409 `busy-switching`, a failed capture, and `not-idle`, `mode-unknown` and `input-unreadable` of steps 4 and 5
   (nothing was read or nothing is a plain box) and `not-idle` of the registry-state check right before an `Escape`.
 
-The page adopts the `draft` of `draft-changed`, `screen-changed` and `draft-mismatch`: the terminal wins. It does **not** adopt the
+The page adopts the `draft` of `draft-changed`, `screen-changed` and `draft-mismatch` when the answer carries no `typed` (nothing was
+sent): the terminal wins, **except for a pasted text (0.6.0, REQ7, owner answer 2026-12-06)**. A box that holds a paste or a drop (an `input`
+event of inputType `insertFromPaste` or `insertFromDrop`) that no 200 of the sync has carried yet is kept as below, whether the user typed
+on or not: the `Not copied` note ("Claude's input has other text. Clear it in the terminal and nika copies yours."), nothing typed over
+Claude's input, Send refusing ("Claude's input has other text. Clear it in the terminal, then send again. Nothing was sent. Your text is
+kept."). The mark ends at a 200 of the sync, a clear, a Send or a box that reads like the screen, and a capture that counts (below) and
+reads an empty input ends the state, so the sync types the text (a second push waits 1 s after a refusal). Emptying the box in this state
+never pushes `""`: nika typed nothing, so it has no part of its own to clear, and an empty push would clear the terminal's text. After the
+usual 1.5 s of quiet the box takes Claude's text from the first capture that counts, the note goes and the state ends: the terminal wins,
+as for a typed edit. (After a part-way stop, `typed` above `0`, an emptied box is still pushed and clears nika's own part.) Typed edits
+are never marked: the terminal wins there, as in 0.5. The same kept state also begins, with no refusal, when the page already saw other text in Claude's input (a capture with a new sig) before the push of a paste was due.
+**With `typed` (0.6.0, REQ7)**, a `screen-changed` or `draft-mismatch`, and any refusal with `typed` above
+`0`, never replaces the message box: it keeps the user's text, says it was not copied (the `Not copied` note), types nothing over what
+Claude's input holds, and Send refuses until that input is empty (the text then goes by one paste) or reads like the box. Only a
+capture whose request left after that answer came, and at least 150 ms later (the server keeps a screen for 100 ms, so a poll right
+after the answer may get the refusal's own screen again), says what the input holds: an older or an earlier one, and the answer's own
+`draft`, do not count, and until such a capture the page sends no `If-None-Match`. Both times come from one clock, the page's
+`Date.now()`: the request's start and the moment the answer was settled. The page
+does **not** adopt the
 `draft` of `clear-stopped` (that text is half-cleared by nika itself): it keeps its text and tries again. For `cursor-not-at-end` it
 keeps its text, shows the `Cursor` note and tries again after 3 s.
 
@@ -958,7 +985,7 @@ the code only. The route exists on the app tier only.
 The message box's unsent text that the draft sync did not copy into Claude's input, kept for the session window so that it is back when the window opens
 again (ADR 0016, amendment 2026-11-20; `docs/security.md`, the LT rows). It is the text outside the sync's envelope (step 8 above: over 1024 characters,
 over 12 newlines or 13 rows, a long run of spaces), text the draft route refused with `400`, text that waits (no readable box, a paused sync, a held or
-failing write) and text the page itself put back. The text sits in the pane's tray in memory (the attachment store, AT above): **one text and its Shell
+failing write, a write that stopped part-way) and text the page itself put back. The text sits in the pane's tray in memory (the attachment store, AT above): **one text and its Shell
 flag per pane**, bound to the pane's project key and to the Claude in the pane like the tray's files (pid or session, so `/clear` and `/compact` keep it),
 and it goes when the tray goes (the session ends, another Claude or project claims the pane, an app restart, or the 65th tray forgets the oldest). App tier
 only (the browser tier answers `404`). **Memory only:** nothing of the text is written to disk, put in argv or env, served on :3335 or logged (a store
@@ -1194,10 +1221,12 @@ user had the mirrored pane zoomed. `state` and `reason`:
 | `terminal` | `switching` | (0.5, F9) the page has focus, but nika has already taken the size back 12 times in the last 60 s on this window (the cap, "When the server gives the window back by itself" below); the answer to a page without focus never carries it | as `terminal` / `null`; the watch takes the size when the minute frees up |
 | `blocked` | `user-zoom` | the user zoomed another pane of this window | nothing |
 | `blocked` | `size-option` | the window has a window-level `window-size` that is not unset or one of `latest largest smallest manual` (nika could not put it back exactly) | nothing |
-| `blocked` | `foreign-tag` | `@nika-fit` on the window holds a value nika has no lease for (another program, a stale tag with no usable lease file, or a value that is not 16 lowercase hex characters: the listing reads it as foreign, never as an unreadable row that is dropped) | nothing |
+| `blocked` | `foreign-tag` | `@nika-fit` on the window holds a value that is not in nika's format (16 lowercase hex characters, optionally a dot and 1 to 12 digits; the listing reads anything else as foreign, never as an unreadable row that is dropped: another program), or (0.6.0, FITB) an older nika's mark (the 16 hex alone) with no lease file here, or a stale mark that this run could not take off ("Another nika app" below, row 5f, and a claim or an untag that failed in rows 5g and 5h) | nothing |
 | `blocked` | `changed` | something nika read did not hold (a layout nika may not keep, a lease file over 16 KB, no active pane), or the read-back after its own change differed (a tmux hook fought back) | nothing, or everything put back |
 | `blocked` | `user-change` | the user changed the window (unzoomed, navigated, split, killed a pane, resized) after nika fitted it. A split or an exit of nika's own agent pane is not one (0.5, F2): it is a refit, see "When the server gives the window back by itself" | everything put back |
 | `other` | `null` | another session window of nika holds this tmux window and this request has `open: false` (with `open: true`, the page's Fit here, this window takes it over: row 6) | nothing |
+| `app` | `null` | (0.6.0, FITB) another nika app fits this tmux window: the window carries a nika mark with a time that this run does not hold and does not judge stale ("Another nika app" below), or a takeover of a stale one stopped before any change (its holder was writing it; the listing inside the lock showed another mark, no mark or, with a lease file here, no window; or no tmux server answered). Fit again (`open: true`) gets the same answer | nothing |
+| `app` | `older` | (0.6.0, FITB) an older nika's mark (the 16 hex alone) whose lease file `fit-<nonce>.json` for this window is in this run's state dir. Fit again gets the same answer | nothing; the file is read and stays |
 | `off` | `null` | (0.5.4, P2) the Fit mode is `off`: nothing is held in this mode, so nothing is asked of tmux | nothing; a lease this pane still holds (a request that was already running when the mode switched) is given back, with no note |
 
 `user-change` and `changed` (after a read-back mismatch) keep the window **off**: the answer to every later request with
@@ -1245,7 +1274,7 @@ edit with no save and no open window waits for the next app start. The page send
 | Lease (memory, 0600 file, `@nika-fit` tag) | yes | yes | yes (tag; zoom only) | none |
 | `resize-window` | as before (F4, F9, F15) | to the panel whenever the window is held: a terminal's presence, a blur and F15's squeeze no longer stop it | **never**; a size nika set before the switch is given back within about 1 s | never |
 | Zoom (several panes, nobody zoomed) | yes | yes | yes | never |
-| Answers | the states above, `mode: "auto"` | `fitted`, `zoomed`, `blocked`, `other`, `mode: "fill"` | `terminal`, `blocked`, `other`, `mode: "terminal"` | `off`, `mode: "off"` |
+| Answers | the states above, `mode: "auto"` | `fitted`, `zoomed`, `blocked`, `other`, `app`, `mode: "fill"` | `terminal`, `blocked`, `other`, `app`, `mode: "terminal"` | `off`, `mode: "off"` |
 
 The decision table below is the `auto` one; in `fill` and `terminal` its rows read the effective `focus` and the "terminal shows" test of the column, and a lease keeps the page's own `focus` (leaving `fill` or `terminal`
 hands the decision back to the page at once). `blocked` and `other` are as in `auto`. In `off` the controller answers before the first row. The page's text scale (at most 1×, at least 0.4×) is the same in every mode, and the page's
@@ -1262,8 +1291,8 @@ the next request decides again). `fit.mode` adds no tmux argv: the mode only pic
 | 1 | this pane already holds the lease for its window with the same `cols`, `rows` and (0.5, F9) `focus` | the lease is renewed (the beat), no tmux call, the held answer. A request with another `focus` is never this row: it is recorded in the lease first, then goes on to row 7 |
 | 2 | the pane is not in tmux's listing, or its command is not claude | `404 not_found` |
 | 3 | a request for **another pane** of the same tmux window is running | `409 busy` (`another fit request for this tmux window is running`) |
-| 4 | the window holds a lease whose tag is gone or differs | the lease is dropped, no tmux call (a restarted tmux server reuses window ids) |
-| 5 | `@nika-fit` holds a nonce nika has no lease for | a lease file of that nonce for this window is used to put the window back (a crash), then on; no usable file, or the tag still there: `blocked / foreign-tag` |
+| 4 | the window holds a lease whose tag is gone or carries another nonce | the lease is dropped, no tmux call (a restarted tmux server reuses window ids) |
+| 5 | `@nika-fit` holds a value this run holds no lease for | (0.6.0, FITB) the table "Another nika app" below, rows 5a to 5h: `app`, `blocked / foreign-tag`, or the stale mark is taken off and, once the window has no mark, the request goes on (a mark still there: `blocked / foreign-tag`) |
 | 6 | another pane holds the window | `open: false`: `other`; `open: true`: that lease is released (the last opened window wins) and the request goes on |
 | 7 | this pane holds the window with another size or (0.5, F9) another `focus` | renew: the user changed the window since the last look → released, `blocked / user-change`; nika's own agent pane came or went since the last look (0.5, F2) → released without a mark and fitted again in this same request (the watch's `refit`, below); a new pane with no role yet → answered from the lease, nothing resized (`wait`, below); a terminal came to a window nika did not resize and the request has no focus → the lease becomes `terminal` and the request goes on (F4); a terminal shows a window nika resized and the request has no focus → **give**, in this request (F9, below); the request has focus and the lease is `terminal` (or the window followed its terminal to another size), or the 30 s without a terminal of a `terminal` lease are over → **take**, in this request (F9, below); otherwise a `terminal` lease keeps the new `cols` and `rows` with no lock and no tmux call (F4), and any other lease is resized as in rows 13–14 and read back. A renew that has to resize looks again inside the pane lock, before `resize-window` (see "Reads inside the lock") |
 | 8 | `open` is `false` and the window is marked off, or this page's own `DELETE` gave the window back 2000 ms ago or less (its last heartbeat in flight) | `blocked` with the mark (`user-change` or `changed`); for the late heartbeat `blocked / user-change`, no tmux call and no mark |
@@ -1279,7 +1308,47 @@ Rows 1–11 win over row 12 (nothing is changed there), and for a request withou
 `terminal` names the lasting reason, and its take decides `fitted` or `zoomed` later. For a request with focus a window with several panes and a smaller
 panel is `fitted` (row 13, F15), also when a terminal shows it (`fitted / terminal`). Without focus a window with several panes is never made smaller than it
 was: another pane would be squeezed (spike S10); with focus it is, and the way back puts its layout back (F15, below). The lease lives in
-three places: server memory, a 0600 file `<state>/fit/fit-<nonce>.json` and the window option `@nika-fit <nonce>` (§8).
+three places: server memory, a 0600 file `<state>/fit/fit2-<nonce>.json` (0.6.0, FITB) and the window option `@nika-fit <nonce>.<seconds>` (section 8).
+
+**Another nika app (0.6.0, FITB; ADR 0017 "0.6.0 FITB", `docs/security.md` T88).** One nika app at a time fits a tmux window.
+
+- **The mark.** `@nika-fit` is `<nonce>.<seconds>`: the lease's 16-hex nonce, a dot and the unix time of the write (1 to 12 digits). The nonce alone
+  is the mark of an older nika (0.5.x, and the 0.6.0 builds before this change). Anything else is foreign. A mark and a lease are compared by the nonce.
+- **The holder writes it again** every 5 s (`TAG_BEAT_MS`) from the watch, in the window queue and with **no pane lock** (it changes no size, zoom,
+  layout or screen, and a control action would otherwise meet `409 busy-switching`), only while that tick's listing shows its nonce, at once when the
+  clock went back, and never once its release began. A write that fails changes nothing else and is tried again at the next
+  tick; only the first failure of a run of failed writes is logged (step `beat` with the error code), and the first success after it (`beat recovered`). The write is a fenced call on its own nonce (0.6.0, FITBGAP, rule 3): when tmux answers that the mark no longer carries that nonce (`nika-fit-miss`) and a listing right after it no longer shows that nonce, the lease ends with no other tmux change and its file is removed; a listing that still shows the nonce keeps the lease for the next tick (a condition tmux cut off reads as a miss). A mark cleared by hand is not written back. A window whose lease ended this way stays as fitted (zoomed, at nika's size, `window-size manual`): nika changes nothing without its mark.
+- **Stale.** A mark with a time that this run does not hold is stale when its seconds are 15 s old or more (`STALE_S`) **and** this run saw the very same
+  value at looks that span 5 s or more (`CONFIRM_MS`), none more than 15 s apart (`GAP_MS`). A look is a fit request for a pane of the window. So one
+  look is never enough, a sleep or a throttled page starts the looks over, and a time in the future counts as fresh. The looks are kept in memory for at
+  most 64 windows.
+- **Claim first (0.6.0, FITBGAP).** A takeover first moves the mark, in one fenced call on exactly the value judged stale, to a claim of its own: `<claim nonce>.<seconds>` with a new nonce. Every later change of the takeover is a fenced call on the claim's nonce, and every change of the old holder is a fenced call on its own, so a late write of the old holder changes nothing once the claim is on the window. There is no limit per nonce: each time a mark goes stale, it is taken over. A claim that tmux refuses changed nothing.
+
+A fresh fit writes its mark only as a fenced call on "no mark" (0.6.0, FITBGAP): of two apps that fit a free window at once, tmux lets one mark it; the other changes nothing and answers `blocked / changed` once (its next look answers `app`).
+
+Row 5, the first matching row wins ("here": this run's own state dir; a lease file that does not parse is removed and counts as none):
+
+| # | The mark on the window | A lease file here | Answer | tmux changes |
+|---|---|---|---|---|
+| 5a | not in nika's format | not read | `blocked / foreign-tag` | none |
+| 5b | the nonce alone | `fit-<nonce>.json` naming this window | `app / older` | none; the file is read and stays |
+| 5c | the nonce alone | none, or one naming another window | `blocked / foreign-tag` | none |
+| 5d | with a time, not stale | not read | `app` | none |
+| 5f | stale | `fit2-<nonce>.json` naming another window | `blocked / foreign-tag` (not counted as a takeover) | none |
+| 5g | stale | `fit2-<nonce>.json` naming this window | only while its first listing inside the pane lock shows exactly the value judged stale: the claim file `fit2-<claim nonce>.json` (that record under the claim's nonce), then the claim, then the restore of that record, as in the paragraph "A restore ... undoes only what nika did" below, each change a fenced call on the claim's nonce and every restore step decided from a listing taken in the lock after the claim (0.6.0, FITBGAP); the old file is removed once the claim landed, the claim file once the untag landed; then the later rows, as for a free window. When the listing after the claim shows the window gone or another mark, nothing more is changed, the claim file is removed and the answer is `app`. When that listing shows anything else, no tmux server answers it, or tmux refuses the claim, nothing is changed (the claim file is removed) and the answer is `app` (a gone window: `app` once, then `404` at the next look); the old file stays unless that listing shows the window gone or not carrying this nonce. A claim or an untag that fails: `blocked / foreign-tag`, and the files stay (the claim file too when the claim's outcome is not known and a listing still shows the old value: the claim may still land) | the claim, then the restore (0.6.0, FITBGAP) |
+| 5h | stale | none | inside the pane lock, right after a listing in the lock shows exactly the value judged stale: the claim; then the window's `window-size` is read and unset only when it reads `manual` (the size nika's resize left; a value the user set stays); then the mark is unset; each change a fenced call on the claim's nonce; then the later rows, as for a free window. When that listing shows another value, no tmux server answers it, or tmux refuses the claim, nothing is changed and the answer is `app`; a window gone at that listing answers `404` at once. A claim or an untag that fails: `blocked / foreign-tag` (a claim left on the window goes stale and is taken over like any mark); a failed `window-size` unset is logged and the request goes on | the claim `set-option -w -t @W @nika-fit <claim>`, then `set-option -wu -t @W window-size` only when `show-options -w -t @W window-size` reads `manual`, then `set-option -wu -t @W @nika-fit`, each the one change of a fenced call (0.6.0, FITBGAP) |
+
+A takeover with no lease file (5h) cannot know the window's own size or zoom: the new lease saves the window as it finds it (the size the other app set; a
+zoom it made counts as the user's, so it stays), and its release goes back to that. A lock that stays taken is `409 busy`.
+
+**When the other app gives the window back.** A holder that quits or closes its session window: the next heartbeat here fits it (within 5 s). A holder
+that crashes or is killed: the mark goes stale and the heartbeat takes it over, about 10 to 20 s after the crash. A hidden page whose timers are slower
+than 15 s never takes a window over. A holder that cannot write for 15 s may be taken over: the takeover's claim lands first, so tmux refuses every later change of the old holder, its rewrite included (`nika-fit-miss`, rule 3), and it drops its lease with no other change.
+
+**At the app tier's start** (`recover`, before `ready`; at most 20 files of both names together): a file whose window a working listing does not show with
+its nonce is removed (`dropped`). A `fit-` file gives the window back while the mark is the nonce alone; a `fit2-` file only while the mark's seconds are
+30 s old or more (`RECOVER_STALE_S`: a fresher mark is a running app's). Otherwise, and when no tmux server answers, nothing changes, the file stays and it
+counts as neither. The give-back goes through a claim, as in row 5g (0.6.0, FITBGAP), so two apps that start together give a window back once.
 
 **Reads inside the lock (review I1).** Rows 9–11 and 12–14 are decided from reads taken before the lock wait (a listing, the
 `window-size` option, `#{window_layout}`), and the wait can be long (a draft write holds the lock). So a fit **reads again with the
@@ -1329,7 +1398,8 @@ listing fails, the answer carries the pane size nika read before its change, the
 | 502 / 503 | `tmux_failed` / `tmux_unavailable` | a tmux call failed or tmux is not there; a lease taken is given back best effort |
 | 500 | `internal` | the lease file could not be written (a change already made in tmux is given back first) |
 
-**One lock.** Every tmux change of a fit (tag, zoom, resize, restore) runs under the pane's control lock (the one of mode, End,
+**One lock.** Every tmux change of a fit (tag, zoom, resize, restore), except the holder's rewrite of its own mark (0.6.0, FITB, "Another nika app"
+above), runs under the pane's control lock (the one of mode, End,
 command, answer, draft and suggestion): a resize re-wraps Claude's input box, so a draft write must not read the box across it. A
 fit step **waits** for a running action on the pane, at most 5 s (then `409 busy`, above); while a step holds the pane, every other
 action that takes the lock answers `409 busy-switching`, nothing sent, and the page's draft sync pushes again about 300 ms later.
@@ -1344,6 +1414,8 @@ Stop and the keys route take no lock. What a fit step holds the lock for (code a
 | take (0.5, F9: the page got focus, or a terminal has been away for `GROW_MS`, or a terminal resized a window nika did not; the watch, or a renew) | 3: a listing, `show-options -w window-size`, then `resize-window` to the panel (only when the plan resizes); no tag, zoom or layout call. **F15: a take that squeezes a window with several panes has 4**: the same listing and option read, then the layout read (`display-message … #{window_layout}`), then the resize | the read-back: a listing and the layout (lease file written with `resized: true` when it resized) |
 | refit (0.5, F2: the watch, or a renew that meets nika's own agent pane; the call counts below are for a split or an exit) | two turns of the lock. Restore: 5 after a split (a listing and the layout read, then size, option, untag), 6 after an agent pane exits (also focus). Acquire: 6, as above | R9 after the restore, the read-back after the acquire; 18 tmux calls after a split and 19 after an exit, the watch's own listing included (see "Refit" below) |
 | renew at the size nika holds (a heartbeat) | none (no lock) | none |
+| the holder's mark written again (0.6.0, FITB: the watch, every 5 s) | none: one `set-option -w ... @nika-fit` in the window queue, with no pane lock | none |
+| takeover of a stale mark with no lease file (0.6.0, FITB) | 3: a listing, `set-option -wu ... @nika-fit`, `set-option -wu ... window-size` (with a lease file it is the restore above) | a listing, then the acquire |
 
 Steps that find a change release in a separate turn of the lock (a renew that finds the user's change, an acquire that fails its
 read-back), so a lock is never held for two steps at once.
@@ -1353,7 +1425,7 @@ read-back), so a lock is never held for two steps at once.
 
 | Observation | Action |
 |---|---|
-| the window is not in the listing, or `@nika-fit` is not this lease's nonce | the lease is dropped: no tmux call (the window or the server is gone, ids may be reused), the file is removed |
+| the window is not in the listing, or the nonce in `@nika-fit` is not this lease's (0.6.0: the seconds after it are not compared) | the lease is dropped: no tmux call (the window or the server is gone, ids may be reused), the file is removed |
 | the pane is gone, left its window, or is not claude any more | released (no mark) |
 | only nika's own agent panes came or went (0.5, F2): the window size is what nika set, every row of the window parsed (the row count equals `window_panes`), each pane added has `@nika-role` `agent` or `sub-orchestrator`, and each pane that left was known as such | **refit**: released without a mark and fitted again at once (below) |
 | a pane was added, has no `@nika-role` yet, and the rest is explained as above | **wait**: nothing now, the first sighting is remembered; a look at least `WATCH_MS` (1000 ms) later that still sees an untagged new pane is a user change |
@@ -1368,7 +1440,7 @@ read-back), so a lock is never held for two steps at once.
 | (0.5, F9) a **TAKE** for a page with focus when 12 focus takes that resized the window have already happened on it in the last 60 000 ms (`TAKE_MAX` / `TAKE_SPAN_MS`) | no take: the lease stays as it is and a `terminal` lease answers `reason: switching` to the page with focus; the watch takes when the oldest of the 12 is 60 s old. A give is never limited; only a take for a page with focus that sent `resize-window` counts (not the unfocused take after `GROW_MS`, not a renew to a new panel size); the counts are in memory for at most 64 windows, the oldest dropped first |
 | the window size is not the size nika set (F4: not judged for a window nika did not resize while a terminal shows it or the lease is `terminal`: the window follows its terminal); the same panes but (several panes) the window unzoomed or another pane active; a pane left that was not nika's agent; a new pane still untagged after the grace; a row of the window that did not parse | released, mark `user-change` |
 | 15 s without a request for this pane (`LAPSE_MS`: the page is gone without a `DELETE`) | released (no mark); a lapsed lease is only released, never refitted, never waited for, never given a move (give or take) and (F4) never moved to or kept in the terminal form |
-| tmux answers that no server runs | every lease is dropped |
+| the listing fails, also with an answer that no tmux server runs (0.6.0, FITB: a refused connect does not prove that the windows are gone) | nothing: every lease and its file stay, and the next tick looks again |
 
 **Refit (0.5, F2; owner decisions 2026-11-15).** A pane of nika's own spawn can join a fitted window (since 0.5.4 only through a race between the
 spawn's read and its split, or a forged listing: a spawn never picks a window with `@nika-fit`, §3 "Placement"; before 0.5.4 the app's spawn gave
@@ -1453,7 +1525,7 @@ action: the saved size is the only size nika can name, and a lease nika did not 
 lease's window follows its terminal, so after a give its restore sends no resize, and a zoom-only window the user resized by hand is left
 alone); the saved window-level `window-size` back (unset again when it was unset); the saved layout, only
 when the layout is still the one nika left, the pane count is unchanged and the window is unzoomed; focus back to the pane that
-had it, only when that pane still exists and the focus still sits on the mirrored pane; the tag off; the lease file removed. One more read at the end logs a
+had it, only when that pane still exists and the focus still sits on the mirrored pane; the tag off; the lease file removed (0.6.0, FITB: only once the untag succeeded; a failed one keeps the file, and a restore whose first listing meets no tmux server changes nothing and keeps it). One more read at the end logs a
 difference (`nika: fit restore of @n differs after <step>`) and never retries. The size is compared only when nika holds a size it set and no
 terminal shows the window after the restore (F4, F9: after a give the window follows the terminal, and a window a terminal shows is not compared).
 
@@ -1490,7 +1562,7 @@ after a burst of beats still works. Answer `200 { "released": false }` when the 
 names it (no tmux call is made). Otherwise (0.5, F4; owner answer Q5, which fixes F2's leftover) the request waits its turn in the window's
 queue behind whatever runs there (a renew, a refit, a release) and releases **the lease the pane holds at its turn**, not the one it found when
 it arrived: a refit in front of it replaces the lease, and the new one must not stay held after the page has closed. The answer is then `200
-{ "released": true }` (the restore ran, or the lease was dropped because its window was gone, or the pane held none by then). A `DELETE` that
+{ "released": true }` (the restore ran, or the lease was dropped because its window was gone, or the pane held none by then; 0.6.0, FITB: also when no tmux server answered, and then the lease leaves memory and its file stays for the next start). A `DELETE` that
 meets a queued operation of its pane (a refit between its restore and its acquire holds no lease) also answers `released: true` and notes the
 window, even when that operation ends with no lease, so a late heartbeat within 2 s is blocked. `409 busy` when the pane's control lock stayed
 taken for more than 5 s (the lease is kept; the watch or the next request goes on); `502` / `503` when tmux could not be read (the lease is
@@ -1637,14 +1709,14 @@ page's next request `open: true`: the same `PUT`, body and answers as above, sen
 re-armed; a request in flight finishes first, then this one goes out). The page ends that ask in exactly one way: 200 with a fit answer (the
 panel closes on `fitted`, `zoomed` or `terminal`, else it is drawn again for the new state), 403 (everything stops, the chip hides), or any other status or
 a lost request (the panel shows "nika could not fit the window just now. It tries again within 5 seconds."; the page then treats the window as
-not yet opened, so the next heartbeat sends `open: true` again). `user-zoom`, `size-option` and `foreign-tag` have no action: the server refuses
+not yet opened, so the next heartbeat sends `open: true` again). `user-zoom`, `size-option`, `foreign-tag` and (0.6.0, FITB) `app` have no action: the server refuses
 `open: true` again for them (rows 5, 9 and 10 do not look at `open`), so a button would only fail; they recover on the next heartbeat once the
-user acts in tmux. `terminal` has no action either (0.5, F4, F9): `open: true` lands on `terminal` again while a terminal shows the window and the page
+user acts in tmux (`app`: once the other app gives the window back or its mark goes stale; the `foreign-tag` panel shows the command that takes off the mark and the `window-size` setting, with `-t <pane>` when the page has a pane id). `terminal` has no action either (0.5, F4, F9): `open: true` lands on `terminal` again while a terminal shows the window and the page
 has no focus (row 12 does not look at `open`); the way to the panel's size is a click into the session window, and the chip's panel says so (and that
 nika also sizes the window by itself after 30 s without a terminal). A state that follows a change of the page's focus is drawn but not announced a
 second time (`io.chip(view, { quiet: true })`: the chip, its title and its name still change); the answer to the user's own Fit again is always announced.
 
-Logging: nothing of the body, a layout or a nonce goes to a log or the console; errors carry the pane id, the window id, the step
+Logging: nothing of the body, a layout, a nonce or a mark's value goes to a log or the console; errors carry the pane id, the window id, the step
 name and the error code only. Both routes exist on the app tier only (the browser tier has no fit route, no tag read and no lease
 file).
 
@@ -2032,7 +2104,7 @@ one key the screen calls for; a Stop or End interrupt running, or its `Escape` s
 | question, multi-select, picks | one digit per box that differs (smallest first; a digit toggles and leaves the focus), then `Right` from an option row | `dialog-focus` (the focus is not on an option row); `dialog-touched` (text in Claude's text row that is not this request's: a request without `text` carries none) |
 | question, multi-select, `text` (last tab only) | the picks, `Down` to the text row, the text, `Down` to the button row, `Enter` there (it opens the review, it does not submit) | as above |
 | review, `submit` | `Enter`, only with the focus on `1. Submit answers` | `dialog-focus` |
-| plan, `choice` | the digit as text, with the focus not on the free-text option | `dialog-touched` (feedback typed in the free-text option); `dialog-focus` |
+| plan, `choice` | the digit as text, with the focus not on the free-text option. The "Switch model?" confirmation (0.6.0, R8) is answered the same way, digit `1` or `2`, with no free-text option; an unreadable Switch-model confirmation after the key is not gone (409 `dialog-unread`, see `claude-tui.md` section 13.11) | `dialog-touched` (feedback typed in the free-text option); `dialog-focus` |
 | `cancel` | `Escape`; in vim INSERT the first only leaves INSERT, and a second goes after 40 ms only once a fresh read shows INSERT gone | `dialog-focus` after two |
 | preview step, `focus` | no key when Claude's pointer is already on the option (`200 { "done": "focused" }`); else `Down` or `Up`, one per round, toward the option (from `Chat about this`: `Up`, which lands on the last option); each is proven by the next read (same step, pointer on the next option); a budget of the distance in keys (from Chat: `k − focus + 1`) | `dialog-focus` (budget used up, or the pointer was moved in the terminal); `not-taken` |
 | preview step, `{ view, picks: [n] }` | `Enter`, only with the pointer on option `n` (not on Chat) and the step's view equal to the request's `view`, compared again right before the key; it is proven by the strip alone (`moved`, as for any answer) | `dialog-focus` (the pointer is not on `n`, or is on Chat; nothing is moved for an answer: the page sends `focus` first); `preview-changed` |
@@ -2570,7 +2642,7 @@ the folder-picker flow once (`hooks.addProject()` in `public/app.js`), then the 
 | `${XDG_STATE_HOME \|\| ~/.local/state}/nika/` | 0700 | state dir |
 | `…/nika/projects/<key>/reports/` | 0700 | per agent: `<name>.brief.md` and `<name>.agent.json` (`{model, permissionMode, rc, role, parent, depth, compact}`, re-validated on read) written by `spawn`; `<name>.session` (UUID), `<name>.remote` (RC name or empty), `<name>.pane` (`$TMUX_PANE`, display only: never counted) written by `_run-agent` before claude starts and `<name>.rc` (claude's exit code, as in 0.1) after it exits; `<name>.md` written by the agent; `.last-pane` |
 | `…/nika/backups/<key>/<ISO>/<relPath>` | 0700 / 0600 | byte-for-byte copies taken by `rules apply` before each overwrite (`<ISO>` = `YYYYMMDDTHHMMSSZ`, plus `-<n>` for a second apply in the same second); the newest 10 folders per project are kept: after a successful apply `pruneBackups` removes the older ones, touching only stamp-named real directories owned by the user |
-| `…/nika/fit/fit-<nonce>.json` | 0700 / 0600 | the fit's lease (0.5, W7): exactly the keys `v nonce window pane panes zoomed0 active0 width0 height0 size0 layout0 layout1 cols rows resized userZoom at` (F4, F9: `sized`, `awayAt`, `focus`, `viewed`, the take counts and the `terminal` state are memory only and never in the file), written by `writeAtomic` before the first tmux change and after each resize, removed by `removeOwnFile` on release; `<nonce>` is 16 hex (`FIT_NONCE`); at most 20 files are read back at the app tier's start (when more match, `nika: fit recover read 20 of N lease files` is logged, counts only and never names; the rest stay on disk), each ≤ 16 KB through `fsafe`, every field shape-checked, and a file that does not parse is removed; a symlinked `fit/` folder is not followed |
+| `.../nika/fit/fit2-<nonce>.json` (0.6.0, FITB; an older nika's `fit-<nonce>.json` is only read and removed, never written) | 0700 / 0600 | the fit's lease (0.5, W7): exactly the keys `v nonce window pane panes zoomed0 active0 width0 height0 size0 layout0 layout1 cols rows resized userZoom at` (F4, F9: `sized`, `awayAt`, `focus`, `viewed`, the take counts and the `terminal` state are memory only and never in the file), written by `writeAtomic` before the first tmux change and after each resize, removed by `removeOwnFile` only once the mark is off the window, or a tmux server that answers shows the window gone or with another nonce (0.6.0: a failed untag, or no server, keeps the file); `<nonce>` is 16 hex (`FIT_NONCE`); at most 20 files of both names together are read back at the app tier's start (when more match, `nika: fit recover read 20 of N lease files` is logged, counts only and never names; the rest stay on disk), each at most 16 KB through `fsafe`, every field shape-checked, and a file that does not parse is removed; a symlinked `fit/` folder is not followed |
 | `…/nika/attachments/<key>/<id>.<ext>` | 0700 / 0600 | the files of the session window's attachments (0.5, W2; ADR 0016): `<key>` is the pane's `PROJECT_KEY` from nika's own snapshot, `<id>` 16 random hex, `<ext>` `png` `jpg` `gif` `webp` `pdf` or, for a text file, an extension from a fixed list (`txt` when the name's is not on it); the user's file name is never stored. Written by `writeAtomic` (0600) after the bytes were sniffed (type from the magic bytes, never from the name), removed by `removeOwnFile`. The root and each key folder must be real folders you own (`ensureDir`; a link or a foreign owner is `409 folder-unsafe`). The whole path must match `^/[A-Za-z0-9._/+-]{1,200}$` (`409 path-unusable` otherwise: it is pasted into Claude as one token). Pruned at start, every 24 h and before each save: a file older than `attachments.keepDays`, a left-over temp file older than 1 h, then the oldest first while the store holds more than 256 MiB or 500 files in all (a file younger than 1 h is never evicted: the next save refuses with `507 storage-full` instead), and an empty key folder; only names nika writes, in real folders you own, as regular single-link files you own. Unsent files also go at once on `DELETE …/attachments/:id` |
 
 `config.json` schema and defaults (unknown keys are dropped, wrong types fall back to the default; both produce a
@@ -2721,16 +2793,16 @@ multi-argument shell-commands (tmux execs them directly, no `sh -c`, T6).
 | send paste | `tmux -u load-buffer -b nika-<16 hex> -` (paste bytes on stdin; argv over ~16 KB fails with "command too long") then `tmux -u paste-buffer -p -d -b nika-<16 hex> -t %n`; on a paste failure `delete-buffer -b nika-<hex>` |
 | send key | `tmux -u send-keys -t %n -- <KEY_NAME>` |
 | focus | `tmux -u switch-client -t %n` / `select-window -t %n` / `select-pane -t %n` (0.1) |
-| fit: read all panes (0.5) | `tmux -u list-panes -a -F #{pane_id}\t#{window_id}\t#{window_panes}\t#{window_zoomed_flag}\t#{pane_active}\t#{window_width}\t#{window_height}\t#{pane_width}\t#{pane_height}\t#{pane_current_command}\t#{@nika-fit}\t#{@nika-role}\t#{window_active_clients}` (one call; the watch's only read; exactly 13 fields (0.5, F2: the 12th is the pane's role, kept as exact text and compared only with `agent` and `sub-orchestrator`; 0.5, F4: the 13th is the window's client count, digits 0–9999, compared only with 0, every kind of client counted), every field parsed strictly, a row that does not parse is dropped, a tag that is not 16 hex reads as foreign) |
+| fit: read all panes (0.5) | `tmux -u list-panes -a -F #{pane_id}\t#{window_id}\t#{window_panes}\t#{window_zoomed_flag}\t#{pane_active}\t#{window_width}\t#{window_height}\t#{pane_width}\t#{pane_height}\t#{pane_current_command}\t#{@nika-fit}\t#{@nika-role}\t#{window_active_clients}` (one call; the watch's only read; exactly 13 fields (0.5, F2: the 12th is the pane's role, kept as exact text and compared only with `agent` and `sub-orchestrator`; 0.5, F4: the 13th is the window's client count, digits 0 to 9999, compared only with 0, every kind of client counted), every field parsed strictly, a row that does not parse is dropped, (0.6.0, FITB) a tag that is neither 16 hex nor 16 hex, a dot and 1 to 12 digits reads as foreign) |
 | fit: layout | `tmux -u display-message -p -t @W -F #{window_layout}` (one line; kept only when it is printable ASCII, 1–8192 characters, no `#`) |
 | fit: window-size option | `tmux -u show-options -w -t @W window-size` → empty (unset) or `window-size <latest\|largest\|smallest\|manual>`; anything else is `blocked / size-option` |
-| fit: tag the window | `tmux -u set-option -w -t @W @nika-fit <nonce>` (16 hex from `crypto.randomBytes(8)`; a value, not a format) |
+| fit: tag the window | `tmux -u set-option -w -t @W @nika-fit <nonce>.<seconds>` (0.6.0, FITB: the nonce, 16 hex from `crypto.randomBytes(8)`, a dot and the unix time of the write, an integer from 0 to 999999999999; a value, not a format; at the take, and again every 5 s from the watch) |
 | fit: zoom or unzoom | `tmux -u resize-pane -Z -t %P` (a toggle on the window: run only after the zoom flag and the active pane were read) |
 | fit: size | `tmux -u resize-window -t @W -x <C> -y <R>` (digits, 1–10000; the panel's 40–400 × 10–200 or the window's saved size; also the one change of a take and of a give, 0.5 F9: no new argv shape) |
-| fit: window-size back | `tmux -u set-option -wu -t @W window-size` (it was unset) or `tmux -u set-option -w -t @W window-size <latest\|largest\|smallest\|manual>` (its saved value); also the second change of a give (0.5, F9) |
+| fit: window-size back | `tmux -u set-option -wu -t @W window-size` (it was unset; 0.6.0, FITB: also the second change of a takeover of a stale mark with no lease file) or `tmux -u set-option -w -t @W window-size <latest\|largest\|smallest\|manual>` (its saved value); also the second change of a give (0.5, F9) |
 | fit: layout back | `tmux -u select-layout -t @W -- <layout>` (the saved layout with the 3.8 `,"a":…` and `,"l":…` markers removed, so focus does not move; only when the layout is still the one nika left; also, 0.5 F15, the give of a squeezed window: the layout read inside the lock right before the squeeze, from tmux's own output, never from a request; no new argv shape) |
 | fit: focus back | `tmux -u select-pane -t %A` (the pane that was active before the zoom; also in the restore of a refit after an agent pane exits, not after a split) |
-| fit: untag | `tmux -u set-option -wu -t @W @nika-fit` (only in a release that read the tag back as nika's nonce) |
+| fit: untag | `tmux -u set-option -wu -t @W @nika-fit` (only in a release that read the tag back as nika's nonce, or (0.6.0, FITB) in a takeover of a stale mark, right after a listing inside the pane lock shows exactly the value judged stale) |
 
 The fit's `@W` is a window id (`WINDOW_ID`, `^@\d{1,6}$`) and `%P`, `%A` are pane ids (`PANE_ID`), all read from tmux's own listing in the
 same call and never from a request; the request supplies only `<C>` and `<R>` as integers checked at the route (and again in

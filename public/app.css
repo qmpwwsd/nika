@@ -77,7 +77,8 @@ kbd { font: var(--fs-cap)/1 var(--mono); padding: 2px 5px; border: 1px solid var
 .field.wide { max-width: 420px; }
 .help { margin: 0; color: var(--text-muted); font-size: var(--fs-small); }
 .err { margin: 0; display: flex; gap: 6px; align-items: flex-start; color: var(--danger); font-size: var(--fs-small); font-weight: 600; }
-.err::before { content: "!"; flex: none; display: inline-grid; place-items: center; width: 14px; height: 14px; margin-top: 1px; border-radius: 50%; background: var(--danger); color: var(--surface); font-size: 10px; }
+/* 0.6.0 (LC): the second content line gives the "!" empty alternative text, so it is drawn and never read; an engine without that syntax keeps the first */
+.err::before { content: "!"; content: "!" / ""; flex: none; display: inline-grid; place-items: center; width: 14px; height: 14px; margin-top: 1px; border-radius: 50%; background: var(--danger); color: var(--surface); font-size: 10px; }
 input[type="text"], input[type="search"], input[type="number"], select, textarea {
   min-height: var(--h-ctl-lg); padding: 4px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-md);
   background: var(--surface); color: var(--text); width: 100%;
@@ -149,49 +150,20 @@ legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
 
 /* ---------- shell: sidebar + main ---------- */
 .app { display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); height: 100vh; }
+/* 0.6.0 (LC): the shell is not drawn or read until boot() names the tier, so the page never lays out as the other one */
+body:not([data-tier]) .app { visibility: hidden; }
 body[data-tier="browser"] .app { grid-template-columns: minmax(0, 1fr); }
-.side { display: flex; flex-direction: column; min-height: 0; background: var(--bg-alt); border-right: 1px solid var(--line); }
-.brand { display: flex; align-items: center; gap: 8px; padding: 14px 14px 10px; }
-.brand .logo, .brand-inline .logo { width: 20px; height: 20px; fill: none; stroke: var(--text); stroke-width: 2; }
-.brand .logo circle:first-child, .brand-inline .logo circle:first-child { fill: var(--text); }
-.brand b { font-size: var(--fs-h2); letter-spacing: -0.01em; }
-.brand span { color: var(--text-muted); font-size: var(--fs-small); }
+.brand-inline .logo { width: 20px; height: 20px; fill: none; stroke: var(--text); stroke-width: 2; }
+.brand-inline .logo circle:first-child { fill: var(--text); }
 .brand-inline { display: inline-flex; align-items: center; gap: 8px; }
 .brand-inline b { font-size: var(--fs-h2); }
-.nav { display: grid; gap: 1px; padding: 0 8px; }
-.nav a, .side-projects a { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 8px; border-radius: var(--r-md); color: var(--text); text-decoration: none; }
-.nav a:hover, .side-projects a:hover { background: var(--surface-3); }
-.nav a[aria-current], .side-projects a[aria-current] { background: var(--surface); box-shadow: var(--elev-1); font-weight: 600; }
-.nav kbd { margin-left: auto; }
-.side-h { display: flex; align-items: center; justify-content: space-between; padding: 16px 8px 4px 16px; }
-.side-h h2 { margin: 0; font-size: var(--fs-small); font-weight: 600; color: var(--text-muted); }
-.side-projects { position: relative; list-style: none; margin: 0; padding: 0 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; overflow: auto; min-height: 0; align-content: start; }
-.side-projects .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.side-hint { padding: 2px 16px 6px; font-size: var(--fs-small); color: var(--text-muted); }
-.side-hint p { margin: 0; }
-.side-det { display: flex; flex-direction: column; min-height: 0; }
-.side-sub { margin: 0; padding: 12px 16px 4px; font-size: var(--fs-small); font-weight: 600; color: var(--text-muted); }
-.side-projects li.has-act { display: flex; align-items: center; gap: 2px; }
-.side-projects li.has-act a { flex: 1; min-width: 0; }
-.side-projects li.has-act .btn { flex: none; }
-.side-more .btn { width: 100%; justify-content: flex-start; color: var(--text-muted); }
-.mono-av { flex: none; width: 20px; height: 20px; border-radius: 5px; display: grid; place-items: center; font-size: 10px; font-weight: 700; background: var(--surface-3); color: var(--text-muted); }
-.cnt { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-small); font-variant-numeric: tabular-nums; color: var(--text-muted); }
-.cnt[data-s="attn"] { color: var(--attn); font-weight: 700; }
-.cnt[data-s="attn"]::before { content: ""; width: 7px; height: 7px; transform: rotate(45deg); background: currentColor; }
-.side-foot { margin-top: auto; padding: 10px 16px 12px; border-top: 1px solid var(--line); font-size: var(--fs-small); color: var(--text-muted); display: grid; gap: 2px; }
-.side-foot .env { display: grid; gap: 2px; }
-.side-foot > .btn { justify-self: start; margin: 6px 0 0 -6px; }
-.env-ok::before, .env-bad::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: var(--busy); vertical-align: 1px; }
-.env-bad { color: var(--danger); font-weight: 600; }
-.env-bad::before { background: var(--danger); border-radius: 1px; transform: rotate(45deg); }
 .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .screen { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 52px; padding: 8px var(--sp-4); border-bottom: 1px solid var(--line); background: var(--surface); }
 .bar h1 { margin: 0; font-size: var(--fs-h1); letter-spacing: -0.01em; min-width: 0; overflow-wrap: anywhere; }
 .bar .sub { margin: 0; color: var(--text-muted); }
 .bar-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.bar-end { display: flex; align-items: center; gap: 8px 12px; }   /* the project page: Settings and Show ended wrap together */
+.bar-end { display: flex; align-items: center; gap: 8px 12px; }   /* Show ended and Show removed wrap together, on the project page with Settings too */
 #proj-settings { display: contents; }   /* the host adds no box, so a hidden button leaves no gap */
 /* Every scroll container is also a containing block (position: relative), so absolutely positioned descendants
    such as .sr-only labels stay inside it. Otherwise they anchor to the page, the page grows as tall as the list and
@@ -256,8 +228,10 @@ body[data-tier="app"] .row { grid-template-columns: 104px 128px minmax(232px, 1.
 .tree-orphan { flex: 0 20 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-cap); color: var(--text-muted); }   /* gives way before the name does */
 .c-name { display: flex; align-items: center; gap: 6px; min-width: 0; container: cname / inline-size; }
 .c-name .tag { flex: none; }
+/* 0.6.0 (LC): the @container widths of this file (cname, cwhat, the three of rows, setmain) are in rem, px / 16: under page zoom WebKit
+   compares the zoomed width of a container with a raw px length, so a px query switched at the wrong CSS width. 1rem is 16 px here. */
 /* the long role word ("sub-orchestrator", about 120 px) needs about 270 px with the indent, the fold button and a name of 8 letters; below that the short word shows */
-@container cname (max-width: 269px) {
+@container cname (max-width: 16.8125rem) {
   .c-name .tag .tag-l { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }   /* still read by screen readers */
   .c-name .tag .tag-s { display: inline; }
 }
@@ -273,7 +247,7 @@ a.name:hover { text-decoration: underline; }
 .row[data-s="attn"] .proj-chip + .proj-chip { flex-shrink: 300; }   /* "under <parent>" gives way before the project name */
 .branch { flex: 0 100 auto; min-width: 10ch; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-cap); color: var(--text-muted); background: var(--surface-2); border: 1px solid var(--line); padding: 1px 5px; border-radius: var(--r-sm); }
 /* below 14ch of attention text + the gap + the chip's floor (10ch, about 66 px) there is no room for the branch chip, and the "under <parent>" chip is the first to go (its title and the tree say it): the text gets the cell (the session window shows the branch) */
-@container cwhat (max-width: 188px) { .branch, .proj-chip + .proj-chip { display: none; } }
+@container cwhat (max-width: 11.75rem) { .branch, .proj-chip + .proj-chip { display: none; } }
 .c-act, .c-pane { color: var(--text-muted); font-size: var(--fs-small); text-align: right; }
 .c-pane { font-family: var(--mono); }
 .c-model { min-width: 0; }
@@ -296,7 +270,7 @@ details.ended > summary:hover { color: var(--text); }
 .no-agents { padding: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: var(--text-muted); container-type: normal; }
 .no-agents > span { flex: 1; min-width: 160px; }
 .stale .rows { opacity: 0.6; }
-@container rows (max-width: 860px) {
+@container rows (max-width: 53.75rem) {
   .row { grid-template-columns: 22px minmax(208px, 1.1fr) 56px minmax(0, 2fr) 52px 32px; }
   body[data-tier="app"] .row { grid-template-columns: 22px 24px minmax(208px, 1.1fr) 56px minmax(0, 2fr) 52px 32px; }
   .c-ctx .ctx-bar { display: none; }
@@ -311,7 +285,7 @@ details.ended > summary:hover { color: var(--text); }
   .row[data-depth="3"] .elbow { margin-left: 16px; }
 }
 /* the app tier's wide grid needs 864 px (its floors add up to 748 + 8 gaps + the padding), so it hands over to the narrow grid at 1010 px: from there up the what cell is at least 147 px; the same rules as the 860 block, app tier only */
-@container rows (max-width: 1010px) {
+@container rows (max-width: 63.125rem) {
   body[data-tier="app"] .row { grid-template-columns: 22px 24px minmax(208px, 1.1fr) 56px minmax(0, 2fr) 52px 32px; }
   body[data-tier="app"] .c-ctx .ctx-bar { display: none; }
   body[data-tier="app"] .row .st-l { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -324,7 +298,7 @@ details.ended > summary:hover { color: var(--text); }
   body[data-tier="app"] .row[data-depth="2"] .elbow { margin-left: 4px; }
   body[data-tier="app"] .row[data-depth="3"] .elbow { margin-left: 16px; }
 }
-@container rows (max-width: 600px) {
+@container rows (max-width: 37.5rem) {
   .row { column-gap: 6px; grid-template-columns: 22px minmax(0, 1fr) 56px 40px 32px; }
   body[data-tier="app"] .row { grid-template-columns: 22px 24px minmax(0, 1fr) 56px 40px 32px; }
   .row .c-what { grid-column: 2 / -1; grid-row: 2; }
@@ -343,6 +317,7 @@ details.ended > summary:hover { color: var(--text); }
 .menu-vals button { white-space: nowrap; }   /* a value menu (New agents card): "Use Settings" and its chip stay on one line; row menus still wrap long names */
 .menu button:hover, .menu a:hover { background: var(--surface-2); }
 .menu li.grp { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; }   /* a rule above the item that starts a group */
+.menu li.menu-head { margin: 6px 0 2px; padding: 0 10px; font-size: var(--fs-small); font-weight: 600; letter-spacing: 0.02em; color: var(--text-muted); }   /* 0.6.0 (PSUX): a group's label, not a control */
 .menu [aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }   /* a disabled item still answers with its reason */
 .menu-val { font-weight: 600; padding: 0 6px 0 8px; }   /* a menu button that shows the current value (the project page's New agents card) */
 .menu-val .ic { color: var(--text-muted); }
@@ -387,6 +362,12 @@ dialog.sheet { margin: 0 0 0 auto; height: 100vh; max-height: 100vh; width: min(
 dialog.sheet .grid2 { grid-template-columns: minmax(0, 1fr); }
 dialog.sheet[open] { display: flex; flex-direction: column; animation: sheet-in var(--dur-3) var(--ease); }
 .dlg-form { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+/* 0.6.0 (DLG): the ask bar of a dialog that holds typing (Spawn, Models, SKILL.md): above the footer, shown on a click outside (dom.js wireOutsideClose) */
+.dlg-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--idle-soft); }
+.dlg-ask[hidden] { display: none; }
+.dlg-ask p { margin: 0; display: flex; align-items: center; gap: 6px; color: var(--text); font-weight: 600; }
+.dlg-ask .ic { color: var(--idle); }
+.dlg-ask-acts { display: flex; gap: 8px; margin-left: auto; }
 @keyframes sheet-in { from { transform: translateX(24px); opacity: 0; } }
 dialog.dlg-report { width: min(900px, calc(100vw - 32px)); }
 .report-body { position: relative; margin: 0; padding: 14px 16px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: calc(100vh - 140px); overflow: auto; font-size: var(--fs-term); }
@@ -440,31 +421,63 @@ dialog.dlg-models { width: min(480px, calc(100vw - 32px)); }
 dialog.dlg-models[open] { display: flex; flex-direction: column; }
 .md-fields { display: grid; gap: 16px; }
 
-/* ---------- choose plugins dialog (docs/design/spec.md 3.15): only the list scrolls ---------- */
-dialog.dlg-plugins { width: min(560px, calc(100vw - 32px)); height: min(640px, calc(100vh - 32px)); }
+/* ---------- plugins and skills dialog (0.6.0 (PS, P2a); design-060-ps.md 6.2): the body scrolls between the head and the foot ---------- */
+dialog.dlg-plugins { width: min(960px, calc(100vw - 32px)); height: min(720px, calc(100vh - 32px)); }
 dialog.dlg-plugins[open] { display: flex; flex-direction: column; }
-.pl-main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; }
-.pl-main .search { width: 100%; flex: none; }
-.pl-main .help { flex: none; }
-.plug-box { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
-.plug-list { position: relative; min-height: 0; overflow: auto; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2px; padding: 4px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
-.plug-list > p { margin: 0; padding: 8px; overflow-wrap: anywhere; }
-.plug-list > .btn { justify-self: start; margin-left: 8px; }
-.plug-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: 32px; padding: 4px 8px; border-radius: var(--r-sm); }
-.plug-row:hover { background: var(--surface-2); }
-.plug-row[data-on="true"] { background: var(--accent-soft); }
-.plug-row input { margin: 0; }
-.plug-n { font-family: var(--mono); font-size: var(--fs-small); overflow-wrap: anywhere; }
-.plug-row .onoff { color: var(--accent); }
-.plug-miss { display: flex; align-items: center; gap: 4px; margin-top: 2px; font-family: var(--font); font-weight: 600; }
-.plug-miss .ic { flex: none; color: var(--idle); }
+/* 0.6.0 (PSUX): two tabs under the head, one list per tab; the body scrolls and keeps room above a focused row for the sticky bar and header row (WCAG 2.4.11) */
+.ps-tabs { display: flex; gap: 4px; padding: 0 var(--sp-4); border-bottom: 1px solid var(--line); }
+.ps-tabs [role="tab"] { border-radius: var(--r-sm) var(--r-sm) 0 0; color: var(--text-muted); }
+.ps-tabs [role="tab"][aria-selected="true"] { color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.ps-tabn { font-weight: 400; font-variant-numeric: tabular-nums; color: var(--text-muted); }
+dialog.dlg-plugins .dlg-body { padding-top: 0; scroll-padding-top: 96px; }
+dialog.dlg-plugins .ps-host { margin-top: 16px; }
 
 /* ---------- settings ---------- */
-.set-grid { display: grid; grid-template-columns: 180px minmax(0, 640px); gap: var(--sp-6); padding: var(--sp-4) var(--sp-4) 96px; }
-.set-index { position: sticky; top: 16px; align-self: start; display: grid; gap: 1px; }
-.set-index a { color: var(--text-muted); text-decoration: none; padding: 4px 8px; border-radius: var(--r-sm); min-height: 28px; display: flex; align-items: center; }
+/* 0.6.0 (PSUX, design-060-psux 1.5): one page at a time, picked from a 160 px list beside it; the Save bar is the screen's footer */
+.set-grid { display: grid; grid-template-columns: 160px minmax(0, 760px); gap: var(--sp-6); padding: var(--sp-4) var(--sp-4) var(--sp-6); }
+.set-index { position: sticky; top: 16px; align-self: start; display: grid; gap: 0; }
+.set-index ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+/* 0.6.0 (LC): a group's header reads as a header, not as an item (owner: "Header + indented items"): --text colour, space above it, its
+   words at the left edge. The group's items hang right of a 1 px guide line at that edge, and the current item's accent bar sits on it */
+.set-grp { margin: var(--sp-4) 0 2px; padding: 0 8px 0 0; font-size: var(--fs-small); font-weight: 600; letter-spacing: 0.02em; color: var(--text); }
+.set-index a { color: var(--text-muted); text-decoration: none; padding: 4px 8px 4px 11px; border-radius: var(--r-sm); min-height: 28px; display: flex; align-items: center; gap: 6px; }
 .set-index a:hover { color: var(--text); background: var(--surface-3); }
-.set-sec { padding: 0 0 var(--sp-6); margin-bottom: var(--sp-6); border-bottom: 1px solid var(--line); display: grid; gap: 14px; scroll-margin-top: 16px; }
+.set-index a[aria-current="page"] { color: var(--text); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+.set-index ul[aria-labelledby] { border-left: 1px solid var(--line-strong); }
+.set-index ul[aria-labelledby] a { padding-left: 10px; }
+.set-index ul[aria-labelledby] a[aria-current="page"] { margin-left: -1px; padding-left: 11px; }
+/* a page's marker: its own icon, words for a screen reader and a title, and its own colour (Unsaved / Needs a fix) */
+/* 0.6.0 (PSUX): the icon takes no pointer events, so a press on it is a press on the link: the icon can be swapped between mousedown
+   and mouseup (a corrected field being left), and the link still gets its click */
+.set-mark { width: 14px; height: 14px; flex: none; margin-left: auto; color: var(--accent); pointer-events: none; }
+.set-mark[data-k="err"] { color: var(--danger); }
+.set-sec { display: grid; gap: 14px; }
+/* the narrow column's "Section: <page>" menu (owner 2026-12-01): shown instead of the list below a 520 px Settings column, measured on
+   the scroll area itself (a container), not on the window, so the sidebar's width and the zoom both count */
+/* 0.6.0 (PSUX): the Save bar sits outside this scroll area, so below a focused field it keeps only the focus ring's reach (--sp-1:
+   2px outline, 2px offset); .scroll's 64px left too little room to show the whole field in a short area (200 % zoom) */
+#set-scroll { container: setmain / inline-size; scroll-padding-bottom: var(--sp-1); scroll-padding-top: 96px; }   /* 0.6.0 (PSUX): room above a focused list row for the filter bar and the header row that stick */
+.set-secmenu { display: none; margin: 0 0 var(--sp-4); }
+.set-secmenu .menu-wrap { max-width: 100%; }
+.set-secmenu .menu-val { max-width: 100%; white-space: normal; flex-wrap: wrap; justify-content: flex-start; text-align: left; padding-block: 4px; }   /* "Section: <page>" and its marker wrap inside a narrow column */
+/* 0.6.0 (LC): the menu shows its groups as the list does: the header in --text with space above, the group's items right of a guide line */
+.set-secmenu .menu li.menu-head { margin-top: var(--sp-4); color: var(--text); }
+.set-secmenu .menu li.menu-head ~ li:not(.menu-head) { margin-left: 10px; border-left: 1px solid var(--line-strong); }
+/* 0.6.0 (LC): no taller than the room under its button (settings.js capMenu), so the scroll area cuts none of it off. The 5 px
+   at both edges hold a focus ring's 4 px reach, and 1 px for the rounding of a zoomed page. */
+.set-secmenu .menu { position: absolute; overflow-y: auto; padding-block: 5px; scroll-padding-block: 5px; }
+/* 0.6.0 (LC): a capped menu keeps the wheel, also when its whole list fits; an uncapped one passes it to the area, whose
+   scroll is the only way to reach the items past its edge */
+.set-secmenu .menu[data-capped] { overscroll-behavior: contain; }
+.set-mk { display: inline-flex; align-items: center; gap: 4px; font-weight: 400; color: var(--accent); }
+.set-mk[data-k="err"] { color: var(--danger); }
+.set-mk .ic { width: 14px; height: 14px; flex: none; color: inherit; }   /* not .menu-val .ic's muted grey: the marker keeps its colour */
+.menu .set-mk { margin-left: auto; }
+@container setmain (max-width: 32.4375rem) {
+  .set-grid { grid-template-columns: minmax(0, 1fr); }
+  .set-index { display: none; }
+  .set-secmenu { display: block; }
+}
 .set-sec h2 { margin: 0; font-size: var(--fs-h2); }
 .set-sec > p { margin: -8px 0 0; color: var(--text-muted); }
 .err-sum { margin: 0 0 var(--sp-4); }
@@ -474,7 +487,10 @@ dialog.dlg-plugins[open] { display: flex; flex-direction: column; }
 .onoff-st[data-on="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-line); }
 .onoff-st[data-on="false"] { color: var(--text-muted); border: 1px dashed var(--line-strong); }
 .onoff-st .ic { width: 14px; height: 14px; }
-.savebar { position: sticky; bottom: 0; display: flex; align-items: center; gap: 8px; padding: 10px var(--sp-4); background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -8px 16px -12px rgb(0 0 0 / 30%); }
+/* 0.6.0 (PSUX): the screen's footer, under the scroll area, so it never covers a focused field; it names the pages with edits */
+.savebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px var(--sp-4); background: var(--surface); border-top: 1px solid var(--line); }
+.savebar .where { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
+.savebar .btn.link { min-height: 24px; padding: 0 2px; }
 
 /* ---------- window width (the app's minimum window is 720 x 480) ---------- */
 /* the list sits beside the cards only while it is 424 px wide or more: its rows (the 600 px grid) need a 198 px name cell for a sub-orchestrator row;
@@ -485,23 +501,9 @@ dialog.dlg-plugins[open] { display: flex; flex-direction: column; }
   .btn.setup-open { display: inline-flex; }
 }
 @media (max-width: 900px) {
-  .app { --side-w: var(--side-rail); }
-  .side .label, .side .side-h h2, .side .side-sub, .side .side-hint, .brand b, .brand span, .nav kbd, .side-foot .long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  .side-h { justify-content: center; padding: 12px 0 4px; }
-  .nav a, .side-projects a { justify-content: center; padding: 0; position: relative; min-height: 36px; }
-  .side-projects .cnt { position: absolute; top: 2px; right: 6px; }
-  .side-projects li.has-act .btn { display: none; } /* the rail keeps one "+": the header's opens the same folder picker */
-  .side-more .btn { justify-content: center; padding: 0; font-size: var(--fs-small); } /* "12 more" fits the 60 px rail */
-  .side-det { margin-top: 6px; border-top: 1px solid var(--line); }
-  .side-projects .cnt:not([data-s="attn"]) { display: none; }
-  .brand { justify-content: center; padding: 14px 0; }
-  .side-foot { padding: 10px 0; text-align: center; }
-  .side-foot > .btn { justify-self: center; margin-left: 0; }
   .grp-actions .btn .lbl { display: none; }
   .grp-actions .btn { width: var(--h-ctl); padding: 0; }
   .search { width: 160px; }
-  .set-grid { grid-template-columns: minmax(0, 1fr); }
-  .set-index { display: none; }
   .grid2, .seg-cards { grid-template-columns: 1fr; }
   .rules-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .files { grid-auto-flow: column; grid-auto-columns: minmax(180px, 1fr); overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
@@ -517,6 +519,8 @@ dialog.dlg-plugins[open] { display: flex; flex-direction: column; }
 .rm-line .ic { color: var(--rm); flex: none; }
 .rm-line .rm-text { overflow-wrap: anywhere; }
 #proj-agents > .rm-line { margin: var(--sp-3) 0 0; }
+.rm-show .ic { color: var(--rm); }   /* 0.6.0 (RMV): the top bar's Show removed button */
+.rm-host { display: contents; }   /* no box of its own: the .bar-end gap places the button like Show ended */
 dialog.dlg-removed { width: min(560px, calc(100vw - 32px)); }
 dialog.dlg-removed[open] { display: flex; flex-direction: column; }
 .dlg-removed h3 { margin: 0; font-size: var(--fs-body); color: var(--rm); }
@@ -533,3 +537,207 @@ dialog.dlg-removed[open] { display: flex; flex-direction: column; }
   .rm-item { flex-wrap: wrap; }
   .rm-item .btn { margin-left: 0; }
 }
+
+/* ---------- plugins and skills (0.6.0 (PS, P2a), (PSUX)): the list table with its bars and pages, state chips, the project dialog and the details dialog ---------- */
+/* the list host (a Settings page, a tab of the project dialog) is its own width container: every width step below is in rem on it, so the sidebar and the zoom both count */
+/* grid-template-columns: minmax(0, 1fr): the one column may shrink below its content, so a nowrap cell can never widen the page (200 % zoom on 720 x 480, PSUX-2b) */
+.ps-host { container: pshost / inline-size; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); min-width: 0; }
+.ps-sum { margin: 0; font-size: var(--fs-small); color: var(--text-muted); }
+.ps-sumrow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); }
+
+/* the filter bar sticks at the top of its scroll area: one 44px row from a 520px list up, two rows below it */
+.ps-filter { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--sp-2); min-height: 44px; background: var(--bg); }
+.dlg-plugins .ps-filter { background: var(--surface); }
+.ps-qrow { display: flex; flex: 1 1 12rem; align-items: center; gap: var(--sp-2); min-width: 0; }
+.ps-filter .search { flex: 1 1 auto; width: auto; min-width: 0; }
+.ps-sel { display: inline-flex; }
+.ps-filter select { width: auto; min-height: var(--h-ctl); padding: 0 8px; }
+.ps-sortctl { display: none; }
+.ps-sortbtn { gap: 6px; }
+.ps-sortbtn .ic { width: 14px; height: 14px; }
+.ps-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0; font-size: var(--fs-small); color: var(--text-muted); }
+.ps-resort { min-height: 24px; padding: 0 4px; }
+.ps-resort .ic { width: 14px; height: 14px; }
+.ps-nomatch { display: grid; justify-items: start; gap: var(--sp-2); }
+
+/* the table: a native table, sorted by its header buttons; its header row sticks under the filter bar */
+.ps-table { width: 100%; border: 1px solid var(--line); border-radius: var(--r-md); border-collapse: separate; border-spacing: 0; background: var(--surface); }
+.ps-table th, .ps-table td { padding: 4px 8px; text-align: left; vertical-align: middle; border-top: 1px solid var(--line); font-weight: 400; }
+.ps-table tr > :first-child { padding-left: 12px; }
+.ps-table tr > :last-child { padding-right: 8px; }
+.ps-table thead th { position: sticky; top: 44px; z-index: 2; height: 32px; border-top: 0; background: var(--surface-2); font-size: var(--fs-small); font-weight: 600; color: var(--text-muted); white-space: nowrap; }
+.ps-host[data-filter="off"] .ps-table thead th { top: 0; }
+.ps-table thead th:first-child { border-top-left-radius: calc(var(--r-md) - 1px); }
+.ps-table thead th:last-child { border-top-right-radius: calc(var(--r-md) - 1px); }
+.ps-sort { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 4px; margin-left: -4px; border: 0; border-radius: var(--r-sm); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.ps-sort:hover { background: var(--surface-3); color: var(--text); }
+.ps-sort .ic { width: 14px; height: 14px; }
+th[aria-sort] .ps-sort { color: var(--text); }
+th[aria-sort] .ps-sort .ic, th[aria-sort] .ps-dir { color: var(--accent); }
+th[aria-sort="ascending"] .ps-sort .ic { transform: rotate(180deg); }
+.ps-dir { font-weight: 400; }
+.col-name { width: 100%; }
+.col-mkt, .col-src { width: 1%; white-space: nowrap; font-size: var(--fs-small); color: var(--text-muted); }
+td.col-mkt { font-family: var(--mono); }
+.col-state { width: 1%; white-space: nowrap; }
+.col-act { width: 1%; text-align: right; }
+
+/* the name cell: the name (mono), a skill's menu name and its one-line description, then the exception chips */
+.ps-namecell { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; }
+.ps-nm { font-family: var(--mono); font-size: var(--fs-body); color: var(--text); overflow-wrap: anywhere; }
+.ps-mn { font-family: var(--mono); font-size: var(--fs-small); color: var(--text-muted); }
+.ps-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+/* width 0 + min-width 100%: a description never widens the column; it takes the cell's width and ends in an ellipsis */
+.ps-desc { display: block; flex: 1 0 100%; width: 0; min-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-small); color: var(--text-muted); }
+.ps-fold { display: none; font-size: var(--fs-small); color: var(--text-muted); }
+.ps-namecell .chip { font-family: var(--font); gap: 4px; min-height: 22px; }
+.ps-namecell .chip .ic { width: 14px; height: 14px; }
+/* the Configure button: its own last column, the same x on every row */
+.ps-cfg .ic { color: var(--text-muted); }
+.ps-cfg:hover .ic { color: var(--text); }
+
+/* plugin skills: a band, then one collapsed group per plugin; a skill of an open group is indented under its toggle */
+.ps-band th { background: var(--surface-2); font-size: var(--fs-small); color: var(--text-muted); font-weight: 400; }
+.ps-band b { color: var(--text); font-weight: 600; }
+.ps-tog { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.ps-tog .ic { width: 14px; height: 14px; color: var(--text-muted); }
+.ps-tog[aria-expanded="false"] > .ic { transform: rotate(-90deg); }
+.ps-tog .ps-gcount { font-size: var(--fs-small); color: var(--text-muted); }
+.ps-tog .ps-gend { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-small); color: var(--text-muted); }
+.ps-plgrp .ps-row th { padding-left: 34px; }
+
+/* the pages bar under the table, and the footnotes */
+.ps-pages { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); font-size: var(--fs-small); color: var(--text-muted); }
+.ps-per { display: inline-flex; align-items: center; gap: 6px; }
+.ps-per select { width: auto; min-height: var(--h-ctl); padding: 0 8px; color: var(--text); }
+.ps-range { margin: 0; }
+.ps-pgs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 0 0 0 auto; padding: 0; list-style: none; }
+.ps-pg { min-width: var(--h-ctl); padding: 0 6px; font-variant-numeric: tabular-nums; color: var(--text); }
+.ps-pg[aria-current="page"] { position: relative; background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+.ps-pg[aria-current="page"]::after { content: ""; position: absolute; inset: 2px; border: 1px solid var(--accent); border-radius: 3px; pointer-events: none; }
+.ps-step[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.ps-prev .ic { transform: rotate(90deg); }
+.ps-next .ic { transform: rotate(-90deg); }
+.ps-gap { display: inline-flex; min-width: 16px; justify-content: center; }
+.ps-notes { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: var(--fs-small); color: var(--text-muted); }
+.ps-notes li { display: flex; gap: 6px; align-items: flex-start; }
+.ps-notes .ic { width: 14px; height: 14px; flex: none; margin-top: 1px; }
+
+/* width steps, by the list's own width (design-060-psux.md 2.5): only whole columns, the fold, the filter bar and the stickiness change */
+@container pshost (width < 32.5rem) {
+  .ps-filter { flex-wrap: wrap; }
+  .ps-qrow { flex: 1 0 100%; }
+  .ps-sel { flex: 1 1 0; min-width: 0; }
+  .ps-filter select { width: 100%; min-width: 0; }
+  .ps-table thead th { position: static; }
+  .ps-host[data-level="settings"] :is(.col-mkt, .col-src) { display: none; }
+  .ps-host[data-level="settings"] .ps-fold { display: inline; }
+  .ps-host[data-level="settings"] .ps-sortctl { display: block; }
+}
+@container pshost (width < 40rem) {
+  .ps-host[data-level="project"] :is(.col-mkt, .col-src) { display: none; }
+  .ps-host[data-level="project"] .ps-fold { display: inline; }
+  .ps-host[data-level="project"] .ps-sortctl { display: block; }
+}
+@container pshost (width < 25rem) { .ps-host[data-level="settings"] .ps-filter { position: static; } }
+@container pshost (width < 32.5rem) { .ps-host[data-level="project"] .ps-filter { position: static; } }
+.ps-status, .ps-alert { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: var(--fs-small); }
+.ps-alert { color: var(--danger); }
+.ps-st { display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 0 7px 0 5px; border-radius: var(--r-sm); font-size: var(--fs-small); font-weight: 700; border: 1px solid transparent; white-space: nowrap; }
+.ps-st .ic { width: 14px; height: 14px; flex: none; }
+.ps-st[data-st="on"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-line); }
+.ps-st[data-st="off"] { color: var(--text-muted); border: 1px dashed var(--line-strong); }
+.ps-st[data-st="name-only"] { color: var(--fit-fill); background: var(--fit-fill-soft); border-color: var(--fit-fill-line); }
+.ps-st[data-st="user-invocable-only"] { color: var(--fit-set); background: var(--fit-set-soft); border-color: var(--fit-set-line); }
+.ps-st[data-st="unset"] { color: var(--text); background: var(--surface-2); border-color: var(--line-strong); }
+.ps-st[data-st="inherit"] { color: var(--text-muted); background: var(--surface-2); border-color: var(--line); }
+.ps-pair { display: inline-flex; align-items: center; gap: 2px; }
+/* the state switcher (0.6.0, PSUX-2b, design 3.1, 3.2): one radio group of native radios; the radio covers its segment and is invisible, the face is drawn */
+.ps-sw { display: inline-flex; flex-wrap: nowrap; gap: 1px; max-width: 100%; vertical-align: middle; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--line); }
+.ps-sw[aria-busy="true"] { cursor: progress; }
+.ps-seg { position: relative; display: flex; flex: 1 1 auto; min-width: 0; cursor: pointer; }
+.ps-seg input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; z-index: 1; cursor: inherit; }
+.ps-face { position: relative; display: inline-flex; flex: 1 1 auto; align-items: center; justify-content: center; gap: 4px; min-height: 26px; padding: 0 6px; background: var(--surface); color: var(--text-muted); font-size: var(--fs-small); white-space: nowrap; }
+.ps-face .ic { width: 14px; height: 14px; flex: none; }
+.ps-seg .spin { width: 14px; height: 14px; flex: none; }
+/* a label keeps the width of its bold form, so a picked segment never changes width (the alt-text line keeps the copy out of the accessibility tree) */
+.ps-lab { display: inline-flex; flex-direction: column; align-items: center; }
+.ps-lab::after { content: attr(data-text); content: attr(data-text) / ""; font-weight: 700; height: 0; overflow: hidden; visibility: hidden; user-select: none; }
+.ps-seg input:hover + .ps-face { background: var(--surface-2); color: var(--text); }
+.ps-seg input:focus-visible + .ps-face { outline: 2px solid var(--focus); outline-offset: -2px; }
+.ps-seg input:checked + .ps-face { font-weight: 700; }
+.ps-seg input:checked + .ps-face::after { content: ""; position: absolute; inset: 2px; border: 1px solid currentColor; border-radius: 3px; pointer-events: none; }
+.ps-seg[data-st="off"] input:checked + .ps-face::after { border-style: dashed; }
+/* each value: its icon in its own colour (picked or not) ... */
+.ps-seg[data-st="unset"] .ic { color: var(--text); }
+.ps-seg[data-st="on"] .ic { color: var(--accent); }
+.ps-seg[data-st="name-only"] .ic { color: var(--fit-fill); }
+.ps-seg[data-st="user-invocable-only"] .ic { color: var(--fit-set); }
+.ps-seg[data-st="off"] .ic { color: var(--text-muted); }
+.ps-seg[data-st="inherit"] .ic { color: var(--text-muted); }
+/* ... and, picked, the look of its state chip */
+.ps-seg[data-st="unset"] input:checked + .ps-face { color: var(--text); background: var(--surface-2); }
+.ps-seg[data-st="on"] input:checked + .ps-face { color: var(--accent); background: var(--accent-soft); }
+.ps-seg[data-st="name-only"] input:checked + .ps-face { color: var(--fit-fill); background: var(--fit-fill-soft); }
+.ps-seg[data-st="user-invocable-only"] input:checked + .ps-face { color: var(--fit-set); background: var(--fit-set-soft); }
+.ps-seg[data-st="off"] input:checked + .ps-face { color: var(--text-muted); background: var(--surface); }
+.ps-seg[data-st="inherit"] input:checked + .ps-face { color: var(--text-muted); background: var(--surface-2); }
+/* what Use Settings gives (a project only): small muted text after the switcher, shown while Use Settings is picked */
+.ps-res { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; font-size: var(--fs-small); color: var(--text-muted); white-space: nowrap; }
+
+/* the legend "What each state does": small muted text above the filter bar, a chip then its words (the words wrap) */
+.ps-key { font-size: var(--fs-small); color: var(--text-muted); }
+.ps-key summary { display: flex; align-items: center; gap: 6px; min-height: 24px; list-style: none; cursor: pointer; }
+.ps-key summary::-webkit-details-marker { display: none; }
+.ps-key summary .ic { width: 14px; height: 14px; flex: none; }
+.ps-key:not([open]) summary .ic { transform: rotate(-90deg); }
+.ps-key dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; align-items: start; margin: 4px 0 0; }
+.ps-key dt, .ps-key dd { margin: 0; }
+
+/* the switcher's width steps (design 2.5), by the list's own width, in rem: a skill's five or six segments wrap to two lines of a fixed width, then every value stacks */
+@container pshost (width < 39rem) { .ps-host[data-level="settings"][data-kind="skill"] .ps-sw { flex-wrap: wrap; width: 14.5rem; } }
+@container pshost (width < 54rem) { .ps-host[data-level="project"][data-kind="skill"] .ps-sw { flex-wrap: wrap; width: 16rem; } }
+@container pshost (width < 22.5rem) { .ps-host[data-level="settings"][data-kind="plugin"] .ps-sw { flex-direction: column; width: auto; } }
+@container pshost (width < 25rem) { .ps-host[data-level="settings"][data-kind="skill"] .ps-sw { flex-direction: column; flex-wrap: nowrap; width: auto; } }
+@container pshost (width < 30rem) {
+  .ps-host[data-level="project"][data-kind="plugin"] .ps-sw { flex-direction: column; width: auto; }
+  .ps-host[data-level="project"][data-kind="plugin"] .ps-res { display: flex; margin: 4px 0 0; }
+}
+@container pshost (width < 34rem) {
+  .ps-host[data-level="project"][data-kind="skill"] .ps-sw { flex-direction: column; flex-wrap: nowrap; width: auto; }
+  .ps-host[data-level="project"][data-kind="skill"] .ps-res { display: flex; margin: 4px 0 0; }
+}
+.ps-list { display: grid; gap: 8px; }
+.ps-list > p { margin: 0; }
+.ps-diff { display: grid; gap: 8px; }
+dialog.dlg-ps-item { width: min(560px, calc(100vw - 32px)); }
+dialog.dlg-ps-item[open] { display: flex; flex-direction: column; }
+/* the details dialog (0.6.0, PSUX-2b, design 5): a sans title that wraps, blocks one grid 12 px apart, the state block bordered */
+dialog.dlg-ps-item .dlg-head h2 { font-family: var(--font); font-size: 1rem; font-weight: 600; overflow-wrap: anywhere; }
+.psi-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); align-content: start; }
+.psi-state { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-md); }
+/* 0.6.0 (PSUX): the switcher and its result text sit in a wrapper of their own that may shrink, and the group wraps inside it, so a skill's six values never push the dialog sideways at 200 % (WCAG 1.4.10) */
+.psi-sw { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+.psi-sw .ps-sw { flex-wrap: wrap; min-width: 0; }
+.psi-sw .ps-res { margin-left: 0; }
+.psi-lab { margin: 0; font-weight: 600; }
+.psi-explain { margin: 0; color: var(--text-muted); font-size: var(--fs-small); }
+.ps-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: var(--fs-small); color: var(--text-muted); }
+.ps-descr { display: grid; justify-items: start; gap: 4px; }
+.ps-text { overflow-wrap: anywhere; }
+.ps-clamp .ps-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.psi-adds, .psi-copy { margin: 0; font-size: var(--fs-small); color: var(--text-muted); }
+.psi-adds b { color: var(--text); font-weight: 600; }
+.psi-flags { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: var(--fs-small); color: var(--text-muted); }
+.psi-flags li { display: flex; align-items: flex-start; gap: 6px; }
+.psi-flags .ic { width: 14px; height: 14px; flex: none; margin-top: 1px; }
+.psi-edit summary { display: flex; align-items: center; gap: 6px; min-height: 28px; list-style: none; cursor: pointer; }
+.psi-edit summary::-webkit-details-marker { display: none; }
+.psi-edit summary .ic { width: 14px; height: 14px; flex: none; }
+.psi-edit:not([open]) summary .ic { transform: rotate(-90deg); }
+.psi-edit > :not(summary) { margin-top: 8px; }
+.ps-save { display: flex; justify-content: flex-end; }
+.ps-opts dt { font-family: var(--mono); }
+.ps-edit { width: 100%; min-height: 220px; font-family: var(--mono); font-size: var(--fs-small); resize: vertical; }
+.ps-gone, .ps-secret { color: var(--text-muted); }
+.ps-secret { display: flex; gap: 6px; align-items: flex-start; }

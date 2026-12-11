@@ -3,8 +3,9 @@
 // kept here; nothing in the window comes from the server. ASCII only: key glyphs are escapes, because the session window's
 // files are scanned for invisible characters.
 import { h, clearMenuPlacement } from './dom.js';
+import { go } from './nav.js';
 
-const CMD = '\u2318';
+export const CMD = '\u2318'; // 0.6.0 (NAV): side.js uses it for the nav links' key hints
 const SHIFT = '\u21e7';
 const CTRL = '\u2303';
 const LEFT = '\u2190';
@@ -36,13 +37,21 @@ const windowRows = (win, { quit, close }) => [
   row(win, 'app', 'Window', 'Actual size', mod('0'), 'Reset the zoom'),
 ];
 const QUIT = 'Quit the app (your agents keep running in tmux)';
+// 0.6.0 (NAV): the sidebar toggle (design-060-nav 4.8), and the two navigation keys the session window's sidebar shows
+const sideRow = (win, group) => row(win, 'app', group, 'Sidebar', mod('\\'), 'Collapse the sidebar to icons or expand it (windows wider than 900 px)');
+const navRows = (win) => [
+  row(win, 'app', 'Window', 'Dashboard', mod('1'), 'Open the dashboard'),
+  row(win, 'app', 'Window', 'Settings', mod(','), 'Open Settings'),
+  sideRow(win, 'Window'),
+];
 
 export const SHORTCUTS = [
   row('dashboard', 'app', 'Navigation', 'Dashboard', mod('1'), 'Show all projects and agents'),
   row('dashboard', 'app', 'Navigation', 'Settings', mod(','), 'Open Settings'),
   row('dashboard', 'app', 'Navigation', 'Add project', mod('O'), 'Choose a folder to add as a project'),
   row('dashboard', 'app', 'Navigation', 'Filter agents', mod('F'), 'Move to the agent filter (dashboard)'),
-  row('dashboard', 'app', 'Navigation', 'Back', BACK, 'Go back to the dashboard (project view, Settings)'),
+  row('dashboard', 'app', 'Navigation', 'Back', BACK, 'Go back to the previous page (project view, Settings)'),
+  sideRow('dashboard', 'Navigation'),
   row('dashboard', 'app', 'Navigation', 'Keyboard shortcuts', HELP, 'Show this list'),
   row('dashboard', 'app', 'Dialogs and menus', 'Run the main action', mod('Enter'), 'Spawn, save or apply in the open dialog or in Settings'),
   row('dashboard', 'app', 'Dialogs and menus', 'Close', one('Esc'), 'Close the open menu or dialog'),
@@ -51,7 +60,8 @@ export const SHORTCUTS = [
   row('dashboard', 'browser', 'Navigation', 'Keyboard shortcuts', mod('/'), 'Show this list'),
   row('dashboard', 'browser', 'Dialogs and menus', 'Close', one('Esc'), 'Close the open menu'),
 
-  row('session', 'app', 'Window', 'Back', BACK, 'Back to the dashboard'),
+  row('session', 'app', 'Window', 'Back', BACK, 'Back to the previous page'),
+  ...navRows('session'),
   row('session', 'app', 'Window', 'Show or hide transcript', { mac: [[CMD, SHIFT, 'H']], other: [['Ctrl', 'Shift', 'H']] }, 'Give the terminal the full width (wide windows; narrow ones have tabs)'),
   row('session', 'app', 'Window', 'Keyboard shortcuts', HELP, 'Show this list'),
   ...windowRows('session', { quit: `${QUIT}, also while typing into the pane`, close: 'Close this window (while typing into the pane, Ctrl+W goes to Claude)' }),
@@ -76,7 +86,8 @@ export const SHORTCUTS = [
   row('session', 'app', 'Command list', 'Close', one('Esc'), 'Close the list and keep the text'),
 
   // the read-only subagent view (0.5, W8): the session window's page with no pane and no input, so only the window keys apply
-  row('subagent', 'app', 'Window', 'Back', BACK, 'Back to the session that runs it'),
+  row('subagent', 'app', 'Window', 'Back', BACK, 'Back to the previous page, else the session that runs it'),
+  ...navRows('subagent'),
   row('subagent', 'app', 'Window', 'Keyboard shortcuts', HELP, 'Show this list'),
   ...windowRows('subagent', { quit: QUIT, close: 'Close this window' }),
 ];
@@ -134,6 +145,28 @@ export function wantsHistToggle(e, { mac, passthrough, dialogOpen }) {
 }
 
 /**
+ * 0.6.0 (NAV), design-060-nav 1.3. Mod+\ collapses or expands the sidebar: Command or Ctrl (the platform's, alone), no Alt, no
+ * Shift, the \ key by its character or by its physical key (a layout that types \ with AltGr still reaches it). Not over a dialog;
+ * not in passthrough on Linux, where Ctrl+] is the only key nika keeps; macOS's Command key stays the app's there.
+ */
+export function wantsSideToggle(e, { mac, passthrough, dialogOpen }) {
+  if (dialogOpen || e.altKey || e.shiftKey || (passthrough && !mac)) return false;
+  const modKey = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+  return modKey && typeof e.key === 'string' && (e.code === 'Backslash' || e.key === '\\');
+}
+
+/**
+ * 0.6.0 (NAV), design-060-nav 1.3. Mod+1 is the dashboard and Mod+, is Settings, on both pages: 'dashboard', 'settings' or null.
+ * Mod alone (no Alt, no Shift). Never in passthrough on either platform (both keys leave the page, as Back does), never over a dialog.
+ */
+export function navKey(e, { mac, passthrough, dialogOpen }) {
+  if (passthrough || dialogOpen || e.altKey || e.shiftKey) return null;
+  const modKey = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+  if (!modKey) return null;
+  return e.key === '1' ? 'dashboard' : e.key === ',' ? 'settings' : null;
+}
+
+/**
  * F2. The window action a key stands for, or null. Only where the OS has no menu for it: macOS keeps Command+Q/W/M and zoom in the
  * app menu and the page ignores every Meta key. Elsewhere: Ctrl+Q quit, Ctrl+W close, Ctrl+= / Ctrl++ zoom in, Ctrl+- zoom out,
  * Ctrl+0 actual size; Shift is ignored on the two zoom keys (Shift+= types the plus) and refused on the others, no Alt, no Meta. In passthrough Ctrl+W is Claude's (C-w), so it is
@@ -171,9 +204,17 @@ export function backHint({ label, mac }) {
   return { title: `Back to ${label} (${mac ? `${CMD}[` : `Alt+${LEFT}`})`, keys: mac ? 'Meta+BracketLeft' : 'Alt+ArrowLeft' };
 }
 
-/** `title` and `aria-keyshortcuts` of the session window's transcript toggle (spec 4.1). */
-export function histHint({ mac }) {
-  return { title: `Show or hide the transcript (${mac ? `${CMD}${SHIFT}H` : 'Ctrl+Shift+H'})`, keys: mac ? 'Meta+Shift+H' : 'Control+Shift+H' };
+/**
+ * `title` and `aria-keyshortcuts` of the session window's transcript toggle (spec 4.1). 0.6.0 (LC): the button shows no on/off word,
+ * so the title names the state (`on`) and then what a press does.
+ */
+export function histHint({ mac, on }) {
+  return { title: `Transcript: ${on ? 'on. Hide' : 'off. Show'} it (${mac ? `${CMD}${SHIFT}H` : 'Ctrl+Shift+H'})`, keys: mac ? 'Meta+Shift+H' : 'Control+Shift+H' };
+}
+
+/** 0.6.0 (NAV): `title` and `aria-keyshortcuts` of the sidebar toggle (design-060-nav 1.2). 0.6.0 (LC): it names the state, then the action. */
+export function sideHint({ mac, side }) {
+  return { title: `Sidebar: ${side === 'rail' ? 'Rail. Expand' : 'Full. Collapse'} it (${mac ? `${CMD}\\` : 'Ctrl+\\'})`, keys: mac ? 'Meta+Backslash' : 'Control+Backslash' };
 }
 
 /** `title` and `aria-keyshortcuts` of the Keyboard shortcuts button; with the setting off only Mod+/ is named, because "?" does nothing. */
@@ -226,9 +267,10 @@ function closeMenus(opener) {
  * Close closes it, and focus goes back to `opener` (or the screen heading when the opener is gone). This function is the only owner
  * of that focus: the markup carries data-own-focus, so ui.js initDialogs does not restore it a second time. An open menu is closed
  * first, so one Esc closes the window. The app tier's footer shows the Single-key switch and a way to Settings; the browser tier's has
- * only Close. Opening it twice does nothing.
+ * only Close. Opening it twice does nothing. 0.6.0 (PSUX): `onSettings`, when given, is asked first by "Change in Settings": true
+ * means the page was on Settings and showed Appearance itself, so nothing navigates.
  */
-export function openShortcuts({ window: win, tier, mac, singleKey, opener }) {
+export function openShortcuts({ window: win, tier, mac, singleKey, opener, onSettings }) {
   const dlg = $('kbd-dlg');
   if (!dlg || dlg.open) return;
   const back = closeMenus(opener);
@@ -238,8 +280,8 @@ export function openShortcuts({ window: win, tier, mac, singleKey, opener }) {
   const toSettings = () => {
     leaving = true;
     dlg.close();
-    if (onSessionPage) location.assign('/#settings');
-    else location.hash = '#settings';
+    if (onSettings?.()) return; // 0.6.0 (PSUX): Settings already shows; it switched to Appearance in place, so Back still leaves Settings
+    go(onSessionPage ? '/#settings' : '#settings'); // 0.6.0 (NAV): hands off, so Settings' Back returns here
   };
   $('kbd-sub').textContent = win === 'session' ? 'Session window' : win === 'subagent' ? 'Subagent window' : 'Dashboard';
   $('kbd-body').replaceChildren(...shortcutsFor({ window: win, tier, mac }).map(section));

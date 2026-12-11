@@ -659,8 +659,9 @@ typed. These cases are read as the other thing on purpose and end in a 409 `draf
 - a double space at a wrap (it reads as one);
 - a full row, a space and a word that does not fit behind it (Claude draws an empty row between them; it reads as newlines).
 
-The page adopts the screen's text after such a 409, so the next replace writes that text back: one character of the draft is
-really changed (a space, or a line break).
+Since 0.6.0 (REQ7) the page does not adopt the screen's text after such a 409, because it comes after nika typed (`typed`,
+`api-app.md`, the draft route): the message box keeps the user's text and says it was not copied, and Send refuses until Claude's
+input is empty or reads like the box. Before, the page adopted the screen's text and one space or line break was really changed.
 
 The number of rows a text needs (the 13-row bound of §10.9) uses the same break model.
 
@@ -1573,6 +1574,88 @@ Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questi
   `Chat about this` one `Up` lands on the last option; `Down` from the last option reaches `Chat about this`, and `Enter` there closes the dialog at once. Its tool result read "Declined to answer
   Claude's questions:" with the questions, and in one LC-QPB run none of the four answers already given, nor the note, reached Claude: answers already given may not reach Claude.
 - **Not seen:** a preview step with one tab (the footer rule needs `Tab to switch questions`, so nika reads such a step as `layout`); how the notes field behaves in vim.
+
+### 13.11 The "Switch model?" confirmation (nika 0.6.0, R8)
+
+Claude draws this dialog in two shapes. It is **not** a full-screen dialog in either.
+
+- **Shape A, above the input box** (`/model <name>`, which nika's Model button sends, on the Claude Code version the owner used; no version number is recorded): like the auto-mode nudge
+  (section 1) it sits ABOVE Claude's input box, and its footer is not the last row of the screen. The rows and words are the owner's description of one screen (nika 0.6.0, R8): there is no
+  live capture in the record and no indent is recorded (the tests use 2). Nobody has captured this screen on 2.1.337 (the owner never ran it there, because it saves a default model).
+- **Shape B, in place of the input box** (the picker path, seen on Claude Code 2.1.337 in the live check LC-R811, nika 0.6.0, R8B): `/model` with no argument opens a picker, and a model row
+  followed by the key `s` draws the question IN PLACE of the input box. The screen ends with the footer: no input box rule, box row, rule or mode line is drawn under it.
+  The rule row over the title is made of U+2594 (upper one eighth block), not U+2500, at column 0 and as wide as the pane; the title, the explanation and the paragraph start at column 2 and
+  the digit of both options at column 4 (the pointer U+276F sits at column 2 on the highlighted one). At a 24-row pane both options are drawn; **at a 16-row pane option 2 is not drawn** (its row
+  is blank, between option 1 and the footer).
+
+nika's tests never answer a real dialog, because confirming one writes the chosen model into the user's own settings as the default for new sessions. The model names are made up. Glyphs are
+written as code points: `RULE` is U+2500 repeated, `EIGHTH` U+2594 repeated, `PTR` the pointer U+276F, `DOT` U+00B7. Shape A:
+
+```
+RULE RULE RULE ...                  a plain rule row (the owner saw it orange), directly above the title
+Switch model?                       the title
+Your next response will be slower and use more tokens      one explanation row (a longer one wraps to more rows)
+(blank)
+<the sentence that names the model> it wraps at narrow widths
+(blank)
+PTR 1. Yes, switch to model-alpha   two options; the pointer is on the highlighted one, the other option's row starts at the same column
+    2. No, go back
+(blank)
+Enter to confirm DOT Esc to cancel  the footer, the same text as the nudge's
+RULE RULE RULE ...                  the input box: rule, its rows, rule
+PTR
+RULE RULE RULE ...
+<mode line>                         the screen's last row (up to three status rows may sit above it)
+```
+
+Shape B (R8B; structure as seen, words made up; the screen's last row is the footer):
+
+```
+EIGHTH EIGHTH EIGHTH ...            the rule row, column 0, as wide as the pane
+Switch model?                       the title, column 2
+Your next response will be slower and use more tokens      one explanation row
+(blank)
+<the sentence that names the model> one paragraph, it wraps (two rows at 111 columns)
+(blank)
+PTR 1. Yes, switch to model-alpha   option 1 (the digit at column 4; PTR at column 2 on the highlighted one)
+    2. No, go back                  option 2: NOT drawn at a 16-row pane (a blank row stands there)
+(blank)
+Enter to confirm DOT Esc to cancel  the footer, THE LAST ROW OF THE SCREEN
+```
+
+- **Recognised** (`modelDialogAt` in `src/mode.js`): the footer `Enter to confirm DOT Esc to cancel` is found by one of two anchors, the first one unchanged. (1) The nudge's, for shape A: the mode
+  line as the last row, up to three status rows, the input box between two rules, then the footer. (2) For shape B (R8B, only when (1) finds none): the footer is the **last non-blank row** of the
+  screen, so ANY row under it (a box, a mode line, a rule row, a subagent list, text) is no match. Then, within 24 non-blank rows above the footer, a row that reads exactly `Switch model?`
+  (the nearest one wins). That makes it a dialog on screen: `footerEnd` ends the screen at the footer, so every reader that needs a plain input box (mode, draft, prompt, Send, the commands, the
+  mode switch) fails closed, whether or not the dialog can be read. A message that only quotes the title, or only the footer, is no dialog (both are needed, with the box right under the footer, or
+  with the footer as the screen's last row). The nudge itself keeps anchor (1) alone (`nudgeFooterAt`): a nudge title with the footer as the last row is no nudge.
+- **Not recognised, and then fail-open (shape A).** A screen that misses the anchor reads as an idle input box: the mode line reads, the draft box reads, and Send's `Enter` goes out, which would confirm "Yes".
+  This holds for a title more than 24 non-blank rows above the footer, four or more status rows between the box and the mode line (the nudge's own limit, `STATUS_ROWS`), and a title or footer
+  worded differently. The 24-row span is wider than the dialog needs at 24 columns with a long model name (more than 12 rows there); the other two are not covered. Tests pin these limits (`test/dialog.test.js`).
+  **Shape B** that misses its anchor (a row under the footer, a title or footer worded differently) is no idle box: no input box and no mode line are drawn, so the screen reads `unknown` with no
+  draft, and Send's `Enter`, Send's own typing and the commands are refused by the generic checks (`screen-unclear`, `mode-unknown`, `not-idle`), with no card and without the `prompt-open` code.
+- **Read** (`readSwitch` in `src/dialog.js`), exactly or not at all. The title reads once on the whole screen. The previous non-blank row above it is a plain rule (two or more U+2500, or two or more U+2594 as
+  in shape B, and nothing else: a mix of the two, one glyph or any other glyph is no rule); a dialog without one is on screen and `unreadable` (`layout`), never invisible. Under the title, with no blank row between: the explanation. Then a blank row and the sentence that names the
+  model; each of the two is one paragraph (a wrapped one is several rows, joined with a space, so the identity is over the text and not over the wrapping). Then a blank row and exactly two option
+  rows, `1` and `2`, both starting at the same column, with a pointer on one at most, no row between them and nothing but blank rows down to the footer. The title, both paragraphs and both labels
+  are `clean()`ed text.
+- **Not read** (the dialog is `unreadable`, and, as for the nudge, with `kind: null`, so no plan-only road applies): no plain rule row over the title (`layout`), fewer or more than two paragraphs
+  (`layout`), the title more than once on the screen (`layout`), options that are not exactly `1` and `2` (`numbers`; this is what shape B reads as at a 16-row pane, where option 2 is not drawn: the dialog is on screen, the card shows the Terminal-only note
+  and Send's Enter, Send's own typing and the commands are refused (409), as for any dialog on screen), options at different columns or a duplicate label (`layout`), a row under an
+  option that is not a wrapped label (`wide` right under it, `layout` after a gap), a paragraph row that ends in an ellipsis U+2026 (`clipped`), a row as wide as the pane that the next row does
+  not continue (`wide`), fewer than 20 columns (`wide`), a feedback survey on screen (`survey`). It is **never** `cut`: the dialog is a dozen rows and nothing above the title is read, so the page
+  never grows the pane for it.
+- **The step** is `kind: 'plan'`, `at: 'plan'` with a `title` (`Switch model?`) and the two paragraphs. The `sig` covers the paragraphs, the labels and the title; the focus is not in it. A bypass
+  mention in the dialog's rows or in the 15-row window (a mode line that says `bypass permissions on` is in it) makes the step `bypass`, and the route answers only Decline (`400 terminal-only`),
+  as for any plan: in such a session the card is terminal-only. This holds for shape A, whose mode line is in the window. **Shape B draws no mode line**, so in a bypass session nothing on that
+  screen mentions bypass: the step reads `bypass: false` and the card answers (R8B; whether nika must know the session's mode from elsewhere is an open owner decision).
+- **The keys** are the plan's (section 13.6): a digit is typed as literal text and, by the owner's description, answers at once (`Enter` is never sent), and Decline is `Escape`. Digit `1` is
+  "Yes, switch to <model>", digit `2` is "No, go back". The digit road needs the pointer on one of the two options (a screen with no pointer is `dialog-focus`, nothing sent). An answer is proven
+  by the dialog being gone; a screen that shows the dialog unreadable afterwards is not gone (409 `dialog-unread`). On shape B, Escape returns Claude to its model picker (seen in LC-R811): a boxless
+  screen with no mode line that nika does not read as a dialog. The route reads it as "no dialog on screen" and answers 200 after its one key (a test pins this, with a made-up menu screen); nika sends nothing more.
+- **Not seen:** what the screen shows after `2`, a title or footer worded differently in another Claude version, an option label that wraps and pushes the title out of the 24-row span, the
+  dialog in vim mode, and the `/model <name>` screen on Claude Code 2.1.337 (shape A or shape B: not captured; nika's reader accepts both anchors, so either reads, but which one Claude draws
+  there is not known).
 
 ## 14. Claude's own subagents: their files while they run (0.5, W8)
 

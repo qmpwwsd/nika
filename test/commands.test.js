@@ -5,6 +5,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { listCommands, orderCommands, parseFrontmatter } from '../src/collect/commands.js';
+import * as collect from '../src/collect/commands.js';
 import { BUILTIN_COMMANDS } from '../src/commands-builtin.js';
 
 // Synthetic fixtures only (rules/project-rules.md section 7).
@@ -759,5 +760,241 @@ describe('order of the answer: yours first, all of them (0.5)', () => {
     assert.deepEqual(names(orderCommands(scan)), ['p1', 'u1', 'b1', 'b2', 'x:a', 'y:a']);
     assert.deepEqual(names(entries), before);
     assert.ok(Object.isFrozen(orderCommands(scan, [])));
+  });
+});
+
+// 0.6.0 (PS, P2a): listSkills, the skills of Settings and the project page. Unlike the palette it keeps hidden skills and reads
+// `disable-model-invocation`; the project folder and the per-source headers stay inside the server (skillDetails), never in a row.
+describe('listSkills (0.6.0, PS, P2a)', () => {
+  const yes = { userInvocable: true, modelInvocable: true };
+  const P = 'demo-tools@demo-market';
+  const skills = (m, project = true) => collect.listSkills({ claudeDir: m.claudeDir, projectDir: project ? m.projectDir : undefined });
+  const projectBase = (m) => path.join(m.projectDir, '.claude');
+  function withPlugin(m) {
+    const plug = cacheDir(m.claudeDir, 'demo-market', 'demo-tools', '1.0.0');
+    registerPlugins(m.claudeDir, { [P]: plug });
+    return plug;
+  }
+
+  // 0.6.0 (PS, P2AF): a user or project row is keyed by its folder (Claude's skillOverrides key, LC-P2A L2); a folder in both sources is one row
+  test('(+) user, project and plugin skills: one row per folder for user and project (project header), one per plugin skill; commands are never listed', async () => {
+    const m = machine();
+    skill(m.claudeDir, 'lint-fix', { description: 'User lint' });
+    skill(m.claudeDir, 'shared', { description: 'User shared' });
+    command(m.claudeDir, 'only-command', { description: 'A command' });
+    skill(projectBase(m), 'shared', { description: 'Project shared', 'user-invocable': 'false' });
+    skill(projectBase(m), 'write-docs', { description: 'Project docs' });
+    command(projectBase(m), 'project-command', {});
+    const plug = withPlugin(m);
+    skill(plug, 'format', { description: 'Plugin format' });
+    skill(plug, 'lint-fix', { description: 'Plugin lint' });
+    command(plug, 'plugin-command', {});
+    assert.deepEqual(await skills(m), [
+      { name: 'lint-fix', sources: ['user'], description: 'User lint', ...yes },
+      { name: 'shared', sources: ['user', 'project'], description: 'Project shared', userInvocable: false, modelInvocable: true },
+      { name: 'write-docs', sources: ['project'], description: 'Project docs', ...yes },
+      { name: 'format', sources: [], plugin: P, description: 'Plugin format', ...yes },
+      { name: 'lint-fix', sources: [], plugin: P, description: 'Plugin lint', ...yes },
+    ]);
+    assert.deepEqual((await skills(m, false)).map((r) => [r.name, r.sources, r.plugin]), [
+      ['lint-fix', ['user'], undefined], ['shared', ['user'], undefined], ['format', [], P], ['lint-fix', [], P],
+    ], 'without a project: user and plugin skills only');
+  });
+
+  test('(+) user-invocable: false is kept and flagged; disable-model-invocation: true gives modelInvocable false; other values change nothing', async () => {
+    const m = machine();
+    skill(m.claudeDir, 'hidden', { 'user-invocable': 'false' });
+    skill(m.claudeDir, 'hidden-caps', { 'user-invocable': 'FALSE' });
+    skill(m.claudeDir, 'no-model', { 'disable-model-invocation': 'true' });
+    skill(m.claudeDir, 'no-model-quoted', { 'disable-model-invocation': '"True"' });
+    skill(m.claudeDir, 'neither', { 'user-invocable': 'no', 'disable-model-invocation': 'yes' });
+    skill(withPlugin(m), 'plugin-hidden', { 'user-invocable': 'false', 'disable-model-invocation': 'true' });
+    const rows = Object.fromEntries((await skills(m)).map((r) => [r.name, [r.userInvocable, r.modelInvocable]]));
+    assert.deepEqual(rows, {
+      hidden: [false, true], 'hidden-caps': [false, true], 'no-model': [true, false], 'no-model-quoted': [true, false], neither: [true, true], 'plugin-hidden': [false, false],
+    });
+  });
+
+  test('(+) skillDetails gives what stays in the server: the project folder (from nika\'s own walk) and one header per source, each named by the key', async () => {
+    const m = machine();
+    skill(m.claudeDir, 'shared', { description: 'User shared', 'argument-hint': '[file]' });
+    skill(projectBase(m), 'shared', { name: 'shared-menu', description: 'Project shared', 'disable-model-invocation': 'true' });
+    skill(m.claudeDir, 'mine', {});
+    skill(withPlugin(m), 'format', { description: 'Plugin format', 'argument-hint': '<x>' });
+    const rows = await skills(m);
+    const by = (name, plugin) => rows.find((r) => r.name === name && r.plugin === plugin);
+    assert.deepEqual(collect.skillDetails(by('shared')), { folder: 'shared', headers: [
+      { source: 'user', name: 'shared', description: 'User shared', argumentHint: '[file]', ...yes },
+      { source: 'project', name: 'shared', description: 'Project shared', argumentHint: '', userInvocable: true, modelInvocable: false },
+    ] });
+    assert.deepEqual(collect.skillDetails(by('mine')), { folder: null, headers: [{ source: 'user', name: 'mine', description: '', argumentHint: '', ...yes }] });
+    assert.deepEqual(collect.skillDetails(by('format', P)), { folder: null, headers: [{ source: 'plugin', name: 'format', description: 'Plugin format', argumentHint: '<x>', ...yes }] });
+    for (const other of [{ ...by('shared') }, {}, null, undefined, 'shared']) assert.equal(collect.skillDetails(other), null, 'only a row of a listing has details');
+  });
+
+  test('(\u2212) a project skill folder linked outside the project is dropped, one linked inside is kept, a linked SKILL.md or .claude/skills is dropped', async () => {
+    const m = machine();
+    write(path.join(m.base, 'outside', 'evil', 'SKILL.md'), doc({ description: 'outside' }));
+    write(path.join(m.projectDir, 'kept', 'good', 'SKILL.md'), doc({ description: 'inside' }));
+    write(path.join(m.base, 'outside', 'real.md'), doc({ description: 'linked file' }));
+    fs.mkdirSync(path.join(projectBase(m), 'skills', 'file-link'), { recursive: true });
+    fs.symlinkSync(path.join(m.base, 'outside', 'evil'), path.join(projectBase(m), 'skills', 'evil'));
+    fs.symlinkSync(path.join(m.projectDir, 'kept', 'good'), path.join(projectBase(m), 'skills', 'good-link'));
+    fs.symlinkSync(path.join(m.base, 'outside', 'real.md'), path.join(projectBase(m), 'skills', 'file-link', 'SKILL.md'));
+    const rows = await skills(m);
+    assert.deepEqual(rows.map((r) => [r.name, r.description]), [['good-link', 'inside']]);
+    assert.equal(collect.skillDetails(rows[0]).folder, 'good-link');
+    const m2 = machine();
+    write(path.join(m2.base, 'elsewhere', 'skills', 'any', 'SKILL.md'), doc({ description: 'via linked skills dir' }));
+    fs.mkdirSync(path.join(m2.projectDir, '.claude'), { recursive: true });
+    fs.symlinkSync(path.join(m2.base, 'elsewhere', 'skills'), path.join(m2.projectDir, '.claude', 'skills'));
+    assert.deepEqual(await skills(m2), [], 'a linked .claude/skills is not read');
+  });
+
+  // 0.6.0 (PS, P2AF): the key is the folder, so a folder that fails SKILL_NAME is a read-only row and the frontmatter name is only shown
+  test('(\u2212) a user or project folder that fails SKILL_NAME is a read-only row (name cleaned, settable false, no folder in its details); a plugin skill keeps the palette name check; a 101-character frontmatter name gives no menuName', async () => {
+    const m = machine();
+    skill(m.claudeDir, 'ok-folder', { name: 'bad:name' });
+    skill(m.claudeDir, '_lead', {});
+    skill(m.claudeDir, 'fine', {});
+    skill(projectBase(m), 'p-folder', { name: 'x'.repeat(101) });
+    skill(projectBase(m), 'also fine', { name: 'also-fine' });
+    const plug = withPlugin(m);
+    skill(plug, 'ns-folder', { name: 'ns:thing' });
+    skill(plug, '_plugin-lead', {});
+    const rows = await skills(m);
+    assert.deepEqual(rows.map((r) => [r.name, r.menuName ?? null, r.settable ?? null, r.sources]), [
+      ['_lead', null, false, ['user']], ['also fine', 'also-fine', false, ['project']], ['fine', null, null, ['user']],
+      ['ok-folder', 'bad:name', null, ['user']], ['p-folder', null, null, ['project']], ['ns:thing', null, null, []],
+    ]);
+    assert.deepEqual(rows.filter((r) => r.settable === false).map((r) => collect.skillDetails(r).folder), [null, null], 'a read-only row has no folder for any path');
+    assert.equal(collect.skillDetails(rows.find((r) => r.name === 'p-folder')).folder, 'p-folder');
+  });
+
+  test('(\u2212) a folder whose cleaned name equals a plain folder is its own read-only row, after the plain one (then in walk order); only the plain one is settable', async () => {
+    const m = machine();
+    skill(projectBase(m), 'odd', { description: 'Plain' });
+    skill(projectBase(m), 'odd ', { description: 'Trailing space' });
+    skill(projectBase(m), 'odd\u0007', { description: 'Bell' });
+    skill(projectBase(m), 'zed\u001b[31m', { description: 'Escape' });
+    const rows = await skills(m);
+    assert.deepEqual(rows.map((r) => [r.name, r.settable ?? null, r.description]), [
+      ['odd', null, 'Plain'], ['odd', false, 'Bell'], ['odd', false, 'Trailing space'], ['zed', false, 'Escape'],
+    ]);
+    assert.deepEqual(rows.map((r) => collect.skillDetails(r).folder), ['odd', null, null, null]);
+    const only = machine();
+    skill(projectBase(only), 'zed\u001b[31m', {});
+    assert.deepEqual((await skills(only)).map((r) => [r.name, r.settable]), [['zed', false]], 'alone, the odd folder is still read-only');
+  });
+
+  // 0.6.0 (PS, P2AF): menuName only when the palette's own rule (entryOf) lists that name, so the page's "/ menu" line is true
+  test('(\u2212) a folder whose name cleans to nothing is left out; a frontmatter name the palette drops (a control or bidi character, an escape, a space, 101 characters) gives no menuName; 100 characters fit', async () => {
+    const m = machine();
+    skill(m.claudeDir, ' ', { description: 'blank' });
+    skill(m.claudeDir, '\u0007', { description: 'bell' });
+    skill(m.claudeDir, 'kept', { name: '\u0007 \u202e', description: 'k' });
+    skill(m.claudeDir, 'long', { name: `a\u001b[2J${'b'.repeat(250)}` });
+    skill(m.claudeDir, 'same', { name: 'same' });
+    skill(m.claudeDir, 'spaced', { name: 'two words' });
+    skill(m.claudeDir, 'wide', { name: 'w'.repeat(101) });
+    skill(m.claudeDir, 'full', { name: 'f'.repeat(100) });
+    const rows = await skills(m);
+    assert.deepEqual(rows.map((r) => [r.name, r.menuName ?? null]), [
+      ['full', 'f'.repeat(100)], ['kept', null], ['long', null], ['same', null], ['spaced', null], ['wide', null],
+    ]);
+  });
+
+  test('(\u2212) a skill hidden from the / menu (user-invocable: false) has no menuName although its frontmatter name differs from its folder; every menuName is a name the palette lists', async () => {
+    const m = machine();
+    skill(projectBase(m), 'quiet-folder', { name: 'quiet', 'user-invocable': 'false', description: 'Q' });
+    skill(m.claudeDir, 'mine-quiet', { name: 'mq', 'user-invocable': 'False' });
+    skill(m.claudeDir, 'loud-folder', { name: 'loud', description: 'L' });
+    const rows = await skills(m);
+    assert.deepEqual(rows.map((r) => [r.name, r.menuName ?? null, r.userInvocable]), [
+      ['loud-folder', 'loud', true], ['mine-quiet', null, false], ['quiet-folder', null, false],
+    ]);
+    const palette = names(nonBuiltin(await list(m, { project: true })));
+    assert.deepEqual(palette, ['loud']);
+    for (const r of rows) if (r.menuName) assert.ok(palette.includes(r.menuName), r.menuName);
+  });
+
+  test('(\u2212) every path stays out of the rows; the folder name is the row\'s name; each row has only its keys', async () => {
+    const m = machine();
+    skill(projectBase(m), 'FOLDER-MARKER', { name: 'visible', description: 'd' });
+    skill(projectBase(m), 'odd folder', {});
+    skill(m.claudeDir, 'mine', {});
+    skill(withPlugin(m), 'format', {});
+    const rows = await skills(m);
+    const text = JSON.stringify(rows);
+    for (const marker of [root, 'SKILL.md', 'demo-market/demo-tools', '.claude']) assert.ok(!text.includes(marker), marker);
+    assert.deepEqual(rows.map((r) => r.name), ['FOLDER-MARKER', 'mine', 'odd folder', 'format']);
+    const base = ['description', 'modelInvocable', 'name', 'sources', 'userInvocable'];
+    assert.deepEqual(rows.map((r) => Object.keys(r).sort()), [
+      [...base, 'menuName'].sort(), base, [...base, 'settable'].sort(), [...base, 'plugin'].sort(),
+    ], 'a settable row has no settable field; menuName only when the frontmatter name differs');
+  });
+
+  test('(+) the key is the folder: a name that differs is menuName; two folders with one name are two rows; a folder named like another row\'s name does not collide', async () => {
+    const m = machine();
+    skill(projectBase(m), 'odd-folder', { name: 'odd-name', description: 'Odd' });
+    skill(projectBase(m), 'twin-a', { name: 'twin', description: 'A' });
+    skill(projectBase(m), 'twin-b', { name: 'twin', description: 'B' });
+    skill(projectBase(m), 'alpha', { name: 'beta', description: 'alpha folder' });
+    skill(projectBase(m), 'beta', { name: 'gamma', description: 'beta folder' });
+    skill(m.claudeDir, 'odd-name', { description: 'User odd-name folder' });
+    const rows = await skills(m);
+    assert.deepEqual(rows.map((r) => [r.name, r.menuName ?? null, r.sources, r.description]), [
+      ['alpha', 'beta', ['project'], 'alpha folder'], ['beta', 'gamma', ['project'], 'beta folder'],
+      ['odd-folder', 'odd-name', ['project'], 'Odd'], ['odd-name', null, ['user'], 'User odd-name folder'],
+      ['twin-a', 'twin', ['project'], 'A'], ['twin-b', 'twin', ['project'], 'B'],
+    ]);
+    assert.deepEqual(rows.map((r) => collect.skillDetails(r).folder), ['alpha', 'beta', 'odd-folder', null, 'twin-a', 'twin-b']);
+  });
+
+  test('(+) a user and a project folder of one name are one row; its menuName comes from the project\'s header, as the rest does', async () => {
+    const m = machine();
+    skill(m.claudeDir, 'both', { name: 'user-menu', description: 'Mine' });
+    skill(projectBase(m), 'both', { name: 'project-menu', description: 'Theirs' });
+    skill(m.claudeDir, 'plain-here', { name: 'user-only-menu' });
+    skill(projectBase(m), 'plain-here', {});
+    const rows = await skills(m);
+    assert.deepEqual(rows.map((r) => [r.name, r.menuName ?? null, r.sources, r.description]), [
+      ['both', 'project-menu', ['user', 'project'], 'Theirs'], ['plain-here', null, ['user', 'project'], ''],
+    ]);
+    assert.deepEqual(collect.skillDetails(rows[0]).headers.map((h) => [h.source, h.name]), [['user', 'both'], ['project', 'both']]);
+  });
+
+  // 0.6.0 (PS, P2AF): only listSkills changed its key; the palette still names a skill by its frontmatter name
+  test('(+) the palette is unchanged: it lists the frontmatter name (`/odd-name`), while listSkills keys the same skill by its folder', async () => {
+    const m = machine();
+    skill(projectBase(m), 'odd-folder', { name: 'odd-name', description: 'Odd' });
+    skill(m.claudeDir, 'plain', { description: 'Plain' });
+    assert.deepEqual(nonBuiltin(await list(m, { project: true })), [
+      { name: 'odd-name', description: 'Odd', argHint: '', source: 'project' },
+      { name: 'plain', description: 'Plain', argHint: '', source: 'user' },
+    ]);
+    assert.deepEqual((await skills(m)).map((r) => [r.name, r.menuName ?? null]), [['odd-folder', 'odd-name'], ['plain', null]]);
+  });
+
+  test('(\u2212) the palette does not list a skill by its folder when the frontmatter names it otherwise', async () => {
+    const m = machine();
+    skill(projectBase(m), 'odd-folder', { name: 'odd-name' });
+    const got = names(nonBuiltin(await list(m, { project: true })));
+    assert.deepEqual(got, ['odd-name']);
+    assert.equal(got.includes('odd-folder'), false);
+  });
+
+  test('(\u2212) at most 500 rows: user and project rows first, then plugin rows', async () => {
+    const m = machine();
+    const plug = withPlugin(m);
+    for (let i = 0; i < 200; i++) {
+      skill(m.claudeDir, `u${String(i).padStart(3, '0')}`, {});
+      skill(projectBase(m), `p${String(i).padStart(3, '0')}`, {});
+      skill(plug, `g${String(i).padStart(3, '0')}`, {});
+    }
+    const rows = await skills(m);
+    assert.equal(rows.length, 500);
+    assert.equal(rows.filter((r) => r.plugin).length, 100);
+    assert.deepEqual([rows[0].name, rows[399].name, rows[400].name, rows[499].name], ['p000', 'u199', 'g000', 'g099']);
   });
 });

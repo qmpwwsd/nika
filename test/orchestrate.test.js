@@ -6,7 +6,7 @@ import path from 'node:path';
 import { startOrchestrator, earlyExit, launchArgv, compactArgs, inProject, pickState, claudePane, sessionNameFor, reduceRc, tmuxLiteral, tagPane } from '../src/orchestrate.js';
 import { KINDS } from '../src/ids.js';
 import { configDir } from '../src/paths.js';
-import { addProject, getOrchestrator, setOrchestrator, loadConfig, updateProjectConfig } from '../src/store.js';
+import { addProject, getOrchestrator, setOrchestrator, loadConfig, saveConfig, updateProjectConfig } from '../src/store.js';
 import { fakeTmux, makeWorld, TMUX, CLAUDE } from './tmux-fake.js';
 
 const worlds = [];
@@ -858,6 +858,95 @@ describe('startOrchestrator: the saved orchestrator (the project\'s pick)', () =
     const r = await startOrchestrator(w.project.key, ctx);
     assert.deepEqual([r.status, r.body.created], [200, true]);
     assert.equal((await loadConfig(w.env)).config.perProject[w.project.key], undefined);
+  });
+});
+
+// 0.6.0 (RES): the run beside the pick ties the children to this conversation; a Resume keeps it and never touches the pick.
+describe('startOrchestrator: the run of the saved orchestrator (0.6.0, RES)', () => {
+  const PICK2 = '22222222-2222-4222-8222-222222222222';
+  const entry = async (w) => (await loadConfig(w.env)).config.perProject[w.project.key];
+  const dropRun = async (w) => {
+    const { config } = await loadConfig(w.env);
+    delete config.perProject[w.project.key].orchestratorRun;
+    await saveConfig(config, w.env);
+  };
+  const resume = (w, exec = fakeTmux(), extra = {}) => startOrchestrator(w.project.key, w.ctx(exec, { findSession: sessionLookup({}, w.project.key), ...extra }));
+
+  test('(+) a Resume of a pick that has no run creates one; the pick is unchanged', async () => {
+    const w = await world();
+    await setOrchestrator(w.project.key, PICK, w.env);
+    await dropRun(w);
+    assert.equal((await resume(w)).status, 200);
+    const got = await entry(w);
+    assert.match(String(got.orchestratorRun), /^[0-9a-f]{16}$/);
+    assert.equal(got.orchestratorSessionId, PICK);
+  });
+
+  test('(+) a second Resume, and one more after it, keep the same run', async () => {
+    const w = await world();
+    await setOrchestrator(w.project.key, PICK, w.env);
+    const run = (await entry(w)).orchestratorRun;
+    assert.match(String(run), /^[0-9a-f]{16}$/);
+    for (let reboot = 1; reboot <= 3; reboot++) {
+      assert.equal((await resume(w)).status, 200, `resume ${reboot}`);
+      assert.deepEqual(await entry(w), { orchestratorSessionId: PICK, orchestratorRun: run }, `resume ${reboot}`);
+    }
+  });
+
+  test('(+) a fresh start (the pick is gone) saves a new run with the new pick', async () => {
+    const w = await world();
+    await setOrchestrator(w.project.key, PICK, w.env);
+    const run = (await entry(w)).orchestratorRun;
+    const r = await startOrchestrator(w.project.key, w.ctx(fakeTmux(), { findSession: sessionLookup(null, w.project.key) }));
+    const got = await entry(w);
+    assert.equal(got.orchestratorSessionId, r.body.sessionId);
+    assert.match(String(got.orchestratorRun), /^[0-9a-f]{16}$/);
+    assert.notEqual(got.orchestratorRun, run);
+  });
+
+  test('(-) another pick saved during the Resume\'s wait stays, with its own run: the Resume never writes the old pick back', async () => {
+    const w = await world();
+    await setOrchestrator(w.project.key, PICK, w.env);
+    await dropRun(w);
+    let saved = null;
+    const r = await resume(w, fakeTmux(), { sleep: async () => { await setOrchestrator(w.project.key, PICK2, w.env); saved = await entry(w); } });
+    assert.equal(r.status, 200);
+    assert.ok(saved, 'the wait ran');
+    assert.match(String(saved.orchestratorRun), /^[0-9a-f]{16}$/);
+    assert.deepEqual(await entry(w), saved);
+    assert.equal(saved.orchestratorSessionId, PICK2);
+  });
+
+  test('(-) a pick cleared during the Resume\'s wait stays cleared', async () => {
+    const w = await world();
+    await setOrchestrator(w.project.key, PICK, w.env);
+    const r = await resume(w, fakeTmux(), { sleep: async () => { await setOrchestrator(w.project.key, null, w.env); } });
+    assert.equal(r.status, 200);
+    assert.equal(await entry(w), undefined);
+  });
+
+  test('(-) no run is made when claude exits at once, beside a running orchestrator pane, or for a live pick', async () => {
+    const dead = await world();
+    await setOrchestrator(dead.project.key, PICK, dead.env);
+    await dropRun(dead);
+    const exec = fakeTmux();
+    exec.onCall('new-session', () => { exec.panes.find((p) => p.id === '%20').dead = '1'; });
+    assert.equal((await resume(dead, exec)).body.error, 'claude_exited');
+    assert.deepEqual(await entry(dead), { orchestratorSessionId: PICK });
+
+    const beside = await world();
+    await setOrchestrator(beside.project.key, PICK, beside.env);
+    await dropRun(beside);
+    const found = fakeTmux({ panes: [{ id: '%3', session: 'My-App', window: 1, windowName: 'orchestrator', command: 'claude', role: 'orchestrator' }] });
+    assert.equal((await resume(beside, found)).body.created, false);
+    assert.deepEqual(await entry(beside), { orchestratorSessionId: PICK });
+
+    const live = await world();
+    await setOrchestrator(live.project.key, PICK, live.env);
+    await dropRun(live);
+    const r = await startOrchestrator(live.project.key, live.ctx(fakeTmux(), { findSession: sessionLookup({ live: true, pane: PICK_PANE }, live.project.key) }));
+    assert.equal(r.body.created, false);
+    assert.deepEqual(await entry(live), { orchestratorSessionId: PICK });
   });
 });
 

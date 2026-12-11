@@ -12,7 +12,8 @@ import { h, icon } from '../public/dom.js';
 import { menuEl, sessionHref } from '../public/ui.js';
 import { orchState, roleTag, savedPick, otherRunning, spawnLimits, effectiveAgents, KINDS, KIND_TEXT, ROLE_KIND, kindFromModel } from '../public/dash-model.js';
 import { parseModes, modesAfter, settingModeEl, MODE_META } from '../public/modes.js';
-import { pluginView, pluginSave, sortIds, countText, filterNote } from '../public/plugin-view.js';
+import { sortIds, countText, filterNote } from '../public/plugin-view.js';
+import { summaryText } from '../public/ps-view.js';
 import {
   CUSTOM, MODEL_ID, MODEL_HINT, ROLES, ROLE_LABEL, modelLabel, fillModelSelect, fillRoleOverride, effectiveRoleModels,
 } from '../public/models-ui.js';
@@ -79,7 +80,7 @@ function rig({ loaded = settingsWith(), put = {}, throwOn = null, rules = 'nika'
   const ctx = {
     h, icon, $: node, state, hooks: {}, appFetch, applyTheme: () => {}, menuEl, sessionHref, roleTag, orchState, savedPick, otherRunning, spawnLimits, effectiveAgents,
     syncRadioCards: () => {}, parseModes, modesAfter, settingModeEl, MODE_META,
-    pluginView, pluginSave, sortIds, countText, filterNote,
+    sortIds, countText, filterNote, summaryText,
     CUSTOM, MODEL_ID, MODEL_HINT, ROLES, ROLE_LABEL, modelLabel, fillModelSelect, fillRoleOverride, effectiveRoleModels,
     KINDS, KIND_TEXT, ROLE_KIND, kindFromModel,
     location: { set href(v) {}, get href() { return ''; }, hash: '' },

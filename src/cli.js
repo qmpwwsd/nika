@@ -14,9 +14,9 @@ import { collect, findSession } from './model.js';
 import { readRegistry } from './collect/registry.js';
 import { createServer } from './server.js';
 import { clean, cleanBlock } from './text.js';
-import { configDir, stateDir, backupsRoot } from './paths.js';
+import { configDir, stateDir, backupsRoot, displayPath } from './paths.js';
 import { openRegular, readAt } from './fsafe.js';
-import { PROJECT_KEY, PANE_ID, TMUX_SESSION, KINDS, WINDOW_INDEX } from './ids.js';
+import { PROJECT_KEY, PANE_ID, TMUX_SESSION, KINDS, WINDOW_INDEX, UUID } from './ids.js';
 import { isKind } from './labels.js';
 import { addProject, listProjects, loadConfig, removeProject, addedTo } from './store.js';
 import { readHidden } from './hidden.js';
@@ -127,10 +127,7 @@ function ago(ms, now) {
 
 const home = os.homedir();
 // Everything printed goes through clean(): no terminal escapes from agent-controlled text (review F4).
-const tilde = (p) => {
-  const v = clean(p ?? '', 1000) ?? '';
-  return v.startsWith(`${home}/`) ? `~${v.slice(home.length)}` : v;
-};
+const tilde = (p) => displayPath(p, home) ?? ''; // the shared helper since 0.6.0 (FU-5); the output is as before
 const fit = (s, n) => {
   const v = clean(String(s ?? ''), 1000) ?? '';
   return v.length > n ? `${v.slice(0, n - 1)}…` : v.padEnd(n);
@@ -502,6 +499,15 @@ async function confirm(cx, question) {
   }
 }
 
+/**
+ * 0.6.0 (LC): what `rules apply` prints after a 200 answer; `files` are the preview's. nika backs up only a file that was there before,
+ * so a backup folder was made, and is named, only when a written file was an `update` there.
+ */
+export function appliedLines(done, files) {
+  const backedUp = files.some((f) => f.action === 'update' && done.written.includes(f.path));
+  return `written: ${done.written.join(', ')}\n${backedUp ? `backups: ${clean(done.backupDir, 500)}\n` : ''}`;
+}
+
 async function rulesCmd(rest, cx) {
   const [sub, ...args] = rest;
   if (sub !== 'preview' && sub !== 'apply') throw new UsageError('usage: nika rules preview|apply [dir] [--yes] [--overwrite-foreign] [--gitignore]');
@@ -528,7 +534,9 @@ async function rulesCmd(rest, cx) {
     if (!(await confirm(cx, 'Apply? [y/N] '))) throw new CliError('not applied (declined); nothing was written', 3);
   }
   const done = ok(await rulesApply(project, { hash: p.hash, overwriteForeign: overwrite, gitignore }, ctx));
-  cx.out.write(`written: ${done.written.join(', ')}\nbackups: ${clean(done.backupDir, 500)}\n`);
+  cx.out.write(appliedLines(done, p.files));
+  // 0.6.0 (PS, P2AU): the apply's own warnings (the Apply record was not saved), one line each, as the preview prints its warnings
+  for (const w of Array.isArray(done.warnings) ? done.warnings : []) if (typeof w === 'string') cx.out.write(`warning: ${clean(w, 300)}\n`);
   return 0;
 }
 
@@ -756,8 +764,10 @@ const COMMANDS = {
     return doctor(cx);
   },
   '_run-agent': (rest, cx) => { // hidden: the wrapper `spawn` starts inside a tmux pane
-    if (rest.length !== 2) throw new UsageError('_run-agent takes <key> <name>');
-    return runAgent(rest[0], rest[1], { env: cx.env, claudeBin: findClaude(cx.env), commands: COMMAND_NAMES, stderr: cx.err, spawn: cx.spawn });
+    // 0.6.0 (RES): `<key> <name> --resume <session id>` resumes a conversation; no other form is accepted
+    const resume = rest.length === 4 && rest[2] === '--resume' && UUID.test(rest[3]) ? rest[3] : undefined;
+    if (rest.length !== 2 && resume === undefined) throw new UsageError('_run-agent takes <key> <name> [--resume <session id>]');
+    return runAgent(rest[0], rest[1], { env: cx.env, claudeBin: findClaude(cx.env), commands: COMMAND_NAMES, stderr: cx.err, spawn: cx.spawn, resume });
   },
 };
 export const COMMAND_NAMES = Object.freeze(Object.keys(COMMANDS));

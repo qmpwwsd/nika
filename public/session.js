@@ -8,11 +8,11 @@
 // the subagent's transcript only (no pane, no input; the pane parameter is ignored) and a session window lists its subagents (renderSubs).
 // Rules: every string from the server is rendered with textContent (h() from dom.js, applyMirror from mirror-render.js);
 // no innerHTML, no inline handlers, element.style only for numbers this file computes. Contracts: docs/contracts/api-app.md.
-import { h, icon, roleTagEl, ctxEl, subStateEl, subagentItemEl, labelEl, placeMenuX, clearMenuPlacement, timeEl } from './dom.js';
+import { h, icon, roleTagEl, ctxEl, subStateEl, subagentItemEl, labelEl, placeMenuX, clearMenuPlacement, timeEl, wireOutsideClose } from './dom.js';
 import { acView, cleanNote } from './ctx.js';
 import { isApp, appFetch, getJSON, applyTheme, windowCommand } from './api.js';
-import { roleTag, savedPick, subagentView, subagentGroups, subagentHref, SUBAGENT_ID, agentLabelView, subLabelView } from './dash-model.js';
-import { toRenderModel, cutCursor, applyMirror, planSend, planPaste, chunkText, keyForEvent, KEY_LABEL, arrowEcho } from './mirror-render.js';
+import { roleTag, savedPick, subagentView, subagentGroups, subagentHref, SUBAGENT_ID, agentLabelView, subLabelView, joinGroups } from './dash-model.js';
+import { toRenderModel, cutCursor, applyMirror, planSend, planPaste, chunkText, keyForEvent, KEY_LABEL, arrowEcho, selectedText, createMirrorHold } from './mirror-render.js';
 import { createDraftSync, cleanDraft, cutAt, caretAfter, draftSendPlan, suggestionFor, submitResult, submitMessage, STILL_SENDING, STILL_SENDING_MS, RESTORING_TEXT } from './draft-sync.js';
 import { MODE_META, MODE_TARGETS, modeKey, modeEl, bypassTag, switcherState, modeNote, switchFailure } from './modes.js';
 import {
@@ -22,15 +22,17 @@ import {
 import { MODEL_ID, MODEL_HINT, CUSTOM, fillModelSelect } from './models-ui.js';
 import { openEndDialog } from './end-dialog.js';
 import { paletteQuery, cleanCommands, paletteView, commandsButton, shouldFetch, sourceLabel, insertion, moveActive } from './palette.js';
-import { isMac, isTextEntry, wantsHelp, wantsBack, wantsHistToggle, backHint, helpHint, histHint, passKeyLabel, openShortcuts, wireWindowKeys } from './shortcuts.js';
+import { isMac, isTextEntry, wantsHelp, wantsBack, wantsHistToggle, navKey, backHint, helpHint, histHint, passKeyLabel, openShortcuts, wireWindowKeys } from './shortcuts.js';
 import { panelSize, panelFrame, createFitPlanner, fitPanelView, stillOffSay, remeasure, hiddenRows, fillSize, drawnScale, roomStep, refitFrom, createRedrawHold, HOLD_POLL_MS, REFIT_MS, GROW_IDLE, growStep, growRebase, growAsk, scaleRows, growWanted } from './fit-ui.js';
-import { createScrollPlanner, routeFor, wheelRows, scrollGate, viewRowsOf, pageRowsOf, refusalLine, noteView, scrolledSay, NOTE_MS } from './scroll.js';
+import { createScrollPlanner, routeFor, wheelRows, scrollGate, viewRowsOf, pageRowsOf, refusalLine, noteView, scrolledSay, heldSay, NOTE_MS } from './scroll.js';
 import { createGlideArm, frameOf, glideFrom, matrixY, paneWriteDisarms, GLIDE_MS } from './glide.js';
 import { panelOf, cropOf, layoutOf, INPUT_TEXT, CROP_TEXT } from './crop.js';
 import { createAttachTray } from './attach.js';
 import { createImageViewer, dataUrlOf, sizeLabel, MAX_THUMBS, MAX_THUMB_BYTES, IMAGE_MIME } from './image-viewer.js';
 import { createDialogForm, cleanDialog } from './dialog-form.js';
 import { createSurveyPanel, cleanSurvey } from './survey-panel.js';
+import { arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef, go } from './nav.js';
+import { createSide } from './side.js';
 
 const PROJECT_KEY = /^[a-z0-9]{16}$/;
 const CLAUDE_SESSION = /^session_[A-Za-z0-9]{1,64}$/;
@@ -239,7 +241,7 @@ async function loadPick(agent) {
 
 /** The Back link names the project only when this window came from one (its href is then /#project/<key>); otherwise it stays "Dashboard". */
 function applyBackLabel(group) {
-  if (!projectKey || !group?.label) return;
+  if (!projectKey || !group?.label || BACK.ref) return; // 0.6.0 (NAV): a history label stays
   $('proj').textContent = String(group.label);
   setBack(String(group.label));
 }
@@ -342,7 +344,6 @@ function wireSubsDlg() {
     ([...dlg.querySelectorAll('a')][0] ?? $('subs-dlg-close')).focus({ preventScroll: true });
   });
   for (const id of ['subs-dlg-x', 'subs-dlg-close']) $(id).addEventListener('click', () => dlg.close());
-  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); }); // the backdrop is the dialog element itself
   dlg.addEventListener('close', () => { // the button when it shows, else the message box (the list went empty)
     if (!btn.hidden) btn.focus({ preventScroll: true });
     else composer().focus({ preventScroll: true });
@@ -359,6 +360,59 @@ function wireSubs() {
   });
 }
 
+// 0.6.0 (FU-5): a session outside tmux says where it runs, so its terminal can be found: the app tier's `folder` (its cwd, the home folder
+// shown as ~, made on the server) and the start time, under the not-in-tmux notice. Drawn again only when a value changed (a selection stays).
+const WHERE = { key: null };
+
+/** The start time for the slot: HH:MM today, else the month, day and time; the full date and time as title. null when it is not a real time. */
+function whereStarted(ms, now) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  if (!Number.isFinite(d.getTime())) return null;
+  const n = new Date(now);
+  const today = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+  const text = today ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return { iso: d.toISOString(), text, title: d.toLocaleString() };
+}
+
+function renderWhere(agent, now = Date.now()) {
+  const el = $('sess-where');
+  if (paneId) { // a session in tmux has its pane: nothing to find
+    el.hidden = true;
+    return;
+  }
+  const folder = typeof agent.folder === 'string' && agent.folder !== '' ? agent.folder : null;
+  const started = whereStarted(agent.startedAt, now);
+  const key = JSON.stringify([folder, started]);
+  if (key === WHERE.key) return;
+  WHERE.key = key;
+  el.replaceChildren(
+    h('dt', { text: 'Folder' }),
+    folder === null ? h('dd', { class: 'unknown', text: 'not known' }) : h('dd', { class: 'mono', title: folder, text: folder }),
+    ...(started ? [h('dt', { text: 'Started' }), h('dd', {}, h('time', { datetime: started.iso, title: started.title, text: started.text }))] : []),
+  );
+  el.hidden = false;
+}
+
+// 0.6.0 (FU-5): no model yet (Claude names it in the transcript after the first message) is said in words, with its own icon and look
+const NO_MODEL = { text: 'No model yet', title: 'Claude names its model in the transcript after the first message.' };
+
+function renderModelChip(agent) {
+  const el = $('sess-model');
+  const name = agent.modelLabel || agent.model || '';
+  el.hidden = false;
+  if (name) {
+    delete el.dataset.st;
+    el.removeAttribute('title'); // no title attribute at all, as before 0.6.0
+    el.textContent = String(name);
+    return;
+  }
+  el.dataset.st = 'unknown';
+  el.title = NO_MODEL.title;
+  el.textContent = '';
+  el.append(icon('m-unknown'), h('span', { text: NO_MODEL.text }));
+}
+
 function applyAgent(agent, group) {
   if (SUB) {
     applySubagent(agent); // the polled session is the parent of the subagent this window shows (it has no pane: nothing to follow after /clear)
@@ -372,12 +426,11 @@ function applyAgent(agent, group) {
   h1.title = A.name;
   document.title = `${A.name}${MID}nika`;
   applyBackLabel(group);
-  const model = $('sess-model');
-  model.textContent = agent.modelLabel || agent.model || '-';
-  model.hidden = false;
+  renderModelChip(agent);
   A.modelId = typeof agent.model === 'string' ? agent.model : '';
   renderModelName(agent.modelLabel || agent.model || '');
   renderContext(agent);
+  renderWhere(agent);
   const pane = paneId ?? agent.pane?.id;
   $('meta-pane').hidden = !(typeof pane === 'string' && PANE_ID.test(pane));
   $('sess-pane').textContent = typeof pane === 'string' && PANE_ID.test(pane) ? pane : '';
@@ -412,7 +465,7 @@ function applyAgent(agent, group) {
 function followPane(id) {
   sessionId = id;
   const q = [`session=${id}`, `pane=${encodeURIComponent(paneId)}`, projectKey && `project=${projectKey}`].filter(Boolean);
-  history.replaceState(null, '', `?${q.join('&')}`);
+  history.replaceState(history.state, '', `?${q.join('&')}`); // 0.6.0 (NAV): the entry keeps its Back stamp
   resetHistory([], null);
   H.loaded = false;
   historyNote('');
@@ -427,6 +480,8 @@ async function refreshAgent() {
     return; // the header keeps its last values; the next poll tries again
   }
   if (!Array.isArray(snapshot?.groups)) return;
+  SIDE_DATA.groups = joinGroups(SIDE_DATA.projects ?? [], snapshot.groups); // 0.6.0 (NAV): the sidebar's counts come with this snapshot
+  renderSide();
   const all = snapshot.groups.flatMap((g) => (g.agents ?? []).map((a) => ({ a, g })));
   const find = (id) => all.findLast(({ a }) => (id ? a.id === id : paneId && a.live && a.pane?.id === paneId)) ?? null;
   let hit = find(sessionId);
@@ -444,7 +499,7 @@ async function refreshAgent() {
     A.projectLooked = true;
     const p = await call('/api/app/projects');
     const name = p.body?.projects?.find((x) => x.key === projectKey)?.name;
-    if (typeof name === 'string') $('proj').textContent = name;
+    if (typeof name === 'string' && !BACK.ref) $('proj').textContent = name; // 0.6.0 (NAV): a history label stays
   }
 }
 
@@ -453,6 +508,34 @@ async function refreshAgent() {
 /** The one place the Back address is set: boot sets the dashboard or the project, the subagent view then sets the parent's window. */
 function setBackHref(target) {
   $('back').href = target;
+}
+
+/** 0.6.0 (NAV): this entry's Back ref (design-060-nav 4.4), set only by wireBack; with one, the three label writers leave the label alone. */
+const BACK = { ref: null };
+
+/**
+ * 0.6.0 (NAV): Back through history, in both tiers and on every link, bad ones included. Arrive (read the hand-off into this
+ * entry), describe this page to the next one, hand off on plain link clicks, and wire #back: history.back() with a ref, else
+ * the fallback href. A page restored from the back/forward cache runs no script, so it arrives again on that pageshow.
+ * The skip links move focus without a history entry, and a fragment entry (typed by hand) or a traversal between
+ * this document's entries arrives again on hashchange, so Back always follows this entry's own stamp.
+ */
+function wireBack() {
+  BACK.ref = arrive();
+  setHere(() => makeRef(SUB ? 'subagent' : 'session', $('sess-h').textContent || (SUB ? 'Subagent' : 'Session')));
+  wireLinks(window);
+  wireSkipLinks(document);
+  const back = bindBack($('back'), { onLabel: setBack });
+  back.paint();
+  window.addEventListener('pageshow', (e) => {
+    if (e?.persisted !== true) return;
+    BACK.ref = arrive();
+    back.paint();
+  });
+  window.addEventListener('hashchange', () => {
+    BACK.ref = arrive();
+    back.paint();
+  });
 }
 
 /** Subagent mode, at boot: the header says "Subagent" until a poll names it, and the parts that belong to a message box and a pane are out. */
@@ -477,6 +560,7 @@ function subBack(parent) {
   const pane = parent.live === true && typeof parent.pane?.id === 'string' && PANE_ID.test(parent.pane.id) ? parent.pane.id : null;
   const q = [`session=${sessionId}`, pane && `pane=${encodeURIComponent(pane)}`, projectKey && `project=${projectKey}`].filter(Boolean);
   setBackHref(`session.html?${q.join('&')}`);
+  if (BACK.ref) return; // 0.6.0 (NAV): the fallback follows the parent, the history label stays
   const name = typeof parent.name === 'string' && parent.name && parent.name !== sessionId.slice(0, 8) ? parent.name : 'untitled session';
   $('proj').textContent = name;
   setBack(name);
@@ -669,6 +753,7 @@ function noteCompacted(raw) {
 
 function setPaneState(state) {
   W.pane = state;
+  renderHug(); // R11-A: an overlay (the pane is gone, or not yours) covers the whole box
   renderMode();
 }
 
@@ -1447,7 +1532,7 @@ async function loadNewest() {
     historyNote(r.body?.entries?.length ? '' : 'No messages in this transcript yet.');
     resetHistory(cleanEntries(r.body?.entries, r.body?.cut), nextBefore(r.body?.nextBefore));
   } else if (r.status === 404) {
-    historyNote(SUB ? 'No transcript for this subagent yet. nika keeps looking.' : 'No transcript found for this session yet. nika keeps looking.');
+    historyNote(SUB ? 'No transcript for this subagent yet. nika keeps looking.' : 'No messages yet. Claude writes the transcript after the first message; nika keeps looking.'); // the session line: 0.6.0 (FU-5)
   } else {
     historyNote(serverMessage(r, 'The transcript could not be read. nika keeps trying.'));
   }
@@ -1526,7 +1611,7 @@ function startHistoryPoll() {
 
 // ---- terminal mirror ---------------------------------------------------------------------------------------------
 
-const M = { etag: null, timer: 0, busy: false, gone: false, frozen: false, errors: 0, cols: 0, rows: 0, fatal: false, inputOff: false, sent: 0, waiters: [], body: null, draft: null, cut: null, crop: null, stripKind: null, typedAt: 0, typingSent: 0 };
+const M = { etag: null, timer: 0, busy: false, gone: false, frozen: false, errors: 0, cols: 0, rows: 0, fatal: false, inputOff: false, sent: 0, waiters: [], body: null, draft: null, cut: null, crop: null, stripKind: null, typedAt: 0, typingSent: 0, sel: null, stale: false, escUsed: false, heldSaid: false };
 
 function setLive(state, text) {
   $('term-head').dataset.s = state;
@@ -1607,6 +1692,7 @@ function recovered() {
  * Claude's box and footer, or the strip, without waiting for the next capture).
  * 0.5.1 E: while nika's own panel answers what Claude asks (crop.js), the mirror also ends above Claude's version of it, at the smaller of that row and the cut. M.crop is
  * the crop drawn ({ top, kind } or null). It never feeds M.cut, so the fit (F11, F16) sees exactly the input-box cut it saw before.
+ * REQ7: while the user selects in the rows (M.sel.held()) they are neither rebuilt nor moved; M.stale says a draw is owed (holdChanged).
  */
 function drawMirror() {
   const body = M.body;
@@ -1616,11 +1702,16 @@ function drawMirror() {
   M.cut = on ? cut : null;
   M.crop = cropFor(body, M.cut);
   const end = M.crop?.top ?? M.cut;
-  applyMirror($('term-rows'), toRenderModel(body, { cutAt: end }), cutCursor(body.cursor, end));
+  const held = M.sel?.held() === true;
+  M.stale = held;
+  if (!held) {
+    applyMirror($('term-rows'), toRenderModel(body, { cutAt: end }), cutCursor(body.cursor, end));
+    M.drawnCols = body.cols; // the width a copy of these rows is read with
+  }
   paintStrip(M.crop?.kind ?? (M.cut !== null ? 'input' : null));
   renderLayout(); // R2: the column's layout follows the crop, before the pin below, so the pin applies to the new layout
   const term = $('term');
-  if (!M.frozen) term.scrollTop = term.scrollHeight;
+  if (!M.frozen && !held) term.scrollTop = term.scrollHeight;
 }
 
 /**
@@ -1690,13 +1781,13 @@ function handleCapture(r) {
     drawMirror();
     if (glide?.act === 'glide') {
       try {
-        startGlide(glide);
+        if (!M.sel?.held()) startGlide(glide); // REQ7: held rows are the old screen: nothing slides
       } catch {
         endGlide();
       }
     }
     try {
-      if (!ATT.sending()) DS.capture(M.draft, cols); // the box holds placeholders for a moment while attachments go in: no paused note then
+      if (!ATT.sending()) DS.capture(M.draft, cols, r.seq, r.t0); // the box holds placeholders for a moment while attachments go in: no paused note then
       renderSuggestion(); // the placeholder follows the screen's draft
     } catch {
       // the mirror keeps working without the sync
@@ -1717,7 +1808,7 @@ function handleCapture(r) {
     } catch {
       // the mirror keeps working without scrolling
     }
-    if (!M.frozen) term.scrollTop = term.scrollHeight; // a paused mirror still applies captures but keeps the reader's place
+    if (!M.frozen && !M.sel?.held()) term.scrollTop = term.scrollHeight; // a paused or held mirror still applies captures but keeps the reader's place
     return;
   }
   if (r.status === 404) {
@@ -1760,12 +1851,14 @@ async function tickMirror() {
   const sent = M.sent;
   const t0 = Date.now();
   try {
-    const headers = M.etag ? { 'If-None-Match': `"${M.etag}"` } : {};
+    const headers = M.etag && !DS.needsCapture() ? { 'If-None-Match': `"${M.etag}"` } : {};
     if (M.typedAt > M.typingSent) { // 0.5.4 AC (design 2.3): the first capture after an edit of nika's box tells the server the user is typing; once per edit
       headers['X-Nika-Typing'] = '1';
       M.typingSent = M.typedAt;
     }
     const r = await call(`/api/app/pane/${encodeURIComponent(paneId)}/capture`, { headers });
+    r.seq = sent; // the number of this capture's request, for the draft sync (REQ7); a capture the redraw hold keeps back keeps it
+    r.t0 = t0; // and when it left, on the clock the sync's `now` reads (Date.now): the sync counts a capture after a refusal only if it left FRESH_AFTER_MS after the answer (the server keeps a screen for 100 ms)
     let applied = true; // R2 #7: a capture the redraw hold kept back was not drawn, so it is no look at where a mode switch stopped
     try {
       applied = handleHeld(r, sent) !== false;
@@ -1784,6 +1877,7 @@ async function tickMirror() {
 }
 
 function jumpToLive() {
+  M.sel?.release(); // REQ7: live again means the selection goes and the newest capture is drawn
   const term = $('term');
   M.etag = null;
   term.scrollTop = term.scrollHeight;
@@ -1807,9 +1901,14 @@ function jumpToLive() {
 // FX2 (RV16 M3): short, the last commit measured the box while a panel that takes height from it was shown (fitPanelClosed takes one fresh commit when it closes).
 // R2 (0.5.2): free, the last frame fitMeasure took was measured with no panel shown (the base that a panel's commits build on, fit-ui.js panelFrame); false until then.
 // 0.5.4 P2: mode, the Fit mode the latest fit answer carried ('auto' | 'fill' | 'terminal' | 'off'; 'auto' before the first answer and after a 403); fitResizes reads it.
-const FIT = { planner: null, panel: null, frame: null, scale: 1, view: null, ui: { pending: false, note: false }, pop: false, state: null, room: false, d: 0, sentRows: 0, held: null, refitTimer: 0, hide: 0, strip: 0, sentCols: 0, scaledAt: null, base: null, short: false, free: false, mode: 'auto' };
+// R11-A fix (0.6.0): soon, a frame is queued for the observer's fit; fitResizeSoon clears it before the fit runs, so a fit that throws cannot stop the next one.
+const FIT = { planner: null, panel: null, frame: null, scale: 1, view: null, ui: { pending: false, note: false }, pop: false, state: null, room: false, d: 0, sentRows: 0, held: null, refitTimer: 0, hide: 0, strip: 0, sentCols: 0, scaledAt: null, base: null, short: false, free: false, mode: 'auto', soon: false };
 const PANEL_IDS = Object.freeze(['prompt-btns', 'dialog-form', 'survey-panel', 'attn-note']); // FX2 and R2: what shortens the terminal box
 const LAY = { v: null }; // R2: #sess-term[data-lay]: 'crop' | 'panel' | null (crop.js layoutOf)
+// R11-A (0.6.0, "Move up"): #sess-term[data-hug] ('on' or absent): with no panel up and a capture drawn, while nika is not filling the panel (these Fit states), the terminal box hugs the
+// rows Claude drew and the card and the message box sit right under them. It is not data-lay: no reader of LAY.v, FIT.free or boxShortened sees it, and fitProbe lifts it while it measures.
+const HUG_STATES = Object.freeze(['off', 'blocked', 'other', 'app', 'terminal']);
+const HUG = { on: false };
 // F16: the grow of a cut-off question (fit-ui.js growStep): more rows for the pane while the question is open, the size back when it closes
 let GR = GROW_IDLE;
 let GROWING_SHOWN = false; // 0.5.4 (QPF, F6): what the dialog form was last told as `growing` (renderMode keeps it)
@@ -1844,8 +1943,17 @@ function fitFocused() {
  * any number cannot be measured (a hidden tab). Nothing is stored: only fitMeasure holds a frame.
  */
 function fitProbe() {
-  const rect = $('term').getBoundingClientRect();
-  const cell = $('fit-probe').getBoundingClientRect();
+  const col = $('sess-term');
+  const lifted = HUG.on; // R11-A: a hugged box is only as tall as its rows; the probe reads the box the layout without the hug gives (the same task, no paint between)
+  if (lifted) col.removeAttribute('data-hug');
+  let rect;
+  let cell;
+  try {
+    rect = $('term').getBoundingClientRect();
+    cell = $('fit-probe').getBoundingClientRect();
+  } finally {
+    if (lifted) col.setAttribute('data-hug', 'on');
+  }
   const cellW = cell.width / 100;
   const panel = panelSize({ width: rect.width, height: rect.height, cellW, cellH: cell.height });
   return panel && { ...panel, width: rect.width, height: rect.height, cellW, cellH: cell.height, iw: window.innerWidth, ih: window.innerHeight };
@@ -1938,6 +2046,7 @@ function boxShortened() {
  * while no frame was measured with no panel up). Called after every drawn capture, panel change and attention note; it writes only when the value changes.
  */
 function renderLayout() {
+  renderHug(); // R11-A: the hug follows the same events (a shown panel takes the box from it in the same call)
   const v = layoutOf({ measured: FIT.frame !== null && FIT.free === true, panelShown: boxShortened(), crop: M.crop });
   if (v === LAY.v) return;
   LAY.v = v;
@@ -1947,16 +2056,30 @@ function renderLayout() {
 }
 
 /**
+ * R11-A (0.6.0, S10): #sess-term[data-hug]: the terminal box hugs the rows Claude drew (css `.termcol[data-hug]`) while no panel takes the box (boxShortened, data-lay owns it then), a capture
+ * is drawn, the pane is ok (an overlay covers the whole box otherwise) and nika is not filling the panel (HUG_STATES; a fitted or zoomed pane, or no answer yet, keeps the box full, so a page
+ * that fills the panel never hugs and then jumps). Called where those change: renderLayout, the Fit chip, the Fit mode and the pane state; it writes only when the value changes.
+ */
+function renderHug() {
+  const on = W.pane === 'ok' && M.body !== null && !boxShortened() && HUG_STATES.includes(FIT.state);
+  if (on === HUG.on) return;
+  HUG.on = on;
+  const col = $('sess-term');
+  if (on) col.setAttribute('data-hug', 'on');
+  else col.removeAttribute('data-hug');
+}
+
+/**
  * FX2: a commit taken while such a panel was shown (FIT.short, set by fitCommit; a focus is a commit point, F9) measured the short box, so FIT.base dropped and
  * the pane stayed below the panel after the panel closed, until the next commit. growTick looks here after every drawn capture and every 304, before the grow
  * asks the size back, so that the size back counts from the new base. Once no panel is shown the flag ends; and when the window still has focus and the fit is
- * on (a chip other than "off"), the panel is measured again, once. This is no commit point of its own (F10: a height change alone is never one): it needs a
+ * on (a chip other than "off" or "another nika app"), the panel is measured again, once. This is no commit point of its own (F10: a height change alone is never one): it needs a
  * commit that was measured short, and a panel that closed while the window was blurred waits for the focus commit.
  */
 function fitPanelClosed() {
   if (!FIT.short || boxShortened()) return;
   FIT.short = false;
-  if (!FIT.planner || FIT.state === null || FIT.state === 'blocked' || !fitResizes() || !fitFocused()) return;
+  if (!FIT.planner || FIT.state === null || FIT.state === 'blocked' || FIT.state === 'app' || !fitResizes() || !fitFocused()) return;
   fitCommit();
 }
 
@@ -1969,7 +2092,7 @@ function fitPanelClosed() {
  * this moment, not a new commit.
  */
 function fitBaseFresh() {
-  if (!FIT.base || !FIT.planner || FIT.state === null || FIT.state === 'blocked' || !fitResizes() || !fitFocused() || boxShortened()) return;
+  if (!FIT.base || !FIT.planner || FIT.state === null || FIT.state === 'blocked' || FIT.state === 'app' || !fitResizes() || !fitFocused() || boxShortened()) return;
   const next = fitProbe();
   if (!next) return;
   const ask = fillSize(next, FIT.room, FIT.d, FIT.hide, FIT.strip);
@@ -1994,10 +2117,19 @@ function fitResizes() {
 function fitResize() {
   const next = fitProbe();
   if (next && !remeasure(FIT.frame, next)) {
-    if (!M.frozen) $('term').scrollTop = $('term').scrollHeight;
+    if (!M.frozen && !M.sel?.held()) $('term').scrollTop = $('term').scrollHeight;
     return;
   }
   fitCommit();
+}
+
+/** R11-A fix: the observer callback only asks for the work; it runs on the next frame, so nothing in the page changes size inside the delivery (no "ResizeObserver loop" notice). */
+function fitResizeSoon() {
+  if (FIT.soon) return; // one run per frame, however many callbacks came: it reads the box at the moment it runs
+  FIT.soon = true;
+  const run = () => { FIT.soon = false; fitResize(); };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+  else setTimeout(run, 0);
 }
 
 /**
@@ -2077,6 +2209,7 @@ function fitSized(pane) {
 function fitChip(view, opts) {
   FIT.state = view ? view.state : null;
   if (!view) FIT.mode = 'auto'; // 0.5.4 P2: no chip, no answer to know a mode from (a 403): the page is back to its start
+  renderHug(); // R11-A: the hug follows the Fit state in the same call (a fitted or zoomed pane fills the panel again)
   growSync(); // 0.5.4 (QPF, F6): the form hears of the new state now; the hold keeps back the frame and the chip, not the form
   if (view && HOLD.active) {
     FIT.held = { view, opts };
@@ -2166,7 +2299,7 @@ function holdTimeout(pending, ctx) {
 }
 
 /**
- * The fit chip, a button (F1): hidden until the server has answered, then one of eight looks, each with its own colour (data-k), icon and
+ * The fit chip, a button (F1): hidden until the server has answered, then one of nine looks, each with its own colour (data-k), icon and
  * words; the reason is the title and the announcement. The button is named by the label alone (the words and the chevron are decoration).
  * Called on a change of state, so it is announced once (not when `opts.quiet` is true: the planner says so for a change that followed a change of the
  * window's focus, F9; the chip, its title and its name still change); an open panel is drawn again in place. With no view the wrapper hides, the panel
@@ -2202,7 +2335,7 @@ function renderFit(view, opts) {
  * placed); a button with no action is hidden and empty, so no "Fitting..." stays in it.
  */
 function drawFitPop() {
-  const v = fitPanelView(FIT.view, { ...FIT.ui, room: FIT.room, grow: GR.phase === 'stepping' || GR.phase === 'held' });
+  const v = fitPanelView(FIT.view, { ...FIT.ui, room: FIT.room, grow: GR.phase === 'stepping' || GR.phase === 'held', pane: paneId }); // 0.6.0 (FITB): the pane for the foreign-tag command
   if (!v) return;
   const again = $('fit-again');
   const held = document.activeElement === again;
@@ -2328,11 +2461,11 @@ function wireFit() {
     fitAgain: fitAgainEvent,
     focused: fitFocused, // F9: the focus every request carries
     sized: fitSized, // F10: the pane size of each answer starts the redraw hold
-    mode: (m) => { FIT.mode = m; growSync(); }, // 0.5.4 P2: the mode of every fit answer, before the chip (the room and the grow read it; a chip draws only on a change of key); QPF F6: the form hears of it at once
+    mode: (m) => { FIT.mode = m; renderHug(); growSync(); }, // 0.5.4 P2: the mode of every fit answer, before the chip (the room and the grow read it; a chip draws only on a change of key); QPF F6: the form hears of it at once
   });
   wireFitPop();
   if (typeof ResizeObserver === 'function') {
-    const ro = new ResizeObserver(fitResize);
+    const ro = new ResizeObserver(fitResizeSoon);
     ro.observe($('term')); // the app's zoom changes the box too
     ro.observe($('sess-term')); // R2: under a panel #term hugs its rows, so only the column follows the window's height; fitResize still commits only on remeasure
   }
@@ -2377,9 +2510,9 @@ function scrollCall(body) {
   return call(`/api/app/pane/${encodeURIComponent(paneId)}/scroll`, { method: 'POST', json: body, signal: ctl.signal }).finally(() => clearTimeout(timer));
 }
 
-/** Jump to live and the corner note follow nika's own Paused (M.frozen) and Claude's scrolled-up view (SC.scrolled): each state its own colour (data-k), icon and words. */
+/** Jump to live and the corner note follow a selection held in the rows (REQ7), nika's own Paused (M.frozen) and Claude's scrolled-up view (SC.scrolled): each state its own colour (data-k), icon and words. */
 function renderNote() {
-  const v = noteView({ frozen: M.frozen, scrolled: SC.scrolled });
+  const v = noteView({ frozen: M.frozen, scrolled: SC.scrolled, held: M.sel?.picked() === true });
   const el = $('paused-note');
   $('jump-live').hidden = !v.jump;
   el.hidden = v.note === null;
@@ -2654,7 +2787,7 @@ async function sendComposer() {
   if (ATT.pending()) return ATT.send(composer().value); // chips under the box: the text and the files go together (attach.js)
   const value = ta.value;
   // the box is mirrored in Claude's input box: when the screen already holds this text only Enter goes out, else the text is copied over first (design W5, section 4)
-  const route = draftSendPlan({ value, shell: S.on, screen: DS.screen(), cols: M.cols, footerKnown: W.confirmed === true && W.mode !== 'unknown' }); // an unknown footer (a menu, Claude's agent list) and no readable box: refused before any key is typed
+  const route = draftSendPlan({ value, shell: S.on, screen: DS.screen(), cols: M.cols, footerKnown: W.confirmed === true && W.mode !== 'unknown', partial: DS.partial() }); // an unknown footer (a menu, Claude's agent list) and no readable box: refused before any key is typed
   if (route.act === 'refuse') {
     showProblem(route.message, 'error'); // nothing is sent and the text stays in the box
     return;
@@ -2814,6 +2947,7 @@ const DS = createDraftSync({
   keep: putKept,
   fetchKept: getKept,
   announce,
+  captureSeq: () => M.sent,
 });
 
 // ---- attachments (0.5, design W2): chips under the message box; the logic and the copy: attach.js ----------------------------
@@ -2966,8 +3100,22 @@ function renderPalette(keep = null) {
   const ul = $('palette');
   ul.replaceChildren(...v.items.map(optionEl));
   ul.hidden = v.items.length === 0;
+  setPalRoom(); // the note and the list are shown now: the room is worked out before the active row scrolls into view
   setActive(v.items.length === 0 ? -1 : Math.max(0, v.items.findIndex((c) => c.name === keep)));
   sayPalette(v.say);
+}
+
+/** The room above the message box for the list (spec 9.7), so the heading never leaves the window's top. The palette hangs from .inbox (position: relative): the room is the box's top less the heading and the note row, a 6 px gap and a 12 px margin, and the list is 96 to 360 px of it. */
+function setPalRoom() {
+  const pal = $('pal');
+  const above = pal.querySelector('.pal-h').getBoundingClientRect().height + $('pal-note').getBoundingClientRect().height;
+  const room = pal.parentElement.getBoundingClientRect().top - above - 6 - 12;
+  pal.style.setProperty('--pal-room', `${Math.min(360, Math.max(96, Math.floor(room)))}px`);
+}
+
+/** The column moved or the window was resized: an open list takes its new room. A closed list has none to set. */
+function palRoomIfOpen() {
+  if (PL.open) setPalRoom();
 }
 
 function closePalette() {
@@ -3075,11 +3223,49 @@ function setPass(on, keepFocus = false) {
   }
 }
 
-/** Ctrl+Shift+C in the mirror: the selected text goes to the clipboard. Only a selection that lies inside the mirror counts. */
+// ---- selecting and copying in the mirror (0.6.0, REQ7) ----------------------------------------------------------------
+
+/** The hold on the rows changed: the corner note follows, and what was kept back is drawn at once (an unchanged screen would never redraw it). */
+function holdChanged() {
+  renderNote();
+  const picked = M.sel?.picked() === true; // the announcement follows the selection, as the note does: a press that selects nothing says nothing
+  if (picked !== M.heldSaid) {
+    M.heldSaid = picked;
+    announce(heldSay(picked)); // once per change, never per selectionchange
+  }
+  if (M.stale && M.sel.held() !== true) drawMirror();
+}
+
+/**
+ * Escape ends the hold: the selection goes. The press is used up on that: it reaches nothing else, Claude least of all, and
+ * neither do its repeats (Type into pane has no repeat check of its own).
+ */
+function holdKey(e) {
+  if (e.key !== 'Escape') return;
+  const picked = M.sel?.picked() === true;
+  if (!e.repeat) M.escUsed = picked; // a new press belongs to the hold only when there is a selection to end
+  if (!picked && !M.escUsed) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (picked) M.sel.release();
+}
+
+/** A copy that starts in the mirror takes the clean text of the selected rows (mirror-render.js), as text/plain only. Any other copy is the browser's. */
+function copyEvent(e) {
+  const sel = document.getSelection();
+  if (!sel || sel.isCollapsed || !$('term').contains(sel.anchorNode)) return;
+  const text = selectedText(sel, $('term-rows'), M.drawnCols ?? M.cols);
+  if (text === null) return;
+  e.preventDefault();
+  e.clipboardData.setData('text/plain', text);
+}
+
+/** Ctrl+Shift+C in the mirror: the selected rows go to the clipboard as clean text. Only a selection that lies inside the mirror counts. */
 async function copySelection() {
   const sel = document.getSelection();
   const term = $('term');
-  const text = sel && !sel.isCollapsed && term.contains(sel.anchorNode) && term.contains(sel.focusNode) ? sel.toString() : '';
+  const inside = sel && !sel.isCollapsed && term.contains(sel.anchorNode) && term.contains(sel.focusNode);
+  const text = (inside && selectedText(sel, $('term-rows'), M.drawnCols ?? M.cols)) || '';
   if (!text) {
     showProblem('Select text in the terminal first, then press Ctrl+Shift+C to copy it.', 'warn', 3000);
     return;
@@ -3153,7 +3339,7 @@ function wireTyping() {
 
 function wireComposer() {
   const ta = composer();
-  ta.addEventListener('input', () => { grow(); updateChip(); DS.edited(); sizeLineGone(); });
+  ta.addEventListener('input', (e) => { grow(); updateChip(); DS.edited(e.inputType); sizeLineGone(); });
   ta.addEventListener('compositionstart', () => DS.composition(true));
   ta.addEventListener('compositionend', () => DS.composition(false));
   ta.addEventListener('keydown', (e) => {
@@ -3200,6 +3386,9 @@ function wireTerminal() {
   term.addEventListener('scroll', () => setFrozen(term.scrollHeight - term.scrollTop - term.clientHeight >= 8));
   $('jump-live').addEventListener('click', jumpToLive);
   wireScroll();
+  M.sel = createMirrorHold({ doc: document, win: window, box: $('term-rows'), changed: holdChanged });
+  document.addEventListener('keydown', holdKey, true);
+  term.addEventListener('copy', copyEvent);
   $('over-retry').addEventListener('click', () => {
     M.gone = false;
     M.fatal = false;
@@ -3230,10 +3419,13 @@ function wireTerminal() {
 
 // ---- the transcript toggle (docs/design/spec.md 4.1 and 6; the key rule: shortcuts.js) ---------------------------------------------
 
-/** The toggle does something only where the split exists: a transcript and a terminal, and a window wider than 1000 px (session.css; below that the tabs choose). */
+/** 0.6.0 (NAV): the split rule measures the session column, not the window (design-060-nav 2.5): the sidebar takes part of the window. */
+const narrowCol = () => ($('sess-col')?.clientWidth ?? innerWidth) <= 1000;
+
+/** The toggle does something only where the split exists: a transcript and a terminal, and a column wider than 1000 px (session.css; below that the tabs choose). */
 function histToggleable() {
   const split = $('split');
-  return !split.classList.contains('no-hist') && !split.classList.contains('no-term') && !window.matchMedia('(max-width: 1000px)').matches;
+  return !split.classList.contains('no-hist') && !split.classList.contains('no-term') && !narrowCol();
 }
 
 const HIST = { at: null }; // where the reader was in the transcript when it was hidden: { top, bottom }; a hidden column loses its scroll offset
@@ -3251,7 +3443,7 @@ function setHist(on, user = false) {
   }
   $('hist-toggle').setAttribute('aria-pressed', String(on));
   $('hist-use').setAttribute('href', on ? '#i-hist-on' : '#i-hist-off');
-  $('hist-onoff').textContent = on ? 'on' : 'off';
+  syncHistHint(); // 0.6.0 (LC): no on/off word on the button; the title names the state
   if (!user) return;
   storeSet('transcript', on ? 'shown' : 'hidden');
   announce(on ? 'Transcript shown' : 'Transcript hidden');
@@ -3297,14 +3489,25 @@ function wireTabs() {
       to.focus();
     });
   });
-  const mq = window.matchMedia('(max-width: 1000px)');
+  let narrow = narrowCol();
   const roles = () => {
     for (const id of ['sess-term', 'sess-hist']) {
-      if (mq.matches) $(id).setAttribute('role', 'tabpanel');
+      if (narrow) $(id).setAttribute('role', 'tabpanel');
       else $(id).removeAttribute('role');
     }
   };
-  mq.addEventListener('change', roles);
+  // 0.6.0 (NAV): the column's width decides (design 2.5); a sidebar toggle resizes the column without resizing the window
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(() => {
+      palRoomIfOpen(); // a resize of the column moves the message box: an open list takes its new room
+      const now = narrowCol();
+      if (now === narrow) return;
+      narrow = now;
+      roles();
+    });
+    ro.observe($('sess-col'));
+    ro.observe($('term')); // the live box moves with no keystroke and no column resize (its hug): an open list follows it
+  }
   roles();
 }
 
@@ -3319,8 +3522,9 @@ function setBack(label) {
   $('back').setAttribute('aria-keyshortcuts', hint.keys);
 }
 
+/** 0.6.0 (LC): the title names the state the button's aria-pressed holds, so every flip calls it again. */
 function syncHistHint() {
-  const hint = histHint({ mac: MAC });
+  const hint = histHint({ mac: MAC, on: $('hist-toggle').getAttribute('aria-pressed') !== 'false' });
   $('hist-toggle').title = hint.title;
   $('hist-toggle').setAttribute('aria-keyshortcuts', hint.keys);
 }
@@ -3357,12 +3561,62 @@ function onPageKey(e) {
   }
 }
 
+// ---- the sidebar (0.6.0 (NAV), design-060-nav 1.3, 2.4, 2.7, 2.8; the module: side.js) --------------------------------------------
+
+const SIDE_POLL_MS = 30000; // the project list and the environment; the counts come with refreshAgent's snapshot
+let SIDE = null; // createSide's answer: the app tier only
+const SIDE_DATA = { projects: null, me: null, groups: [] };
+
+/** The browser tier has no sidebar: its markup is removed, not hidden (design 2.7), as index.html does in app.js. */
+function dropAppOnly() {
+  for (const el of document.querySelectorAll('[data-app-only]')) el.remove();
+}
+
+function renderSide() {
+  SIDE?.render({ ...SIDE_DATA, current: '' }); // no project page is the current page here
+}
+
+/** The project list and the environment; a failed answer keeps the last good one. */
+async function refreshSide() {
+  const [p, m] = await Promise.all([call('/api/app/projects'), call('/api/app/me')]);
+  if (p.status === 200 && Array.isArray(p.body?.projects)) SIDE_DATA.projects = p.body.projects;
+  if (m.status === 200 && m.body) SIDE_DATA.me = m.body;
+  renderSide();
+}
+
+/** The app tier's sidebar. boot() starts it before the bad-link returns, so those pages have a way out too (design 2.4). */
+function startSide() {
+  SIDE = createSide({
+    mac: MAC,
+    passthrough: () => P.on,
+    projectHref: (key) => `/#project/${key}`,
+    detectedHref: '/#dashboard',
+    onDetected: null,
+    onAdd: () => go('/#add-project'),
+    notify: (m, k) => (k === 'error' ? showProblem(m, 'error', 8000) : toast(m)),
+    save: (side) => call('/api/app/settings', { method: 'PUT', json: { ui: { sidebar: side } } }),
+    load: () => call('/api/app/settings'),
+  });
+  // Mod+1 and Mod+, (design 1.3): here, not in onPageKey, so the keys the sidebar shows also work on the bad-link pages
+  document.addEventListener('keydown', (e) => {
+    const to = navKey(e, { mac: MAC, passthrough: P.on, dialogOpen: Boolean(document.querySelector('dialog[open]')) });
+    if (!to) return;
+    e.preventDefault();
+    go(to === 'settings' ? '/#settings' : '/#dashboard');
+  });
+  refreshSide();
+  setInterval(() => { if (!document.hidden) refreshSide(); }, SIDE_POLL_MS);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshSide(); });
+  window.addEventListener('pageshow', (e) => { if (e?.persisted === true) refreshSide(); });
+}
+
 async function loadSettings() {
   const r = await call('/api/app/settings');
   const ui = r.body?.ui;
   if (ui?.theme === 'system' || ui?.theme === 'light' || ui?.theme === 'dark') applyTheme(ui.theme);
   UI.singleKey = ui?.singleKeyShortcuts !== false;
   syncKbdHint();
+  SIDE?.set(ui?.sidebar); // 0.6.0 (NAV): the stored sidebar state; side.js ignores anything but full or rail
 }
 
 function showEmpty(text) {
@@ -3372,19 +3626,27 @@ function showEmpty(text) {
   $('empty').hidden = false;
 }
 
+/** 0.6.0 (DLG): a click outside any of the page's five dialogs closes it as its Cancel or X would (dom.js wireOutsideClose; session.html data-outside). */
+function wireOutsideDialogs() {
+  for (const id of ['end-dlg', 'clear-dlg', 'subs-dlg', 'img-dlg', 'kbd-dlg']) wireOutsideClose($(id));
+}
+
 function boot() {
   const appMode = typeof isApp === 'function' ? isApp() : Boolean(isApp);
   setBackHref(projectKey ? `/#project/${projectKey}` : '/#dashboard');
   setBack('Dashboard');
+  wireBack();
   syncKbdHint();
   syncHistHint();
   syncPassKeys();
   watchNotes();
   if (!appMode) {
+    dropAppOnly(); // 0.6.0 (NAV): the browser tier has no sidebar (design 2.7)
     $('kbd-open').hidden = true;
     showEmpty('The session window is part of the nika app. This page was opened in a browser, which only shows the read-only dashboard.');
     return;
   }
+  startSide(); // 0.6.0 (NAV): before the bad-link returns, so those pages have the sidebar to leave by (design 2.4)
   if (BAD_AGENT) {
     showEmpty('This link has no valid subagent id. Open the subagent again from its session.');
     return;
@@ -3403,6 +3665,7 @@ function boot() {
   if (q.has('pane') && !paneId && !SUB) bad.push('pane id'); // a subagent window has no pane: the parameter is ignored, nothing said
   if (bad.length) showNotice(`The link had an invalid ${bad.join(' and ')}; it was ignored.`);
   showUrlNotice();
+  wireOutsideDialogs();
 
   if (SUB) readOnlyView();
   else wireTabs();

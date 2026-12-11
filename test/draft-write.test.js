@@ -8,6 +8,8 @@ import { parseDraft } from '../src/draft.js';
 import { modeFromRows } from '../src/mode.js';
 import { boxRows, span } from './helpers.js';
 import { dialogWorld, TAB } from './dialog-fake.js';
+import * as MR from '../public/mirror-render.js';
+import { createDraftSync, cleanDraft, draftSendPlan } from '../public/draft-sync.js';
 
 const COLS = 120;
 const W = COLS - 4;
@@ -1858,5 +1860,170 @@ describe('M1: the post-rating row pauses the draft write and Send', () => {
     const r = await sub(w, { base });
     assert.deepEqual([r.status, r.body.taken], [200, true]);
     assert.deepEqual(sentKeys(w), ['Enter']);
+  });
+});
+
+// 0.6.0, REQ7 fix 4: a refusal that came after any key of the write carries `typed` (the characters of text that went in; 0 when only the
+// keys that clear or probe went), so the page never takes what nika left behind for the user's own text
+describe('writeDraft: `typed` on a refusal that came after a key went out (REQ7)', () => {
+  const THREE = 'alpha\n\nbravo\n\ncharlie'; // three pieces: cut after every second newline
+
+  test('(+) the screen differs before the 2nd piece: 409 screen-changed with the 1st piece counted, nothing more typed', async () => {
+    const w = pane({ ...PLAIN });
+    w.afterType = () => { if (w.sent.length === 1) w.text += 'x'; };
+    const r = await w.put(THREE);
+    assert.deepEqual([r.status, r.body.error, r.body.typed], [409, 'screen-changed', 7]);
+    assert.equal(w.sent.length, 1);
+    safe(w);
+  });
+
+  test('(+) every piece went and the box reads otherwise: 409 draft-mismatch with `typed`', async () => {
+    const w = pane({ ...PLAIN, swallow: (s) => s.slice(0, -1) });
+    const r = await w.put('hello');
+    assert.deepEqual([r.status, r.body.error, r.body.typed], [409, 'draft-mismatch', 5]);
+    safe(w);
+  });
+
+  test('(+) tmux fails on a piece: it may have landed, so it counts', async () => {
+    const w = pane({ ...PLAIN, failSend: () => ({ status: 502, body: { error: 'tmux' } }) });
+    const r = await w.put('hello');
+    assert.deepEqual([r.status, r.body.error, r.body.typed], [502, 'tmux', 5]);
+    assert.equal(w.sent.length, 1);
+    safe(w);
+  });
+
+  test('(+) the rate limit refuses the 2nd piece: only the 1st counts', async () => {
+    const w = pane({ ...PLAIN, failSend: (body, n) => (n === 2 ? { status: 429, body: { error: 'rate' } } : null) });
+    const r = await w.put(THREE);
+    assert.deepEqual([r.status, r.body.typed], [429, 7]);
+    safe(w);
+  });
+
+  test('(+) the replace road: the screen differs after the first C-u: 409 screen-changed with typed 0', async () => {
+    const w = pane({ ...PLAIN, text: 'an older text' });
+    w.afterType = () => { if (w.sent.length === 1) w.text = 'typed by hand'; };
+    const r = await w.put('new words');
+    assert.deepEqual([r.status, r.body.error, r.body.typed], [409, 'screen-changed', 0]);
+    assert.deepEqual(sentKeys(w), ['C-u']);
+    safe(w);
+  });
+
+  test('(-) no key went out: no `typed` (the rate limit on the 1st piece, a changed base, a prompt on screen)', async () => {
+    const limited = pane({ ...PLAIN, failSend: () => ({ status: 429, body: { error: 'rate' } }) });
+    const changed = pane({ ...PLAIN });
+    const prompted = pane({ ...PLAIN, prompt: true });
+    const answers = [await limited.put('hello'), await changed.put('hello', 'deadbeef00000000'), await prompted.control().writeDraft('%2', { text: 'hello', base: '' })];
+    assert.deepEqual(answers.map((r) => r.status), [429, 409, 409]);
+    for (const r of answers) assert.equal('typed' in r.body, false, JSON.stringify(r.body.error));
+  });
+});
+
+// 0.6.0, REQ7 T5: what a copy of the mirror gives, pasted into the message box, driven through the page's controller and the real write
+describe('a pasted mirror copy through the sync and the write (REQ7 T5)', () => {
+  const FROM = 60; // the width of the pane the text was copied from
+  const row = (t) => t.padEnd(FROM);
+  const wrap = (head, text) => {
+    const out = [];
+    let cur = head;
+    let first = true;
+    for (const word of text.split(' ')) {
+      const add = first ? word : ` ${word}`;
+      if (!first && cur.length + add.length > FROM - 1) {
+        out.push(cur);
+        cur = `    ${word}`;
+      } else cur += add;
+      first = false;
+    }
+    out.push(cur);
+    return out;
+  };
+  const ITEMS = [
+    ['Rows', 'the view draws one block per row and rebuilds only the rows that changed'],
+    ['Copy', 'a selection over several rows reaches the clipboard complete and in order'],
+    ['Wraps', 'a long sentence that continues on the next row comes out as one line'],
+    ['Padding', 'spaces that only fill a row to the width of the pane are left out'],
+    ['Indent', 'the indentation of lists and the blank rows between items stay as shown'],
+  ];
+  const mirror = (n) => ['  Design', '', ...ITEMS.slice(0, n).flatMap(([l, s], i) => [...(i ? [''] : []), ...wrap(`  - ${l}: `, s)])].map(row);
+  const clean = (n) => ['  Design', '', ...ITEMS.slice(0, n).flatMap(([l, s], i) => [...(i ? [''] : []), `  - ${l}: ${s}`])].join('\n');
+
+  /** The page's controller over a fake pane: `put` is the route (writeDraft itself); the clock and the timers are the test's. */
+  function page(w) {
+    const st = { t: 5_000_000, timers: [], box: { value: '', shell: false }, asked: 0 };
+    const log = { puts: [], sets: [], notes: [], problems: [] };
+    const ds = createDraftSync({
+      now: () => st.t,
+      after(fn, ms) { const h = { at: st.t + ms, fn }; st.timers.push(h); return h; },
+      cancel(h) { st.timers = st.timers.filter((x) => x !== h); },
+      box: () => ({ ...st.box }),
+      setBox(value, shell) { st.box = { value, shell }; log.sets.push(value); },
+      put: async (body) => { const r = await w.control().writeDraft('%2', body); log.puts.push(r); return r; },
+      suggest: async () => ({ status: 409, body: {} }),
+      note: (n) => log.notes.push(n),
+      problem: (m) => log.problems.push(m),
+      gone: () => {},
+      keep: async () => ({ status: 200, body: { kept: true } }),
+      fetchKept: async () => ({ status: 200, body: { kept: null } }),
+      announce: () => {},
+      captureSeq: () => st.asked, // as the page: the number of the newest capture request
+    });
+    const turns = async () => { for (let i = 0; i < 300; i += 1) await tick(); };
+    const see = async () => { st.asked += 1; ds.capture(cleanDraft(readDraft(w.screen())), COLS, st.asked); await turns(); };
+    const advance = async (ms) => {
+      const end = st.t + ms;
+      for (;;) {
+        st.timers.sort((a, b) => a.at - b.at);
+        if (!st.timers.length || st.timers[0].at > end) break;
+        const next = st.timers.shift();
+        st.t = Math.max(st.t, next.at);
+        next.fn();
+        await turns();
+      }
+      st.t = end;
+    };
+    const paste = async (value) => { st.box = { value, shell: false }; ds.edited(); await advance(1000); };
+    return { ds, st, log, see, advance, paste };
+  }
+
+  test('(+) the text a mirror copy builds goes into Claude\'s input whole and stays in the box', async () => {
+    const rows = mirror(5);
+    const built = MR.copyText(rows, { row: 0, col: 0 }, { row: rows.length - 1, col: FROM }, FROM);
+    assert.equal(built, clean(5), 'the builder joined the wrapped items and dropped the pads');
+    const w = pane({ ...PLAIN });
+    const p = page(w);
+    await p.see();
+    await p.paste(built);
+    assert.deepEqual(p.log.puts.map((r) => r.status), [200]);
+    assert.equal(w.text, built);
+    await p.see();
+    assert.equal(p.st.box.value, built);
+    assert.deepEqual([p.log.sets, p.log.problems, p.ds.partial()], [[], [], false]);
+    safe(w);
+  });
+
+  test('(+) a raw padded copy whose write stops part-way keeps the box and says so; nothing is typed again and Send is refused', async () => {
+    const raw = mirror(2).join('\n');
+    const w = pane({ ...PLAIN });
+    w.afterType = () => { if (w.sent.length === 2) w.text += 'x'; }; // Claude's input differs from what nika typed, before the 3rd piece
+    const p = page(w);
+    await p.see();
+    await p.paste(raw);
+    assert.deepEqual(p.log.puts.map((r) => [r.status, r.body.error]), [[409, 'screen-changed']]);
+    assert.ok(p.log.puts[0].body.typed > 0);
+    const typed = w.sent.length;
+    await p.see();
+    await p.advance(10_000);
+    await p.see();
+    assert.equal(p.st.box.value, raw, 'the user\'s text is still there, all of it');
+    assert.deepEqual(p.log.sets, [], 'the screen\'s partial text never replaced it');
+    assert.equal(p.ds.partial(), true);
+    assert.equal(p.log.notes.at(-1)?.kind, 'partial');
+    assert.equal(w.sent.length, typed, 'nothing more was typed');
+    assert.equal(draftSendPlan({ value: p.st.box.value, screen: p.ds.screen(), cols: COLS, partial: p.ds.partial() }).act, 'refuse');
+    const sent = await p.ds.send(raw);
+    assert.equal(sent.ok, false);
+    assert.match(sent.message, /nika stopped part-way/);
+    assert.equal(w.sent.length, typed);
+    safe(w);
   });
 });

@@ -8,6 +8,8 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="session.css">
+<link rel="stylesheet" href="side.css">
+<link rel="stylesheet" href="side-rail.css" media="(max-width: 900px)" id="side-rail">
 <script type="module" src="session.js"></script>
 </head>
 <body class="sess">
@@ -40,6 +42,7 @@
   <symbol id="i-rewind" viewBox="0 0 16 16"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.5v2.6h2.6"/></symbol>
   <symbol id="i-end" viewBox="0 0 16 16"><path d="M8 1.8V8M4.6 4.2a5 5 0 1 0 6.8 0"/></symbol>
   <symbol id="i-pause" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M6.4 5.6v4.8M9.6 5.6v4.8"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M3 10.5V3.5A1 1 0 0 1 4 2.5h6.5"/></symbol>
   <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.4 1.6"/></symbol>
   <symbol id="i-chev" viewBox="0 0 16 16"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></symbol>
   <symbol id="i-cmd" viewBox="0 0 16 16"><rect x="1.8" y="1.8" width="12.4" height="12.4" rx="2"/><path d="M9.8 4.5 6.2 11.5"/></symbol>
@@ -62,10 +65,36 @@
   <symbol id="i-window" viewBox="0 0 16 16"><rect x="1.8" y="5.2" width="9" height="8" rx="1.3"/><path d="M5.2 5.2V3.6a1.3 1.3 0 0 1 1.3-1.3h6.2a1.3 1.3 0 0 1 1.3 1.3v5.2a1.3 1.3 0 0 1-1.3 1.3h-1.9"/></symbol>
   <symbol id="i-term" viewBox="0 0 16 16"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.5"/><path d="M4.6 6.4 6.6 8.2 4.6 10M8.2 10.2h3.2"/></symbol>
   <symbol id="i-term-pin" viewBox="0 0 16 16"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.5"/><path d="M4.6 6.4 6.6 8.2 4.6 10M8.2 10.2h3.2"/><circle cx="11" cy="6" r=".25"/></symbol>
+  <symbol id="i-logo" viewBox="0 0 24 24"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.6 10.6 15.4 7.4M8.6 13.4l6.8 3.2"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-side-full" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M6 2.5v11M11 6l-2 2 2 2"/></symbol>
+  <symbol id="i-side-rail" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4 2.5v11M8.5 6l2 2-2 2"/></symbol>
 </svg>
 
+<div class="sess-app">
+<nav class="side" id="side" aria-label="Main" data-app-only>
+  <div class="brand"><svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg><b>nika</b><span id="brand-ver"></span>
+    <button type="button" class="btn ghost side-tg" id="side-tg" aria-controls="side" aria-expanded="true" aria-label="Sidebar"
+      aria-keyshortcuts="Control+Backslash" title="Sidebar: Full. Collapse it (Ctrl+\)"><svg class="ic tg-full" aria-hidden="true"><use href="#i-side-full"/></svg><svg class="ic tg-rail" aria-hidden="true"><use href="#i-side-rail"/></svg></button></div>
+  <div class="nav">
+    <a href="/#dashboard" data-nav="dashboard" title="Dashboard"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><span class="label">Dashboard</span><kbd data-mod="1"></kbd></a>
+    <a href="/#settings" data-nav="settings" title="Settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg><span class="label">Settings</span><kbd data-mod=","></kbd></a>
+  </div>
+  <div class="side-h"><h2 id="side-p">Projects</h2><button type="button" class="btn icon ghost" id="side-add" aria-label="Add project" title="Add project"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+  <div class="side-hint" id="side-hint" hidden><p>No projects yet.</p><p>Add a repo with + to start agents and apply rules here.</p></div>
+  <ul class="side-projects" id="side-projects" aria-labelledby="side-p" aria-busy="true"></ul>
+  <div class="side-det" id="side-det" hidden>
+    <h3 class="side-sub" id="side-d">Detected</h3>
+    <ul class="side-projects" id="side-detected" aria-labelledby="side-d"></ul>
+  </div>
+  <div class="side-foot">
+    <div class="env" id="env" aria-label="Environment"></div>
+  </div>
+</nav>
+<div class="sess-col" id="sess-col">
 <header class="bar" id="bar">
-  <a class="back" id="back" href="/#dashboard"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg><span id="proj">Dashboard</span></a>
+  <a class="back" id="back" href="/#dashboard" data-nav-up><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg><span id="proj">Dashboard</span></a>
   <h1 id="sess-h">Session</h1>
   <span id="sess-role" hidden></span>
   <span id="sess-kind" hidden></span>
@@ -86,6 +115,7 @@
 </header>
 
 <div class="notice" id="notice" role="status" hidden></div>
+<dl class="where" id="sess-where" hidden></dl>
 
 <main id="sess-main" class="main" tabindex="-1">
   <div class="pane-tabs" id="pane-tabs" role="tablist" aria-label="Session panels">
@@ -113,7 +143,7 @@
 
     <section class="termcol" id="sess-term" aria-labelledby="term-h">
       <div class="term-head" id="term-head" data-s="wait">
-        <button type="button" class="btn" id="hist-toggle" aria-pressed="true" aria-controls="sess-hist" aria-keyshortcuts="Control+Shift+H" title="Show or hide the transcript (Ctrl+Shift+H)"><svg class="ic" aria-hidden="true"><use id="hist-use" href="#i-hist-on"/></svg><span class="lbl">Transcript</span><span class="onoff" id="hist-onoff" aria-hidden="true">on</span></button>
+        <button type="button" class="btn" id="hist-toggle" aria-pressed="true" aria-controls="sess-hist" aria-keyshortcuts="Control+Shift+H" title="Transcript: on. Hide it (Ctrl+Shift+H)"><svg class="ic" aria-hidden="true"><use id="hist-use" href="#i-hist-on"/></svg><span class="lbl sr-only">Transcript</span></button>
         <h2 id="term-h" class="sr-only">Live terminal</h2>
         <span class="live-dot" id="live-label">Connecting&hellip;</span>
         <span class="fit-wrap" id="fit-wrap" hidden>
@@ -204,7 +234,7 @@
           <span class="arg-hint" id="arg-hint" hidden></span>
           <span class="shell-hint" id="shell-hint" hidden>Shell on: Enter runs this through Claude&rsquo;s ! mode, then shell turns off.</span>
           <span class="dnote" id="draft-note" role="status" hidden></span>
-          <span class="problem-line" id="problem-line" data-kind="warn" hidden><svg class="ic" aria-hidden="true"><use href="#i-warn" id="problem-use"/></svg><span class="problem-label" id="problem-label">Warning:</span> <span class="problem" id="problem" role="alert"></span></span>
+          <span class="problem-line" id="problem-line" data-kind="warn" hidden><svg class="ic" aria-hidden="true"><use href="#i-warn" id="problem-use"/></svg><span class="problem-alert" id="problem-alert" role="alert"><span class="problem-label" id="problem-label">Warning:</span> <span class="problem" id="problem"></span></span></span>
           <span class="sr-only" id="echo" aria-live="polite"></span>
           <span class="sr-only" id="att-help">Images (PNG, JPEG, GIF, WebP), PDF or text files: up to 6 per message, 8 MB each. You can also paste or drop them on the message box.</span>
         </div>
@@ -217,8 +247,10 @@
     <p id="empty-text"></p>
   </section>
 </main>
+</div>
+</div>
 
-<dialog id="end-dlg" class="dlg-confirm" aria-labelledby="end-h" aria-describedby="end-d">
+<dialog id="end-dlg" class="dlg-confirm" aria-labelledby="end-h" aria-describedby="end-d" data-outside="close">
   <div class="dlg-head"><h2 id="end-h" tabindex="-1">End session?</h2></div>
   <div class="dlg-body">
     <div class="alert" id="end-alert" data-kind="danger" role="alert" tabindex="-1" hidden><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg><p id="end-alert-text"></p></div>
@@ -229,13 +261,13 @@
   <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn" id="end-cancel" autofocus>Cancel</button><button type="button" class="btn danger fill" id="end-go">End session</button></div>
 </dialog>
 
-<dialog id="clear-dlg" class="dlg-confirm" aria-labelledby="clear-h" aria-describedby="clear-d">
+<dialog id="clear-dlg" class="dlg-confirm" aria-labelledby="clear-h" aria-describedby="clear-d" data-outside="close">
   <div class="dlg-head"><h2 id="clear-h" tabindex="-1">Clear conversation?</h2></div>
   <div class="dlg-body"><p id="clear-d">Claude starts a new conversation with empty context.</p></div>
   <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn" id="clear-cancel" autofocus>Cancel</button><button type="button" class="btn danger" id="clear-go">Clear conversation</button></div>
 </dialog>
 
-<dialog id="subs-dlg" class="dlg-subs" aria-labelledby="subs-dlg-h" aria-describedby="subs-dlg-sum">
+<dialog id="subs-dlg" class="dlg-subs" aria-labelledby="subs-dlg-h" aria-describedby="subs-dlg-sum" data-outside="close">
   <div class="dlg-head"><h2 id="subs-dlg-h">Subagents</h2><span class="sp"></span>
     <button type="button" class="btn icon" id="subs-dlg-x" aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div class="dlg-body subs">
@@ -247,7 +279,7 @@
   <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn" id="subs-dlg-close">Close</button></div>
 </dialog>
 
-<dialog id="img-dlg" class="dlg-img" aria-labelledby="img-h">
+<dialog id="img-dlg" class="dlg-img" aria-labelledby="img-h" data-outside="close">
   <div class="dlg-head"><h2 id="img-h">Image</h2><span class="muted img-meta" id="img-meta"></span><span class="sp"></span>
     <button type="button" class="btn icon" id="img-x" aria-label="Close image" title="Close image"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div class="img-stage" id="img-stage">
@@ -258,7 +290,7 @@
   <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn" id="img-close">Close</button></div>
 </dialog>
 
-<dialog id="kbd-dlg" class="dlg-kbd" data-own-focus aria-labelledby="kbd-h" aria-describedby="kbd-sub">
+<dialog id="kbd-dlg" class="dlg-kbd" data-own-focus aria-labelledby="kbd-h" aria-describedby="kbd-sub" data-outside="close">
   <div class="dlg-head"><div><h2 id="kbd-h" tabindex="-1">Keyboard shortcuts</h2><p id="kbd-sub"></p></div></div>
   <div class="dlg-body" id="kbd-body"></div>
   <div class="dlg-foot" id="kbd-foot"></div>

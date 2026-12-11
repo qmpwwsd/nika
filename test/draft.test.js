@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { parseDraft, boxSquash, squash, SIG, RULE_ROW, HISTORY_LABEL, normDraft, sameDraft, inEnvelope, chunks, width } from '../src/draft.js';
+import { parseDraft, boxSquash, squash, SIG, RULE_ROW, HISTORY_LABEL, normDraft, sameDraft, inEnvelope, chunks, width, pastedHintDraft } from '../src/draft.js';
 import { rowText } from '../src/mode.js';
 import { readDraft } from '../src/session-control.js';
 import { boxRows, span, subagentRows, taskRows } from './helpers.js';
@@ -1742,5 +1742,110 @@ describe('width (exported for src/dialog.js)', () => {
   test('(−) an empty text is 0 cells; the terminal rule row of a 120-column pane is 120', () => {
     assert.equal(width(''), 0);
     assert.equal(width('\u2500'.repeat(120)), 120);
+  });
+});
+
+// ---- 0.6.0 (FU-4, 4d; owner LT3-1 = A): the box under Claude's paste hint --------------------------------------------------
+// The live shape (LC-FU F3, Claude Code 2.1.330): the upper rule, `\u276f [Pasted text #N]` or `\u276f [Pasted text #N +K lines]`, the lower
+// rule and, for about 8 s after the paste, the hint `  paste again to expand` (fg 246) in place of the mode line, right under the lower
+// rule (no status line). Only `submit` reads it (src/session-control.js); every other reader keeps it as no box.
+const PASTE_HINT = '  paste again to expand';
+/**
+ * A boxRows screen without its status line (LC-FU F3): `after` with the mode line (the screen once the hint has gone), `hint` with the
+ * `hint` row in its place and the `below` rows under it. `pad` pads the hint row to the width too, as Claude pads every row.
+ */
+function hintScreen(opts = {}, { hint = PASTE_HINT, below = [] } = {}) {
+  const s = boxRows(opts);
+  const rows = s.rows.filter((r) => rowText(r).trim() !== 'acme-api  master');
+  const fill = opts.pad ? [span(' '.repeat(s.cols - hint.length))] : [];
+  return {
+    after: { rows, cursor: s.cursor, cols: s.cols },
+    hint: { rows: [...rows.slice(0, -1), [span(hint, { fg: 246 }), ...fill], ...below], cursor: s.cursor, cols: s.cols },
+  };
+}
+const hinted = (opts, more) => { const { hint } = hintScreen(opts, more); return pastedHintDraft(hint.rows, hint.cursor); };
+
+describe('pastedHintDraft (0.6.0, FU-4, 4d): the box under Claude\'s paste hint', () => {
+  test('(+) a `[Pasted text #N]` box and a `[Pasted text #N +K lines]` box under the hint give the Draft the reader gives once the hint has gone, with mode unknown', () => {
+    for (const line of ['[Pasted text #11]', '[Pasted text #12 +6 lines]']) {
+      for (const pad of [false, true]) {
+        const { after, hint } = hintScreen({ lines: [line], pad });
+        const want = readDraft(after);
+        assert.equal(want?.reason, 'pasted', `${line} pad ${pad}: the screen after the hint reads unreadable / pasted`);
+        assert.equal(readDraft(hint), null, `${line} pad ${pad}: the readers keep the hint screen as no box`);
+        const got = pastedHintDraft(hint.rows, hint.cursor);
+        assert.equal(got?.mode, 'unknown', `${line} pad ${pad}`);
+        assert.deepEqual({ ...got, mode: want.mode }, want, `${line} pad ${pad}`);
+      }
+    }
+  });
+
+  test('(+) a session name in the upper rule, spaces after the hint, and no cursor (readBox\'s rule: no cursor says nothing) read too', () => {
+    assert.equal(hinted({ lines: ['[Pasted text #6 +3 lines]'], label: 'tidy-run' })?.reason, 'pasted');
+    assert.equal(hinted({ lines: ['[Pasted text #6]'] }, { hint: `${PASTE_HINT}   ` })?.reason, 'pasted');
+    assert.equal(hinted({ lines: ['[Pasted text #6]'] }, { hint: 'paste again to expand' })?.reason, 'pasted');
+    assert.equal(hinted({ lines: ['[Pasted text #6]'], cursor: null })?.reason, 'pasted');
+  });
+
+  test('(\u2212) the hint under a text box, a `[Image #N]` box, a placeholder inside text, a `!` box or numbered rows: null', () => {
+    assert.equal(hinted({ lines: ['tidy the build script'] }), null);
+    assert.equal(hinted({ lines: ['[Image #2]'] }), null);
+    assert.equal(hinted({ lines: ['see [Pasted text #11] first'] }), null);
+    assert.equal(hinted({ lines: ['[Pasted text #11]'], mode: 'bash' }), null);
+    assert.equal(hinted({ lines: ['1. Yes'] }), null);
+  });
+
+  test('(\u2212) two box rows: null', () => {
+    assert.equal(hinted({ lines: ['[Pasted text #11]', 'and the rest'] }), null);
+    assert.equal(hinted({ lines: ['[Pasted text #11]', ''] }), null);
+    assert.equal(hinted({ lines: ['[Pasted text #11]', '[Pasted text #12]'] }), null);
+  });
+
+  test('(\u2212) another row below the hint, or the hint not right under the lower rule: null', () => {
+    assert.equal(hinted({ lines: ['[Pasted text #11]'] }, { below: [[span('  something else')]] }), null);
+    assert.equal(hinted({ lines: ['[Pasted text #11]'] }, { below: [[], [span('  something else')]] }), null);
+    const { hint } = hintScreen({ lines: ['[Pasted text #11]'] });
+    const spaced = [...hint.rows.slice(0, -1), [span('  acme-api  master')], hint.rows.at(-1)]; // a status line between the rule and the hint
+    assert.equal(pastedHintDraft(spaced, hint.cursor), null);
+  });
+
+  test('(\u2212) a rule missing: null', () => {
+    const { hint } = hintScreen({ lines: ['[Pasted text #11]'] });
+    const rules = hint.rows.flatMap((r, i) => (RULE_ROW.test(rowText(r).trimEnd()) ? [i] : []));
+    assert.equal(rules.length, 2);
+    assert.equal(pastedHintDraft(hint.rows.filter((r, i) => i !== rules[0]), { ...hint.cursor, y: hint.cursor.y - 1 }), null, 'no upper rule');
+    assert.equal(pastedHintDraft(hint.rows.filter((r, i) => i !== rules[1]), hint.cursor), null, 'no lower rule');
+  });
+
+  test('(\u2212) extra words on the hint row, more than two spaces before it, or the vim prefix: null', () => {
+    for (const row of [`${PASTE_HINT} (ctrl+o)`, `  press ${PASTE_HINT.trim()}`, `   ${PASTE_HINT.trim()}`, `  -- INSERT -- ${PASTE_HINT.trim()}`, '  paste again to expan', '  Paste again to expand']) {
+      assert.equal(hinted({ lines: ['[Pasted text #11]'] }, { hint: row }), null, row);
+    }
+  });
+
+  test('(\u2212) no hint: today\'s unreadable footer, or the mode line (a box that reads), gives null', () => {
+    assert.equal(hinted({ lines: ['[Pasted text #11]'] }, { hint: '  some footer nobody recognises' }), null);
+    const { after } = hintScreen({ lines: ['[Pasted text #11]'] });
+    assert.equal(pastedHintDraft(after.rows, after.cursor), null);
+  });
+
+  test('(\u2212) a cursor outside the box (above the upper rule, on a rule, on the hint row): null', () => {
+    const { hint } = hintScreen({ lines: ['[Pasted text #11]'] });
+    const rules = hint.rows.flatMap((r, i) => (RULE_ROW.test(rowText(r).trimEnd()) ? [i] : []));
+    for (const y of [0, rules[0], rules[1], hint.rows.length - 1]) assert.equal(pastedHintDraft(hint.rows, { x: 2, y }), null, `y ${y}`);
+  });
+
+  test('(\u2212) Claude\'s feedback survey above the box, or a permission prompt (its `Esc to cancel` row last): null', () => {
+    const { hint } = hintScreen({ lines: ['[Pasted text #11]'] });
+    const survey = [[span('\u25cf How is Claude doing this session? (optional)')], [span('  1: Bad    2: Fine   3: Good   0: Dismiss')], []];
+    assert.equal(pastedHintDraft([...survey, ...hint.rows], { ...hint.cursor, y: hint.cursor.y + survey.length }), null);
+    const prompt = ['', 'Do you want to proceed?', '\u276f 1. Yes', '  2. No', 'Esc to cancel \u00b7 Tab to amend'].map((t) => (t ? [span(t)] : []));
+    assert.equal(pastedHintDraft([...hint.rows, ...prompt], hint.cursor), null);
+  });
+
+  test('(\u2212) a History label in the upper rule, rows that are not an array, or no rows: null', () => {
+    assert.equal(hinted({ lines: ['[Pasted text #11]'], label: 'History 2/9' }), null);
+    assert.equal(pastedHintDraft(null, null), null);
+    assert.equal(pastedHintDraft([], null), null);
   });
 });

@@ -307,7 +307,7 @@ const show = (s) => JSON.stringify(s);
 // tmux 3.8 writes the active and last pane into the layout string (focus history, not geometry); nika strips them before it applies a layout
 const strip = (s) => s.replace(/,"(a|l)":(true|\d+)/g, '');
 const snap = async (w) => ({
-  window: await tmux('display-message', '-p', '-t', w, '-F', '#{window_width}x#{window_height} zoomed=#{window_zoomed_flag} panes=#{window_panes} tag=[#{@nika-fit}]'),
+  window: (await tmux('display-message', '-p', '-t', w, '-F', '#{window_width}x#{window_height} zoomed=#{window_zoomed_flag} panes=#{window_panes} tag=[#{@nika-fit}]')).replace(/(tag=\[[0-9a-f]{16})\.\d{1,12}\]\$/, '\$1]'), // 0.6.0 (FITB): the holder rewrites the seconds every 5 s
   layout: strip(await tmux('display-message', '-p', '-t', w, '-F', '#{window_layout}')),
   option: await tmux('show-options', '-w', '-t', w, 'window-size'),
   panes: (await tmux('list-panes', '-t', w, '-F', '#{pane_id}=#{pane_width}x#{pane_height}:#{pane_active}')).replace(/\n/g, ' '),
@@ -409,11 +409,11 @@ try {
   const tagOf = (w) => tmux('display-message', '-p', '-t', w, '#{@nika-fit}');
   const take1 = await fit.hold(p1, { cols: 90, rows: 28, open: true, focus: true });
   const nonce1 = await tagOf(w1);
-  rec(take1.status === 200 && take1.body.fit.state === 'fitted' && take1.body.fit.reason === 'terminal' && (await sized(p1)) === '90x28' && (await optionOf(w1)) === 'window-size manual' && nonce1.length === 16,
+  rec(take1.status === 200 && take1.body.fit.state === 'fitted' && take1.body.fit.reason === 'terminal' && (await sized(p1)) === '90x28' && (await optionOf(w1)) === 'window-size manual' && /^[0-9a-f]{16}\.[0-9]{1,12}\$/.test(nonce1),
     'e. fit F9a: focus true with a terminal -> fitted / terminal, pane 90x28, window-size manual', show(take1.body) + ' ' + (await sized(p1)) + ' option=' + show(await optionOf(w1)));
   const give1 = await fit.hold(p1, { cols: 90, rows: 28, open: false, focus: false });
   const gave1 = await until(async () => (await sized(p1)) !== '90x28', 2500);
-  rec(give1.status === 200 && give1.body.fit.state === 'terminal' && gave1 && (await optionOf(w1)) !== 'window-size manual' && (await tagOf(w1)) === nonce1 && fit.size() === 1,
+  rec(give1.status === 200 && give1.body.fit.state === 'terminal' && gave1 && (await optionOf(w1)) !== 'window-size manual' && (await tagOf(w1)).slice(0, 16) === nonce1.slice(0, 16) && fit.size() === 1,
     'e. fit F9a: focus false -> terminal, the terminal has its size again, window-size not manual, the tag is still the nonce, the lease is held', show(give1.body) + ' ' + (await sized(p1)) + ' option=' + show(await optionOf(w1)) + ' size ' + fit.size());
   const again1 = await fit.hold(p1, { cols: 90, rows: 28, open: false, focus: true });
   rec(again1.status === 200 && again1.body.fit.state === 'fitted' && again1.body.fit.reason === 'terminal' && (await sized(p1)) === '90x28',

@@ -9,6 +9,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { El, installDom, withClass } from './fake-dom.js';
 import { h, icon } from '../public/dom.js';
+import { diffEl } from '../public/save-view.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const read = (f) => fs.readFileSync(path.join(PUBLIC, f), 'utf8');
@@ -30,7 +31,7 @@ const FILES = [
   { path: '.claude/settings.local.json', action: 'unchanged', diff: '', keysPreserved: true, keptKeys: 0 },
 ];
 
-function rig(files) {
+function rig(files, applied = { written: ['rules/orchestration.md', 'CLAUDE.md'], backupDir: '/state/backups/acme-api/20261113T000000Z' }) {
   const nodes = new Map();
   const node = (sel) => {
     if (!nodes.has(sel)) {
@@ -44,12 +45,12 @@ function rig(files) {
   const copied = [];
   const appFetch = async (url, opts = {}) => {
     calls.push({ method: opts.method ?? 'GET', url, json: opts.json });
-    if (url === '/api/app/rules/apply') return { status: 200, body: { written: ['rules/orchestration.md'], backupDir: '/state/backups/acme-api/20261113T000000Z' } };
+    if (url === '/api/app/rules/apply') return { status: 200, body: applied };
     if (url === '/api/app/rules/preview') return { status: 200, body: { hash: 'a'.repeat(64), files, warnings: [], backupDir: '/state/backups/acme-api/20261113T000000Z' } };
     throw new Error(`unexpected request ${url}`);
   };
   const ctx = {
-    h, icon, $: node, state: { settings: {}, projects: [], modes: { map: {} } }, hooks: {}, appFetch, announce: () => {}, copyText: (text, what) => copied.push([text, what]),
+    h, icon, diffEl, $: node, state: { settings: {}, projects: [], modes: { map: {} } }, hooks: {}, appFetch, announce: () => {}, copyText: (text, what) => copied.push([text, what]),
     parseModes: () => null, modesAfter: (modes) => modes, // the poll that follows an apply finds nothing new here
     errText: (r) => r?.body?.message ?? `The server answered ${r?.status}.`,
     openDialog: (dlg) => { dlg.open = true; }, swap: (host, list) => host.replaceChildren(...list.flat().filter(Boolean)),
@@ -166,4 +167,105 @@ test('(+) the stylesheet gives the skipped mark its own look (dashed outline, no
   assert.match(rule('skipped'), /background:\s*none/);
   assert.ok(colour('skipped'), 'the skipped mark sets a colour');
   for (const other of ['create', 'update', 'unchanged', 'foreign']) assert.notEqual(colour('skipped'), colour(other), `not the colour of ${other}`);
+});
+
+// 0.6.0 (PS, P2AU): the apply's own warnings (the Apply record was not saved) show on the success view with the preview's warn alert
+const NOT_SAVED = 'the apply record was not saved; a later Not set may not undo this Apply';
+const BACKUP = '/state/backups/acme-api/20261113T000000Z';
+async function appliedWith(answer, files = FILES) {
+  const r = rig(files, answer);
+  r.api.openRules({ key: KEY, dir: '/work/acme-api', name: 'acme-api' });
+  await settle();
+  r.node('#ru-main').all((n) => n.attrs.id === 'ru-fo')[0]?.fire('change', { target: { checked: true } }); // a foreign rules file needs the replace box before Apply
+  r.node('#ru-foot').all((n) => n.attrs.id === 'ru-apply')[0].click();
+  await settle();
+  const main = r.node('#ru-main');
+  return { main, warns: main.all((n) => n.attrs?.['data-kind'] === 'warn'), oks: main.all((n) => n.attrs?.['data-kind'] === 'ok') };
+}
+
+test('(+) an apply answer with warnings shows them on the success view in a warn alert, one line each as text; the success line and the backup path stay', async () => {
+  const markup = '<b>x</b>';
+  const { main, warns, oks } = await appliedWith({ written: ['CLAUDE.md'], backupDir: BACKUP, warnings: [NOT_SAVED, markup] });
+  assert.equal(warns.length, 1);
+  assert.deepEqual(warns[0].all((n) => n.tag === 'p').map((n) => n.textContent), [NOT_SAVED, markup]);
+  assert.equal(warns[0].all((n) => n.tag === 'b').length, 0, 'text only: no element is built from a warning');
+  assert.equal(warns[0].className, 'alert');
+  assert.equal(oks.length, 1);
+  assert.match(oks[0].textContent, /^Rules applied to acme-api\. 1 file written\./);
+  assert.ok(main.all((n) => n.textContent === BACKUP).length > 0, 'the backup path is still shown');
+});
+
+test('(\u2212) an apply answer without warnings, or with no string among them, shows no warn alert; only the strings of a mixed list show', async () => {
+  for (const extra of [{}, { warnings: [] }, { warnings: 'text' }, { warnings: [42, null, { text: 'x' }] }, { warnings: null }]) {
+    const { warns, oks } = await appliedWith({ written: ['rules/orchestration.md'], backupDir: BACKUP, ...extra });
+    assert.deepEqual([warns.length, oks.length], [0, 1], JSON.stringify(extra));
+  }
+  const { warns } = await appliedWith({ written: ['rules/orchestration.md'], backupDir: BACKUP, warnings: [7, NOT_SAVED] });
+  assert.deepEqual(warns[0].all((n) => n.tag === 'p').map((n) => n.textContent), [NOT_SAVED]);
+});
+
+// 0.6.0 (LC): nika backs up only a file that was there before, so the success view names the backup folder only when a written file was
+// an update in the preview
+const backupParts = (main) => [
+  main.all((n) => n.textContent === 'Previous versions are in the backup folder:').length,
+  main.all((n) => n.attrs?.['aria-label'] === 'Copy backup path').length,
+  main.textContent.includes(BACKUP),
+];
+const act = (path, action, more = {}) => ({ path, action, diff: '', ...more });
+// a fresh project: both files are new, and the one update is the opt-in .gitignore line, which is not written unless ticked
+const FRESH = [act('rules/orchestration.md', 'create'), act('CLAUDE.md', 'create'), act('.gitignore', 'update', { optional: true })];
+
+test('(+) an apply that wrote a file that was an update shows the backup folder and its copy button, a replaced foreign file too', async () => {
+  for (const [written, files] of [
+    [['CLAUDE.md'], FILES],
+    [['rules/orchestration.md', 'CLAUDE.md'], FILES],
+    [['rules/orchestration.md'], [act('rules/orchestration.md', 'update', { foreign: true })]],
+  ]) {
+    const { main, oks } = await appliedWith({ written, backupDir: BACKUP }, files);
+    assert.deepEqual(backupParts(main), [1, 1, true], written.join());
+    assert.match(oks[0].textContent, new RegExp(`^Rules applied to acme-api\\. ${written.length} file`));
+  }
+});
+
+test('(\u2212) an apply whose written files are all new shows neither the backup folder nor its copy button, whatever else the preview updates', async () => {
+  for (const [written, files] of [
+    [['rules/orchestration.md', 'CLAUDE.md'], FRESH],
+    [['rules/orchestration.md'], FILES],
+  ]) {
+    const { main, oks } = await appliedWith({ written, backupDir: BACKUP }, files);
+    assert.deepEqual(backupParts(main), [0, 0, false], written.join());
+    assert.match(oks[0].textContent, new RegExp(`^Rules applied to acme-api\\. ${written.length} file`));
+    assert.equal(main.all((n) => n.tag === 'li').length, written.length, 'the written files are still listed');
+  }
+});
+
+test('(\u2212) an apply answer with no file written shows neither the backup folder nor its copy button; the "0 files written" line stays', async () => {
+  for (const answer of [{ written: [], backupDir: BACKUP }, { backupDir: BACKUP }]) {
+    const { main, oks } = await appliedWith(answer);
+    assert.deepEqual(backupParts(main), [0, 0, false], JSON.stringify(answer));
+    assert.match(oks[0].textContent, /^Rules applied to acme-api\. 0 files written\./);
+    assert.equal(main.all((n) => n.tag === 'ul').length, 0, 'and no list of written files');
+  }
+});
+
+// 0.6.0 (PS, P2AU): an Apply that nika refused because it could not cut its apply record shows in the existing refused phase, as text
+test('(\u2212) an apply refused because the record could not be updated shows the refused alert with the server\'s text as text, no success view and only Close', async () => {
+  const NOT_UPDATED = 'nika could not update its apply record, so nothing was written';
+  const r = rig(FILES);
+  const answer = r.ctx.appFetch;
+  r.ctx.appFetch = async (url, opts) => (url === '/api/app/rules/apply' ? { status: 409, body: { error: 'refused', message: NOT_UPDATED } } : answer(url, opts));
+  r.api.openRules({ key: KEY, dir: '/work/acme-api', name: 'acme-api' });
+  await settle();
+  r.node('#ru-foot').all((n) => n.attrs.id === 'ru-apply')[0].click();
+  await settle();
+  const main = r.node('#ru-main');
+  const alert = main.all((n) => n.attrs?.id === 'ru-alert');
+  assert.equal(alert.length, 1);
+  assert.equal(alert[0].attrs['data-kind'], 'danger');
+  const text = alert[0].all((n) => n.tag === 'p').map((n) => n.textContent);
+  assert.equal(text.length, 1);
+  assert.ok(text[0].startsWith(`nika refused to write: ${NOT_UPDATED}`), text[0]);
+  assert.equal(text[0].includes('..'), false, `one period at a time: ${text[0]}`);
+  assert.equal(main.all((n) => n.attrs?.['data-kind'] === 'ok').length, 0, 'no success view');
+  assert.deepEqual(r.node('#ru-foot').all((n) => n.tag === 'button').map((n) => n.textContent), ['Close']);
 });

@@ -51,6 +51,13 @@ const plan = (over = {}) => ({
   options: [{ n: 1, label: 'Yes, and use auto mode', text: false }, { n: 2, label: 'Yes, manually approve edits', text: false }, { n: 3, label: 'Tell Claude what to change', text: true }], ...over,
 });
 const unreadable = (over = {}) => ({ state: 'unreadable', kind: 'ask', reason: 'wide', ...over });
+// R8 (0.6.0): Claude's "Switch model?" confirmation, a plan with a title and its paragraphs (synthetic model names)
+const SWITCH_LEAD = 'Your next response will be slower and use more tokens';
+const SWITCH_SAID = 'This conversation is cached for the current model. Switching to model-alpha means the full history gets re-read.';
+const switchModel = (over = {}) => ({
+  ...head, kind: 'plan', sig: SIG3, at: 'plan', title: 'Switch model?', paragraphs: [SWITCH_LEAD, SWITCH_SAID],
+  options: [{ n: 1, label: 'Yes, switch to model-alpha', text: false }, { n: 2, label: 'No, go back', text: false }], ...over,
+});
 
 // ---- cleanDialog ----------------------------------------------------------------------------------------------------------------
 
@@ -765,6 +772,8 @@ describe('the six states (design W1 section 6.2): each has its own chip word and
       const radio = inputs(r.root, 'radio')[0];
       radio.checked = true;
       radio.fire('change');
+      r.io.showProblem('The last answer was not taken.', 'warn', 0, 'dialog-answer'); // 0.6.0 (FU-1b, N1): a line is up before the answer, so the assertion below proves the ok answer took it down
+      assert.deepEqual([r.line.msg, r.line.owner], ['The last answer was not taken.', 'dialog-answer'], 'the line is up before the answer');
       click(r).click();
       await settle();
       assert.equal(chip(r.root).textContent, word);
@@ -775,7 +784,7 @@ describe('the six states (design W1 section 6.2): each has its own chip word and
       await settle();
       assert.equal(r.log.calls.length, 1, 'locked');
       assert.deepEqual(r.log.say, ['Sent 2 keys to %12']);
-      assert.equal(r.log.problem.at(-1)[0], '', 'the problem line is cleared');
+      assert.deepEqual([r.line.msg, r.line.owner], ['', ''], 'the problem line is cleared'); // 0.6.0 (FU-1): the form clears its own lines with clearProblemFrom, which the rig does not log; the line itself is what shows
       return r;
     };
     await run('submitted', 'Submitted', (r) => byText(r.root, 'Send answer'));
@@ -2534,7 +2543,7 @@ describe('public/dialog-form.js source', () => {
 
 describe('the review as cards, one column at every width (stylesheet; 0.5.2 R3 replaced the dl.dlg-review rules)', () => {
   const CSS = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'session.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-  const NARROW = '@container composer (max-width: 560px)';
+  const NARROW = '@container composer (max-width: 35rem)';
   /** The text inside the braces of the block that starts at `at` (the first "{" after it, to its matching "}"). */
   const blockAt = (src, at) => {
     const open = src.indexOf('{', at);
@@ -2548,7 +2557,7 @@ describe('the review as cards, one column at every width (stylesheet; 0.5.2 R3 r
   /** Every rule, anywhere in the sheet (inside a query too), whose selector text mentions .dlg-rv (the cards: .dlg-rv, .dlg-rv-row, ...). */
   const reviewRules = (src) => [...src.matchAll(/(?<![^}{])\s*([^{}]*\.dlg-rv[^{}]*)\{([^}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] })); // the lookbehind keeps the closing brace of the rule before free, so rules that follow each other are all found
   const own = reviewRules(CSS);
-  const NARROW_CARD = '@container composer (max-width: 360px)';
+  const NARROW_CARD = '@container composer (max-width: 22.5rem)';
   const cardAt = CSS.indexOf(NARROW_CARD);
   const cardBlock = cardAt === -1 ? '' : blockAt(CSS, cardAt);
   const baseCss = cardAt === -1 ? CSS : CSS.slice(0, cardAt) + CSS.slice(cardAt + CSS.slice(cardAt).indexOf('{') + cardBlock.length + 2);
@@ -2979,7 +2988,7 @@ describe('Try again: the form takes answers again after nika refused one because
       assert.equal(off(stepBtn(r.root, 1)), false, 'a step is live (the current one never is)');
       assert.equal(off(stepBtn(r.root, 0)), true);
       assert.equal(off(byText(r.root, 'Decline')), false);
-      assert.equal(r.log.problem.at(-1)[0], '', 'the problem line is cleared');
+      assert.deepEqual([r.line.msg, r.line.owner], ['', ''], 'the problem line is cleared'); // 0.6.0 (FU-1): the form clears its own lines with clearProblemFrom, which the rig does not log; the line itself is what shows
       assert.equal(chip(r.root).textContent, 'Needs you');
       assert.equal(r.root.attrs['data-s'], 'ready');
       assert.equal(focus.el, heading(r.root));
@@ -3758,7 +3767,7 @@ describe('a question step with a preview: notes, Chat about this and the stale l
     r.render(askPv());
     assert.equal(r.log.problem.at(-1)[0], "Claude didn't take the key. Check the session, then try again.", 'the same step keeps it');
     r.render(askPv({ sig: SIG2, question: 'Which size?' }));
-    assert.deepEqual(r.log.problem.at(-1), [''], 'the next step clears it');
+    assert.deepEqual([r.line.msg, r.line.owner], ['', ''], 'the next step clears it'); // 0.6.0 (FU-1): the line itself (clearProblemFrom is not logged by the rig)
   });
 });
 
@@ -4823,7 +4832,7 @@ describe('the problem line has an owner (0.5.4, final S3): a line about the open
     }
   });
 
-  test('(−) a step change inside one dialog still clears through clearProblem (unchanged), and the same step keeps its answer line', async () => {
+  test('(\u2212) a step change inside one dialog still clears the answer\'s line (0.6.0, FU-1: through the owner-scoped clear, not clearProblem), and the same step keeps its answer line', async () => {
     const r = rig(failing('not-taken'));
     r.render(askPv());
     byText(r.root, 'Answer').click();
@@ -5018,5 +5027,528 @@ describe('Try again in view (0.5.4, final S4): the retry note scrolls into view 
     const r = rig();
     assert.doesNotThrow(() => r.render(askPv({ notes: { text: '', editing: true } })));
     assert.equal(hiddenUp(byText(r.root, 'Try again')), false);
+  });
+});
+
+// ---- 0.6.0, FU-1 (follow-ups F1 and F5): the form takes down only its own lines; NOTE_TAKEN follows the step ------------------------------------
+
+describe('FU-1 (0.6.0, F1): the form clears only its own lines (owner "dialog" and "dialog-answer"), never another part\'s, at an ok answer, at Try again and at a step change', () => {
+  const refusing = (error, extra = {}) => ({ reply: () => ({ status: 409, body: { error, ...extra } }) });
+  const lineOf = (r) => [r.line.msg, r.line.owner];
+  const OWN = ['dialog', 'dialog-answer'];
+  const OTHERS = [['send-size', 'This is 17 KB. A paste can be at most 16 KB.'], ['keep-failed', 'Kept text could not be saved.'], ['', 'An un-owned line (Send, a rate limit).']]; // [owner, message]; 'keep-failed' is a synthetic other owner that exists only in this test, it stands for any part that owns a line
+  const put = (r, owner, msg = 'A line') => r.io.showProblem(msg, 'warn', 0, owner);
+
+  test('(+) an ok answer takes down the dialog\'s line and the answer\'s line', async () => {
+    for (const owner of OWN) {
+      const r = rig();
+      r.render(askPv());
+      put(r, owner);
+      byText(r.root, 'Answer').click();
+      await settle();
+      assert.equal(sentBodies(r).length, 1, `${owner}: the answer went out`);
+      assert.deepEqual(lineOf(r), ['', ''], owner);
+    }
+  });
+
+  test('(+) Try again takes down the dialog\'s line (the notes field was open) and the answer\'s line (a refusal that locks)', async () => {
+    const a = rig(refusing('notes-open'));
+    a.render(askPv());
+    byText(a.root, 'Answer').click();
+    await settle();
+    assert.deepEqual(lineOf(a), ["Claude's notes field is open in the terminal. Close it there, then press Try again.", 'dialog-answer']);
+    byText(a.root, 'Try again').click();
+    assert.deepEqual(lineOf(a), ['', ''], 'the answer\'s line goes');
+    const d = rig();
+    d.render(askPv({ notes: { text: '', editing: true } }));
+    assert.equal(d.line.owner, 'dialog', 'the guard\'s own line');
+    d.render(askPv()); // the user closed the field in the terminal
+    byText(d.root, 'Try again').click();
+    assert.deepEqual(lineOf(d), ['', ''], 'the dialog\'s line goes');
+  });
+
+  test('(+) a step with another sig takes down the dialog\'s line and the answer\'s line', () => {
+    for (const owner of OWN) {
+      const r = rig();
+      r.render(askPv());
+      put(r, owner);
+      r.render(askPv({ sig: SIG2, question: 'Which size?' }));
+      assert.deepEqual(lineOf(r), ['', ''], owner);
+    }
+  });
+
+  test('(\u2212) an ok answer leaves another part\'s line alone (Send\'s size line, a synthetic other owner\'s line, an un-owned line)', async () => {
+    for (const [owner, msg] of OTHERS) {
+      const r = rig();
+      r.render(askPv());
+      put(r, owner, msg);
+      byText(r.root, 'Answer').click();
+      await settle();
+      assert.equal(sentBodies(r).length, 1, `${owner || 'un-owned'}: the answer went out`);
+      assert.deepEqual(lineOf(r), [msg, owner], `${owner || 'un-owned'}`);
+    }
+  });
+
+  test('(\u2212) Try again leaves another part\'s line alone', async () => {
+    for (const [owner, msg] of OTHERS) {
+      const r = rig(refusing('notes-open'));
+      r.render(askPv());
+      byText(r.root, 'Answer').click();
+      await settle();
+      put(r, owner, msg); // another part's line replaces the answer's line while the form waits for Try again
+      byText(r.root, 'Try again').click();
+      assert.equal(off(byText(r.root, 'Answer')), false, 'the form is live again');
+      assert.deepEqual(lineOf(r), [msg, owner], `${owner || 'un-owned'}`);
+    }
+  });
+
+  test('(\u2212) a step with another sig leaves another part\'s line alone', () => {
+    for (const [owner, msg] of OTHERS) {
+      const r = rig();
+      r.render(askPv());
+      put(r, owner, msg);
+      r.render(askPv({ sig: SIG2, question: 'Which size?' }));
+      assert.equal(r.root.attrs['aria-labelledby'], 'dlg-q');
+      assert.deepEqual(lineOf(r), [msg, owner], `${owner || 'un-owned'}`);
+    }
+  });
+});
+
+describe('FU-1 (0.6.0, F5): the note-taken sentence follows the step: it survives a lost capture and the same step coming back, and ends with the step, Try again or an ok answer', () => {
+  const NOTES_OPEN = "Claude's notes field is open in the terminal. Close it there, then press Try again.";
+  const BOTH = `${NOTES_OPEN} ${NOTE_TAKEN_TEXT}`;
+  const lineOf = (r) => [r.line.msg, r.line.owner];
+  const opened = (over = {}) => askPv({ notes: { text: '', editing: true }, ...over }); // Claude's notes field shows open
+  const takeNote = async (r) => { // types a note and presses Answer; the refusal pressed keys, so the note leaves the form
+    byText(r.root, 'Add a note').click();
+    const t = one(r.root, 'dlg-note-text');
+    t.value = 'round it';
+    t.fire('input');
+    byText(r.root, 'Answer').click();
+    await settle();
+  };
+  const preview = (sent = 2) => ({ reply: () => ({ status: 409, body: { error: 'preview-changed', sent } }) });
+  const lost = {
+    leave: (r) => r.render(null), // a capture that shows no dialog
+    tmux: (r) => r.df.render({ pane: 'tmux' }), // one failed capture
+    leaveTwice: (r) => { r.render(null); r.render(null); }, // the page leaves twice before the step comes back
+  };
+
+  test('(+) the live shape: preview-changed after 2 keys takes the note off, the capture is lost, the same step comes back with Claude\'s notes field open: both sentences, locked with Try again', async () => {
+    for (const [how, go] of Object.entries(lost)) {
+      const r = rig(preview());
+      r.render(askPv());
+      await takeNote(r);
+      assert.ok(r.line.msg.endsWith(` ${NOTE_TAKEN_TEXT}`), `${how}: the refusal says the note was taken off`);
+      go(r);
+      assert.equal(r.df.shown(), false, `${how}: the form went`);
+      r.render(opened());
+      assert.deepEqual(lineOf(r), [BOTH, 'dialog'], how);
+      assert.equal(off(byText(r.root, 'Answer')), true, `${how}: locked`);
+      assert.equal(hiddenUp(byText(r.root, 'Try again')), false, `${how}: with Try again`);
+      assert.equal(sentBodies(r).length, 1, `${how}: nothing else was sent`);
+    }
+  });
+
+  test('(+) the dropStale path: already-answered after 1 key takes the note off, an unreadable capture drops the form, the same step comes back with the field open: both sentences', async () => {
+    const r = rig({ reply: () => ({ status: 409, body: { error: 'already-answered', sent: 1 } }) });
+    r.render(askPv());
+    await takeNote(r);
+    r.render(unreadable());
+    assert.equal(one(r.root, 'dlg-fs'), null, 'dropStale took the form away');
+    r.render(opened());
+    assert.deepEqual(lineOf(r), [BOTH, 'dialog']);
+  });
+
+  test('(\u2212) Try again ends the sentence: after it the same step, lost and back with the field open, shows the notes-open sentence alone', async () => {
+    const r = rig(preview());
+    r.render(askPv());
+    await takeNote(r);
+    r.render(opened());
+    assert.deepEqual(lineOf(r), [BOTH, 'dialog']);
+    r.render(askPv()); // the user closed the field in the terminal
+    byText(r.root, 'Try again').click();
+    assert.equal(off(byText(r.root, 'Answer')), false, 'live again');
+    r.render(null);
+    r.render(opened());
+    assert.deepEqual(lineOf(r), [NOTES_OPEN, 'dialog']);
+  });
+
+  test('(\u2212) an ok answer ends the sentence', async () => {
+    const r = rig(preview());
+    r.render(askPv());
+    await takeNote(r);
+    r.state.reply = () => ({ status: 200, body: { done: 'next', sent: 1 } });
+    byText(r.root, 'Answer').click(); // the answer without the note
+    await settle();
+    assert.equal(sentBodies(r).length, 2);
+    assert.deepEqual(lineOf(r), ['', ''], 'the ok answer cleared the line');
+    r.render(null);
+    r.render(opened());
+    assert.deepEqual(lineOf(r), [NOTES_OPEN, 'dialog']);
+  });
+
+  test('(\u2212) another step ends the sentence: a step with another sig, and the first step coming back after it, show the notes-open sentence alone', async () => {
+    const r = rig(preview());
+    r.render(askPv());
+    await takeNote(r);
+    r.render(null);
+    r.render(askPv({ sig: SIG2, question: 'Which size?', notes: { text: '', editing: true } }));
+    assert.deepEqual(lineOf(r), [NOTES_OPEN, 'dialog'], 'the other step');
+    r.render(null);
+    r.render(opened());
+    assert.deepEqual(lineOf(r), [NOTES_OPEN, 'dialog'], 'the first step back');
+  });
+
+  test('(\u2212) no note was taken: the same step back with the field open shows the notes-open sentence alone (a plain leave; a refusal that pressed no key)', async () => {
+    const plain = rig();
+    plain.render(askPv());
+    plain.render(null);
+    plain.render(opened());
+    assert.deepEqual(lineOf(plain), [NOTES_OPEN, 'dialog']);
+    const kept = rig({ reply: () => ({ status: 409, body: { error: 'note-mode' } }) });
+    kept.render(askPv());
+    await takeNote(kept);
+    assert.equal(one(kept.root, 'dlg-note-text').value, 'round it', 'no key pressed: the note stayed');
+    kept.render(null);
+    kept.render(opened());
+    assert.deepEqual(lineOf(kept), [NOTES_OPEN, 'dialog']);
+  });
+
+  // ---- 0.6.0, FU-1b (S1, N2): the sentence follows the step also when the refusal or the ok answer arrives after its form left ----
+
+  describe('FU-1b (0.6.0, S1 and N2): a refusal that comes after the form left, or after the same step was rebuilt, still marks the step; a late ok answer ends only its own step\'s sentence', () => {
+    const gate = () => { const g = {}; g.promise = new Promise((resolve) => { g.release = resolve; }); return g; }; // a request held until the test lets it go
+    const refuse = { status: 409, body: { error: 'preview-changed', sent: 2 } }; // keys were pressed: the note leaves the form
+    const heldRig = () => { const g = gate(); return [rig({ reply: () => g.promise }), g]; };
+    const size = (over = {}) => askPv({ sig: SIG2, question: 'Which size?', ...over }); // another step
+
+    test('(+) RV-A: the refusal arrives after leave(): the answer\'s line says the note was taken off, and the same step back with the field open shows both sentences', async () => {
+      const [r, g] = heldRig();
+      r.render(askPv());
+      await takeNote(r); // the request is in flight
+      assert.equal(sentBodies(r).length, 1);
+      r.render(null); // leave(): the form is gone while the request runs
+      assert.equal(r.df.shown(), false);
+      g.release(refuse);
+      await settle();
+      assert.equal(r.line.owner, 'dialog-answer');
+      assert.ok(r.line.msg.endsWith(` ${NOTE_TAKEN_TEXT}`), 'the refusal itself says the note was taken off');
+      r.render(opened());
+      assert.deepEqual(lineOf(r), [BOTH, 'dialog']);
+      assert.equal(off(byText(r.root, 'Answer')), true, 'locked');
+      assert.equal(hiddenUp(byText(r.root, 'Try again')), false, 'with Try again');
+      assert.equal(sentBodies(r).length, 1, 'nothing else was sent');
+    });
+
+    test('(+) RV-B: the same step is rebuilt while the request runs, the refusal comes, one more lost capture, and the step is back with the field open: both sentences', async () => {
+      const [r, g] = heldRig();
+      r.render(askPv());
+      await takeNote(r);
+      r.render(null);
+      r.render(askPv()); // the same step again: a new form, the old request still runs
+      assert.equal(off(byText(r.root, 'Answer')), false, 'a fresh form');
+      g.release(refuse);
+      await settle();
+      assert.ok(r.line.msg.endsWith(` ${NOTE_TAKEN_TEXT}`), 'the refusal itself says the note was taken off');
+      r.render(null);
+      r.render(opened());
+      assert.deepEqual(lineOf(r), [BOTH, 'dialog']);
+      assert.equal(sentBodies(r).length, 1, 'nothing else was sent');
+    });
+
+    test('(\u2212) a note typed on the rebuilt form after the refusal keeps the notes-open sentence alone (the sentence is never shown beside a newer note)', async () => {
+      const [r, g] = heldRig();
+      r.render(askPv());
+      await takeNote(r);
+      r.render(null);
+      r.render(askPv());
+      byText(r.root, 'Add a note').click();
+      const t = one(r.root, 'dlg-note-text');
+      t.value = 'newer note';
+      t.fire('input');
+      g.release(refuse);
+      await settle();
+      r.render(opened());
+      assert.deepEqual(lineOf(r), [NOTES_OPEN, 'dialog']);
+    });
+
+    test('(\u2212) another step in between: the refusal of the first step arriving while another step is gone or on screen does not mark the first step', async () => {
+      for (const [how, between] of Object.entries({
+        gone: (r) => { r.render(size()); r.render(null); }, // another step came and went: the gone sig is its own
+        shown: (r) => { r.render(size()); }, // another step is on screen
+      })) {
+        const [r, g] = heldRig();
+        r.render(askPv());
+        await takeNote(r);
+        r.render(null);
+        between(r);
+        g.release(refuse);
+        await settle();
+        r.render(null);
+        r.render(opened());
+        assert.deepEqual(lineOf(r), [NOTES_OPEN, 'dialog'], how);
+      }
+    });
+
+    test('(+) FU-2 (nit 1): A\'s note request in flight, B comes, A again as a fresh form, then the refusal: the step on screen is the refused one, so it is marked', async () => {
+      for (const [how, go] of Object.entries({
+        'B on screen when A comes back': (r) => { r.render(null); r.render(size()); r.render(askPv()); }, // A is built over B: build() over a form does not write the gone sig, which stays A's
+        'B gone before A comes back': (r) => { r.render(null); r.render(size()); r.render(null); r.render(askPv()); }, // the gone sig is B's while A shows: only the form on screen can match
+      })) {
+        const [r, g] = heldRig();
+        r.render(askPv());
+        await takeNote(r);
+        go(r);
+        assert.equal(sentBodies(r).length, 1, `${how}: the first request is still the only one`);
+        g.release(refuse);
+        await settle();
+        assert.ok(r.line.msg.endsWith(` ${NOTE_TAKEN_TEXT}`), `${how}: the refusal says the note was taken off`);
+        r.render(opened());
+        assert.deepEqual(lineOf(r), [BOTH, 'dialog'], `${how}: marked, with Claude's field open`);
+        r.render(null);
+        r.render(opened());
+        assert.deepEqual(lineOf(r), [BOTH, 'dialog'], `${how}: and it survives one more lost capture`);
+      }
+    });
+
+    test('(\u2212) a refusal that pressed no key does not mark the step, after leave() or after a rebuild', async () => {
+      for (const [how, go] of Object.entries({ left: (r) => r.render(null), rebuilt: (r) => { r.render(null); r.render(askPv()); } })) {
+        const [r, g] = heldRig();
+        r.render(askPv());
+        await takeNote(r);
+        go(r);
+        g.release({ status: 409, body: { error: 'note-mode' } }); // no `sent`: nothing was pressed, the note was never taken off
+        await settle();
+        assert.equal(r.line.msg.endsWith(NOTE_TAKEN_TEXT), false, `${how}: the line does not say the note was taken off`);
+        r.render(null);
+        r.render(opened());
+        assert.deepEqual(lineOf(r), [NOTES_OPEN, 'dialog'], how);
+      }
+    });
+
+    test('(\u2212) N2: a late ok answer from a form that already left keeps the newer step\'s sentence', async () => {
+      const g = gate();
+      let n = 0;
+      const r = rig({ reply: () => { n += 1; return n === 1 ? g.promise : { status: 0, body: null }; } }); // the first request is held; the second one cannot reach tmux
+      r.render(askPv());
+      await takeNote(r); // request 1, step A, held
+      r.render(null);
+      r.render(size()); // step B: a new form
+      await takeNote(r); // request 2 (B): status 0, the note leaves the form
+      assert.equal(sentBodies(r).length, 2);
+      assert.ok(r.line.msg.endsWith(` ${NOTE_TAKEN_TEXT}`), 'B\'s refusal says the note was taken off');
+      g.release({ status: 200, body: { done: 'next', sent: 1 } }); // the late ok answer of step A's form
+      await settle();
+      r.render(null);
+      r.render(size({ notes: { text: '', editing: true } }));
+      assert.deepEqual(lineOf(r), [BOTH, 'dialog'], 'B keeps its sentence');
+    });
+  });
+});
+
+// ---- 0.6.0, FU-4 (late ok, review-FU2 Open issues 1): A's ok answer lands after A's form left and step B was built; it must not take down B's line ----
+describe('FU-4 (0.6.0, late ok): an ok answer clears the form lines only for its own step (the form on screen, or the form that left with no newer step built)', () => {
+  const gate = () => { const g = {}; g.promise = new Promise((resolve) => { g.release = resolve; }); return g; }; // a request held until the test lets it go
+  const lineOf = (r) => [r.line.msg, r.line.owner];
+  const BUSY = 'Another action is running on this session.';
+  const NOTES_OPEN = "Claude's notes field is open in the terminal. Close it there, then press Try again.";
+  const OK = { status: 200, body: { done: 'next', sent: 1 } };
+  const size = (over = {}) => askPv({ sig: SIG2, question: 'Which size?', ...over }); // step B: another sig
+  /** A rig whose requests answer in turn: each entry is a reply or 'hold' (the request waits for the returned gate). */
+  const scripted = (...replies) => {
+    const g = gate();
+    let n = 0;
+    const r = rig({ reply: () => { const out = replies[n] ?? OK; n += 1; return out === 'hold' ? g.promise : out; } });
+    return [r, g];
+  };
+
+  test('(\u2212) case (a): B\'s busy-switching line survives A\'s late ok', async () => {
+    const [r, g] = scripted('hold', { status: 409, body: { error: 'busy-switching' } });
+    r.render(askPv()); // step A
+    byText(r.root, 'Answer').click(); // A's answer is in flight
+    await settle();
+    r.render(null); // a capture with no dialog: A's form leaves
+    r.render(size()); // step B is built
+    byText(r.root, 'Answer').click(); // B's answer: 409 busy-switching at once (A's request holds the pane)
+    await settle();
+    assert.equal(sentBodies(r).length, 2);
+    assert.deepEqual(lineOf(r), [BUSY, 'dialog-answer'], 'B\'s own line');
+    g.release(OK); // A's late ok
+    await settle();
+    assert.deepEqual(lineOf(r), [BUSY, 'dialog-answer'], 'B\'s line stays');
+  });
+
+  test('(\u2212) case (b): B\'s notes-field line survives A\'s late ok, and with it the reason B is locked', async () => {
+    const [r, g] = scripted('hold');
+    r.render(askPv());
+    byText(r.root, 'Answer').click();
+    await settle();
+    r.render(null);
+    r.render(size({ notes: { text: '', editing: true } })); // B with Claude's notes field open: the guard's line, B locked with Try again
+    assert.deepEqual(lineOf(r), [NOTES_OPEN, 'dialog']);
+    g.release(OK);
+    await settle();
+    assert.deepEqual(lineOf(r), [NOTES_OPEN, 'dialog'], 'B\'s line stays');
+    r.render(size({ notes: { text: '', editing: true } })); // the next capture of the same step
+    assert.deepEqual(lineOf(r), [NOTES_OPEN, 'dialog'], 'and stays on the next capture');
+    assert.equal(off(byText(r.root, 'Answer')), true, 'B is still locked');
+    assert.equal(hiddenUp(byText(r.root, 'Try again')), false, 'with Try again');
+    assert.equal(sentBodies(r).length, 1, 'nothing else was sent');
+  });
+
+  test('(+) A\'s ok with no newer form still clears A\'s own line: after A left, and after the same step was rebuilt', async () => {
+    for (const [how, go] of Object.entries({
+      left: (r) => r.render(null), // F is null and the gone step is A
+      rebuilt: (r) => { r.render(null); r.render(askPv()); }, // the same step again: the form on screen has A's sig
+    })) {
+      const [r, g] = scripted({ status: 409, body: { error: 'busy-switching' } }, 'hold');
+      r.render(askPv());
+      byText(r.root, 'Answer').click(); // A's first answer: refused, the form stays live
+      await settle();
+      assert.deepEqual(lineOf(r), [BUSY, 'dialog-answer'], `${how}: A's own line`);
+      byText(r.root, 'Answer').click(); // A's second answer is in flight
+      await settle();
+      go(r);
+      assert.deepEqual(lineOf(r), [BUSY, 'dialog-answer'], `${how}: the line stays while A's request runs`);
+      g.release(OK);
+      await settle();
+      assert.deepEqual(lineOf(r), ['', ''], `${how}: A's ok takes A's line down`);
+      assert.equal(sentBodies(r).length, 2, how);
+    }
+  });
+});
+
+// ---- R8 (0.6.0): the "Switch model?" confirmation: a plan card with a title, two paragraphs and two buttons -----------------------------------
+
+describe('the "Switch model?" confirmation (R8): cleanDialog and the bodies', () => {
+  test('(+) the title, the two paragraphs and the two options come through; a plain plan has none of them', () => {
+    const d = cleanDialog(switchModel());
+    assert.equal(d.state, 'ready');
+    assert.deepEqual([d.kind, d.at, d.sig, d.title, d.paragraphs], ['plan', 'plan', SIG3, 'Switch model?', [SWITCH_LEAD, SWITCH_SAID]]);
+    assert.deepEqual(d.options.map((o) => [o.n, o.label, o.text]), [[1, 'Yes, switch to model-alpha', false], [2, 'No, go back', false]]);
+    assert.equal(cleanDialog(plan()).title, undefined);
+    assert.equal(cleanDialog(plan()).paragraphs, undefined);
+  });
+
+  test('(−) anything off the contract fails closed to an unreadable plan: one of title and paragraphs, other counts, a text option, a third option, long or non-text values', () => {
+    const bad = [
+      switchModel({ title: undefined }), switchModel({ paragraphs: undefined }), switchModel({ title: '' }), switchModel({ title: 7 }), switchModel({ paragraphs: [SWITCH_LEAD] }),
+      switchModel({ paragraphs: [SWITCH_LEAD, SWITCH_SAID, 'a third'] }), switchModel({ paragraphs: [SWITCH_LEAD, ''] }), switchModel({ paragraphs: [SWITCH_LEAD, 5] }), switchModel({ paragraphs: 'text' }),
+      switchModel({ options: [{ n: 1, label: 'Yes', text: false }] }), switchModel({ options: [{ n: 1, label: 'Yes', text: false }, { n: 2, label: 'No', text: true }] }),
+      switchModel({ options: [{ n: 1, label: 'Yes', text: false }, { n: 2, label: 'No', text: false }, { n: 3, label: 'Never', text: false }] }),
+      switchModel({ options: [{ n: 2, label: 'Yes', text: false }, { n: 3, label: 'No', text: false }] }),
+    ];
+    for (const raw of bad) assert.deepEqual(cleanDialog(raw), { state: 'unreadable', kind: 'plan', reason: 'layout' }, JSON.stringify(raw).slice(0, 80));
+  });
+
+  test('(+) a choice is { sig, choice } for 1 and 2, a Decline is { sig, cancel: true }; (−) a choice of 3, a pick and a text are no body', () => {
+    const d = cleanDialog(switchModel());
+    assert.deepEqual(answerBody(d, { choice: 1 }), { sig: SIG3, choice: 1 });
+    assert.deepEqual(answerBody(d, { choice: 2 }), { sig: SIG3, choice: 2 });
+    assert.deepEqual(answerBody(d, { cancel: true }), { sig: SIG3, cancel: true });
+    for (const a of [{ choice: 3 }, { choice: 0 }, { picks: [1] }, { text: 'x' }, { tab: 0 }]) assert.equal(answerBody(d, a), null, JSON.stringify(a));
+  });
+
+  test('(+) the announcement names the question; a dialog that mentions bypass says it is terminal only', () => {
+    assert.equal(announcement(cleanDialog(switchModel()), { name: 'builder-1', first: true }), 'builder-1 asks: Switch model? Above the message box.');
+    assert.match(announcement(cleanDialog(switchModel({ bypass: true })), { name: 'builder-1', first: true }), /^builder-1 asks: Switch model\? .*terminal/);
+    assert.match(announcement(cleanDialog(plan()), { name: 'builder-1', first: true }), /asks you to approve a plan/, 'a plan keeps its wording');
+  });
+});
+
+describe('the "Switch model?" confirmation (R8): the card', () => {
+  test('(+) the title is the card name with the plan\'s icon and colour, the paragraphs are read-only text, the two buttons carry the labels, and Reject (Esc) stays', () => {
+    const r = rig();
+    r.render(switchModel());
+    assert.equal(chip(r.root).textContent, 'Needs you');
+    const kind = one(r.root, 'dlg-kind');
+    assert.equal(kind.textContent, 'Switch model?');
+    assert.deepEqual(hrefs(kind), ['#i-m-plan']);
+    assert.equal(kind.getAttribute('data-k'), 'plan');
+    assert.equal(r.root.getAttribute('aria-labelledby'), 'dlg-kind');
+    const prose = r.root.all((n) => n.tag === 'p' && (n.textContent === SWITCH_LEAD || n.textContent === SWITCH_SAID));
+    assert.deepEqual(prose.map((n) => n.textContent), [SWITCH_LEAD, SWITCH_SAID]);
+    assert.equal(r.root.all((n) => n.tag === 'p' && n.textContent === 'Read the plan in the terminal view.').length, 0, 'no plan wording');
+    const choices = q(r.root, 'pbtn').filter((b) => b.tag === 'button' && !b.className.includes('esc'));
+    assert.deepEqual(choices.map((b) => [b.all((n) => n.tag === 'kbd')[0].textContent, b.textContent.slice(1)]), [['1', 'Yes, switch to model-alpha'], ['2', 'No, go back']]);
+    assert.ok(byText(r.root, 'Reject (Esc)').className.includes('esc'));
+    assert.equal(r.df.live(), true);
+  });
+
+  test('(+) each button sends its own number: 1 and 2', async () => {
+    for (const [at, choice] of [[0, 1], [1, 2]]) {
+      const r = rig({ reply: () => ({ status: 200, body: { done: 'chosen', sent: 1 } }) });
+      r.render(switchModel());
+      q(r.root, 'pbtn').filter((b) => b.tag === 'button' && !b.className.includes('esc'))[at].click();
+      await settle();
+      assert.deepEqual(sentBodies(r), [{ sig: SIG3, choice }]);
+      assert.equal(chip(r.root).textContent, 'Answered');
+    }
+  });
+
+  test('(+) Reject (Esc) is Decline: { sig, cancel: true }', async () => {
+    const r = rig({ reply: () => ({ status: 200, body: { done: 'declined', sent: 1 } }) });
+    r.render(switchModel());
+    byText(r.root, 'Reject (Esc)').click();
+    await settle();
+    assert.deepEqual(sentBodies(r), [{ sig: SIG3, cancel: true }]);
+    assert.equal(chip(r.root).textContent, 'Declined');
+  });
+
+  test('(−) a dialog that mentions bypass: both choices are read-only rows, only Reject (Esc) is live', async () => {
+    const r = rig();
+    r.render(switchModel({ bypass: true }));
+    assert.equal(chip(r.root).textContent, 'Terminal only');
+    assert.equal(q(r.root, 'pbtn').filter((b) => b.tag === 'button' && !b.className.includes('esc')).length, 0);
+    assert.equal(q(r.root, 'pbtn-off').length, 2);
+    assert.equal(off(byText(r.root, 'Reject (Esc)')), false);
+    assert.equal(r.df.live(), false);
+  });
+
+  test('(−) text from the screen is text: markup in the title, a paragraph or a label never becomes an element', () => {
+    const r = rig();
+    r.render(switchModel({ title: 'Switch <b>model</b>?', paragraphs: ['<img src=x onerror=1>', 'a & b'], options: [{ n: 1, label: '<i>Yes</i>', text: false }, { n: 2, label: 'No', text: false }] }));
+    assert.equal(r.root.all((n) => n.tag === 'b' || n.tag === 'img' || n.tag === 'i').length, 0);
+    assert.equal(one(r.root, 'dlg-kind').textContent, 'Switch <b>model</b>?');
+    assert.ok(r.root.all((n) => n.tag === 'p' && n.textContent === '<img src=x onerror=1>')[0]);
+  });
+
+  test('(−) the plan card is unchanged: its note, its tag and its announcement', () => {
+    const r = rig();
+    r.render(plan());
+    assert.equal(one(r.root, 'dlg-kind').textContent, 'Plan approval');
+    assert.ok(r.root.all((n) => n.tag === 'p' && n.textContent === 'Read the plan in the terminal view.')[0]);
+    assert.deepEqual(r.log.announce, ['builder-1 asks you to approve a plan. Read it in the terminal view; choices above the message box.']);
+  });
+
+  test('(+) the card is announced once as the question', () => {
+    const r = rig();
+    r.render(switchModel());
+    r.render(switchModel());
+    assert.deepEqual(r.log.announce, ['builder-1 asks: Switch model? Above the message box.']);
+  });
+});
+
+describe('the "Switch model?" confirmation (R8): the stylesheet', () => {
+  const CSS = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'session.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rule = (selector) => new RegExp(`(?:^|[}{,])\\s*${selector.replace(/[.>*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(CSS)?.[1] ?? null;
+
+  test('(+) the note body stacks its paragraphs, may shrink inside the card and wraps a long model name', () => {
+    const body = rule('.dlg-note-body');
+    assert.ok(body !== null, 'the rule exists');
+    assert.match(body, /display:\s*grid/);
+    assert.match(body, /min-width:\s*0/);
+    assert.match(body, /overflow-wrap:\s*anywhere/);
+    assert.match(rule('.dlg-note-body > p'), /margin:\s*0/);
+  });
+
+  test('(+) the card uses that class once, and (\u2212) the plain plan card does not use it', () => {
+    const r = rig();
+    r.render(switchModel());
+    assert.equal(r.root.all(withClass('dlg-note-body')).length, 1);
+    const p = rig();
+    p.render(plan());
+    assert.equal(p.root.all(withClass('dlg-note-body')).length, 0);
   });
 });

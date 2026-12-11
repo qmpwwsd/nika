@@ -1,14 +1,16 @@
 // Apply orchestration rules (ADR 0006; T5 settings merge, T8 symlinks and hard links); temp dirs and synthetic data only.
-import { test, describe, after } from 'node:test';
+import { test, describe, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { render, rulesState, preview, apply, TEMPLATE_VERSION } from '../src/rules.js';
-import { addProject, loadConfig, saveConfig, updateSettings, updateProjectConfig } from '../src/store.js';
-import { configDir, backupsDir } from '../src/paths.js';
+import * as rulesMod from '../src/rules.js';
+import { addProject, loadConfig, saveConfig, updateSettings, updateProjectConfig, setItemState } from '../src/store.js';
+import { configDir, backupsDir, projectStateDir } from '../src/paths.js';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nika-rules-')));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -19,16 +21,27 @@ const mode = (p) => fs.lstatSync(p).mode & 0o777;
 const IMPORT = '@rules/orchestration.md';
 
 let counter = 0;
-/** A fresh fake machine: config and state dirs, one registered project folder, optional plugin selection. */
-async function world({ git = false, plugins } = {}) {
+/**
+ * A fresh fake machine: config, state and Claude dirs, one registered project folder, optional plugin selection. Since 0.6.0
+ * (PS, P2a) Apply writes `true` only for a plugin installed for the project, so the selected plugins (or `installed`) get a user
+ * install record in the fake Claude dir (`CLAUDE_CONFIG_DIR`, never the real one).
+ */
+async function world({ git = false, plugins, installed = plugins } = {}) {
   const base = path.join(root, `w${counter++}`);
-  const env = { NIKA_CONFIG_DIR: path.join(base, 'cfg'), XDG_STATE_HOME: path.join(base, 'state') };
+  const env = { NIKA_CONFIG_DIR: path.join(base, 'cfg'), XDG_STATE_HOME: path.join(base, 'state'), CLAUDE_CONFIG_DIR: path.join(base, 'claude') };
   const dir = path.join(base, 'repo');
   fs.mkdirSync(dir, { recursive: true });
   if (git) fs.mkdirSync(path.join(dir, '.git'));
   const project = await addProject(dir, env);
+  if (installed?.length) install({ env }, Object.fromEntries(installed.map((id) => [id, [{ scope: 'user', version: '1.0.0' }]])));
   if (plugins) await setPlugins({ env, project }, plugins);
   return { base, env, dir, project, ctx: { env, now: () => NOW } };
+}
+/** 0.6.0 (PS, P2a): writes the fake Claude dir's installed_plugins.json: `{ id: [records] }`. */
+function install(w, records) {
+  const file = path.join(w.env.CLAUDE_CONFIG_DIR, 'plugins', 'installed_plugins.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ version: 2, plugins: records }));
 }
 async function setPlugins(w, list) {
   const { config } = await loadConfig(w.env);
@@ -1056,7 +1069,7 @@ describe('settings.local.json merge (T5)', () => {
     extra: { n: 1.5, big: 1e21, nested: [1, [2, { a: null }]], s: 'café', t: true },
   };
 
-  test('(+) other keys survive deep-equal and in order; enabledPlugins: selected true, stale true removed, false kept', async () => {
+  test('(+) other keys survive deep-equal and in order; enabledPlugins: selected true, other true entries kept (0.6.0), false kept', async () => {
     const w = await world({ plugins: ['keep@demo-market', 'new-one@demo-market'] });
     put(w, '.claude/settings.local.json', JSON.stringify(ORIGINAL));
     const body = await prev(w);
@@ -1066,7 +1079,7 @@ describe('settings.local.json merge (T5)', () => {
     assert.equal(result.status, 200, JSON.stringify(result.body));
     const text = get(w, '.claude/settings.local.json');
     const out = JSON.parse(text);
-    assert.deepEqual(out.enabledPlugins, { 'off-one@demo-market': false, 'keep@demo-market': true, 'new-one@demo-market': true });
+    assert.deepEqual(out.enabledPlugins, { 'old-one@demo-market': true, 'off-one@demo-market': false, 'keep@demo-market': true, 'new-one@demo-market': true });
     assert.deepEqual(Object.keys(out), Object.keys(ORIGINAL));
     const { enabledPlugins: _a, ...restOut } = out;
     const { enabledPlugins: _b, ...restIn } = ORIGINAL;
@@ -1083,11 +1096,11 @@ describe('settings.local.json merge (T5)', () => {
     assert.deepEqual(Object.keys(JSON.parse(get(w, '.claude/settings.local.json'))), ['model', 'env', 'enabledPlugins']);
   });
 
-  test('(+) a selection of other plugins removes every true entry that is not selected, keeps false ones', async () => {
+  test('(+) a selection of other plugins keeps every other entry, true and false (0.6.0: only items with an effective state change)', async () => {
     const w = await world({ plugins: ['alpha@demo-market'] });
     put(w, '.claude/settings.local.json', '{"enabledPlugins":{"a@b-c":true,"d@b-c":false}}');
     await go(w, await prev(w));
-    assert.deepEqual(JSON.parse(get(w, '.claude/settings.local.json')), { enabledPlugins: { 'd@b-c': false, 'alpha@demo-market': true } });
+    assert.deepEqual(Object.entries(JSON.parse(get(w, '.claude/settings.local.json')).enabledPlugins), [['a@b-c', true], ['d@b-c', false], ['alpha@demo-market', true]]);
   });
 
   test('(+) nothing to change keeps the file byte for byte (formatting included); no file and no plugins stays absent', async () => {
@@ -1114,21 +1127,22 @@ describe('settings.local.json merge (T5)', () => {
     assert.equal(get(w, '.claude/settings.local.json'), 'not json');
   });
 
-  test('(+) the selected plugins come from perProject[key].plugins, as the project page saves them', async () => {
-    const w = await world();
-    await updateProjectConfig(w.project.key, { plugins: ['zed@demo-market', 'alpha@demo-market'] }, w.env);
+  test('(+) the plugins come from the effective states and the installed plugins (0.6.0), saved item by item as the project page does', async () => {
+    const w = await world({ installed: ['zed@demo-market', 'alpha@demo-market'] });
+    await setItemState('project', w.project.key, 'plugin', 'zed@demo-market', 'on', w.env);
+    await setItemState('project', w.project.key, 'plugin', 'alpha@demo-market', 'on', w.env);
     put(w, '.claude/settings.local.json', '{"model":"x","enabledPlugins":{"old@demo-market":true,"off@demo-market":false}}');
     const body = await prev(w);
     await go(w, body);
-    assert.deepEqual(JSON.parse(get(w, '.claude/settings.local.json')), { model: 'x', enabledPlugins: { 'off@demo-market': false, 'zed@demo-market': true, 'alpha@demo-market': true } });
-    assert.match(get(w, 'rules/orchestration.md'), /`zed@demo-market`, `alpha@demo-market`/, 'the rules text lists them too');
+    assert.deepEqual(JSON.parse(get(w, '.claude/settings.local.json')), { model: 'x', enabledPlugins: { 'old@demo-market': true, 'off@demo-market': false, 'alpha@demo-market': true, 'zed@demo-market': true } });
+    assert.match(get(w, 'rules/orchestration.md'), /`alpha@demo-market`, `zed@demo-market`/, 'the rules text lists them too, A to Z');
   });
 
-  test('(−) removing the list on the project page (or an entry without plugins) leaves enabledPlugins as it is', async () => {
-    const w = await world();
+  test('(\u2212) a state set and then cleared on the project page (or an entry without plugins) leaves the file as it is (0.6.0: no effective state)', async () => {
+    const w = await world({ installed: ['alpha@demo-market'] });
     const file = '{"enabledPlugins":{"keep@demo-market":true}}';
-    await updateProjectConfig(w.project.key, { plugins: ['alpha@demo-market'] }, w.env);
-    await updateProjectConfig(w.project.key, { plugins: [] }, w.env);
+    await setItemState('project', w.project.key, 'plugin', 'alpha@demo-market', 'on', w.env);
+    await setItemState('project', w.project.key, 'plugin', 'alpha@demo-market', null, w.env);
     put(w, '.claude/settings.local.json', file);
     assert.equal(entry(await prev(w), '.claude/settings.local.json').action, 'unchanged');
     const v = await world();
@@ -1166,17 +1180,26 @@ describe('settings.local.json merge (T5)', () => {
     delete raw.perProject;
     raw.plugins = { perProject: { [w.project.key]: ['legacy@demo-market'] } };
     fs.writeFileSync(file, JSON.stringify(raw));
+    install(w, { 'legacy@demo-market': [{ scope: 'user', version: '1.0.0' }] }); // 0.6.0 (PS, P2a): On is written only when installed
     put(w, '.claude/settings.local.json', '{}');
     await go(w, await prev(w));
     assert.deepEqual(JSON.parse(get(w, '.claude/settings.local.json')), { enabledPlugins: { 'legacy@demo-market': true } });
   });
 
-  test('(−) invalid JSON, non-objects, empty file, bad enabledPlugins and __proto__ / constructor / prototype keys are 400 invalid, nothing written', async () => {
+  test('(\u2212) invalid JSON, non-objects, empty file and __proto__ / constructor / prototype keys are 400 invalid, nothing written; a bad enabledPlugins is left alone with a warning (0.6.0)', async () => {
     const bad = [
       '{ nope', '', '[]', 'null', '"s"', '3', '{"a":1,}',
       '{"__proto__":{"x":1}}', '{"a":{"b":[{"__proto__":{}}]}}', '{"constructor":{}}', '{"deep":{"prototype":1}}', '{"enabledPlugins":{"__proto__":true}}',
-      '{"enabledPlugins":[]}', '{"enabledPlugins":"x"}', '{"enabledPlugins":null}',
     ];
+    for (const text of ['{"enabledPlugins":[]}', '{"enabledPlugins":"x"}', '{"enabledPlugins":null}']) {
+      const w = await world({ plugins: ['alpha@demo-market'] });
+      put(w, '.claude/settings.local.json', text);
+      const p = await preview(w.project, w.ctx);
+      assert.deepEqual([p.status, entry(p.body, '.claude/settings.local.json').action], [200, 'unchanged'], text);
+      assert.ok(p.body.warnings.includes('`enabledPlugins` in this file is not an object, so nika leaves that part alone.'), text);
+      assert.equal((await go(w, p.body)).status, 200, text);
+      assert.equal(get(w, '.claude/settings.local.json'), text, text);
+    }
     for (const text of bad) {
       const w = await world({ plugins: ['alpha@demo-market'] });
       put(w, '.claude/settings.local.json', text);
@@ -1212,15 +1235,15 @@ describe('settings.local.json preview: enabledPlugins block only (contract §3)'
   };
   const leaks = (body) => SECRETS.filter((x) => JSON.stringify(body).includes(x));
 
-  test('(+) update: the diff is the enabledPlugins block before and after, keptKeys counts the other keys', async () => {
+  test('(+) update: the diff is the enabledPlugins block before and after (other true entries kept, 0.6.0), keptKeys counts the other keys', async () => {
     const w = await world({ plugins: ['keep@demo-market', 'new-one@demo-market'] });
     put(w, settings, JSON.stringify({ ...WITH_SECRETS }));
     const s = entry(await prev(w), settings);
     assert.deepEqual(Object.keys(s), ['path', 'action', 'diff', 'keysPreserved', 'keptKeys']);
     assert.deepEqual([s.action, s.keysPreserved, s.keptKeys], ['update', true, 6]);
     assert.equal(s.diff, [
-      '--- a/.claude/settings.local.json', '+++ b/.claude/settings.local.json', '@@ -1,7 +1,7 @@',
-      ' {', '   "enabledPlugins": {', '-    "old-one@demo-market": true,', '     "off-one@demo-market": false,',
+      '--- a/.claude/settings.local.json', '+++ b/.claude/settings.local.json', '@@ -2,6 +2,7 @@',
+      '   "enabledPlugins": {', '     "old-one@demo-market": true,', '     "off-one@demo-market": false,',
       '-    "keep@demo-market": true', '+    "keep@demo-market": true,', '+    "new-one@demo-market": true', '   }', ' }', '',
     ].join('\n'));
   });
@@ -1260,7 +1283,7 @@ describe('settings.local.json preview: enabledPlugins block only (contract §3)'
 
   test('(−) the secrets stay out of an error response too, and a settings file that is not valid JSON never has its text echoed', async () => {
     const w = await world({ plugins: ['alpha@demo-market'] });
-    put(w, settings, `{"env":{"TOKEN":"${SECRETS[0]}"},"enabledPlugins":[]}`);
+    put(w, settings, `{"env":{"TOKEN":"${SECRETS[0]}"},"constructor":{}}`); // 0.6.0: a bad enabledPlugins is no longer an error
     const r = await preview(w.project, w.ctx);
     assert.equal(r.status, 400);
     assert.deepEqual(leaks(r.body), []);
@@ -1272,9 +1295,10 @@ describe('settings.local.json preview: enabledPlugins block only (contract §3)'
   });
 
   test('(+) the plan hash still covers the full file: a change to a hidden value is a different hash and apply refuses the stale one', async () => {
-    const w = await world({ plugins: ['keep@demo-market'] });
+    const w = await world({ plugins: ['keep@demo-market', 'new-one@demo-market'] }); // 0.6.0: new-one keeps the file an update
     put(w, settings, JSON.stringify(WITH_SECRETS));
     const a = await prev(w);
+    assert.notEqual(entry(a, settings).diff, '');
     put(w, settings, JSON.stringify({ ...WITH_SECRETS, env: { TOKEN: 'SYNTH-OTHER-VALUE' } }));
     const b = await prev(w);
     assert.equal(entry(a, settings).diff, entry(b, settings).diff, 'the page cannot tell the two files apart');
@@ -1288,7 +1312,7 @@ describe('settings.local.json preview: enabledPlugins block only (contract §3)'
     const out = JSON.parse(get(w, settings));
     assert.deepEqual(out.env, { TOKEN: 'SYNTH-OTHER-VALUE' });
     assert.deepEqual(out.hooks, WITH_SECRETS.hooks);
-    assert.deepEqual(out.enabledPlugins, { 'off-one@demo-market': false, 'keep@demo-market': true });
+    assert.deepEqual(out.enabledPlugins, { 'old-one@demo-market': true, 'off-one@demo-market': false, 'keep@demo-market': true, 'new-one@demo-market': true });
   });
 });
 
@@ -1350,6 +1374,23 @@ describe('apply', () => {
     const bare = await world();
     await go(bare, await prev(bare));
     assert.deepEqual((await prev(bare)).files.map((f) => f.action), ['unchanged', 'unchanged', 'unchanged']);
+  });
+
+  test('(+) two applies of one preview started together: the project lock lets the first write, the second re-plans, finds another hash and writes nothing (409)', async () => {
+    const setup = async () => {
+      const w = await world({ plugins: ['alpha@demo-market'] });
+      put(w, 'CLAUDE.md', '# Mine\n'); // an existing file, so a write leaves a backup folder behind
+      return w;
+    };
+    const w = await setup();
+    const body = await prev(w);
+    const [first, second] = await Promise.all([go(w, body), go(w, body)]);
+    assert.deepEqual([first.status, first.body.written], [200, ['rules/orchestration.md', 'CLAUDE.md', '.claude/settings.local.json']]);
+    assert.deepEqual([second.status, second.body], [409, { error: 'conflict', message: 'the project changed since the preview; preview again' }]);
+    const once = await setup(); // the same project, applied once
+    await go(once, await prev(once));
+    assert.deepEqual(snapshot(w.dir), snapshot(once.dir), 'the files on disk equal one apply');
+    assert.deepEqual(fs.readdirSync(backupsDir(w.project.key, w.env)), [STAMP], 'one backup folder: the second apply made none');
   });
 
   test('(+) existing files are backed up (0600 files, 0700 folders) outside the repo before being overwritten', async () => {
@@ -1659,11 +1700,14 @@ describe('symlinks and hard links (T8)', () => {
 });
 
 describe('post-write check (F6) is wired into every project write', () => {
-  test('(+) each writeAtomic call in src/rules.js passes the project root, so a directory swapped for a symlink is caught after the rename', () => {
-    const src = fs.readFileSync(new URL('../src/rules.js', import.meta.url), 'utf8');
-    const calls = src.match(/writeAtomic\(c\.dir[^\n]*/g) ?? [];
+  test('(+) each writeAtomic call in src/project-save.js passes the project root, so a directory swapped for a symlink is caught after the rename; src/rules.js and src/rule-files.js make no such call', () => {
+    const read = (rel) => fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+    const calls = read('../src/project-save.js').match(/writeAtomic\([^\n]*/g) ?? [];
     assert.ok(calls.length >= 1);
-    for (const c of calls) assert.match(c, /root: dir/, c);
+    for (const c of calls) assert.match(c, /root: project\.dir/, c);
+    for (const rel of ['../src/rules.js', '../src/rule-files.js']) { // rule-files.js arrives with the rule file editor
+      if (fs.existsSync(new URL(rel, import.meta.url))) assert.doesNotMatch(read(rel), /writeAtomic\(/, rel);
+    }
   });
 
   test('(+) a normal apply passes the check: files land where planned, nothing is unlinked', async () => {
@@ -1751,5 +1795,857 @@ describe('local template', () => {
     await saveConfig(config, dirLink.env);
     assert.deepEqual((await preview(dirLink.project, dirLink.ctx)).body.code, 'ENOENT');
     for (const x of [w, big, sym, bin, dirLink]) assert.deepEqual(fs.readdirSync(x.dir), []);
+  });
+});
+
+// 0.6.0 (PS, P2a): Apply merges the effective plugin and skill states (Settings, then the project) into settings.local.json: a
+// plugin `true` only when it is installed for the project, a skill only when nika found it as a user or project skill, every
+// other entry kept, the file left alone when nothing has a state.
+describe('settings.local.json merge at two levels (0.6.0, PS, P2a)', () => {
+  const settings = '.claude/settings.local.json';
+  const A = 'alpha@demo-market';
+  const B = 'beta@demo-market';
+  const C = 'gamma@demo-market';
+  const D = 'delta@demo-market';
+  const E = 'epsilon@demo-market';
+  const at = (w, level, kind, name, st) => setItemState(level, level === 'settings' ? null : w.project.key, kind, name, st, w.env);
+  const userSkill = (w, name, fields = 'description: d') => {
+    const f = path.join(w.env.CLAUDE_CONFIG_DIR, 'skills', name, 'SKILL.md');
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, `---\n${fields}\n---\nbody\n`);
+  };
+  const projectSkill = (w, name) => put(w, `.claude/skills/${name}/SKILL.md`, '---\ndescription: d\n---\nbody\n');
+  const NOT_INSTALLED = (id) => `\`${id}\` is On but not installed for this project. Install it here first.`;
+  const MISSING = (name) => `\`${name}\` is set but nika cannot find this skill.`;
+  const UNREADABLE = (part) => `\`${part}\` in this file is not an object, so nika leaves that part alone.`; // 0.6.0 (PS, P2a): names its part
+  const INVALID = (name, value) => `Claude skips this whole file while \`${name}\` has the invalid value \`${value}\`. Fix it in the file, or set this skill here.`; // 0.6.0 (PS, P2a): and the value
+  const stateWarnings = (body) => body.warnings.filter((x) => !/gitignored|git repository/.test(x));
+
+  test('(+) want true and false are written; other entries are kept, true included; the key order is kept and new keys are appended', async () => {
+    const w = await world({ installed: [A, B, C] });
+    await at(w, 'project', 'plugin', A, 'on');
+    await at(w, 'settings', 'plugin', B, 'off');
+    await at(w, 'settings', 'plugin', C, 'on');
+    await at(w, 'project', 'plugin', C, 'off');
+    await at(w, 'project', 'plugin', D, 'off');
+    await at(w, 'settings', 'plugin', E, 'off');
+    put(w, settings, JSON.stringify({ model: 'x', enabledPlugins: { 'old@demo-market': true, [B]: true, [E]: true, 'keep@demo-market': false }, after: 1 }));
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), []);
+    assert.equal((await go(w, body)).status, 200);
+    const out = JSON.parse(get(w, settings));
+    assert.deepEqual(Object.keys(out), ['model', 'enabledPlugins', 'after']);
+    assert.deepEqual(Object.entries(out.enabledPlugins), [['old@demo-market', true], [B, false], [E, false], ['keep@demo-market', false], [A, true], [C, false]],
+      'B and E are set in place (E is Off and in the file though not installed), A and C are appended, D (Off, not installed, not in the file) is not written');
+  });
+
+  test('(+) skillOverrides gets each of the four values for user and project skills; a project state wins over Settings; other entries are kept', async () => {
+    const w = await world();
+    for (const n of ['s-on', 's-name', 's-slash']) userSkill(w, n);
+    projectSkill(w, 'p-off');
+    await at(w, 'settings', 'skill', 's-on', 'on');
+    await at(w, 'settings', 'skill', 's-name', 'off');
+    await at(w, 'project', 'skill', 's-name', 'name-only');
+    await at(w, 'settings', 'skill', 's-slash', 'user-invocable-only');
+    await at(w, 'project', 'skill', 'p-off', 'off');
+    put(w, settings, '{"skillOverrides":{"other-skill":"off","s-on":"off"}}');
+    await go(w, await prev(w));
+    assert.deepEqual(Object.entries(JSON.parse(get(w, settings)).skillOverrides), [
+      ['other-skill', 'off'], ['s-on', 'on'], ['p-off', 'off'], ['s-name', 'name-only'], ['s-slash', 'user-invocable-only'],
+    ]);
+    assert.equal(mode(path.join(w.dir, settings)), 0o644 & ~0o022, 'an existing file keeps its mode (minus group and other write)');
+    const v = await world();
+    userSkill(v, 's-on');
+    await at(v, 'settings', 'skill', 's-on', 'name-only');
+    await go(v, await prev(v));
+    assert.deepEqual([JSON.parse(get(v, settings)), mode(path.join(v.dir, settings))], [{ skillOverrides: { 's-on': 'name-only' } }, 0o600], 'a new file is 0600');
+  });
+
+  test('(+) no effective state: the file stays byte for byte even when it is not JSON, an absent file is not created, Claude\'s folder is not read', async () => {
+    const w = await world({ installed: [A] });
+    userSkill(w, 's-on');
+    await at(w, 'project', 'plugin', A, 'on');
+    await at(w, 'project', 'plugin', A, null);
+    put(w, settings, 'not json');
+    const opened = [];
+    const realOpen = fsp.open;
+    const realOpendir = fsp.opendir;
+    const realReaddir = fsp.readdir;
+    const spies = [
+      mock.method(fsp, 'open', function (f, ...r) { opened.push(String(f)); return realOpen.call(this, f, ...r); }),
+      mock.method(fsp, 'opendir', function (f, ...r) { opened.push(String(f)); return realOpendir.call(this, f, ...r); }),
+      mock.method(fsp, 'readdir', function (f, ...r) { opened.push(String(f)); return realReaddir.call(this, f, ...r); }),
+    ];
+    let body;
+    try {
+      body = await prev(w);
+    } finally {
+      for (const s of spies) s.mock.restore();
+    }
+    assert.equal(entry(body, settings).action, 'unchanged');
+    assert.ok(opened.some((f) => f.startsWith(w.project.dir)), 'the spies saw the preview read the project, so they are live');
+    assert.deepEqual(opened.filter((f) => f.startsWith(w.env.CLAUDE_CONFIG_DIR)), [], 'nothing under the Claude dir was opened or listed');
+    await go(w, body);
+    assert.equal(get(w, settings), 'not json');
+    const v = await world();
+    await go(v, await prev(v));
+    assert.equal(has(v, '.claude'), false);
+  });
+
+  test('(+) plugin states only: no skill folder is listed (Claude\'s, the project\'s or a plugin\'s); installed_plugins.json is read', async () => {
+    const w = await world({ installed: [A] });
+    userSkill(w, 's-on');
+    projectSkill(w, 'p-on');
+    await at(w, 'project', 'plugin', A, 'on');
+    const opened = [];
+    const realOpen = fsp.open;
+    const realOpendir = fsp.opendir;
+    const realReaddir = fsp.readdir;
+    const spies = [
+      mock.method(fsp, 'open', function (f, ...r) { opened.push(String(f)); return realOpen.call(this, f, ...r); }),
+      mock.method(fsp, 'opendir', function (f, ...r) { opened.push(String(f)); return realOpendir.call(this, f, ...r); }),
+      mock.method(fsp, 'readdir', function (f, ...r) { opened.push(String(f)); return realReaddir.call(this, f, ...r); }),
+    ];
+    let body;
+    try {
+      body = await prev(w);
+    } finally {
+      for (const s of spies) s.mock.restore();
+    }
+    assert.ok(opened.includes(path.join(w.env.CLAUDE_CONFIG_DIR, 'plugins', 'installed_plugins.json')), 'the install records were read');
+    const skillDirs = [path.join(w.env.CLAUDE_CONFIG_DIR, 'skills'), path.join(w.env.CLAUDE_CONFIG_DIR, 'plugins', 'cache'), path.join(w.project.dir, '.claude', 'skills')];
+    assert.deepEqual(opened.filter((f) => skillDirs.some((d) => f.startsWith(d))), [], 'no skill folder was opened or listed');
+    assert.equal((await go(w, body)).status, 200);
+    assert.deepEqual(JSON.parse(get(w, settings)), { enabledPlugins: { [A]: true } });
+  });
+
+  // 0.6.0 (PS, P2a): a skill state named like an Object.prototype key never reaches the merge
+  test('(+) a project whose config.json holds a skill state named constructor (written by hand, a skill folder of that name exists) still applies; the state is dropped on load', async () => {
+    const w = await world({ installed: [A] });
+    projectSkill(w, 'constructor');
+    userSkill(w, 'prototype');
+    await at(w, 'project', 'plugin', A, 'on');
+    const file = path.join(configDir(w.env), 'config.json');
+    const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    cfg.perProject[w.project.key].skills = { constructor: 'off' };
+    cfg.defaults = { plugins: {}, skills: { prototype: 'name-only' } };
+    fs.writeFileSync(file, JSON.stringify(cfg));
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), ['config: defaults.skills.prototype invalid, dropped', `config: perProject.${w.project.key}.skills.constructor invalid, dropped`]);
+    assert.equal((await go(w, body)).status, 200);
+    assert.deepEqual(JSON.parse(get(w, settings)), { enabledPlugins: { [A]: true } });
+  });
+
+  test('(\u2212) a plugin that is On but not installed for this project is not written and gets the warning; a local install here is', async () => {
+    const w = await world();
+    install(w, {
+      [B]: [{ scope: 'project', projectPath: path.join(w.base, 'elsewhere') }],
+      [C]: [{ scope: 'local', projectPath: w.dir }],
+      [D]: [{ scope: 'project', projectPath: w.dir }],
+    });
+    for (const id of [A, B, C, D]) await at(w, 'settings', 'plugin', id, 'on');
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), [NOT_INSTALLED(A), NOT_INSTALLED(B)]);
+    await go(w, body);
+    assert.deepEqual(JSON.parse(get(w, settings)), { enabledPlugins: { [D]: true, [C]: true } });
+    const v = await world();
+    await at(v, 'project', 'plugin', A, 'on');
+    const only = await prev(v);
+    assert.deepEqual([stateWarnings(only), entry(only, settings).action], [[NOT_INSTALLED(A)], 'unchanged']);
+    await go(v, only);
+    assert.equal(has(v, '.claude'), false, 'nothing to write: no file is created');
+  });
+
+  test('(\u2212) a skill state for a skill nika cannot find, or for a plugin skill, is not written and gets the warning', async () => {
+    const w = await world();
+    const cache = path.join(w.env.CLAUDE_CONFIG_DIR, 'plugins', 'cache', 'demo-market', 'demo-tools', '1.0.0');
+    fs.mkdirSync(path.join(cache, 'skills', 'fmt'), { recursive: true });
+    fs.writeFileSync(path.join(cache, 'skills', 'fmt', 'SKILL.md'), '---\ndescription: d\n---\n');
+    install(w, { 'demo-tools@demo-market': [{ scope: 'user', installPath: cache }] });
+    userSkill(w, 'real');
+    await at(w, 'project', 'skill', 'ghost', 'off');
+    await at(w, 'settings', 'skill', 'fmt', 'off');
+    await at(w, 'project', 'skill', 'real', 'name-only');
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), [MISSING('fmt'), MISSING('ghost')]);
+    await go(w, body);
+    assert.deepEqual(JSON.parse(get(w, settings)), { skillOverrides: { real: 'name-only' } });
+  });
+
+  // 0.6.0 (PS, P2AF): Claude matches skillOverrides against a skill's folder (LC-P2A L2), so Apply writes the folder, never the frontmatter name
+  test('(+) a skill whose frontmatter name differs from its folder is written under its folder; the skillOverrides keys are exactly the folders', async () => {
+    const w = await world();
+    userSkill(w, 'u-folder', 'name: u-menu\ndescription: d');
+    put(w, '.claude/skills/p-folder/SKILL.md', '---\nname: p-menu\ndescription: d\n---\nbody\n');
+    userSkill(w, 'plain');
+    await at(w, 'settings', 'skill', 'u-folder', 'name-only');
+    await at(w, 'project', 'skill', 'p-folder', 'off');
+    await at(w, 'project', 'skill', 'plain', 'user-invocable-only');
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), []);
+    await go(w, body);
+    assert.deepEqual(JSON.parse(get(w, settings)).skillOverrides, { 'p-folder': 'off', plain: 'user-invocable-only', 'u-folder': 'name-only' });
+    assert.deepEqual(Object.keys(JSON.parse(get(w, settings)).skillOverrides).sort(), ['p-folder', 'plain', 'u-folder'], 'no frontmatter name is a key');
+  });
+
+  test('(\u2212) a state saved under a frontmatter name that is no folder (an old entry) warns skill-missing and is not written; so is one under the cleaned name of a folder that fails SKILL_NAME', async () => {
+    const w = await world();
+    put(w, '.claude/skills/p-folder/SKILL.md', '---\nname: p-menu\ndescription: d\n---\nbody\n');
+    put(w, '.claude/skills/odd /SKILL.md', '---\ndescription: trailing space\n---\nbody\n');
+    userSkill(w, 'u-folder', 'name: u-menu\ndescription: d');
+    await at(w, 'project', 'skill', 'p-menu', 'off');
+    await at(w, 'settings', 'skill', 'u-menu', 'name-only');
+    await at(w, 'project', 'skill', 'odd', 'on');
+    await at(w, 'project', 'skill', 'p-folder', 'name-only');
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), [MISSING('odd'), MISSING('p-menu'), MISSING('u-menu')]);
+    await go(w, body);
+    assert.deepEqual(JSON.parse(get(w, settings)), { skillOverrides: { 'p-folder': 'name-only' } });
+  });
+
+  test('(\u2212) a foreign skillOverrides value that is not one of the four is kept as it is and named; one nika sets gives no warning', async () => {
+    const w = await world();
+    userSkill(w, 'fixed');
+    await at(w, 'project', 'skill', 'fixed', 'off');
+    const file = { skillOverrides: { 'bad-one': 'hidden', fixed: 'wrong', ok: 'on', num: 5, 'x\u001b[2Jy': null, long: `${'v'.repeat(50)}\u202e` } };
+    put(w, settings, JSON.stringify(file));
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), [INVALID('bad-one', 'hidden'), INVALID('num', '5'), INVALID('xy', 'null'), INVALID('long', 'v'.repeat(40))]);
+    await go(w, body);
+    assert.deepEqual(JSON.parse(get(w, settings)).skillOverrides, { ...file.skillOverrides, fixed: 'off' });
+    const v = await world();
+    put(v, settings, JSON.stringify(file));
+    assert.deepEqual([stateWarnings(await prev(v)), entry(await prev(v), settings).action], [[], 'unchanged'], 'nothing set: the file is not read, so no warning');
+  });
+
+  test('(\u2212) an enabledPlugins or skillOverrides that is not an object: that part is skipped with a warning, the other part is written', async () => {
+    for (const bad of [['x'], 'x', null, 5, true]) {
+      const w = await world({ installed: [A] });
+      userSkill(w, 's-on');
+      await at(w, 'project', 'plugin', A, 'on');
+      await at(w, 'project', 'skill', 's-on', 'on');
+      put(w, settings, JSON.stringify({ enabledPlugins: bad, skillOverrides: {} }));
+      let body = await prev(w);
+      assert.deepEqual(stateWarnings(body), [UNREADABLE('enabledPlugins')], JSON.stringify(bad));
+      await go(w, body);
+      assert.deepEqual(JSON.parse(get(w, settings)), { enabledPlugins: bad, skillOverrides: { 's-on': 'on' } }, JSON.stringify(bad));
+      put(w, settings, JSON.stringify({ enabledPlugins: {}, skillOverrides: bad }));
+      body = await prev(w);
+      assert.deepEqual(stateWarnings(body), [UNREADABLE('skillOverrides')], JSON.stringify(bad));
+      await go(w, body);
+      assert.deepEqual(JSON.parse(get(w, settings)), { enabledPlugins: { [A]: true }, skillOverrides: bad }, JSON.stringify(bad));
+    }
+  });
+
+  test('(+) every other key is deep-equal, pluginConfigs included; (\u2212) pluginConfigs is never added or changed', async () => {
+    const original = { pluginConfigs: { [A]: { options: { level: 'high' } } }, permissions: { allow: ['Read(x)'] }, enabledPlugins: {}, z: [1, { a: null }] };
+    const w = await world({ installed: [A] });
+    await at(w, 'project', 'plugin', A, 'on');
+    put(w, settings, JSON.stringify(original));
+    await go(w, await prev(w));
+    const out = JSON.parse(get(w, settings));
+    assert.deepEqual(out, { ...original, enabledPlugins: { [A]: true } });
+    assert.deepEqual(Object.keys(out), Object.keys(original));
+    const v = await world({ installed: [A] });
+    await at(v, 'project', 'plugin', A, 'on');
+    put(v, settings, '{"model":"x"}');
+    await go(v, await prev(v));
+    assert.deepEqual(JSON.parse(get(v, settings)), { model: 'x', enabledPlugins: { [A]: true } }, 'no pluginConfigs is added');
+  });
+
+  test('(+) the template\'s {{plugins}} and pluginsOn are the effective On and installed ids, sorted; Off and not installed are left out', async () => {
+    const w = await world({ installed: [A, B, D, 'Zeta@demo-market'] });
+    await at(w, 'settings', 'plugin', D, 'on');
+    await at(w, 'settings', 'plugin', A, 'on');
+    await at(w, 'settings', 'plugin', 'Zeta@demo-market', 'on');
+    await at(w, 'settings', 'plugin', C, 'on');
+    await at(w, 'project', 'plugin', B, 'off');
+    await at(w, 'project', 'plugin', A, 'off');
+    await at(w, 'project', 'plugin', E, 'on');
+    await go(w, await prev(w));
+    assert.match(get(w, 'rules/orchestration.md'), /Plugins enabled for this project: `delta@demo-market`, `Zeta@demo-market`\./);
+    const { config } = await loadConfig(w.env);
+    assert.deepEqual(await rulesMod.pluginsOn(config, w.project, w.env.CLAUDE_CONFIG_DIR), [D, 'Zeta@demo-market']);
+  });
+
+  test('(+) the preview shows the enabledPlugins and skillOverrides blocks and counts the other keys; no other value appears', async () => {
+    const w = await world({ installed: [A] });
+    userSkill(w, 's-on');
+    await at(w, 'project', 'plugin', A, 'on');
+    await at(w, 'project', 'skill', 's-on', 'name-only');
+    put(w, settings, JSON.stringify({ env: { TOKEN: 'SYNTH-SECRET-VIEW' }, enabledPlugins: {}, skillOverrides: { 'other-skill': 'off' } }));
+    const s = entry(await prev(w), settings);
+    assert.deepEqual([s.action, s.keysPreserved, s.keptKeys], ['update', true, 1]);
+    assert.equal(s.diff, [
+      '--- a/.claude/settings.local.json', '+++ b/.claude/settings.local.json', '@@ -1,6 +1,9 @@',
+      ' {', '-  "enabledPlugins": {},', '+  "enabledPlugins": {', '+    "alpha@demo-market": true', '+  },', '   "skillOverrides": {',
+      '-    "other-skill": "off"', '+    "other-skill": "off",', '+    "s-on": "name-only"', '   }', ' }', '',
+    ].join('\n'));
+    assert.equal(JSON.stringify(s).includes('SYNTH-SECRET-VIEW'), false);
+  });
+
+  test('(+) the hash formula is unchanged: a fresh project with the built-in template has the hash nika 0.5 (780fc5f) gave it', async () => {
+    const w = await world({ git: true });
+    const body = await prev(w);
+    assert.deepEqual(body.files.map((f) => f.action), ['create', 'create', 'unchanged']);
+    assert.equal(body.hash, 'e062b17833c0779d13ed659e877adffd90263c1d51665be17db801a752821e55', 'computed with the 780fc5f tree on the same synthetic world');
+  });
+
+  test('(\u2212) settingsWith: nothing wanted returns the text as it is (not parsed); a forbidden name is refused, never written', () => {
+    const none = { plugins: {}, skills: {} };
+    assert.deepEqual(rulesMod.settingsWith(null, none), { next: null, warnings: [] });
+    assert.deepEqual(rulesMod.settingsWith('not json', none), { next: 'not json', warnings: [] });
+    for (const name of ['constructor', 'prototype']) {
+      assert.throws(() => rulesMod.settingsWith('{}', { plugins: {}, skills: { [name]: 'on' } }), (e) => e.status === 400 && e.error === 'invalid', name);
+    }
+    assert.deepEqual(rulesMod.settingsWith(null, { plugins: { [A]: true }, skills: {} }), { next: `${JSON.stringify({ enabledPlugins: { [A]: true } }, null, 2)}\n`, warnings: [] });
+  });
+
+  test('(\u2212) wantFor writes only Claude\'s values: a state outside the four (or a plugin state other than on and off) is never written', () => {
+    const found = new Set(['s-a', 's-b']);
+    const installed = new Set([A, B]);
+    const r = rulesMod.wantFor({
+      plugins: { [A]: { state: 'on', from: 'project' }, [B]: { state: 'name-only', from: 'project' } },
+      skills: { 's-a': { state: 'hidden', from: 'project' }, 's-b': { state: 'user-invocable-only', from: 'settings' } },
+      installed, found,
+    }, {});
+    assert.deepEqual(r.want, { plugins: { [A]: true }, skills: { 's-b': 'user-invocable-only' } });
+  });
+});
+
+// 0.6.0 (PS, P2AU, owner answer K2): every successful Apply records the enabledPlugins and skillOverrides entries it wanted (nika's own Apply
+// record in its state dir); a later Apply removes such an entry when its item has no effective state any more, and only while the file
+// still holds the recorded value. A value changed by hand stays and is named; the removal shows in the preview first.
+describe('undo what nika applied (0.6.0, PS, P2AU)', () => {
+  const settings = '.claude/settings.local.json';
+  const A = 'alpha@demo-market';
+  const B = 'beta@demo-market';
+  const at = (w, level, kind, name, st) => setItemState(level, level === 'settings' ? null : w.project.key, kind, name, st, w.env);
+  const userSkill = (w, name) => {
+    const f = path.join(w.env.CLAUDE_CONFIG_DIR, 'skills', name, 'SKILL.md');
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, '---\ndescription: d\n---\nbody\n');
+  };
+  const projectSkill = (w, name) => put(w, `.claude/skills/${name}/SKILL.md`, '---\ndescription: d\n---\nbody\n');
+  const recordFile = (w) => path.join(projectStateDir(w.project.key, w.env), 'apply-record.json');
+  const record = (w) => JSON.parse(fs.readFileSync(recordFile(w), 'utf8'));
+  const file = (w) => JSON.parse(get(w, settings));
+  const HAND = (part, key) => `\`${part}.${key}\` was changed by hand, so nika leaves it.`;
+  const RECORD_UNREADABLE = 'the apply record cannot be read; nothing is removed';
+  const NOT_SAVED = 'the apply record was not saved; a later Not set may not undo this Apply';
+  const NOT_UPDATED = 'nika could not update its apply record, so nothing was written';
+  const NOT_INSTALLED = (id) => `\`${id}\` is On but not installed for this project. Install it here first.`;
+  const MISSING = (name) => `\`${name}\` is set but nika cannot find this skill.`;
+  const stateWarnings = (body) => body.warnings.filter((x) => !/gitignored|git repository/.test(x));
+  const lines = (s) => s.diff.split('\n');
+  /** Preview, then apply exactly that preview; asserts 200. */
+  const applied = async (w) => {
+    const r = await go(w, await prev(w));
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    return r;
+  };
+
+  test('(+) a skill Off applied, then Not set (Settings) or Use Settings with no Settings value (project): the preview shows the removal and Apply removes it; the part stays as {}', async () => {
+    for (const level of ['settings', 'project']) {
+      const w = await world();
+      userSkill(w, 'tidy');
+      await at(w, level, 'skill', 'tidy', 'off');
+      await applied(w);
+      assert.deepEqual(file(w), { skillOverrides: { tidy: 'off' } }, level);
+      await at(w, level, 'skill', 'tidy', null);
+      const body = await prev(w);
+      const s = entry(body, settings);
+      assert.equal(s.action, 'update', level);
+      assert.ok(lines(s).includes('-    "tidy": "off"'), s.diff);
+      assert.deepEqual(stateWarnings(body), [], level);
+      assert.equal((await go(w, body)).status, 200);
+      assert.equal(get(w, settings), '{\n  "skillOverrides": {}\n}\n', level);
+      assert.deepEqual(stateWarnings(await prev(w)), [], 'nothing more to remove');
+      assert.equal(entry(await prev(w), settings).action, 'unchanged');
+    }
+  });
+
+  test('(+) a plugin false or true nika applied is removed the same way when the plugin has no effective state', async () => {
+    const w = await world({ installed: [A, B] });
+    await at(w, 'project', 'plugin', A, 'off');
+    await at(w, 'settings', 'plugin', B, 'on');
+    await applied(w);
+    assert.deepEqual(file(w), { enabledPlugins: { [A]: false, [B]: true } });
+    await at(w, 'project', 'plugin', A, null);
+    await at(w, 'settings', 'plugin', B, null);
+    const body = await prev(w);
+    const s = entry(body, settings);
+    assert.ok(lines(s).includes(`-    "${A}": false,`) && lines(s).includes(`-    "${B}": true`), s.diff);
+    assert.deepEqual(stateWarnings(body), []);
+    assert.equal((await go(w, body)).status, 200);
+    assert.deepEqual(file(w), { enabledPlugins: {} });
+  });
+
+  test('(+) Use Settings in the project with a Settings value is no removal: the Settings value is written', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'settings', 'skill', 'tidy', 'on');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    assert.deepEqual(file(w), { skillOverrides: { tidy: 'off' } });
+    await at(w, 'project', 'skill', 'tidy', null);
+    await applied(w);
+    assert.deepEqual([file(w), record(w)], [{ skillOverrides: { tidy: 'on' } }, { v: 1, plugins: {}, skills: { tidy: 'on' } }]);
+  });
+
+  test('(\u2212) a value changed by hand stays, and the preview names it; the file is not written', async () => {
+    const w = await world({ installed: [A] });
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'plugin', A, 'off');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    put(w, settings, JSON.stringify({ enabledPlugins: { [A]: true }, skillOverrides: { tidy: 'name-only' } }));
+    const before = get(w, settings);
+    await at(w, 'project', 'plugin', A, null);
+    await at(w, 'project', 'skill', 'tidy', null);
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), [HAND('enabledPlugins', A), HAND('skillOverrides', 'tidy')]);
+    assert.equal(entry(body, settings).action, 'unchanged');
+    assert.equal((await go(w, body)).status, 200);
+    assert.equal(get(w, settings), before, 'byte for byte');
+    assert.deepEqual(record(w), { v: 1, plugins: {}, skills: {} }, 'the record forgets the entry: it is the user\'s now');
+    assert.deepEqual(stateWarnings(await prev(w)), [], 'named once');
+  });
+
+  test('(\u2212) an entry the record does not name is never removed, nor any other key; with the record\'s entries gone the file is the original again, key order included', async () => {
+    const w = await world({ installed: [A] });
+    userSkill(w, 'tidy');
+    userSkill(w, 'lint');
+    const original = {
+      pluginConfigs: { [A]: { options: { level: 'high' } } }, permissions: { allow: ['Read(x)'] }, env: { SYNTH: '1' },
+      enabledPlugins: { 'hand@demo-market': true, [B]: false }, skillOverrides: { lint: 'off', other: 'name-only' }, z: [1, { a: null }],
+    };
+    put(w, settings, JSON.stringify(original));
+    await at(w, 'project', 'plugin', A, 'off');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    assert.deepEqual(file(w), { ...original, enabledPlugins: { ...original.enabledPlugins, [A]: false }, skillOverrides: { ...original.skillOverrides, tidy: 'off' } });
+    await at(w, 'project', 'plugin', A, null);
+    await at(w, 'project', 'skill', 'tidy', null);
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), []);
+    assert.equal((await go(w, body)).status, 200);
+    const out = file(w);
+    assert.deepEqual(out, original);
+    assert.deepEqual([Object.keys(out), Object.keys(out.enabledPlugins), Object.keys(out.skillOverrides)], [Object.keys(original), Object.keys(original.enabledPlugins), Object.keys(original.skillOverrides)]);
+    assert.equal(JSON.stringify(entry(body, settings)).includes('SYNTH'), false, 'no other value reaches the preview');
+  });
+
+  test('(\u2212) no record, nothing removed: a value equal to one nika would write, but written by hand, stays; so does one after the record is gone', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    put(w, settings, JSON.stringify({ skillOverrides: { tidy: 'off' } }));
+    let body = await prev(w);
+    assert.deepEqual([entry(body, settings).action, stateWarnings(body)], ['unchanged', []]);
+    await at(w, 'project', 'skill', 'tidy', 'name-only');
+    await applied(w);
+    assert.deepEqual(record(w).skills, { tidy: 'name-only' }, 'the Apply was recorded');
+    fs.rmSync(recordFile(w));
+    await at(w, 'project', 'skill', 'tidy', null);
+    body = await prev(w);
+    assert.deepEqual([entry(body, settings).action, stateWarnings(body)], ['unchanged', []]);
+    await go(w, body);
+    assert.deepEqual(file(w), { skillOverrides: { tidy: 'name-only' } });
+  });
+
+  test('(\u2212) a record that does not parse: one warning, nothing removed; the next Apply writes a valid record', async () => {
+    for (const bad of ['{"v":1,', JSON.stringify({ v: 2, plugins: {}, skills: { tidy: 'off' } }), JSON.stringify({ v: 1, plugins: {}, skills: { tidy: 'off', constructor: 'off' } })]) {
+      const w = await world();
+      userSkill(w, 'tidy');
+      await at(w, 'project', 'skill', 'tidy', 'off');
+      await applied(w);
+      assert.deepEqual(record(w).skills, { tidy: 'off' });
+      fs.writeFileSync(recordFile(w), bad);
+      await at(w, 'project', 'skill', 'tidy', null);
+      const body = await prev(w);
+      assert.deepEqual([stateWarnings(body), entry(body, settings).action], [[RECORD_UNREADABLE], 'unchanged'], bad);
+      assert.equal((await go(w, body)).status, 200);
+      assert.deepEqual([file(w), record(w)], [{ skillOverrides: { tidy: 'off' } }, { v: 1, plugins: {}, skills: {} }], bad);
+    }
+  });
+
+  test('(\u2212) no settings file but a record: nothing is created and nothing is said', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    assert.deepEqual(record(w).skills, { tidy: 'off' });
+    fs.rmSync(path.join(w.dir, settings));
+    await at(w, 'project', 'skill', 'tidy', null);
+    const body = await prev(w);
+    assert.deepEqual([entry(body, settings).action, stateWarnings(body), entry(body, '.gitignore')], ['unchanged', [], undefined]);
+    assert.equal((await go(w, body)).status, 200);
+    assert.equal(has(w, settings), false);
+  });
+
+  test('(+) the record after a successful Apply is exactly what it wanted (not what it warned about), also when the file did not change', async () => {
+    const w = await world({ installed: [A, B] });
+    userSkill(w, 'tidy');
+    projectSkill(w, 'p-on');
+    await at(w, 'project', 'plugin', A, 'on');
+    await at(w, 'settings', 'plugin', B, 'off');
+    await at(w, 'settings', 'plugin', 'gamma@demo-market', 'on');
+    await at(w, 'project', 'skill', 'tidy', 'name-only');
+    await at(w, 'project', 'skill', 'p-on', 'on');
+    await at(w, 'project', 'skill', 'ghost', 'off');
+    const body = await prev(w);
+    assert.deepEqual(stateWarnings(body), [NOT_INSTALLED('gamma@demo-market'), MISSING('ghost')]);
+    assert.equal((await go(w, body)).status, 200);
+    const want = { v: 1, plugins: { [A]: true, [B]: false }, skills: { 'p-on': 'on', tidy: 'name-only' } };
+    assert.deepEqual(record(w), want);
+    assert.equal(mode(recordFile(w)), 0o600);
+    fs.rmSync(recordFile(w));
+    const again = await prev(w);
+    assert.equal(entry(again, settings).action, 'unchanged');
+    assert.equal((await go(w, again)).status, 200);
+    assert.deepEqual(record(w), want, 'written again though the file did not change');
+  });
+
+  test('(+) an Apply that wants nothing leaves an empty record, so a value written by hand afterwards is never removed', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    await at(w, 'project', 'skill', 'tidy', null);
+    await applied(w);
+    assert.deepEqual([file(w), record(w)], [{ skillOverrides: {} }, { v: 1, plugins: {}, skills: {} }]);
+    put(w, settings, JSON.stringify({ skillOverrides: { tidy: 'off' } }));
+    const body = await prev(w);
+    assert.deepEqual([entry(body, settings).action, stateWarnings(body)], ['unchanged', []]);
+  });
+
+  test('(\u2212) a preview never writes the record', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await prev(w);
+    assert.equal(fs.existsSync(recordFile(w)), false, 'no record before the first Apply');
+    await applied(w);
+    const before = fs.readFileSync(recordFile(w), 'utf8');
+    const stat = fs.statSync(recordFile(w));
+    await at(w, 'project', 'skill', 'tidy', 'on');
+    await prev(w);
+    await at(w, 'project', 'skill', 'tidy', null);
+    await prev(w);
+    assert.deepEqual([fs.readFileSync(recordFile(w), 'utf8'), fs.statSync(recordFile(w)).mtimeMs, fs.statSync(recordFile(w)).ino], [before, stat.mtimeMs, stat.ino]);
+  });
+
+  test('(\u2212) a value change whose record cannot be cut (state folder read-only): the Apply is refused with the fixed text and writes nothing; a normal Apply has no warnings field', { skip: process.getuid?.() === 0 && 'root ignores a read-only folder' }, async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    const ok = await applied(w);
+    assert.equal(Object.hasOwn(ok.body, 'warnings'), false);
+    await at(w, 'project', 'skill', 'tidy', 'name-only'); // Off -> Name only: the recorded tidy: off is not kept, so the record shrinks
+    const state = projectStateDir(w.project.key, w.env);
+    const before = fs.readFileSync(recordFile(w), 'utf8');
+    const fileBefore = get(w, settings);
+    fs.chmodSync(state, 0o500);
+    let r;
+    try {
+      r = await go(w, await prev(w));
+    } finally {
+      fs.chmodSync(state, 0o700);
+    }
+    assert.deepEqual([r.status, r.body], [409, { error: 'refused', message: NOT_UPDATED }]);
+    assert.equal(get(w, settings), fileBefore);
+    assert.deepEqual(file(w), { skillOverrides: { tidy: 'off' } });
+    assert.equal(fs.readFileSync(recordFile(w), 'utf8'), before, 'the old record stays');
+    assert.deepEqual(fs.readdirSync(state).filter((n) => n !== 'apply-record.json'), [], 'no temp file is left');
+  });
+
+  test('(\u2212) a stale record (its value differs from the file) only ever leaves the entry, named', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    const old = fs.readFileSync(recordFile(w), 'utf8');
+    await at(w, 'project', 'skill', 'tidy', 'on');
+    await applied(w);
+    fs.writeFileSync(recordFile(w), old); // as if the second record write had failed
+    await at(w, 'project', 'skill', 'tidy', null);
+    const body = await prev(w);
+    assert.deepEqual([stateWarnings(body), entry(body, settings).action], [[HAND('skillOverrides', 'tidy')], 'unchanged']);
+    await go(w, body);
+    assert.deepEqual(file(w), { skillOverrides: { tidy: 'on' } });
+  });
+
+  test('(\u2212) an item that still has a state is never removed, even when Apply cannot write it now (skill gone, plugin no longer installed)', async () => {
+    const w = await world({ installed: [A] });
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'plugin', A, 'on');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    assert.deepEqual(record(w), { v: 1, plugins: { [A]: true }, skills: { tidy: 'off' } });
+    fs.rmSync(path.join(w.env.CLAUDE_CONFIG_DIR, 'skills', 'tidy'), { recursive: true });
+    install(w, {});
+    const body = await prev(w);
+    assert.deepEqual([stateWarnings(body), entry(body, settings).action], [[NOT_INSTALLED(A), MISSING('tidy')], 'unchanged']);
+    assert.equal((await go(w, body)).status, 200);
+    assert.deepEqual(file(w), { enabledPlugins: { [A]: true }, skillOverrides: { tidy: 'off' } });
+  });
+
+  test('(\u2212) a recorded entry that is no longer in the file: nothing to remove and nothing said', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    assert.deepEqual(record(w).skills, { tidy: 'off' });
+    put(w, settings, '{"skillOverrides":{}}');
+    await at(w, 'project', 'skill', 'tidy', null);
+    const body = await prev(w);
+    assert.deepEqual([entry(body, settings).action, stateWarnings(body)], ['unchanged', []]);
+  });
+
+  test('(\u2212) an Apply that is refused after the hash check leaves the record as it was', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    const before = fs.readFileSync(recordFile(w), 'utf8');
+    await at(w, 'project', 'skill', 'tidy', 'on');
+    const body = await prev(w);
+    fs.chmodSync(w.dir, 0o777);
+    let r;
+    try {
+      r = await go(w, body);
+    } finally {
+      fs.chmodSync(w.dir, 0o755);
+    }
+    assert.deepEqual([r.status, r.body.code], [409, 'EMODE']);
+    assert.equal(fs.readFileSync(recordFile(w), 'utf8'), before);
+  });
+
+  // 0.6.0 (PS, P2AU): before the first write an Apply cuts its record down to the entries it keeps with the same value, so a record
+  // that is stale after a failure can only make a later Apply leave an entry; a cut it cannot write refuses the Apply
+  const readOnly = { skip: process.getuid?.() === 0 && 'root ignores a read-only folder' };
+  /** Runs `fn` with `dir` read-only (0500), then gives it back `back`. */
+  const lockedDir = async (dir, back, fn) => {
+    fs.chmodSync(dir, 0o500);
+    try {
+      return await fn();
+    } finally {
+      fs.chmodSync(dir, back);
+    }
+  };
+
+  test('(\u2212) a pending removal whose record cannot be cut (state folder read-only): 409 refused with the fixed text; the settings file and the record are byte-equal', readOnly, async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    await at(w, 'project', 'skill', 'tidy', null);
+    const body = await prev(w);
+    assert.equal(entry(body, settings).action, 'update', 'the removal is pending');
+    const [fileBefore, recordBefore] = [get(w, settings), fs.readFileSync(recordFile(w), 'utf8')];
+    const state = projectStateDir(w.project.key, w.env);
+    const r = await lockedDir(state, 0o700, () => go(w, body));
+    assert.deepEqual([r.status, r.body], [409, { error: 'refused', message: NOT_UPDATED }]);
+    assert.equal(get(w, settings), fileBefore);
+    assert.equal(fs.readFileSync(recordFile(w), 'utf8'), recordBefore);
+    assert.deepEqual(fs.readdirSync(state), ['apply-record.json'], 'no temp file is left');
+  });
+
+  test('(\u2212) the record is cut, then the final record write fails (over 64 KB): 200 with the warning; a value typed back by hand is then neither proposed for removal nor removed', async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    // 400 plugin states Off at the longest id (200 at Settings, 200 in the project), each already false in the file: the record
+    // that wants them all is about 84 KB, over the 64 KB cap
+    const ids = Array.from({ length: 400 }, (_, i) => `p${String(i).padStart(3, '0')}${'x'.repeat(96)}@${'m'.repeat(100)}`);
+    const offs = (list) => Object.fromEntries(list.map((id) => [id, 'off']));
+    const { config } = await loadConfig(w.env);
+    config.defaults = { ...config.defaults, plugins: offs(ids.slice(0, 200)) };
+    config.perProject[w.project.key] = { ...config.perProject[w.project.key], plugins: offs(ids.slice(200)) };
+    await saveConfig(config, w.env);
+    const plugins = Object.fromEntries(ids.map((id) => [id, false]));
+    put(w, settings, JSON.stringify({ enabledPlugins: plugins, skillOverrides: { tidy: 'off' } }));
+    await at(w, 'project', 'skill', 'tidy', null);
+    const r = await go(w, await prev(w));
+    assert.deepEqual([r.status, r.body.warnings], [200, [NOT_SAVED]]);
+    assert.deepEqual(file(w), { enabledPlugins: plugins, skillOverrides: {} });
+    assert.deepEqual(record(w), { v: 1, plugins: {}, skills: {} }, 'the cut record: tidy is no longer nika\'s');
+    put(w, settings, JSON.stringify({ enabledPlugins: plugins, skillOverrides: { tidy: 'off' } })); // typed back by hand
+    const body = await prev(w);
+    assert.deepEqual([entry(body, settings).action, stateWarnings(body)], ['unchanged', []]);
+    assert.equal((await go(w, body)).status, 200);
+    assert.deepEqual(file(w).skillOverrides, { tidy: 'off' });
+  });
+
+  test('(\u2212) a refusal after the cut and before the settings file is written (rules/ read-only): the record is the old one again; once fixed, the next Apply still removes the entry', readOnly, async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    await at(w, 'project', 'skill', 'tidy', null);
+    fs.rmSync(path.join(w.dir, 'rules', 'orchestration.md')); // a create in rules/, written before the settings file
+    const body = await prev(w);
+    const [fileBefore, recordBefore] = [get(w, settings), fs.readFileSync(recordFile(w), 'utf8')];
+    const r = await lockedDir(path.join(w.dir, 'rules'), 0o755, () => go(w, body));
+    assert.deepEqual([r.status, r.body.error, r.body.code, Object.hasOwn(r.body, 'written')], [409, 'refused', 'EACCES', false]);
+    assert.equal(get(w, settings), fileBefore);
+    assert.equal(fs.readFileSync(recordFile(w), 'utf8'), recordBefore, 'the old record is back');
+    await applied(w);
+    assert.deepEqual([file(w), record(w)], [{ skillOverrides: {} }, { v: 1, plugins: {}, skills: {} }]);
+  });
+
+  test('(+) a partial write that landed the settings file and then stopped (.gitignore, project folder read-only): the record is what this Apply keeps', readOnly, async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    userSkill(w, 'lint');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    await at(w, 'project', 'skill', 'tidy', null);
+    await at(w, 'project', 'skill', 'lint', 'off'); // kept { lint } differs from the cut {}
+    const body = await prev(w);
+    const r = await lockedDir(w.dir, 0o755, () => go(w, body, { gitignore: true }));
+    assert.deepEqual([r.status, r.body.error, r.body.code, r.body.written], [409, 'refused', 'EACCES', [settings]]);
+    assert.equal(has(w, '.gitignore'), false);
+    assert.deepEqual([file(w), record(w)], [{ skillOverrides: { lint: 'off' } }, { v: 1, plugins: {}, skills: { lint: 'off' } }]);
+  });
+
+  test('(+) an Apply that shrinks nothing writes no record before the first file: a read-only state folder still gives 200 with the warning', readOnly, async () => {
+    const w = await world();
+    userSkill(w, 'tidy');
+    userSkill(w, 'lint');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    await applied(w);
+    const before = fs.readFileSync(recordFile(w), 'utf8');
+    await at(w, 'project', 'skill', 'lint', 'off'); // kept holds every recorded entry with its value, and one more
+    const body = await prev(w);
+    const r = await lockedDir(projectStateDir(w.project.key, w.env), 0o700, () => go(w, body));
+    assert.deepEqual([r.status, r.body.written, r.body.warnings], [200, [settings], [NOT_SAVED]]);
+    assert.deepEqual(file(w), { skillOverrides: { tidy: 'off', lint: 'off' } });
+    assert.equal(fs.readFileSync(recordFile(w), 'utf8'), before);
+  });
+
+  test('(\u2212) a part that is not an object (skillOverrides: 5): its wanted entries are not recorded, the other part\'s are; a later Not set leaves the entry once the part is fixed by hand', async () => {
+    const w = await world({ installed: [A] });
+    userSkill(w, 'tidy');
+    await at(w, 'project', 'plugin', A, 'off');
+    await at(w, 'project', 'skill', 'tidy', 'off');
+    put(w, settings, '{"skillOverrides": 5}');
+    const body = await prev(w);
+    assert.ok(body.warnings.includes('`skillOverrides` in this file is not an object, so nika leaves that part alone.'), JSON.stringify(body.warnings));
+    assert.equal((await go(w, body)).status, 200);
+    assert.deepEqual(file(w), { skillOverrides: 5, enabledPlugins: { [A]: false } });
+    assert.deepEqual(record(w), { v: 1, plugins: { [A]: false }, skills: {} });
+    await at(w, 'project', 'skill', 'tidy', null);
+    put(w, settings, JSON.stringify({ skillOverrides: { tidy: 'off' }, enabledPlugins: { [A]: false } }));
+    assert.deepEqual([entry(await prev(w), settings).action, stateWarnings(await prev(w))], ['unchanged', []]);
+  });
+
+  test('(\u2212) settingsWith with removals: an entry is removed only when named, an absent file stays absent, a part that is not an object is left with its warning', () => {
+    const none = { plugins: {}, skills: {} };
+    const text = JSON.stringify({ a: 1, enabledPlugins: { [A]: false, [B]: true }, skillOverrides: { tidy: 'off', lint: 'off' } });
+    const r = rulesMod.settingsWith(text, none, { plugins: [A], skills: ['tidy'] });
+    assert.deepEqual([JSON.parse(r.next), r.warnings], [{ a: 1, enabledPlugins: { [B]: true }, skillOverrides: { lint: 'off' } }, []]);
+    assert.deepEqual(rulesMod.settingsWith(null, none, { plugins: [A], skills: ['tidy'] }), { next: null, warnings: [] });
+    assert.deepEqual(rulesMod.settingsWith(text, none, { plugins: [], skills: [] }), { next: text, warnings: [] });
+    const odd = JSON.stringify({ skillOverrides: 'x' });
+    assert.deepEqual(rulesMod.settingsWith(odd, none, { plugins: [], skills: ['tidy'] }), { next: odd, warnings: ['`skillOverrides` in this file is not an object, so nika leaves that part alone.'] });
+  });
+  // 0.6.0 (PS, P2AU, K2): carry-forward. A recorded entry whose item still has a state but that this Apply could not write (a skill folder
+  // gone, a plugin no longer installed) stays in the record while the file still holds the recorded value, so a later Not set still
+  // removes it. Its own describe, so it can be taken out together with carryFor.
+  describe('carry-forward of an entry nika could not write again (0.6.0, PS, P2AU, K2)', () => {
+    const gone = (w, name) => fs.rmSync(path.join(w.env.CLAUDE_CONFIG_DIR, 'skills', name), { recursive: true });
+
+    test('(+) a skill Off applied, then its folder gone (still Off): Apply keeps it in the record; then Not set: the preview shows the removal and Apply removes it', async () => {
+      const w = await world();
+      userSkill(w, 'tidy');
+      await at(w, 'project', 'skill', 'tidy', 'off');
+      await applied(w);
+      gone(w, 'tidy');
+      const body = await prev(w);
+      assert.deepEqual([stateWarnings(body), entry(body, settings).action], [[MISSING('tidy')], 'unchanged']);
+      assert.deepEqual([Object.hasOwn(body, 'want'), Object.hasOwn(body, 'carry')], [false, false], 'internal only, never in the preview answer');
+      assert.equal((await go(w, body)).status, 200);
+      assert.deepEqual([file(w), record(w)], [{ skillOverrides: { tidy: 'off' } }, { v: 1, plugins: {}, skills: { tidy: 'off' } }]);
+      await at(w, 'project', 'skill', 'tidy', null);
+      const later = await prev(w);
+      assert.ok(lines(entry(later, settings)).includes('-    "tidy": "off"'), entry(later, settings).diff);
+      assert.deepEqual(stateWarnings(later), []);
+      assert.equal((await go(w, later)).status, 200);
+      assert.deepEqual([file(w), record(w)], [{ skillOverrides: {} }, { v: 1, plugins: {}, skills: {} }], 'removed, and a removed entry is never carried');
+    });
+
+    test('(+) a plugin On applied, then no longer installed (still On): Apply keeps it in the record; then Not set: the preview shows the removal and Apply removes it', async () => {
+      const w = await world({ installed: [A] });
+      await at(w, 'project', 'plugin', A, 'on');
+      await applied(w);
+      install(w, {});
+      const body = await prev(w);
+      assert.deepEqual([stateWarnings(body), entry(body, settings).action], [[NOT_INSTALLED(A)], 'unchanged']);
+      assert.equal((await go(w, body)).status, 200);
+      assert.deepEqual([file(w), record(w)], [{ enabledPlugins: { [A]: true } }, { v: 1, plugins: { [A]: true }, skills: {} }]);
+      await at(w, 'project', 'plugin', A, null);
+      const later = await prev(w);
+      assert.ok(lines(entry(later, settings)).includes(`-    "${A}": true`), entry(later, settings).diff);
+      assert.deepEqual(stateWarnings(later), []);
+      assert.equal((await go(w, later)).status, 200);
+      assert.deepEqual([file(w), record(w)], [{ enabledPlugins: {} }, { v: 1, plugins: {}, skills: {} }]);
+    });
+
+    test('(\u2212) a file entry the record does not name, for an item nika cannot write, is never recorded: a later Not set leaves it', async () => {
+      const w = await world();
+      userSkill(w, 'tidy');
+      put(w, settings, JSON.stringify({ skillOverrides: { ghost: 'off' } }));
+      await at(w, 'project', 'skill', 'tidy', 'on');
+      await at(w, 'project', 'skill', 'ghost', 'off');
+      await applied(w);
+      await applied(w); // the second Apply has a valid record before it
+      assert.deepEqual(record(w), { v: 1, plugins: {}, skills: { tidy: 'on' } });
+      await at(w, 'project', 'skill', 'ghost', null);
+      const body = await prev(w);
+      assert.deepEqual([entry(body, settings).action, stateWarnings(body)], ['unchanged', []]);
+      await go(w, body);
+      assert.deepEqual(file(w), { skillOverrides: { ghost: 'off', tidy: 'on' } });
+    });
+
+    test('(\u2212) a recorded entry the file changed by hand is not carried and not named: a later Not set leaves it', async () => {
+      const w = await world();
+      userSkill(w, 'tidy');
+      await at(w, 'project', 'skill', 'tidy', 'off');
+      await applied(w);
+      gone(w, 'tidy');
+      put(w, settings, JSON.stringify({ skillOverrides: { tidy: 'name-only' } }));
+      const body = await prev(w);
+      assert.deepEqual(stateWarnings(body), [MISSING('tidy')], 'the item still has a state: no hand-changed warning');
+      assert.equal((await go(w, body)).status, 200);
+      assert.deepEqual(record(w), { v: 1, plugins: {}, skills: {} });
+      await at(w, 'project', 'skill', 'tidy', null);
+      const later = await prev(w);
+      assert.deepEqual([entry(later, settings).action, stateWarnings(later)], ['unchanged', []]);
+      await go(w, later);
+      assert.deepEqual(file(w), { skillOverrides: { tidy: 'name-only' } });
+    });
+
+    test('(\u2212) no record, or one that cannot be read: nothing is carried, so a later Not set leaves the entry', async () => {
+      for (const how of ['none', 'unreadable']) {
+        const w = await world();
+        userSkill(w, 'tidy');
+        await at(w, 'project', 'skill', 'tidy', 'off');
+        await applied(w);
+        gone(w, 'tidy');
+        if (how === 'none') fs.rmSync(recordFile(w));
+        else fs.writeFileSync(recordFile(w), '{"v":1,');
+        const body = await prev(w);
+        assert.deepEqual(stateWarnings(body), how === 'none' ? [MISSING('tidy')] : [MISSING('tidy'), RECORD_UNREADABLE], how);
+        assert.equal((await go(w, body)).status, 200);
+        assert.deepEqual(record(w), { v: 1, plugins: {}, skills: {} }, how);
+        await at(w, 'project', 'skill', 'tidy', null);
+        const later = await prev(w);
+        assert.deepEqual([entry(later, settings).action, stateWarnings(later)], ['unchanged', []], how);
+        await go(w, later);
+        assert.deepEqual(file(w), { skillOverrides: { tidy: 'off' } }, how);
+      }
+    });
   });
 });

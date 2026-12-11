@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { makeFixture, cleanup, fakeExec, SID, NOW } from './helpers.js';
+import { makeFixture, cleanup, fakeExec, SID, NOW, PROC_START } from './helpers.js';
 import { makeWorld } from './tmux-fake.js';
 import { createServer } from '../src/server.js';
 import { ensureDir, writeAtomic } from '../src/fwrite.js';
 import { reportsDir } from '../src/paths.js';
+import { collect } from '../src/model.js';
+import { readHidden } from '../src/hidden.js';
+import { parseSince } from '../src/config.js';
 
 const fx = makeFixture();
 const TOKEN = 'test-token-123';
@@ -169,6 +172,22 @@ describe('browser tier: /api/app is not mounted', () => {
   test('(−) every /api/app path is 404 for GET, POST, PUT and DELETE, with or without an X-Nika-App header', async () => {
     for (const p of PATHS) {
       for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
+        for (const headers of [{}, { 'x-nika-app': 'anything', 'content-type': 'application/json' }]) {
+          const r = await req(method, p, method === 'GET' ? { headers } : { headers: { ...headers, 'content-length': '2' }, body: '{}' });
+          assert.equal(r.status, 404, `${method} ${p}`);
+          assert.equal(r.body, 'not found');
+        }
+      }
+    }
+  });
+
+  // 0.6.0 (PS, P2a): the plugin and skill routes exist on the app tier only
+  test('(\u2212) the plugin and skill routes of 0.6.0 are 404 here for GET, POST and PUT, with or without an X-Nika-App header', async () => {
+    const key = '0123456789abcdef';
+    const paths = ['/api/app/settings/item', `/api/app/projects/${key}/item`, '/api/app/plugins/installed', '/api/app/plugins/info?name=alpha%40market',
+      '/api/app/skills', `/api/app/skills?project=${key}`, '/api/app/skills/info?name=p-skill', `/api/app/projects/${key}/skills/preview`, `/api/app/projects/${key}/skills/apply`];
+    for (const p of paths) {
+      for (const method of ['GET', 'POST', 'PUT']) {
         for (const headers of [{}, { 'x-nika-app': 'anything', 'content-type': 'application/json' }]) {
           const r = await req(method, p, method === 'GET' ? { headers } : { headers: { ...headers, 'content-length': '2' }, body: '{}' });
           assert.equal(r.status, 404, `${method} ${p}`);
@@ -440,5 +459,204 @@ describe('labels on the browser tier (0.5, W9)', () => {
     assert.equal(list.find((x) => x.id === SID.ended).label, null);
     assert.equal(JSON.stringify(list).includes('nika-kind'), false);
     for (const a of list) assert.equal(Object.hasOwn(a, 'kind'), false);
+  });
+});
+
+// 0.6.0 (FU-5): the app tier's /api/agents adds `folder` to each session (its cleaned cwd, the home folder shown as ~) so the session page
+// can say where a session outside tmux runs; the browser tier's answer stays exactly what collect() gives (rule 10). The fixture root
+// stands in for the home folder, so no real home path is used.
+describe('folder on the app tier only (0.6.0, FU-5)', () => {
+  const fx6 = makeFixture();
+  const NOCWD = 'abababab-abab-4bab-8bab-abababababab';
+  const ODD = 'cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd';
+  const servers = [];
+  const ports = {};
+  let exec6;
+  before(async () => {
+    const reg = (pid, o) => fs.writeFileSync(path.join(fx6.claudeDir, 'sessions', `${pid}.json`), JSON.stringify({ pid, kind: 'interactive', procStart: PROC_START, startedAt: NOW - 60_000, updatedAt: NOW, status: 'idle', ...o }));
+    reg(121, { sessionId: NOCWD }); // a live session whose registry entry has no cwd (and no transcript)
+    reg(122, { sessionId: ODD, cwd: `${fx6.root}/plain\u001b[31m<b>x</b>\u0007` }); // escapes and controls are cleaned, markup stays text
+    exec6 = () => fakeExec({ psLines: [101, 102, 104, 121, 122].map((p) => `  ${p} ${PROC_START}`) });
+    const make = [['app', async () => false, fx6.root], ['sibling', async () => false, `${fx6.root.slice(0, -1)}`], ['browser', null, fx6.root]];
+    for (const [name, app, home] of make) {
+      const srv = createServer({ config: fx6.config, exec: exec6(), token: TOKEN, now: () => NOW, version: '0.6.0', app, home });
+      await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+      servers.push(srv);
+      ports[name] = srv.address().port;
+    }
+  });
+  after(async () => {
+    await Promise.all(servers.map((srv) => new Promise((r) => srv.close(r))));
+    cleanup(fx6);
+  });
+  const raw = async (name) => (await fetch(`http://127.0.0.1:${ports[name]}/api/agents?since=7d`)).text();
+  const rows = async (name) => JSON.parse(await raw(name)).groups.flatMap((g) => g.agents);
+  const byId = (list, id) => list.find((x) => x.id === id);
+
+  test('(+) the app tier adds folder to every session: the cwd with the home folder shown as ~', async () => {
+    const list = await rows('app');
+    assert.ok(list.length >= 5);
+    for (const a of list) assert.equal(Object.hasOwn(a, 'folder'), true, a.id);
+    assert.equal(byId(list, SID.idle).folder, '~/repo');
+    assert.equal(byId(list, SID.busy).folder, '~/repo-wt');
+    assert.equal(byId(list, SID.idle).cwd, fx6.repo, 'the cwd itself is unchanged');
+  });
+
+  test('(+) the folder is cleaned like every display string: escapes and controls go, markup stays plain text', async () => {
+    assert.equal(byId(await rows('app'), ODD).folder, '~/plain<b>x</b>');
+  });
+
+  test('(\u2212) a session with no cwd has folder null', async () => {
+    const a = byId(await rows('app'), NOCWD);
+    assert.ok(a, 'the session is listed');
+    assert.equal(a.cwd, null);
+    assert.equal(a.folder, null);
+  });
+
+  test('(\u2212) a home that is only a prefix of the folder name shortens nothing (<home>x/y stays)', async () => {
+    const list = await rows('sibling');
+    assert.equal(byId(list, SID.idle).folder, fx6.repo);
+    assert.equal(byId(list, SID.busy).folder, fx6.wt);
+  });
+
+  test('(\u2212) the browser tier answer is byte-identical to collect()\'s snapshot, as before 0.6.0: no folder key anywhere', async () => {
+    const body = await raw('browser');
+    const want = (await collect({ config: fx6.config, exec: exec6(), now: NOW, sinceMs: parseSince('7d'), since: '7d', cache: {}, hidden: await readHidden(fx6.config.env, NOW), typed: false })).snapshot;
+    assert.equal(body, JSON.stringify(want));
+    assert.equal(body.includes('"folder"'), false);
+    for (const a of await rows('browser')) assert.equal(Object.hasOwn(a, 'folder'), false, a.id);
+  });
+
+  test('(\u2212) review nit 3: server.js has no home default of its own; home goes through to displayPath, whose default is the only one', () => {
+    const src = fs.readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
+    assert.doesNotMatch(src, /homedir/);
+    assert.doesNotMatch(src, /from 'node:os'/);
+    assert.match(src, /\bhome,? \}\) \{|\bhome \}\) \{/, 'createServer takes home with no default');
+    assert.match(src, /displayPath\(a\.cwd, home\)/);
+  });
+});
+
+// 0.6.0 (NAV): first paint of the remembered sidebar (design-060-nav 3.4). The app tier swaps one fixed attribute value of the rail
+// stylesheet link while the saved state is rail; the browser tier sends both pages exactly as the files are.
+describe('first paint of the sidebar: pageSide (0.6.0 (NAV))', () => {
+  const RAIL_OFF = 'media="(max-width: 900px)" id="side-rail"';
+  const RAIL_ON = 'media="all" id="side-rail"';
+  const file = (name) => fs.readFileSync(new URL(`../public/${name}`, import.meta.url), 'utf8');
+  const PAGES = [['/', () => file('index.html').replace('__NIKA_TOKEN__', TOKEN)], ['/session.html', () => file('session.html')]];
+  const started = [];
+  after(() => Promise.all(started.map((s) => new Promise((r) => s.close(r)))));
+  async function serve(opts) {
+    const s = createServer({ config: fx.config, exec: fakeExec(), token: TOKEN, now: () => NOW, version: '0.6.0', ...opts });
+    await new Promise((r) => s.listen(0, '127.0.0.1', r));
+    started.push(s);
+    const p = s.address().port;
+    return (path) => new Promise((resolve, reject) => {
+      const r = http.request({ host: '127.0.0.1', port: p, method: 'GET', path, headers: { host: `127.0.0.1:${p}` } }, (res) => {
+        let data = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => { data += c; });
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
+      });
+      r.on('error', reject);
+      r.end();
+    });
+  }
+  const app = async () => false; // an app handler that claims nothing: the app tier's static files are the same files
+
+  test('(+) RAIL_OFF occurs exactly once in index.html and in session.html, and RAIL_ON in neither', () => {
+    for (const name of ['index.html', 'session.html']) {
+      const text = file(name);
+      assert.equal(text.split(RAIL_OFF).length - 1, 1, name);
+      assert.equal(text.includes(RAIL_ON), false, name);
+    }
+  });
+
+  test('(+) app tier, rail: both pages carry media="all" on the rail link, and nothing else of the file changes', async () => {
+    const calls = [];
+    const get = await serve({ app, pageSide: async () => { calls.push(1); return 'rail'; } });
+    for (const [p, want] of PAGES) {
+      const r = await get(p);
+      assert.equal(r.status, 200, p);
+      assert.ok(r.body.includes(RAIL_ON), p);
+      assert.equal(r.body.includes(RAIL_OFF), false, p);
+      assert.equal(r.body, want().replace(RAIL_OFF, RAIL_ON), p);
+      assert.equal(r.headers['cache-control'], 'no-cache', p);
+    }
+    assert.equal(calls.length, 2, 'one read per page load');
+  });
+
+  test('(+) app tier, full: both pages are byte for byte the files (index.html after its token)', async () => {
+    const get = await serve({ app, pageSide: async () => 'full' });
+    for (const [p, want] of PAGES) assert.equal((await get(p)).body, want(), p);
+  });
+
+  test('(-) browser tier: both pages are byte for byte the files whatever config.json says (it is never read)', async () => {
+    const dir = fs.mkdtempSync(path.join(fx.root, 'nav2-cfg-'));
+    const env = { NIKA_CONFIG_DIR: dir, XDG_STATE_HOME: path.join(dir, 'state') };
+    fs.mkdirSync(path.join(dir, 'nika'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'nika', 'config.json'), JSON.stringify({ ui: { sidebar: 'rail' } }));
+    const get = await serve({ config: { ...fx.config, env } });
+    for (const [p, want] of PAGES) {
+      const r = await get(p);
+      assert.equal(r.status, 200, p);
+      assert.equal(r.body, want(), p);
+      assert.equal(r.body.includes(RAIL_ON), false, p);
+    }
+  });
+
+  test('(-) a pageSide answer other than rail, a rejection or a throw sends the unmodified page', async () => {
+    for (const pageSide of [async () => 'evil', async () => 'RAIL', async () => null, async () => ({ toString: () => 'rail' }), async () => { throw new Error('read failed'); }, () => { throw new Error('sync'); }]) {
+      const get = await serve({ app, pageSide });
+      for (const [p, want] of PAGES) {
+        const r = await get(p);
+        assert.equal(r.status, 200, `${p} ${pageSide}`);
+        assert.equal(r.body, want(), `${p} ${pageSide}`);
+      }
+    }
+  });
+
+  test('(-) no other file is ever rewritten or asks pageSide, also while the state is rail', async () => {
+    const calls = [];
+    const get = await serve({ app, pageSide: async () => { calls.push(1); return 'rail'; } });
+    for (const [p, name] of [['/app.css', 'app.css'], ['/side-rail.css', 'side-rail.css'], ['/side.css', 'side.css'], ['/side.js', 'side.js'], ['/session.css', 'session.css']]) {
+      const r = await get(p);
+      assert.equal(r.status, 200, p);
+      assert.equal(r.body, file(name), p);
+    }
+    assert.equal(calls.length, 0);
+  });
+
+  test('(+) the cache keeps the original: a rail answer, then a full answer, gives the file bytes again', async () => {
+    let side = 'rail';
+    const get = await serve({ app, pageSide: async () => side });
+    for (const [p, want] of PAGES) {
+      side = 'rail';
+      assert.equal((await get(p)).body, want().replace(RAIL_OFF, RAIL_ON), p);
+      side = 'full';
+      assert.equal((await get(p)).body, want(), p);
+      side = 'rail';
+      assert.equal((await get(p)).body, want().replace(RAIL_OFF, RAIL_ON), p);
+    }
+  });
+
+  test('(+) the STATIC map serves nav.js, side.js, side.css and side-rail.css with their content types; a query string does not change the match', async () => {
+    for (const [p, type] of [['/nav.js', /^text\/javascript/], ['/side.js', /^text\/javascript/], ['/side.css', /^text\/css/], ['/side-rail.css', /^text\/css/], ['/side-rail.css?x', /^text\/css/]]) {
+      const r = await req('GET', p);
+      assert.equal(r.status, 200, p);
+      assert.match(r.headers['content-type'], type, p);
+    }
+    assert.equal((await req('GET', '/side-rail.css?x')).body, file('side-rail.css'));
+  });
+
+  test('(-) unknown paths near the new files are 404', async () => {
+    for (const p of ['/side-rail.css.map', '/side.css/', '/nav.mjs', '/side.js.map', '/Side.css', '/side-rail.css%00']) assert.equal((await req('GET', p)).status, 404, p);
+  });
+
+  test('(+) only the app tier passes pageSide: appio.js reads ui.sidebar through loadConfig, and cli.js starts the browser tier without it', () => {
+    const appio = fs.readFileSync(new URL('../src/appio.js', import.meta.url), 'utf8');
+    assert.match(appio, /createServer\(\{[^\n]*pageSide: async \(\) => \(await loadConfig\(env\)\)\.config\.ui\.sidebar[^\n]*\}\)/);
+    const src = fs.readdirSync(new URL('../src/', import.meta.url), { recursive: true }).filter((f) => f.endsWith('.js'));
+    const users = src.filter((f) => fs.readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8').includes('pageSide'));
+    assert.deepEqual(users.sort(), ['appio.js', 'server.js']);
   });
 });

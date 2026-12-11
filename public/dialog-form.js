@@ -21,6 +21,7 @@ const TABS_MAX = 8;
 const HEADER_MAX = 40;
 const QUESTION_MAX = 500;
 const LABEL_MAX = 200;
+const TITLE_MAX = 60; // R8: the title of "Switch model?" (the server sends a constant; a longer text is off the contract)
 const DESC_MAX = 500;
 const ANSWER_MAX = 500;
 const TYPED_MAX = 500;
@@ -189,7 +190,13 @@ export function cleanDialog(raw) {
   const head = { state: 'ready', kind, at: raw.at, sig: raw.sig, bypass: raw.bypass === true };
   if (kind === 'plan' && raw.at === 'plan') {
     const options = cleanOptions(raw.options, (o) => (typeof o.text === 'boolean' ? { text: o.text } : null), 9);
-    return options === null ? unreadableOf(kind) : { ...head, options };
+    if (options === null) return unreadableOf(kind);
+    if (raw.title === undefined && raw.paragraphs === undefined) return { ...head, options };
+    // R8 (0.6.0): Claude's "Switch model?" confirmation is a plan with a title, its two paragraphs and exactly two options that are no text option; anything else is off the contract
+    const title = text(raw.title, TITLE_MAX);
+    const paragraphs = Array.isArray(raw.paragraphs) && raw.paragraphs.length === 2 ? raw.paragraphs.map((p) => text(p, QUESTION_MAX)) : null;
+    const two = options.length === 2 && options.every((o, j) => o.n === j + 1 && !o.text);
+    return title && paragraphs !== null && paragraphs.every(Boolean) && two ? { ...head, title, paragraphs, options } : unreadableOf(kind);
   }
   if (kind !== 'ask') return unreadableOf(kind);
   const tabs = cleanTabs(raw.tabs);
@@ -319,6 +326,7 @@ export function reviewModel(d) {
 /** What the polite region says when a step appears (`first`: no form was on screen before). A step that mentions bypass says it is terminal only. */
 export function announcement(d, { name = 'the agent', first = true } = {}) {
   const where = d.bypass ? TERMINAL_NOTE : null;
+  if (d.at === 'plan' && d.title !== undefined) return `${name} asks: ${d.title}${where ? ` ${where}` : ' Above the message box.'}`; // R8: "Switch model?"
   if (d.at === 'plan') return `${name} asks you to approve a plan. ${where ?? 'Read it in the terminal view; choices above the message box.'}`;
   if (d.at === 'review') {
     const m = reviewModel(d);
@@ -373,7 +381,7 @@ function chipEl(key, word) {
   return h('span', { class: 'dlg-chip', 'data-s': key }, c.spin ? h('span', { class: 'spin', 'aria-hidden': 'true' }) : icon(c.icon), word || c.word);
 }
 
-const kindTag = (kind) => h('span', { class: 'dlg-kind', id: 'dlg-kind', 'data-k': kind }, icon(kind === 'plan' ? 'm-plan' : 'dialog'), kind === 'plan' ? 'Plan approval' : 'Question');
+const kindTag = (kind, title) => h('span', { class: 'dlg-kind', id: 'dlg-kind', 'data-k': kind }, icon(kind === 'plan' ? 'm-plan' : 'dialog'), kind === 'plan' ? title ?? 'Plan approval' : 'Question'); // R8: "Switch model?" is a plan card named by its title
 
 function setOff(el, on) {
   if (on) el.setAttribute('aria-disabled', 'true');
@@ -419,8 +427,9 @@ export function createDialogForm(io) {
   const now = io.now ?? (() => Date.now());
   const after = io.after ?? ((fn, ms) => setTimeout(fn, ms));
   const cancel = io.cancel ?? ((t) => clearTimeout(t));
-  let F = null; // the form on screen: { dialog, sig, phase, word, busy, busyEl, locked, retry, noteTaken, kept, terminal, chipSig, reason, notes, parts }
+  let F = null; // the form on screen: { dialog, sig, phase, word, busy, busyEl, locked, retry, kept, terminal, chipSig, reason, notes, parts }
   let goneSig = null; // the sig of the last form that went (leave, dropStale): its answer's line stays while that same step comes back (0.5.4, final R1-1)
+  let noteTakenSig = null; // 0.6.0 (FU-1, F5): the sig of the step whose refusal took the user's note off the form (NOTE_TAKEN is still true of it); it lives here, not on the form, so a lost capture and the same step coming back keep it. build() ends it for any other step; an ok answer and Try again end it too
   let last = null; // the arguments of the last render: the replay after a request and the timer use them
   let reading = null; // { since, timer, expired, drawn }: a dialog nika cannot read yet, with no form shown before it
   let visible = false;
@@ -487,6 +496,12 @@ export function createDialogForm(io) {
   /** The one call the form makes: a body built by answerBody to the dialog route of this pane. */
   const post = (body) => io.call(io.path('dialog'), { method: 'POST', json: body });
 
+  /** 0.6.0 (FU-1, F1): takes down the form's own two lines (about the dialog, the outcome of an answer), never another part's (Send's size line, a kept-text line, an un-owned one). */
+  const clearProblemOfForm = () => {
+    io.clearProblemFrom('dialog-answer');
+    io.clearProblemFrom('dialog');
+  };
+
   /** One request, one step. The form is off while it runs; the result is a fixed line, never the response's text. */
   async function act(f, body, el) {
     if (!body || !interactive(f, body)) return;
@@ -502,11 +517,11 @@ export function createDialogForm(io) {
     if (out.dropNote && F === f) { // 0.5.4 (QPF, F2): keys were (or may have been) pressed, so Claude's notes field may already hold the note; Answer must never type `n` and it again
       f.parts.clearNote?.();
       keep.delete(keyOf(f.dialog));
-      f.noteTaken = true; // 0.5.4 (NT): the guard below must not hide why the note left the form
-    }
+      noteTakenSig = f.sig; // 0.5.4 (NT): the guard below must not hide why the note left the form
+    } else if (out.dropNote && (F === null ? goneSig : F.sig) === f.sig) noteTakenSig = f.sig; // 0.6.0 (FU-1b, S1): the refusal came after this form left (F is null; the gone step is this one) or after the same step was rebuilt (F has this sig): the step is marked all the same; another step, shown or gone, is not
     if (out.ok) {
-      f.noteTaken = false;
-      io.clearProblem();
+      if (noteTakenSig === f.sig) noteTakenSig = null; // 0.6.0 (FU-1b, N2): a late ok answer from a form that already left ends only its own step's sentence, never a newer step's
+      if ((F === null ? goneSig : F.sig) === f.sig) clearProblemOfForm(); // 0.6.0 (FU-4, late ok): only this step's lines (the same test as S1 above); a newer step's line stays
       if (out.sent > 0) io.say(`Sent ${out.sent} ${out.sent === 1 ? 'key' : 'keys'} to ${io.paneId}`);
       if (out.announce) io.announce(out.announce); // a move says nothing; the step it lands on is announced when it is drawn
       if (body.tab === undefined && f.dialog.at === 'question') keep.delete(keyOf(f.dialog)); // sent: Claude holds it now, an older draft would only be stale
@@ -533,7 +548,7 @@ export function createDialogForm(io) {
     f.locked = true;
     f.retry = true;
     f.phase = 'failed';
-    io.showProblem(f.noteTaken && (f.parts.noteDraft?.() ?? '') === '' ? `${L409['notes-open'][0]} ${NOTE_TAKEN}` : L409['notes-open'][0], problemKind(409), 0, 'dialog'); // 0.5.4 (NT): a refusal took the note off this form, and Claude's field now shows open: the user still learns why the note left; with a newer note on the form (S1) it would be false
+    io.showProblem(noteTakenSig === f.sig && (f.parts.noteDraft?.() ?? '') === '' ? `${L409['notes-open'][0]} ${NOTE_TAKEN}` : L409['notes-open'][0], problemKind(409), 0, 'dialog'); // 0.5.4 (NT): a refusal took the note off this form, and Claude's field now shows open: the user still learns why the note left; with a newer note on the form (S1) it would be false
     paint();
   }
 
@@ -541,11 +556,11 @@ export function createDialogForm(io) {
   function retry(f) {
     if (F !== f || f.busy || !f.retry) return;
     f.retry = false;
-    f.noteTaken = false;
+    noteTakenSig = null;
     f.locked = false;
     f.phase = 'live';
     f.word = '';
-    io.clearProblem();
+    clearProblemOfForm();
     paint();
     f.parts.heading?.focus({ preventScroll: true });
     io.announce('The form takes answers again.');
@@ -958,7 +973,10 @@ export function createDialogForm(io) {
 
   function planBody(f) {
     const d = f.dialog;
-    const note = h('p', { class: 'dlg-note', tabindex: '-1' }, icon('window'), h('span', { text: 'Read the plan in the terminal view.' }));
+    // R8: "Switch model?" shows its two paragraphs (the dialog's own text); a plan points at the terminal view, where its text is
+    const note = d.title === undefined
+      ? h('p', { class: 'dlg-note', tabindex: '-1' }, icon('window'), h('span', { text: 'Read the plan in the terminal view.' }))
+      : h('div', { class: 'dlg-note', tabindex: '-1' }, icon('info'), h('div', { class: 'dlg-note-body' }, ...d.paragraphs.map((t) => h('p', { text: t }))));
     const choices = [];
     const rows = d.options.map((o) => {
       if (o.text) return h('div', { class: 'pbtn-off' }, h('kbd', { text: String(o.n) }), h('span', { text: `${o.label}: use the terminal` })); // its Enter was never verified live
@@ -995,20 +1013,21 @@ export function createDialogForm(io) {
       keep.clear();
       keepFor = headers;
     }
-    const f = { dialog, sig: dialog.sig, phase: 'live', word: '', busy: false, busyEl: null, moving: false, locked: false, retry: false, noteTaken: false, kept: false, terminal: dialog.bypass, chipSig: '' };
+    const f = { dialog, sig: dialog.sig, phase: 'live', word: '', busy: false, busyEl: null, moving: false, locked: false, retry: false, kept: false, terminal: dialog.bypass, chipSig: '' };
     f.chipHolder = h('span', { class: 'dlg-chiph' });
     f.reason = h('span', { class: 'ask-reason' });
     f.terminalNote = h('p', { class: 'dlg-note', hidden: true }, icon('info'), h('span', { text: TERMINAL_NOTE }));
     f.keptNote = h('p', { class: 'dlg-note', hidden: true }, icon('info'), h('span', { text: KEPT_NOTE }));
     f.retryNote = h('p', { class: 'dlg-note dlg-retry', hidden: true }, icon('info'), h('span', { text: RETRY_NOTE }), h('button', { type: 'button', class: 'btn', onclick: () => retry(f) }, 'Try again'));
     f.parts = dialog.kind === 'plan' ? planBody(f) : dialog.at === 'review' ? reviewBody(f) : dialog.preview !== undefined ? previewBody(f) : questionBody(f);
-    if (prev !== null && prev.sig !== dialog.sig) io.clearProblem(); // another step: a line the step before left is stale
+    if (noteTakenSig !== dialog.sig) noteTakenSig = null; // 0.6.0 (FU-1, F5): only the step whose note was taken keeps the sentence (the same step back after a lost capture); every other step ends it
+    if (prev !== null && prev.sig !== dialog.sig) clearProblemOfForm(); // another step: a line the step before left is stale
     else if (prev === null) { // 0.5.4 (final, S3): a dialog after none: a line of the dialog before (about it, or the outcome of its last answer) is stale
       io.clearProblemFrom('dialog');
       if (dialog.sig !== goneSig) io.clearProblemFrom('dialog-answer'); // the same step back after a lost capture keeps why its answer failed
     }
     F = f;
-    root.replaceChildren(h('div', { class: 'ask-h' }, f.chipHolder, kindTag(dialog.kind), f.reason), f.terminalNote, f.keptNote, f.retryNote, ...f.parts.nodes);
+    root.replaceChildren(h('div', { class: 'ask-h' }, f.chipHolder, kindTag(dialog.kind, dialog.title), f.reason), f.terminalNote, f.keptNote, f.retryNote, ...f.parts.nodes);
     root.setAttribute('aria-labelledby', dialog.kind === 'plan' ? 'dlg-kind' : 'dlg-q');
     root.removeAttribute('aria-label');
     show(true);

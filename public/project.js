@@ -2,9 +2,9 @@
 // orchestrator, the project view, the spawn sheet, the apply-rules dialog and remove project.
 // Every privileged request goes through appFetch(); every server string is rendered through h() (textContent).
 import { appFetch, applyTheme } from './api.js';
-import { h, icon } from './dom.js';
+import { h, icon, setDirtyCheck } from './dom.js';
 import {
-  $, state, hooks, RX, save, toast, announce, errText, copyText, setBusy, fieldError, openDialog, rulesEl, sessionHref, menuEl, closeMenu, syncRadioCards,
+  $, state, hooks, RX, save, toast, announce, errText, copyText, setBusy, fieldError, openDialog, rulesEl, sessionHref, menuEl, closeMenu, syncRadioCards, MAC,
 } from './ui.js';
 import { parseModes, parseCompacted, modesAfter, settingModeEl, MODE_META } from './modes.js';
 import { copyBanner, copyErrorText, copyToast } from './app-copy.js';
@@ -12,11 +12,15 @@ import {
   CUSTOM, MODEL_ID, MODEL_HINT, ROLES, ROLE_LABEL, modelLabel, fillModelSelect, fillRoleOverride, effectiveRoleModels,
 } from './models-ui.js';
 import { buildGroups, agentNodes, swap, interacting, render, refresh } from './app.js';
-import { removeGroup, removedLineEl } from './removed.js';
+import { removeGroup, removedButtonEl } from './removed.js';
 import {
-  DETECTED_MAX, sidebarModel, orchState, savedPick, otherRunning, roleTag, spawnLimits, effectiveAgents, resetEndedState, KINDS, KIND_TEXT, ROLE_KIND, kindFromModel,
+  orchState, savedPick, otherRunning, roleTag, spawnLimits, effectiveAgents, resetEndedState, KINDS, KIND_TEXT, ROLE_KIND, kindFromModel,
 } from './dash-model.js';
-import { pluginView, pluginSave, sortIds, countText, filterNote } from './plugin-view.js';
+import { createPanel, loadPanel, dropPanel } from './ps.js';
+import { summaryText } from './ps-view.js';
+import { diffEl } from './save-view.js';
+import { go } from './nav.js';
+import { createSide } from './side.js';
 
 const PERM_LABEL = {
   default: 'Claude Code default (no flag)',
@@ -47,18 +51,9 @@ export async function loadSettings() {
   if (r.status === 200) {
     state.settings = r.body;
     applyTheme(r.body.ui?.theme);
+    side?.set(r.body.ui?.sidebar); // 0.6.0 (NAV): the stored sidebar state; side.js ignores anything but full or rail
   }
   return r;
-}
-
-/** The installed plugin names, so the Project setup card can flag a saved plugin that is gone. A failed load leaves state.plugins as it was. */
-async function loadInstalled() {
-  try {
-    const r = await appFetch('/api/app/plugins');
-    if (r.status === 200 && Array.isArray(r.body?.plugins)) state.plugins = r.body.plugins;
-  } catch {
-    // the card then flags nothing
-  }
 }
 
 /** The model catalog for the pickers. A failed load leaves state.models as it was (null): the pickers then offer only Custom ID. */
@@ -154,15 +149,6 @@ function mainOrchestrator(g) {
 }
 
 /* ---------- sidebar and environment ---------- */
-/** One sidebar row's link: initials, name and the attention or live count (shared by the project list and the Detected list). */
-function sideLink(attrs, r) {
-  return h('a', attrs,
-    h('span', { class: 'mono-av', 'aria-hidden': 'true', text: r.name.split(/[-_ .]+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || '?' }),
-    h('span', { class: 'label', text: r.name }),
-    r.attn ? h('span', { class: 'cnt', 'data-s': 'attn' }, h('span', { class: 'sr-only', text: ', needs you: ' }), String(r.attn))
-      : r.live ? h('span', { class: 'cnt' }, h('span', { class: 'sr-only', text: ', live agents: ' }), String(r.live)) : null);
-}
-
 /** A Detected row opens the dashboard and puts focus on that repository's group heading (focus scrolls it into view). */
 function showGroup(key) {
   const focus = () => document.getElementById(`g-${key}`)?.focus();
@@ -171,41 +157,13 @@ function showGroup(key) {
     return;
   }
   window.addEventListener('hashchange', focus, { once: true }); // after the router has drawn the dashboard
-  location.hash = '#dashboard';
+  go('#dashboard'); // 0.6.0 (NAV): the dashboard's Back stamp names this page
 }
 
-let sideSig = '';
+/** 0.6.0 (NAV): the sidebar is side.js's (design-060-nav 2.8); this page hands it the list, the groups, me and the current project. */
+let side = null; // set in initApp, before the first loadSettings
 function renderSide() {
-  const { empty, rows, detected, detectedMore } = sidebarModel({ projects: state.projects, groups: buildGroups(), showAll: state.expanded.has('detected') });
-  const cur = state.route.name === 'project' ? state.route.key : '';
-  const env = [state.me?.tmux, state.me?.claude, state.me?.version];
-  const sig = JSON.stringify([rows, detected, detectedMore, cur, env]);
-  if (sig === sideSig) return;
-  sideSig = sig;
-  // the count as the row's link is read to a screen reader, and so in its tooltip (the rail shows only the badge): ", needs you: 2", ", live agents: 1" or nothing
-  const sideCount = (r) => (r.attn ? `, needs you: ${r.attn}` : r.live ? `, live agents: ${r.live}` : '');
-  swap($('#side-projects'), rows.map((r) => h('li', null,
-    sideLink({ href: `#project/${r.key}`, 'data-fk': `side:${r.key}`, title: `${r.name}${sideCount(r)}`, 'aria-current': r.key === cur ? 'page' : null }, r))));
-  $('#side-projects').hidden = empty;
-  $('#side-hint').hidden = !empty;
-  swap($('#side-detected'), [
-    detected.map((r) => h('li', { class: 'has-act' },
-      sideLink({ href: '#dashboard', 'data-fk': `det:${r.key}`, title: `Show ${r.name} on the dashboard${sideCount(r)}`, onclick: (e) => { e.preventDefault(); showGroup(r.key); } }, r),
-      h('button', { type: 'button', class: 'btn icon ghost', 'data-fk': `detadd:${r.key}`, 'aria-label': `Add ${r.name} as a project`, title: `Add ${r.name} as a project`, onclick: () => addProject() }, icon('plus')))),
-    detectedMore ? h('li', { class: 'side-more' }, h('button', {
-      type: 'button', class: 'btn ghost', 'data-fk': 'det-more', 'aria-label': `Show ${detectedMore} more detected ${detectedMore === 1 ? 'repository' : 'repositories'}`, text: `${detectedMore} more`,
-      onclick: () => { state.expanded.add('detected'); renderSide(); $(`#side-detected li:nth-child(${DETECTED_MAX + 1}) a`)?.focus(); }, // focus: the first row that was behind the button
-    })) : null,
-  ]);
-  $('#side-det').hidden = !detected.length;
-  const me = state.me;
-  $('#brand-ver').textContent = me?.version ? me.version.split('.').slice(0, 2).join('.') : '';
-  const envWord = (name, ok) => `${name} ${ok ? 'ready' : 'missing'}`; // the rail shows only the dot: the title says which one it is
-  swap($('#env'), me ? [
-    h('span', { class: me.tmux ? 'env-ok' : 'env-bad', title: envWord('tmux', me.tmux) }, h('span', { class: 'long', text: envWord('tmux', me.tmux) })),
-    h('span', { class: me.claude ? 'env-ok' : 'env-bad', title: envWord('claude', me.claude) }, h('span', { class: 'long', text: envWord('claude', me.claude) })),
-    h('span', { class: 'long', text: `nika ${me.version} · app` }),
-  ] : []);
+  side?.render({ projects: state.projects, groups: buildGroups(), me: state.me, current: state.route.name === 'project' ? state.route.key : '' });
 }
 
 /* ---------- add project (native folder picker in the shell) ---------- */
@@ -335,7 +293,7 @@ async function startOrchestrator(project, { resume = null, save = null } = {}) {
     const href = link && gone ? `${link}&notice=${created ? 'pick-gone' : 'pick-gone-open'}` : link;
     if (gone && !href) toast(created ? 'Started a new orchestrator. The saved one was gone.' : 'The saved orchestrator was gone. Opened the one that is running.');
     if (href) {
-      location.href = href;
+      go(href); // 0.6.0 (NAV): the session window's Back returns to the project page
       return;
     }
     if (!gone) toast(resume ? `Resumed ${who} as the orchestrator for ${project.name}.` : `Started the orchestrator for ${project.name}.`);
@@ -506,7 +464,7 @@ function renderProject(force) {
   const key = state.route.key;
   const p = state.projects?.find((x) => x.key === key) ?? null;
   const g = buildGroups().find((x) => x.project?.key === key) ?? null;
-  const sig = JSON.stringify([p, g?.agents, g?.hidden, state.modes.map, state.compacted, state.settings, state.plugins, state.models, state.me?.tmux, state.me?.claude, state.error, state.showEndedProject, [...state.open], [...state.expanded], key]);
+  const sig = JSON.stringify([p, g?.agents, g?.hidden, state.modes.map, state.compacted, state.settings, psSummary.get(key) ?? null, state.models, state.me?.tmux, state.me?.claude, state.error, state.showEndedProject, [...state.open], [...state.expanded], key]);
   if (!force && (sig === projSig || interacting())) return;
   projSig = sig;
   const body = $('#proj-body');
@@ -516,6 +474,7 @@ function renderProject(force) {
     $('#proj-h').textContent = 'Project not found';
     $('#proj-h').removeAttribute('title');
     $('#proj-ended-wrap').hidden = true; // nothing to show
+    swap($('#proj-removed'), []);
     document.title = 'Project not found · nika';
     swap($('#proj-rules'), []);
     swap($('#proj-actions'), []);
@@ -532,6 +491,7 @@ function renderProject(force) {
   swap($('#proj-rules'), [rulesEl(p.rules?.state)]);
   const pick = savedPick(p);
   swap($('#proj-settings'), [setupButton(g)]); // the title row, right before Show ended; app.css shows it up to 1030 px
+  swap($('#proj-removed'), [removedButtonEl(g.hidden, { refresh })], $('#proj-ended')); // 0.6.0 (RMV): right after Show ended; a gone button hands its focus to that box
   swap($('#proj-actions'), [
     ...groupActions(g, { primary: 'spawn', sub: true }),
     menuEl(`More actions for ${p.name}`, [
@@ -543,7 +503,7 @@ function renderProject(force) {
       { text: 'Remove from nika…', run: () => confirmRemove(p) },
     ], 'proj-menu'),
   ]);
-  swap($('#proj-agents'), [...(orchState(p, g).kind === 'gone' ? [goneAlert(p, pick)] : []), ...agentNodes(g, '', `pv:${key}`, { showEnded: state.showEndedProject === true }), removedLineEl(g.hidden, { where: 'project', refresh })]);
+  swap($('#proj-agents'), [...(orchState(p, g).kind === 'gone' ? [goneAlert(p, pick)] : []), ...agentNodes(g, '', `pv:${key}`, { showEnded: state.showEndedProject === true })]);
   placeSetup(p, g);
 }
 
@@ -593,17 +553,12 @@ function setupButton(g) {
   }, icon('gear'), 'Settings');
 }
 
-/** Backdrop click, hash change and the window crossing 1030 px (matchMedia is missing in old web views and in the test rigs: then the page is wide). */
-function wireSetup() {
-  const dlg = $('#dlg-setup');
-  let down = null; // where the press began: a drag that ends on the backdrop (a text selection) is not a click on it
-  dlg.addEventListener('pointerdown', (e) => { down = e.target; });
-  dlg.addEventListener('click', (e) => {
-    if (e.target === dlg && down === dlg) dlg.close();
-    down = null;
-  });
-  // Esc: an open value menu is the innermost layer, so it closes first and the drawer stays. The key is stopped at keydown (no close request
-  // starts), and `cancel` covers focus outside the drawer and a web view that sends it after a prevented keydown (as plugFilterKey does).
+/**
+ * Esc in a dialog: an open value menu is the innermost layer, so it closes first and the dialog stays. The key is stopped at keydown (no
+ * close request starts), and `cancel` covers focus outside the dialog and a web view that sends it after a prevented keydown (as the
+ * plugin filter's Esc does in ps.js). `swallowing()` is true while a part of the dialog has taken an Esc of its own.
+ */
+function menuEscape(dlg, swallowing = () => false) {
   let swallow = false;
   const closeOpenMenu = (e) => {
     const m = $('.menu:not([hidden])', dlg);
@@ -618,9 +573,15 @@ function wireSetup() {
     setTimeout(() => { swallow = false; }, 0);
   });
   dlg.addEventListener('cancel', (e) => {
-    if (swallow) e.preventDefault();
+    if (swallow || swallowing()) e.preventDefault();
     else closeOpenMenu(e);
   });
+}
+
+/** Hash change and the window crossing 1030 px (matchMedia is missing in old web views and in the test rigs: then the page is wide). The click on the backdrop is dom.js wireOutsideClose's (0.6.0, DLG). */
+function wireSetup() {
+  const dlg = $('#dlg-setup');
+  menuEscape(dlg);
   window.addEventListener('hashchange', () => { if (dlg.open) dlg.close(); }); // the Settings link in a card, or a way back
   window.matchMedia?.(NARROW)?.addEventListener?.('change', () => {
     const grew = dlg.open && !isNarrow();
@@ -638,8 +599,6 @@ function goneAlert(p, pick) {
     h('p', { text: "The saved orchestrator is gone: its transcript was deleted, so it can't be resumed. Start orchestrator starts a new one." }),
     h('button', { type: 'button', class: 'btn link', 'data-fk': 'orch-forget', text: 'Stop using it', onclick: () => forgetPick(p, pick, { fromAlert: true }) }));
 }
-
-const CHIPS_MAX = 8;
 
 /** The card's note once a limit is reached (design 2.5): the project's cap first, else the agents you spawn from nika. */
 function limitNote(lim) {
@@ -719,7 +678,6 @@ function setupCards(p, g, inDrawer = false) {
   const title = inDrawer ? 'h3' : 'h2'; // a card's title
   const part = inDrawer ? 'h4' : 'h3'; // a heading inside the Project setup card
   const rs = p.rules?.state ?? 'none';
-  const picked = sortIds(state.settings?.perProject?.[p.key]?.plugins ?? []);
   const lim = limitsOf(g, null);
   const s = state.settings;
   const mine = s?.perProject?.[p.key] ?? {}; // everything this project sets itself
@@ -729,10 +687,7 @@ function setupCards(p, g, inDrawer = false) {
     const label = modelLabel(id, state.models);
     return [h('dt', { text: ROLE_LABEL[r] }), h('dd', { class: label ? null : 'mono', title: id, text: label ?? id })];
   };
-  const chip = (id) => {
-    const gone = Array.isArray(state.plugins) && !state.plugins.includes(id);
-    return h('li', { class: `chip${gone ? ' missing' : ''}` }, gone ? [icon('warn'), id, ' (not installed)'] : id);
-  };
+  const sum = psSummary.get(p.key) ?? null; // 0.6.0 (PS, P2a): from the project's config, loaded on entering the project
   return [
     h('div', { class: 'card' },
       h(title, { text: 'Rules' }), rulesEl(rs), h('p', { text: RULE_TEXT[rs] ?? RULE_TEXT.none }),
@@ -744,14 +699,14 @@ function setupCards(p, g, inDrawer = false) {
       }))),
     h('div', { class: 'card' },
       h(title, { text: 'Project setup' }),
-      h('p', { class: 'help' }, 'Applies to this project only. Defaults are in ', h('a', { href: '#settings', text: 'Settings' }), '.'),
-      h(part, null, picked.length ? ['Plugins ', h('span', { class: 'help', text: `${picked.length} on` })] : 'Plugins'),
-      picked.length
-        ? h('ul', { class: 'chips', 'data-fk': 'setup-chips', 'aria-label': 'Plugins turned on' }, picked.slice(0, CHIPS_MAX).map(chip))
-        : h('p', { class: 'muted', text: 'No plugins chosen. Agents use only what the project already enables.' }),
-      picked.length > CHIPS_MAX ? h('p', { class: 'help', 'data-fk': 'setup-more', text: `+${picked.length - CHIPS_MAX} more` }) : null,
+      h('p', { class: 'help' }, 'Applies to this project only. Defaults are in ', h('a', { href: '#settings/plugins', text: 'Settings' }), '.'), // 0.6.0 (PSUX): the Plugins page
+      h(part, { text: 'Plugins and skills' }),
+      sum
+        ? h('dl', { class: 'kv', 'data-fk': 'setup-ps' },
+          h('dt', { text: 'Plugins' }), h('dd', { text: sum.plugins }), h('dt', { text: 'Skills' }), h('dd', { text: sum.skills }))
+        : h('p', { class: 'muted', text: 'Not loaded yet.' }),
       h('p', { class: 'muted', text: 'Written into .claude/settings.local.json when you apply rules.' }),
-      h('div', null, h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'dialog', 'data-fk': 'choose-plugins', onclick: focusing(() => openPlugins(p)), text: 'Choose plugins…' })),
+      h('div', null, h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'dialog', 'data-fk': 'ps-open', onclick: focusing(() => openPS(p)), text: 'Plugins and skills\u2026' })),
       h(part, null, set.length ? ['Models ', h('span', { class: 'help', text: `${set.length} set here` })] : 'Models'),
       !s ? h('p', { class: 'muted', text: 'Not loaded yet.' })
         : set.length ? h('dl', { class: 'kv', 'data-fk': 'setup-models' }, set.flatMap((r) => modelRow(r, own[r])))
@@ -770,141 +725,7 @@ function setupCards(p, g, inDrawer = false) {
   ];
 }
 
-/* ---------- choose plugins (dialog; docs/design/spec.md 3.15) ---------- */
-const LOAD_ERROR = 'The plugin list could not be loaded. Check that nika is still running, then try again.';
-// phase: loading | ready | empty (nothing installed, nothing ticked) | error. Ticks live in `picked` (a set of ids), never in the
-// boxes, so a row the filter hides keeps its tick; `opened` fixes the row order for as long as the dialog is open.
-const pl = { project: null, phase: 'loading', installed: [], saved: [], opened: [], picked: new Set(), query: '', alert: '', saving: false, seq: 0, timer: null, swallow: false };
-
-const plugView = () => pluginView({ installed: pl.installed, picked: pl.picked, opened: pl.opened, query: pl.query });
-
-function plugAlert(text) {
-  pl.alert = text;
-  $('#pl-alert-text').textContent = text;
-  $('#pl-alert').hidden = !text;
-}
-
-function plugCount() {
-  $('#pl-count').textContent = pl.phase === 'ready' ? countText(plugView(), pl.query) : '';
-}
-
-/** A tick changes its row in place (no redraw, so focus stays) and the count. */
-function plugToggle(row, chip, id, on) {
-  if (on) pl.picked.add(id);
-  else pl.picked.delete(id);
-  row.dataset.on = String(on);
-  chip.hidden = !on;
-  plugCount();
-}
-
-function plugRow(r) {
-  const chip = h('span', { class: 'onoff', 'aria-hidden': 'true', hidden: !r.on, text: 'on' });
-  const box = h('input', { type: 'checkbox', 'data-fk': `pl-row:${r.id}`, checked: r.on, onchange: () => plugToggle(row, chip, r.id, box.checked) });
-  const row = h('label', { class: 'check plug-row', 'data-on': String(r.on) }, box,
-    h('span', { class: 'plug-n' }, r.name, h('span', { class: 'muted', text: ` @${r.market}` }),
-      r.installed ? null : h('span', { class: 'plug-miss' }, icon('warn'), ' (not installed)')),
-    chip);
-  return row;
-}
-
-/** Draws what depends on the phase, the filter and the ticks. Only here are rows rebuilt (the filter calls it). */
-function plugRender() {
-  const view = plugView();
-  const { phase } = pl;
-  const show = (b, on) => { // hidden and off together, so Mod+Enter (the first enabled primary button) never presses a button that is not shown
-    b.hidden = !on;
-    b.disabled = !on;
-  };
-  let body;
-  if (phase === 'loading') body = [h('span', { class: 'sr-only', text: 'Loading plugins…' }), [1, 2, 3, 4, 5, 6].map(() => h('div', { class: 'sk sk-line', 'aria-hidden': 'true' }))];
-  else if (phase === 'empty') body = [h('p', { text: 'No plugins are installed in Claude Code.' }), h('p', { class: 'help', text: 'Install plugins with Claude Code, then open this again.' })];
-  else if (phase === 'ready' && view.counts.shown === 0) body = [h('p', { text: `No plugin matches “${pl.query.trim()}”.` }), h('button', { type: 'button', class: 'btn link', 'data-fk': 'pl-clear', onclick: plugClear, text: 'Clear filter' })];
-  else body = view.rows.filter((r) => r.shown).map(plugRow);
-  $('#pl-list').replaceChildren(...body.flat());
-  $('#pl-list').setAttribute('aria-busy', String(phase === 'loading'));
-  $('#pl-search').hidden = phase === 'error' || phase === 'empty';
-  $('#pl-help').hidden = phase !== 'ready';
-  plugCount();
-  plugAlert(pl.alert);
-  show($('#pl-save'), phase === 'loading' || phase === 'ready');
-  $('#pl-save').disabled = phase !== 'ready';
-  show($('#pl-retry'), phase === 'error');
-  $('#pl-cancel').textContent = phase === 'empty' ? 'Close' : 'Cancel';
-}
-
-function plugFilter(value) {
-  pl.query = value;
-  plugRender();
-  clearTimeout(pl.timer);
-  if (pl.phase === 'ready') pl.timer = setTimeout(() => announce(filterNote(plugView())), 400);
-}
-
-function plugClear() {
-  $('#pl-filter').value = '';
-  plugFilter('');
-  $('#pl-filter').focus();
-}
-
-/** Esc in a filter that has text clears it; with no text it is left to the dialog, which closes. */
-function plugFilterKey(e) {
-  if (e.key !== 'Escape' || !e.target.value) return;
-  e.preventDefault();
-  e.stopPropagation();
-  pl.swallow = true; // a web view that still sends "cancel" for this Esc must not close the dialog either
-  setTimeout(() => { pl.swallow = false; }, 0);
-  e.target.value = '';
-  plugFilter('');
-}
-
-function openPlugins(p) {
-  Object.assign(pl, { project: p, phase: 'loading', installed: [], saved: [], opened: [], picked: new Set(), query: '', alert: '' });
-  $('#pl-filter').value = '';
-  $('#pl-h').textContent = `Choose plugins for ${trunc(p.name, 32)}`;
-  plugRender();
-  openDialog($('#dlg-plugins'), { focus: $('#pl-filter'), ...overSetup() });
-  plugLoad();
-}
-
-/** The installed plugins and this project's saved list, asked together; the ticks come from the saved list. */
-async function plugLoad() {
-  const my = ++pl.seq;
-  Object.assign(pl, { phase: 'loading', alert: '' });
-  plugRender();
-  let r = null;
-  try {
-    r = await Promise.all([appFetch('/api/app/plugins'), appFetch(`/api/app/projects/${encodeURIComponent(pl.project.key)}/config`)]);
-  } catch {
-    // shown as the load error
-  }
-  if (my !== pl.seq || !$('#dlg-plugins').open) return;
-  const [list, cfg] = r ?? [];
-  if (list?.status === 200 && cfg?.status === 200 && Array.isArray(list.body?.plugins) && Array.isArray(cfg.body?.plugins)) {
-    state.plugins = list.body.plugins;
-    Object.assign(pl, { installed: list.body.plugins, saved: cfg.body.plugins, opened: cfg.body.plugins, picked: new Set(cfg.body.plugins) });
-    pl.phase = plugView().rows.length ? 'ready' : 'empty';
-  } else {
-    Object.assign(pl, { phase: 'error', alert: LOAD_ERROR });
-  }
-  plugRender();
-  if (pl.phase === 'error') $('#pl-alert').focus();
-  else if (pl.phase === 'empty') $('#pl-cancel').focus();
-  else $('#pl-filter').focus();
-}
-
-/** Everything a save in flight turns off, and back. */
-function plugBusy(on) {
-  const dlg = $('#dlg-plugins');
-  pl.saving = on;
-  if (on) {
-    dlg.dataset.busy = '1';
-    plugAlert('');
-  } else delete dlg.dataset.busy;
-  $('#pl-box').disabled = on; // a disabled fieldset disables every box in it
-  for (const id of ['#pl-filter', '#pl-cancel', '#pl-x']) $(id).disabled = on;
-  setBusy($('#pl-save'), on, 'Saving…');
-}
-
-/** The settings copy of one project's saved `field` (a plugin list, a models map, or a mode, placement or limit), so the card is right before the next load. Empty or null drops it (and the entry when it was the only key). */
+/** The settings copy of one project's saved `field` (a models map, or a mode, placement or limit), so the card is right before the next load. Empty or null drops it (and the entry when it was the only key). */
 function rememberField(key, field, value) {
   const s = state.settings;
   if (!s) return;
@@ -916,47 +737,82 @@ function rememberField(key, field, value) {
   s.perProject = map;
 }
 
-const rememberPlugins = (key, plugins) => rememberField(key, 'plugins', plugins);
+/* ---------- plugins and skills (dialog; design-060-ps.md 6.2) ---------- */
+// 0.6.0 (PS, P2a): the card's two summary lines per project key ({ plugins, skills } from summaryText), from the project's config.
+// The dialog draws the two sections with ps.js; a pick is saved at once and the card learns the answer's effective states.
+const psSummary = new Map();
+let psPanel = null;
 
-async function plugSave() {
-  if (pl.phase !== 'ready' || pl.saving) return;
-  const dlg = $('#dlg-plugins');
-  const p = pl.project;
-  const next = pluginSave(pl.saved, pl.picked);
-  if (next === null) { // nothing changed: nothing to send. The card still learns the list the dialog loaded, in case it was changed elsewhere
-    dlg.close();
-    if (pluginSave(state.settings?.perProject?.[p.key]?.plugins, pl.saved) !== null) {
-      rememberPlugins(p.key, pl.saved);
-      render(true);
-    }
-    return;
-  }
-  plugBusy(true);
+const psLearn = (key, body) => {
+  if (body && typeof body.effective === 'object' && body.effective !== null) psSummary.set(key, summaryText(body.effective));
+};
+
+/** Loads one project's config for the card's summary; a failed load drops the old lines, so the card says "Not loaded yet." */
+async function loadPsSummary(key) {
   let r = null;
   try {
-    r = await appFetch(`/api/app/projects/${encodeURIComponent(p.key)}/config`, { method: 'PUT', json: { plugins: next } });
+    r = await appFetch(`/api/app/projects/${encodeURIComponent(key)}/config`);
   } catch {
-    // handled below as "could not reach"
+    // handled below: no lines
   }
-  plugBusy(false);
-  if (r?.status === 200) {
-    rememberPlugins(p.key, Array.isArray(r.body?.plugins) ? r.body.plugins : next);
-    dlg.close();
-    render(true);
-    toast(`Plugins saved for ${trunc(p.name, 40)}. Apply rules to write them.`, { action: { label: 'Apply rules', run: () => openRules(p) } });
-    return;
-  }
-  plugAlert(r ? errText(r) : 'Could not reach the nika server.');
-  $('#pl-alert').focus();
+  if (r?.status === 200) psLearn(key, r.body);
+  else psSummary.delete(key);
 }
 
-function wirePlugins() {
-  const filter = $('#pl-filter');
-  filter.addEventListener('input', () => plugFilter(filter.value));
-  filter.addEventListener('keydown', plugFilterKey);
-  $('#dlg-plugins').addEventListener('cancel', (e) => { if (pl.swallow) e.preventDefault(); });
-  $('#pl-save').addEventListener('click', plugSave);
-  $('#pl-retry').addEventListener('click', plugLoad);
+function openPS(p) {
+  $('#pl-h').textContent = `Plugins and skills for ${trunc(p.name, 32)}`;
+  psPanel = createPanel({
+    level: 'project', project: { key: p.key, name: p.name }, hosts: { plugins: $('#pl-plugins'), skills: $('#pl-skills') },
+    onCount: (sec, n) => { $(`#pl-n-${sec}`).textContent = n === null ? '' : String(n); },
+    onSaved: (body) => { psLearn(p.key, body); render(true); },
+    onApply: () => { $('#dlg-plugins').close(); openRules(p); }, // the rules dialog replaces this one
+    busyHost: $('#dlg-plugins'),
+  });
+  psSelectTab('plugins', false); // the tab, like each list's sort, page and size, lasts until the dialog closes
+  openDialog($('#dlg-plugins'), { focus: $('#pl-h'), ...overSetup() });
+  loadPanel(psPanel).then((cfg) => {
+    if (!cfg) return;
+    psLearn(p.key, cfg);
+    render(true); // the card under the dialog
+  });
+}
+
+const PS_TABS = ['plugins', 'skills'];
+
+/** 0.6.0 (PSUX): shows one of the dialog's two tabs: the roving tabindex, aria-selected and the panels (both lists stay drawn, so each keeps its place). */
+function psSelectTab(which, focus) {
+  for (const t of PS_TABS) {
+    const on = t === which;
+    $(`#pl-tab-${t}`).setAttribute('aria-selected', String(on));
+    $(`#pl-tab-${t}`).setAttribute('tabindex', on ? '0' : '-1');
+    $(`#pl-panel-${t}`).hidden = !on;
+  }
+  if (focus) $(`#pl-tab-${which}`).focus();
+}
+
+/** 0.6.0 (PSUX): Left and Right move between the tabs (and wrap), Home and End go to the first and the last; a tab is shown as it gets the focus. */
+function psTabKey(e, from) {
+  const to = e.key === 'ArrowRight' ? PS_TABS[(PS_TABS.indexOf(from) + 1) % PS_TABS.length]
+    : e.key === 'ArrowLeft' ? PS_TABS[(PS_TABS.indexOf(from) + PS_TABS.length - 1) % PS_TABS.length]
+      : e.key === 'Home' ? PS_TABS[0] : e.key === 'End' ? PS_TABS.at(-1) : null;
+  if (!to) return;
+  e.preventDefault();
+  psSelectTab(to, true);
+}
+
+/** Esc with a row's state menu open closes only that menu (ui.js leaves Esc alone while a dialog is open), as in the drawer. */
+function wirePS() {
+  menuEscape($('#dlg-plugins'), () => psPanel?.swallow === true);
+  $('#dlg-plugins').addEventListener('close', () => { if (psPanel) dropPanel(psPanel); }); // a late answer after Close draws nothing
+  for (const t of PS_TABS) {
+    $(`#pl-tab-${t}`).addEventListener('click', () => psSelectTab(t, false));
+    $(`#pl-tab-${t}`).addEventListener('keydown', (e) => psTabKey(e, t));
+  }
+  // 0.6.0 (PSUX): "Settings > Plugins" in the head closes the dialog first; the link itself goes on (a middle or modifier click is the browser's)
+  $('#pl-set').addEventListener('click', (e) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    $('#dlg-plugins').close();
+  });
 }
 
 /* ---------- choose models (dialog; docs/design/spec.md 3.15) ---------- */
@@ -976,6 +832,11 @@ const mdChanged = () => {
   const draft = mdDraft();
   return ROLES.filter((r) => draft[r] !== md.loaded[r]);
 };
+
+/** 0.6.0 (DLG): a click outside the dialog asks first while a role's pick differs from what was loaded (there is no draft before it is ready). */
+function modelsDirty() {
+  return md.phase === 'ready' && mdChanged().length > 0;
+}
 
 function mdAlert(text) {
   md.alert = text;
@@ -1155,7 +1016,7 @@ function confirmRemove(p) {
 /* ---------- spawn sheet (design 0.4 section 3) ---------- */
 // parent = the agent row the sheet was opened under (the main orchestrator, or a sub-orchestrator), null = you; role = agent | orchestrator
 // (a sub-orchestrator); autoName = the last default name the sheet filled; touched = the user picked a model, so a role switch leaves it.
-const sp = { group: null, busy: false, under: null, parent: null, role: 'agent', autoName: '', touched: false };
+const sp = { group: null, busy: false, under: null, parent: null, role: 'agent', autoName: '', touched: false, customAtOpen: '' };
 const spawnPrefs = new Map(); // per project and role (`<key>:<role>`): last model, permission mode and placement (kept for this window only)
 const SP_PREFIX = { agent: 'builder', orchestrator: 'lead' };
 const SP_TITLE = { agent: 'Spawn agent', orchestrator: 'Spawn sub-orchestrator' };
@@ -1167,6 +1028,12 @@ const SP_WHY = {
   none: "Sub-orchestrators run under the orchestrator. Use Spawn sub-orchestrator in the header, or the orchestrator's row menu.",
   sub: 'Only the main orchestrator can start sub-orchestrators: nika allows three levels.',
 };
+
+/** 0.6.0 (DLG): a click outside the sheet asks first while the brief has text (spaces alone are not text), the name is not the one nika filled in, or a Custom model ID typed there differs from the one nika filled in at open. */
+function spawnDirty() {
+  return $('#sp-brief').value.trim() !== '' || $('#sp-name').value !== sp.autoName
+    || ($('#sp-model').value === CUSTOM && $('#sp-model-custom').value.trim() !== (sp.customAtOpen ?? ''));
+}
 
 function spawnName(g, role = 'agent') {
   const used = new Set(g.agents.map((a) => a.name));
@@ -1191,6 +1058,7 @@ function fillSpawnModel(role, remembered) {
   const value = remembered ?? roles[role === 'orchestrator' ? 3 : 0].value;
   const custom = fillModelSelect($('#sp-model'), state.models, value, roles);
   $('#sp-model-custom').value = custom ? value : '';
+  sp.customAtOpen = custom ? value : '';
   $('#sp-model-custom').hidden = !custom;
   fieldError($('#sp-model-custom'), '');
 }
@@ -1505,45 +1373,6 @@ async function rulesApply() {
   else if (ru.phase === 'success') $('#ru-done')?.focus();
 }
 
-function diffEl(text) {
-  const pre = h('pre', { class: 'diff', tabindex: '0', 'aria-label': 'Changes' });
-  const lines = text.split('\n');
-  let o = 0;
-  let n = 0;
-  let inHunk = false;
-  const cap = 1500;
-  for (const [i, line] of lines.entries()) {
-    if (i >= cap) {
-      pre.append(h('span', { class: 'dl d-note' }, `… ${lines.length - cap} more lines are not shown.`));
-      break;
-    }
-    if (line === '' || (!inHunk && (line.startsWith('--- ') || line.startsWith('+++ ')))) continue;
-    if (line.startsWith('@@')) {
-      inHunk = true;
-      const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-      if (m) {
-        o = Number(m[1]);
-        n = Number(m[2]);
-      }
-      pre.append(h('span', { class: 'dl d-hunk' }, h('span', { class: 'dn' }), h('span', { class: 'dn' }), h('span', { class: 'dm' }), h('span', { text: line })));
-      continue;
-    }
-    if (line.startsWith('\\')) {
-      pre.append(h('span', { class: 'dl d-hunk' }, h('span', { class: 'dn' }), h('span', { class: 'dn' }), h('span', { class: 'dm' }), h('span', { text: line })));
-      continue;
-    }
-    const k = line[0];
-    pre.append(h('span', { class: `dl ${k === '+' ? 'd-add' : k === '-' ? 'd-del' : 'd-ctx'}` },
-      h('span', { class: 'dn', text: k === '+' ? '' : String(o) }),
-      h('span', { class: 'dn', text: k === '-' ? '' : String(n) }),
-      h('span', { class: 'dm', text: k === '+' ? '+' : k === '-' ? '−' : '' }),
-      h('span', { text: line.slice(1) || ' ' })));
-    if (k !== '+') o += 1;
-    if (k !== '-') n += 1;
-  }
-  return pre;
-}
-
 const keptText = (f) => (f.keptKeys === undefined ? 'other keys are kept as they are (values not shown)'
   : f.keptKeys === 0 ? 'no other keys in this file' : `${f.keptKeys} other key${f.keptKeys === 1 ? '' : 's'} kept (values not shown)`);
 
@@ -1567,7 +1396,7 @@ function filesPhase() {
     }, badge(x), h('span', { class: 'fp', text: x.path }), h('span', { class: 'fa', text: label(x) })))),
     h('section', { class: 'file-view', 'aria-label': `Changes to ${f.path}` },
       h('div', { class: 'file-head' }, h('code', { text: f.path }), badge(f), h('span', { class: 'help', text: label(f) }),
-        f.keysPreserved ? h('span', { class: 'help', text: `· only enabledPlugins changes; ${keptText(f)}` }) : null),
+        f.keysPreserved ? h('span', { class: 'help', text: `\u00b7 only enabledPlugins and skillOverrides change; ${keptText(f)}` }) : null), // 0.6.0 (PS, P2a): design 4.7
       inert(f) ? h('p', { class: 'diff d-note', text: (typeof f.note === 'string' && f.note) || (f.action === 'unchanged' ? 'Unchanged. Not touched.' : 'Skipped. Not touched.') }) // the server's note, as text
         : diffEl(f.diff ?? ''))));
   out.push(h('div', { class: 'rules-notes' },
@@ -1586,10 +1415,15 @@ function filesPhase() {
 
 function successPhase() {
   const written = ru.result?.written ?? [];
+  // 0.6.0 (LC): nika backs up only a file that was there before, so a backup folder was made only when a written file was an update in the preview
+  const backedUp = ru.preview.files.some((f) => f.action === 'update' && written.includes(f.path));
+  // 0.6.0 (PS, P2AU): the apply's own warnings (the Apply record was not saved), with the preview's warn alert; strings only, as text
+  const warnings = Array.isArray(ru.result?.warnings) ? ru.result.warnings.filter((w) => typeof w === 'string') : [];
   return [h('div', { class: 'success', role: 'status' },
     h('div', { class: 'alert', 'data-kind': 'ok' }, icon('check'), h('p', null, h('strong', { text: `Rules applied to ${ru.project.name}.` }), ` ${written.length} file${written.length === 1 ? '' : 's'} written. Review and commit them yourself; nika did not run git.`)),
+    warnings.length ? h('div', { class: 'alert', 'data-kind': 'warn' }, icon('warn'), h('div', null, warnings.map((w) => h('p', { text: w })))) : null,
     written.length ? h('ul', null, written.map((w) => h('li', null, icon('check'), w))) : null,
-    ru.result?.backupDir ? [h('p', { class: 'help', text: 'Previous versions are in the backup folder:' }),
+    backedUp && ru.result?.backupDir ? [h('p', { class: 'help', text: 'Previous versions are in the backup folder:' }),
       h('div', { class: 'pathbox' }, h('span', { text: ru.result.backupDir }),
         h('button', { type: 'button', class: 'btn icon ghost', 'aria-label': 'Copy backup path', title: 'Copy backup path', onclick: () => copyText(ru.result.backupDir, 'backup path') }, icon('copy')))] : null)];
 }
@@ -1704,7 +1538,7 @@ export async function initApp() {
   hooks.appCopyDismiss = appCopyDismiss;
   hooks.renderSide = renderSide;
   hooks.renderProject = renderProject;
-  hooks.enterProject = () => { loadInstalled().then(() => render()); };
+  hooks.enterProject = (key) => { loadPsSummary(key).then(() => render()); };
   hooks.groupActions = groupActions;
   hooks.rowItems = rowItems;
   hooks.addProject = addProject;
@@ -1712,11 +1546,23 @@ export async function initApp() {
     await loadMe().catch(() => {});
     render(true);
   };
-  $('#side-add').addEventListener('click', () => addProject());
+  side = createSide({ // 0.6.0 (NAV): its + calls onAdd, so the click listener on #side-add is side.js's now
+    mac: MAC,
+    passthrough: () => false,
+    projectHref: (key) => `#project/${key}`,
+    detectedHref: '#dashboard',
+    onDetected: (r, e) => { e.preventDefault(); showGroup(r.key); },
+    onAdd: addProject,
+    notify: (m, k) => toast(m, { kind: k }),
+    save: (side) => appFetch('/api/app/settings', { method: 'PUT', json: { ui: { sidebar: side } } }), // design 2.8's form; the parameter shadows the module let here only
+    load: () => appFetch('/api/app/settings'),
+  });
   wireEnded();
-  wirePlugins();
+  wirePS();
   wireModels();
   wireSetup();
+  setDirtyCheck($('#dlg-spawn'), spawnDirty); // 0.6.0 (DLG): the two dialogs of this page that ask before a click outside closes them
+  setDirtyCheck($('#dlg-models'), modelsDirty);
   $('#spawn-form').addEventListener('submit', submitSpawn);
   $('#sp-brief').addEventListener('input', briefCount);
   $('#sp-model').addEventListener('change', () => { // Custom ID shows its field; any other choice hides it and drops its error

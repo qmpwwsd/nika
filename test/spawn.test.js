@@ -6,6 +6,8 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnAgent, runAgent, deniedTools, agentSettings } from '../src/spawn.js';
+import * as spawnMod from '../src/spawn.js';
+import * as store from '../src/store.js';
 import { startOrchestrator, sessionNameFor } from '../src/orchestrate.js';
 import { TMUX_SESSION, AGENT_NAME } from '../src/ids.js';
 import { NO_TMUX_SERVER } from '../src/tmuxerr.js';
@@ -78,7 +80,7 @@ describe('spawnAgent: placement and files', () => {
     assert.deepEqual(fs.readdirSync(rd(w)).sort(), ['.last-pane', 'builder-1.agent.json', 'builder-1.brief.md']);
     for (const f of fs.readdirSync(rd(w))) assert.equal(mode(path.join(rd(w), f)), 0o600, f);
     assert.equal(read(w, 'builder-1.brief.md'), 'Do the thing.');
-    assert.deepEqual(JSON.parse(read(w, 'builder-1.agent.json')), { model: 'sonnet', permissionMode: 'default', rc: '', role: 'agent', parent: null, depth: 1, compact: COMPACT_1M });
+    assert.deepEqual(JSON.parse(read(w, 'builder-1.agent.json')), { model: 'sonnet', permissionMode: 'default', rc: '', role: 'agent', parent: null, depth: 1, compact: COMPACT_1M, parentName: null, run: null, kind: 'agent' });
     assert.equal(read(w, '.last-pane'), '%20\n');
     assert.deepEqual(ctx.started.get('%20'), { key: w.project.key, name: 'builder-1', sessionId: null, role: 'agent', parent: null, depth: 1, mode: 'manual' });
     assert.equal(exec.panes.find((p) => p.id === '%20').title, '[%20] builder-1');
@@ -646,7 +648,7 @@ describe('spawnAgent: no tmux server or no project session (F4)', () => {
     assert.deepEqual(exec.panes.map((p) => [p.id, p.session, p.windowName, p.role, p.agent, p.depth]), [['%20', 'My-App', 'agents', 'agent', `${w.project.key}/builder-1`, '1']]);
     assert.deepEqual(ctx.started.get('%20'), { key: w.project.key, name: 'builder-1', sessionId: null, role: 'agent', parent: null, depth: 1, mode: 'manual' });
     assert.equal(read(w, '.last-pane'), '%20\n');
-    assert.deepEqual(JSON.parse(read(w, 'builder-1.agent.json')), { model: 'sonnet', permissionMode: 'default', rc: '', role: 'agent', parent: null, depth: 1, compact: COMPACT_1M });
+    assert.deepEqual(JSON.parse(read(w, 'builder-1.agent.json')), { model: 'sonnet', permissionMode: 'default', rc: '', role: 'agent', parent: null, depth: 1, compact: COMPACT_1M, parentName: null, run: null, kind: 'agent' });
   });
 
   test('(+) a server runs but has no project session (only the user\'s own): the same new-session, the other session is left alone', async () => {
@@ -1011,7 +1013,7 @@ describe('spawnAgent: nesting and limits (0.4)', () => {
       CHECK('%20'),
       [TMUX, '-u', 'select-pane', '-t', '%20', '-T', '[%20] planner'],
     ]);
-    assert.deepEqual(JSON.parse(read(w, 'planner.agent.json')), { model: 'sonnet', permissionMode: 'default', rc: '', role: 'sub-orchestrator', parent: '%1', depth: 2, compact: COMPACT_1M });
+    assert.deepEqual(JSON.parse(read(w, 'planner.agent.json')), { model: 'sonnet', permissionMode: 'default', rc: '', role: 'sub-orchestrator', parent: '%1', depth: 2, compact: COMPACT_1M, parentName: 'orchestrator', run: null, kind: null });
     assert.deepEqual(ctx.started.get('%20'), { key: w.project.key, name: 'planner', sessionId: null, role: 'sub-orchestrator', parent: '%1', depth: 2, mode: 'manual' });
     assert.deepEqual(tags(exec, '%20'), ['sub-orchestrator', 'planner', '2', '%1']);
   });
@@ -1024,7 +1026,7 @@ describe('spawnAgent: nesting and limits (0.4)', () => {
     assert.equal((await spawnAgent(req(w, { name: 'under-sub', parent: '%2' }), ctx)).status, 200);
     assert.deepEqual(tags(exec, '%20'), ['agent', 'under-main', '2', '%1']);
     assert.deepEqual(tags(exec, '%21'), ['agent', 'under-sub', '3', '%2']);
-    assert.deepEqual(JSON.parse(read(w, 'under-sub.agent.json')), { model: 'sonnet', permissionMode: 'default', rc: '', role: 'agent', parent: '%2', depth: 3, compact: COMPACT_1M });
+    assert.deepEqual(JSON.parse(read(w, 'under-sub.agent.json')), { model: 'sonnet', permissionMode: 'default', rc: '', role: 'agent', parent: '%2', depth: 3, compact: COMPACT_1M, parentName: 'planner', run: null, kind: 'agent' });
     assert.deepEqual(exec.of('set-option').filter((c) => c[3] === '%21'), [
       ['set-option', '-p', '-t', '%21', '@nika-role', 'agent'], ['set-option', '-p', '-t', '%21', '@nika-agent', `${w.project.key}/under-sub`],
       ['set-option', '-p', '-t', '%21', '@nika-depth', '3'], ['set-option', '-p', '-t', '%21', '@nika-parent', '%2'], ['set-option', '-p', '-t', '%21', '@nika-kind', 'agent'],
@@ -2950,24 +2952,30 @@ describe('spawnAgent: the kind label (0.5, W9)', () => {
     assert.deepEqual(exec.calls, []);
   });
 
-  test('(−) the kind never reaches claude: agent.json keeps its seven keys, no file holds it, claude\'s argv and env do not carry it', async () => {
+  test('(-) the kind never reaches claude: agent.json holds it, no other file does, claude\'s argv and env do not carry it', async () => {
     const { w, run } = await prepared({ kind: 'reviewer' });
-    assert.deepEqual(Object.keys(JSON.parse(read(w, 'builder-1.agent.json'))).sort(), ['compact', 'depth', 'model', 'parent', 'permissionMode', 'rc', 'role']);
+    assert.equal(JSON.parse(read(w, 'builder-1.agent.json')).kind, 'reviewer'); // 0.6.0 (RES): kept for a resume
     assert.deepEqual(fs.readdirSync(rd(w)).sort(), ['.last-pane', 'builder-1.agent.json', 'builder-1.brief.md']);
-    for (const f of fs.readdirSync(rd(w))) assert.equal(read(w, f).includes('reviewer'), false, f);
+    for (const f of fs.readdirSync(rd(w))) assert.equal(read(w, f).includes('reviewer'), f === 'builder-1.agent.json', f);
     const { spawn } = await run();
     assert.equal(JSON.stringify(spawn.calls[0].args).includes('reviewer'), false);
     assert.equal(Object.keys(spawn.calls[0].opts.env).some((k) => /kind/i.test(k)), false);
   });
 
-  test('(−) an agent.json with a kind key is refused by _run-agent (exit 3): the file nika wrote has none', async () => {
+  test('(-) a kind on a sub-orchestrator, or a word outside the list, is refused by _run-agent (exit 3)', async () => {
     const { w, run } = await prepared();
     const good = JSON.parse(read(w, 'builder-1.agent.json'));
-    await put(w, 'builder-1.agent.json', `${JSON.stringify({ ...good, kind: 'coder' })}\n`);
-    const { code, spawn, stderr } = await run();
-    assert.equal(code, 3);
-    assert.equal(spawn.calls.length, 0);
-    assert.match(stderr.lines.join(''), /unexpected fields/);
+    const sub = { role: 'sub-orchestrator', parent: '%1', depth: 2, parentName: 'orchestrator' };
+    for (const bad of [{ kind: 'boss' }, { kind: null }, { ...sub, kind: 'coder' }]) {
+      await put(w, 'builder-1.agent.json', `${JSON.stringify({ ...good, ...bad })}\n`);
+      const { code, spawn, stderr } = await run();
+      assert.equal(code, 3, JSON.stringify(bad));
+      assert.equal(spawn.calls.length, 0, JSON.stringify(bad));
+      assert.match(stderr.lines.join(''), /invalid kind/, JSON.stringify(bad));
+    }
+    // the same sub-orchestrator with no kind is accepted, so the refusals above are about the kind
+    await put(w, 'builder-1.agent.json', `${JSON.stringify({ ...good, ...sub, kind: null })}\n`);
+    assert.equal((await run()).spawn.calls.length, 1);
   });
 
   test('(−) the started record of the process is unchanged by the kind (the snapshot reads the tag)', async () => {
@@ -3000,5 +3008,442 @@ describe("agentSettings: the agent's --settings JSON (0.5, F18; spike S-ADD)", (
   test('(−) spawn never passes --add-dir: Claude Code 2.1.326 asks to trust such a folder at every start', () => {
     const src = fs.readFileSync(new URL('../src/spawn.js', import.meta.url), 'utf8');
     assert.ok(!/'--add-dir'/.test(src));
+  });
+});
+
+// --- 0.6.0 (RES): the child record, the resume mode of the wrapper and the launch path ---------------------------
+
+const PICK = '11111111-1111-4111-8111-111111111111';
+const PICK2 = '22222222-2222-4222-8222-222222222222';
+const RID = '44444444-4444-4444-8444-444444444444';
+const RUN = 'aaaabbbbccccdddd';
+const RUN_FORM = /^[0-9a-f]{16}$/;
+const MAIN_OF = (w) => ({ id: '%1', session: 'My-App', window: 0, windowName: 'orchestrator', command: 'claude', role: 'orchestrator', agent: `${w.project.key}/orchestrator`, depth: '1' });
+const SUB_OF = (w, over = {}) => ({ id: '%2', session: 'My-App', window: 0, windowName: 'orchestrator', command: 'node', role: 'sub-orchestrator', agent: `${w.project.key}/planner`, depth: '2', parent: '%1', ...over });
+const rec = (w, name = 'builder-1') => JSON.parse(read(w, `${name}.agent.json`));
+const cfgPath = (w) => path.join(w.env.NIKA_CONFIG_DIR, 'nika', 'config.json');
+const savedEntry = async (w) => (await store.loadConfig(w.env)).config.perProject[w.project.key];
+/** The pick saved as the app saves it; returns the run now in force. */
+async function savePick(w, id = PICK) {
+  await store.setOrchestrator(w.project.key, id, w.env);
+  return (await savedEntry(w)).orchestratorRun;
+}
+/** The saved entry replaced by hand (a pick saved before 0.6.0 has no run). */
+async function handPick(w, value) {
+  const { config } = await store.loadConfig(w.env);
+  fs.writeFileSync(cfgPath(w), JSON.stringify({ ...config, perProject: { [w.project.key]: value } }));
+}
+
+describe('spawnAgent: the child record (0.6.0, RES)', () => {
+  test('(+) the record names the parent: orchestrator at depth 2, the sub-orchestrator by its tag name at depth 3, none at depth 1; kind is kept', async () => {
+    const w = await world();
+    const exec = fakeTmux({ panes: [MAIN_OF(w), SUB_OF(w)] });
+    const ctx = w.ctx(exec);
+    assert.equal((await spawnAgent(req(w, { name: 'under-main', parent: '%1' }), ctx)).status, 200);
+    assert.equal((await spawnAgent(req(w, { name: 'under-sub', parent: '%2' }), ctx)).status, 200);
+    assert.equal((await spawnAgent(req(w, { name: 'root' }), ctx)).status, 200);
+    assert.equal((await spawnAgent(req(w, { name: 'second', role: 'orchestrator', parent: '%1' }), ctx)).status, 200);
+    assert.deepEqual(['under-main', 'under-sub', 'root', 'second'].map((n) => [rec(w, n).parentName, rec(w, n).depth, rec(w, n).kind]),
+      [['orchestrator', 2, 'agent'], ['planner', 3, 'agent'], [null, 1, 'agent'], ['orchestrator', 2, null]]);
+    assert.deepEqual(Object.keys(rec(w, 'under-main')), ['model', 'permissionMode', 'rc', 'role', 'parent', 'depth', 'compact', 'parentName', 'run', 'kind']);
+  });
+
+  test('(+) while a pick is saved every spawn records its run: depth 1, 2 and 3 and a sub-orchestrator; the pick and the run stay as they were', async () => {
+    const w = await world();
+    const run = await savePick(w);
+    assert.match(String(run), RUN_FORM);
+    const exec = fakeTmux({ panes: [MAIN_OF(w), SUB_OF(w)] });
+    const ctx = w.ctx(exec);
+    for (const over of [{ name: 'root' }, { name: 'under-main', parent: '%1' }, { name: 'under-sub', parent: '%2' }, { name: 'second', role: 'orchestrator', parent: '%1' }]) {
+      assert.equal((await spawnAgent(req(w, over), ctx)).status, 200, over.name);
+      assert.equal(rec(w, over.name).run, run, over.name);
+    }
+    assert.deepEqual(await savedEntry(w), { orchestratorSessionId: PICK, orchestratorRun: run });
+  });
+
+  test('(+) a spawn under a saved pick that has no run yet creates one and records it; the next spawn records the same one', async () => {
+    const w = await world();
+    await savePick(w);
+    await handPick(w, { orchestratorSessionId: PICK });
+    const exec = fakeTmux({ panes: BASE_PANES() });
+    assert.equal((await spawnAgent(req(w), w.ctx(exec))).status, 200);
+    const made = (await savedEntry(w)).orchestratorRun;
+    assert.match(String(made), RUN_FORM);
+    assert.equal(rec(w).run, made);
+    assert.equal((await spawnAgent(req(w, { name: 'builder-2' }), w.ctx(exec))).status, 200);
+    assert.equal(rec(w, 'builder-2').run, made);
+    assert.equal((await savedEntry(w)).orchestratorSessionId, PICK);
+  });
+
+  test('(+) the kind recorded is the asked word, else the one the model names', async () => {
+    const asked = await world();
+    assert.equal((await spawnAgent(req(asked, { kind: 'reviewer', model: 'claude-sonnet-5-5' }), asked.ctx(fakeTmux({ panes: BASE_PANES() })))).status, 200);
+    assert.equal(rec(asked).kind, 'reviewer');
+    const named = await world();
+    assert.equal((await spawnAgent(req(named, { model: 'claude-sonnet-5-5' }), named.ctx(fakeTmux({ panes: BASE_PANES() })))).status, 200);
+    assert.equal(rec(named).kind, 'coder');
+  });
+
+  test('(-) with no pick saved a spawn records run null and writes no config', async () => {
+    const w = await world();
+    const before = fs.readFileSync(cfgPath(w), 'utf8');
+    assert.equal((await spawnAgent(req(w), w.ctx(fakeTmux({ panes: BASE_PANES() })))).status, 200);
+    assert.equal(rec(w).run, null);
+    assert.equal(fs.readFileSync(cfgPath(w), 'utf8'), before);
+  });
+
+  test('(-) a spawn whose pick changed, or was cleared, since it read the config records run null and leaves the saved one alone', async () => {
+    const w = await world();
+    await savePick(w);
+    const stale = (await store.loadConfig(w.env)).config;
+    const run2 = await savePick(w, PICK2);
+    assert.equal((await spawnAgent(req(w), { ...w.ctx(fakeTmux({ panes: BASE_PANES() })), loadConfig: async () => ({ config: stale }) })).status, 200);
+    assert.equal(rec(w).run, null);
+    assert.deepEqual(await savedEntry(w), { orchestratorSessionId: PICK2, orchestratorRun: run2 });
+    await store.setOrchestrator(w.project.key, null, w.env);
+    assert.equal((await spawnAgent(req(w, { name: 'builder-2' }), { ...w.ctx(fakeTmux({ panes: BASE_PANES() })), loadConfig: async () => ({ config: stale }) })).status, 200);
+    assert.equal(rec(w, 'builder-2').run, null);
+    assert.equal(await savedEntry(w), undefined, 'a cleared pick is not brought back');
+  });
+
+  test('(-) a request that carries parentName, run or kind-like record fields changes nothing that is stored', async () => {
+    const w = await world();
+    const r = await spawnAgent(req(w, { parentName: 'planner', run: RUN, depth: 3, legacy: true }), w.ctx(fakeTmux({ panes: BASE_PANES() })));
+    assert.equal(r.status, 200);
+    assert.deepEqual([rec(w).parentName, rec(w).run, rec(w).depth, rec(w).kind], [null, null, 1, 'agent']);
+  });
+
+  test('(-) a refused spawn never creates a run: the config is not written', async () => {
+    const w = await world();
+    await savePick(w);
+    await handPick(w, { orchestratorSessionId: PICK });
+    const before = fs.readFileSync(cfgPath(w), 'utf8');
+    const taken = [...BASE_PANES(), { id: '%5', session: 'My-App', window: 0, command: 'node', role: 'agent', agent: `${w.project.key}/builder-1`, depth: '1' }];
+    assert.equal((await spawnAgent(req(w), w.ctx(fakeTmux({ panes: taken })))).body.error, 'conflict');
+    assert.equal((await spawnAgent(req(w, { parent: '%99' }), w.ctx(fakeTmux({ panes: BASE_PANES() })))).body.error, 'not_found');
+    assert.equal((await spawnAgent(req(w), w.ctx(fakeTmux({ panes: BASE_PANES(), failOn: ['list-panes -s'] })))).body.error, 'tmux_failed');
+    await store.ensureRun(w.project.key, PICK2, w.env); // a turn of the store queue: a run a refused spawn started without waiting has landed by now
+    assert.equal(fs.readFileSync(cfgPath(w), 'utf8'), before);
+    assert.equal((await savedEntry(w)).orchestratorRun, undefined);
+  });
+
+  test('(-) a run that cannot be saved is recorded as null, and the spawn still starts', { skip: process.getuid?.() === 0 && 'root ignores a read-only folder' }, async () => {
+    const w = await world();
+    await savePick(w);
+    await handPick(w, { orchestratorSessionId: PICK });
+    const dir = path.dirname(cfgPath(w));
+    fs.chmodSync(dir, 0o500);
+    try {
+      const r = await spawnAgent(req(w), w.ctx(fakeTmux({ panes: BASE_PANES() })));
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(rec(w).run, null);
+      assert.equal(read(w, 'builder-1.brief.md'), 'Do the thing.');
+    } finally {
+      fs.chmodSync(dir, 0o700);
+    }
+  });
+});
+
+describe('readAgentJson (0.6.0, RES): the two key sets', () => {
+  const NEW = { model: 'sonnet', permissionMode: 'default', rc: '', role: 'agent', parent: null, depth: 1, compact: null, parentName: null, run: null, kind: 'agent' };
+  const LEGACY = { model: 'sonnet', permissionMode: 'default', rc: '', role: 'agent', parent: null, depth: 1, compact: null };
+  const D2 = { ...NEW, parent: '%1', depth: 2, parentName: 'orchestrator' };
+  const D3 = { ...NEW, parent: '%2', depth: 3, parentName: 'planner' };
+  const SUBREC = { ...D2, role: 'sub-orchestrator', kind: null };
+  const reader = async () => {
+    const w = await world();
+    return async (value) => {
+      await put(w, 'x.agent.json', `${JSON.stringify(value)}\n`);
+      return spawnMod.readAgentJson(path.join(rd(w), 'x.agent.json'));
+    };
+  };
+
+  test('(+) the new set reads, with a run at any depth and with or without one', async () => {
+    const readIt = await reader();
+    for (const value of [NEW, D2, D3, SUBREC, { ...D3, kind: 'reviewer' }]) {
+      for (const run of [null, RUN]) {
+        const got = await readIt({ ...value, run });
+        assert.deepEqual(got, { ...value, run, legacy: false }, JSON.stringify(value));
+      }
+    }
+    const withCompact = await readIt({ ...NEW, compact: COMPACT_1M });
+    assert.deepEqual(withCompact.compact, { [WINDOW_ENV]: '400000', [PCT_ENV]: '84.2106' });
+  });
+
+  test('(+) the seven keys of before read as legacy, with parentName, run and kind null', async () => {
+    const readIt = await reader();
+    assert.deepEqual(await readIt(LEGACY), { ...LEGACY, parentName: null, run: null, kind: null, legacy: true });
+    assert.deepEqual(await readIt({ ...LEGACY, role: 'sub-orchestrator', parent: '%1', depth: 2 }), { ...LEGACY, role: 'sub-orchestrator', parent: '%1', depth: 2, parentName: null, run: null, kind: null, legacy: true });
+  });
+
+  test('(-) parentName must fit the depth: none at 1, orchestrator at 2, an agent name other than orchestrator at 3', async () => {
+    const readIt = await reader();
+    const bad = [
+      { ...NEW, parentName: 'orchestrator' }, { ...NEW, parentName: 'planner' }, { ...NEW, parentName: '' },
+      { ...D2, parentName: null }, { ...D2, parentName: 'planner' }, { ...D2, parentName: 'Orchestrator' },
+      { ...D3, parentName: null }, { ...D3, parentName: 'orchestrator' }, { ...D3, parentName: '' }, { ...D3, parentName: 'Bad Name' },
+      { ...D3, parentName: '../x' }, { ...D3, parentName: 5 }, { ...D3, parentName: ['planner'] }, { ...D3, parentName: 'a'.repeat(41) },
+    ];
+    for (const value of bad) await assert.rejects(readIt(value), { code: 'EREFUSED' }, JSON.stringify(value));
+  });
+
+  test('(-) a run that is not 16 lowercase hex, and a kind that does not fit the role, are refused', async () => {
+    const readIt = await reader();
+    for (const run of ['', 'x', 'A'.repeat(16), 'a'.repeat(15), 'a'.repeat(17), `${RUN}\n`, 5, true, [RUN]]) await assert.rejects(readIt({ ...NEW, run }), { code: 'EREFUSED' }, JSON.stringify(run));
+    for (const kind of [null, '', 'boss', 'Coder', 'sub-orchestrator', 'orchestrator', 5, ['coder']]) await assert.rejects(readIt({ ...NEW, kind }), { code: 'EREFUSED' }, `agent ${JSON.stringify(kind)}`);
+    for (const kind of ['coder', 'agent', '']) await assert.rejects(readIt({ ...SUBREC, kind }), { code: 'EREFUSED' }, `sub ${JSON.stringify(kind)}`);
+  });
+
+  test('(-) any other key set is refused: eight or nine keys, or one key more than ten', async () => {
+    const readIt = await reader();
+    const without = (key) => Object.fromEntries(Object.entries(NEW).filter(([k]) => k !== key));
+    const bad = [
+      without('parentName'), without('run'), without('kind'), without('compact'), { ...LEGACY, kind: 'agent' }, { ...LEGACY, run: null },
+      { ...LEGACY, parentName: null }, { ...LEGACY, kind: 'agent', run: null }, { ...NEW, legacy: false }, { ...NEW, extra: 1 },
+    ];
+    for (const value of bad) await assert.rejects(readIt(value), { code: 'EREFUSED', message: 'agent.json has unexpected fields' }, Object.keys(value).join());
+    await assert.rejects(readIt({ ...NEW, permissionMode: 'bypassPermissions' }), { code: 'EREFUSED' });
+  });
+});
+
+describe('runAgent: resume mode (0.6.0, RES)', () => {
+  const COMMANDS = ['status', 'spawn', 'projects', 'rules', 'doctor'];
+  const SUB_DENIED = ['Bash(tmux:*)', 'Bash(claude:*)', 'Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git push:*)', 'Bash(nika)', 'Bash(nika projects:*)', 'Bash(nika rules:*)', 'Bash(nika doctor:*)'];
+  const guardOf = (args) => args[args.indexOf('--append-system-prompt') + 1];
+
+  test('(+) claude gets --resume <id> with the same flags and guard, no `--` and no brief; compaction env and files as recorded', async () => {
+    const { w, run } = await prepared();
+    const fresh = await run();
+    const freshGuard = guardOf(fresh.spawn.calls[0].args);
+    let rcWhileRunning = null;
+    let seen;
+    const spawn = (cmd, args, opts) => {
+      rcWhileRunning = read(w, 'builder-1.rc');
+      seen = { cmd, args, opts };
+      return fakeSpawn({ code: 5 })(cmd, args, opts);
+    };
+    const { code, stderr } = await run({ spawn, resume: RID });
+    assert.deepEqual([code, stderr.lines], [5, []]);
+    assert.deepEqual(seen.args, [
+      '--resume', RID, '--model', 'sonnet', '-n', 'builder-1', '--append-system-prompt', freshGuard,
+      '--settings', SETTINGS(rd(w)), '--disallowedTools', ...DENIED,
+    ]);
+    assert.equal(seen.args.includes('--'), false);
+    assert.equal(seen.args.includes('Do the thing.'), false);
+    assert.equal(seen.args.includes('--session-id'), false);
+    assert.equal(seen.cmd, CLAUDE);
+    assert.equal(seen.opts.env[WINDOW_ENV], '400000');
+    assert.equal(seen.opts.env[PCT_ENV], '84.2106');
+    assert.equal(read(w, 'builder-1.session'), `${RID}\n`);
+    assert.equal(rcWhileRunning, '');
+    assert.equal(read(w, 'builder-1.rc'), '5\n');
+    assert.equal(read(w, 'builder-1.pane'), '%20\n');
+    assert.equal(read(w, 'builder-1.remote'), '');
+  });
+
+  test('(+) the permission mode, Remote Control name and, for a sub-orchestrator, its guard and deny list follow the record', async () => {
+    const { w, run } = await prepared({}, { permissionMode: 'plan', remoteControl: { enabled: true, prefix: '' } });
+    const { spawn } = await run({ resume: RID });
+    const args = spawn.calls[0].args;
+    assert.deepEqual(args.slice(0, 9), ['--resume', RID, '--model', 'sonnet', '--permission-mode', 'plan', '-n', 'builder-1', '--remote-control=my-app-builder-1']);
+    assert.equal(read(w, 'builder-1.remote'), 'my-app-builder-1\n');
+    const sub = await prepared({ name: 'planner', role: 'orchestrator', parent: '%1' }, undefined, (x) => [MAIN_OF(x)]);
+    const got = await sub.run({ resume: RID, commands: COMMANDS });
+    assert.equal(got.code, 0);
+    const subArgs = got.spawn.calls[0].args;
+    assert.equal(guardOf(subArgs), fs.readFileSync(new URL('../templates/guard-orchestrator.txt', import.meta.url), 'utf8').replace('{{name}}', 'planner').replace('{{reportPath}}', path.join(rd(sub.w), 'planner.md')));
+    assert.deepEqual(subArgs.slice(subArgs.indexOf('--disallowedTools') + 1), SUB_DENIED);
+  });
+
+  test('(+) a resume needs no brief file, and a brief that a fresh run would refuse is never read', async () => {
+    const { w, run } = await prepared();
+    fs.rmSync(path.join(rd(w), 'builder-1.brief.md'));
+    assert.equal((await run({ resume: RID })).code, 0);
+    await put(w, 'builder-1.brief.md', 'update');
+    const { code, spawn } = await run({ resume: RID });
+    assert.equal(code, 0);
+    assert.equal(spawn.calls[0].args.includes('update'), false);
+  });
+
+  test('(-) the id comes from the argument, never from the .session file', async () => {
+    const { w, run } = await prepared();
+    await put(w, 'builder-1.session', `${PICK2}\n`);
+    const { spawn } = await run({ resume: RID });
+    assert.deepEqual(spawn.calls[0].args.slice(0, 2), ['--resume', RID]);
+    assert.equal(spawn.calls[0].args.includes(PICK2), false);
+    assert.equal(read(w, 'builder-1.session'), `${RID}\n`);
+  });
+
+  test('(-) a resume that is not a UUID is exit 3 and nothing is written or run', async () => {
+    const { w, run } = await prepared();
+    for (const resume of ['', 'x', null, 5, true, [RID], RID.slice(1), `${RID}0`, ` ${RID}`, `${RID}\n`, '--session-id', RID.replaceAll('4', 'A')]) {
+      const { code, spawn, stderr } = await run({ resume });
+      assert.equal(code, 3, JSON.stringify(resume));
+      assert.equal(spawn.calls.length, 0, JSON.stringify(resume));
+      assert.match(stderr.lines.join(''), /invalid session id/);
+    }
+    assert.equal(exists(w, 'builder-1.session'), false);
+  });
+
+  test('(-) a legacy record is refused in resume mode (exit 3), before anything is written; a fresh run of it still works', async () => {
+    const { w, run } = await prepared();
+    await put(w, 'builder-1.agent.json', `${JSON.stringify({ model: 'sonnet', permissionMode: 'default', rc: '', role: 'agent', parent: null, depth: 1, compact: null })}\n`);
+    const { code, spawn, stderr } = await run({ resume: RID });
+    assert.equal(code, 3);
+    assert.equal(spawn.calls.length, 0);
+    assert.match(stderr.lines.join(''), /cannot be resumed/);
+    assert.equal(exists(w, 'builder-1.session'), false);
+    assert.equal(exists(w, 'builder-1.rc'), false);
+    assert.equal((await run()).code, 0, 'fresh mode takes it');
+  });
+});
+
+describe('resolveParent and launchPane (0.6.0, RES)', () => {
+  const tagMap = (...panes) => new Map(panes.map((p) => [p.id, { role: p.role ?? '', agent: p.agent ?? '', depth: p.depth ?? '', parent: p.parent ?? '', session: p.session, window: p.windowName ?? '', unknown: false }]));
+  const launchSpec = (over = {}) => ({ name: 'builder-1', model: 'sonnet', permissionMode: 'auto', rc: 'my-app-builder-1', role: 'agent', kind: 'reviewer', parent: '%1', depth: 2, strictParent: true, resume: RID, prepare: async () => RUN, ...over });
+  const launch = async (w, exec, spec, extra) => {
+    const { config } = await store.loadConfig(w.env);
+    const ctx = w.ctx(exec, extra);
+    return { r: await spawnMod.launchPane(spec, config.projects[0], config, ctx), ctx };
+  };
+
+  test('(+) resolveParent gives the parent name with the depth', async () => {
+    const w = await world();
+    const tags = tagMap(MAIN_OF(w), SUB_OF(w), { id: '%7', session: 'My-App' });
+    const of = (parent) => spawnMod.resolveParent({ parent, role: 'agent' }, w.project, tags, {});
+    assert.deepEqual(of('%1'), { parent: '%1', depth: 2, parentName: 'orchestrator' });
+    assert.deepEqual(of('%2'), { parent: '%2', depth: 3, parentName: 'planner' });
+    assert.deepEqual(of('%7'), { parent: null, depth: 1, parentName: null });
+    assert.deepEqual(of(undefined), { parent: null, depth: 1, parentName: null });
+    assert.deepEqual(of(null), { parent: null, depth: 1, parentName: null });
+  });
+
+  test('(-) strictParent ignores lenientParent: a parent pane tmux does not list is 404, not "you"', async () => {
+    const w = await world();
+    const tags = tagMap(MAIN_OF(w));
+    const v = { parent: '%99', role: 'agent' };
+    assert.deepEqual(spawnMod.resolveParent(v, w.project, tags, { lenientParent: true }), { parent: null, depth: 1, parentName: null });
+    assert.equal(spawnMod.resolveParent(v, w.project, tags, { lenientParent: true }, { strictParent: true }).failure?.body.error, 'not_found');
+    assert.equal(spawnMod.resolveParent(v, w.project, tags, {}, { strictParent: true }).failure?.status, 404);
+  });
+
+  test('(-) a sub-orchestrator pane tagged with the main orchestrator\'s name is no parent: 409 depth that names the pane by its id, nothing written or split', async () => {
+    const w = await world();
+    await savePick(w);
+    await handPick(w, { orchestratorSessionId: PICK });
+    const before = fs.readFileSync(cfgPath(w), 'utf8');
+    const forged = SUB_OF(w, { agent: `${w.project.key}/orchestrator` });
+    const exec = fakeTmux({ panes: [MAIN_OF(w), forged] });
+    const r = await spawnAgent(req(w, { parent: '%2' }), w.ctx(exec));
+    assert.deepEqual([r.status, r.body.error], [409, 'depth'], JSON.stringify(r.body));
+    assert.match(r.body.message, /^%2 can't start agents for this project: /);
+    assert.deepEqual([exec.of('split-window').length, fs.existsSync(rd(w))], [0, false]);
+    await store.ensureRun(w.project.key, PICK2, w.env); // a turn of the store queue: any write the spawn started has landed by now
+    assert.equal(fs.readFileSync(cfgPath(w), 'utf8'), before);
+    assert.equal(spawnMod.resolveParent({ parent: '%2', role: 'agent' }, w.project, tagMap(MAIN_OF(w), forged), {}).failure?.status, 409);
+  });
+
+  test('(+) a sub-orchestrator whose name only starts with that word still parents at depth 3 under its own name', async () => {
+    const w = await world();
+    const named = SUB_OF(w, { agent: `${w.project.key}/orchestrator-2` });
+    assert.deepEqual(spawnMod.resolveParent({ parent: '%2', role: 'agent' }, w.project, tagMap(MAIN_OF(w), named), {}), { parent: '%2', depth: 3, parentName: 'orchestrator-2' });
+    const r = await spawnAgent(req(w, { parent: '%2' }), w.ctx(fakeTmux({ panes: [MAIN_OF(w), named] })));
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual([rec(w).depth, rec(w).parentName], [3, 'orchestrator-2']);
+  });
+
+  /** launchPane refuses these specs itself: 400 invalid, before any tmux call, prepare or write. */
+  const refusedAtEntry = async (specs) => {
+    const w = await world();
+    for (const over of specs) {
+      const exec = fakeTmux({ panes: [MAIN_OF(w)] });
+      let prepared = 0;
+      const { r } = await launch(w, exec, launchSpec({ prepare: async () => { prepared++; return RUN; }, ...over }));
+      const label = Object.entries(over).map(([k, v]) => `${k}=${String(v)}`).join();
+      assert.deepEqual([r.status, r.body.error], [400, 'invalid'], label);
+      assert.deepEqual([exec.calls, prepared, fs.existsSync(rd(w))], [[], 0, false], label);
+    }
+  };
+
+  test('(-) a name that is not AGENT_NAME never reaches tmux or a file', async () => {
+    await refusedAtEntry(['a#{pane_id}', 'Builder', '../x', 'two words', '', 'x'.repeat(41), undefined, 5].map((name) => ({ name })));
+  });
+
+  test('(-) the reserved name orchestrator is never launched', async () => {
+    await refusedAtEntry([{ name: 'orchestrator' }, { name: 'orchestrator', role: 'sub-orchestrator', kind: null }]);
+  });
+
+  test('(-) bypassPermissions is refused by the launch itself', async () => {
+    await refusedAtEntry([{ permissionMode: 'bypassPermissions' }]);
+  });
+
+  test('(-) a role that is neither agent nor sub-orchestrator is refused, the request word orchestrator included', async () => {
+    await refusedAtEntry(['orchestrator', 'Agent', 'sub', '', undefined, null].map((role) => ({ role })));
+  });
+
+  test('(+) a launch with a resume id: --resume in the wrapper argv, the record from the given fields, no brief, the usual tags', async () => {
+    const w = await world();
+    const exec = fakeTmux({ panes: [MAIN_OF(w)] });
+    let preparedWith = null;
+    const { r, ctx } = await launch(w, exec, launchSpec({ prepare: async (dir) => { preparedWith = [dir, exists(w, 'builder-1.agent.json')]; return RUN; } }));
+    assert.deepEqual(r, { status: 200, body: { pane: '%20', session: 'My-App', sessionId: RID, kind: 'reviewer', placement: 'beside', reports: { dir: rd(w), session: 'builder-1.session', report: 'builder-1.md', rc: 'builder-1.rc', remote: 'builder-1.remote' } } });
+    assert.deepEqual(preparedWith, [rd(w), false], 'prepare runs before agent.json is written, with the reports dir');
+    const split = exec.calls.find((c) => c[2] === 'split-window');
+    assert.deepEqual(split.slice(split.indexOf('--')), ['--', ...NIKA_ARGV, '_run-agent', w.project.key, 'builder-1', '--resume', RID]);
+    assert.deepEqual(rec(w), { model: 'sonnet', permissionMode: 'auto', rc: 'my-app-builder-1', role: 'agent', parent: '%1', depth: 2, compact: COMPACT_1M, parentName: 'orchestrator', run: RUN, kind: 'reviewer' });
+    assert.equal(exists(w, 'builder-1.brief.md'), false);
+    assert.deepEqual(ctx.started.get('%20'), { key: w.project.key, name: 'builder-1', sessionId: RID, role: 'agent', parent: '%1', depth: 2, mode: 'auto' });
+    assert.deepEqual(exec.of('set-option').map((c) => [c[4], c[5]]), [['@nika-role', 'agent'], ['@nika-agent', `${w.project.key}/builder-1`], ['@nika-depth', '2'], ['@nika-parent', '%1'], ['@nika-kind', 'reviewer']]);
+  });
+
+  test('(+) a sub-orchestrator resumes under the main orchestrator; a depth-1 child resumes with no parent', async () => {
+    const w = await world();
+    const exec = fakeTmux({ panes: [MAIN_OF(w)] });
+    const sub = await launch(w, exec, launchSpec({ name: 'planner', role: 'sub-orchestrator', kind: null }));
+    assert.equal(sub.r.status, 200, JSON.stringify(sub.r.body));
+    assert.deepEqual([rec(w, 'planner').role, rec(w, 'planner').parentName, rec(w, 'planner').kind], ['sub-orchestrator', 'orchestrator', null]);
+    const root = await launch(w, exec, launchSpec({ name: 'root', parent: null, depth: 1 }));
+    assert.equal(root.r.status, 200, JSON.stringify(root.r.body));
+    assert.deepEqual([rec(w, 'root').parent, rec(w, 'root').parentName, rec(w, 'root').depth], [null, null, 1]);
+  });
+
+  test('(-) a parent that gives another depth than asked, or a sub-orchestrator under a sub-orchestrator, is 409 depth: nothing written or split', async () => {
+    const w = await world();
+    for (const over of [{ parent: '%2', depth: 2 }, { parent: '%1', depth: 3 }, { parent: null, depth: 2 }, { name: 'second', role: 'sub-orchestrator', kind: null, parent: '%2', depth: 3 }]) {
+      const exec = fakeTmux({ panes: [MAIN_OF(w), SUB_OF(w)] });
+      let called = 0;
+      const { r } = await launch(w, exec, launchSpec({ ...over, prepare: async () => { called++; return RUN; } }));
+      assert.deepEqual([r.status, r.body.error], [409, 'depth'], JSON.stringify(over));
+      assert.deepEqual([exec.of('split-window').length, called, fs.existsSync(rd(w))], [0, 0, false], JSON.stringify(over));
+    }
+  });
+
+  test('(-) with strictParent a gone parent pane is 404 even for the lenient CLI; nothing is written or split', async () => {
+    const w = await world();
+    const exec = fakeTmux({ panes: [MAIN_OF(w)] });
+    const { r } = await launch(w, exec, launchSpec({ parent: '%99', depth: undefined }), { lenientParent: true });
+    assert.deepEqual([r.status, r.body.error], [404, 'not_found']);
+    assert.deepEqual([exec.of('split-window').length, fs.existsSync(rd(w))], [0, false]);
+  });
+
+  test('(-) a resume id that is not a UUID never reaches tmux', async () => {
+    const w = await world();
+    for (const resume of ['', 'x', null, `${RID} `, '#{pane_id}', 5]) {
+      const exec = fakeTmux({ panes: [MAIN_OF(w)] });
+      const { r } = await launch(w, exec, launchSpec({ resume }));
+      assert.deepEqual([r.status, r.body.error], [400, 'invalid'], JSON.stringify(resume));
+      assert.deepEqual([exec.calls, fs.existsSync(rd(w))], [[], false], JSON.stringify(resume));
+    }
+  });
+
+  test('(-) a resumed claude that exits at once is claude_exited with the id to resume, and is not kept as started; a live name is never started twice', async () => {
+    const w = await world();
+    const exec = fakeTmux({ panes: [MAIN_OF(w)] });
+    exec.onCall('split-window', () => { exec.panes.find((p) => p.id === '%20').dead = '1'; });
+    const gone = await launch(w, exec, launchSpec());
+    assert.deepEqual([gone.r.status, gone.r.body.error, gone.r.body.resume, gone.ctx.started.size], [502, 'claude_exited', RID, 0]);
+    const live = fakeTmux({ panes: [MAIN_OF(w), { id: '%5', session: 'My-App', window: 0, command: 'node', role: 'agent', agent: `${w.project.key}/builder-1`, depth: '2', parent: '%1' }] });
+    const twice = await launch(w, live, launchSpec());
+    assert.deepEqual([twice.r.status, twice.r.body.error, live.of('split-window').length], [409, 'conflict', 0]);
   });
 });
