@@ -10,6 +10,7 @@ import {
   PLAIN_TEXT, PLAN_TEXT_LABEL, dialogOnScreen, readDialogScreen, identityOf, sigOf, otherAllowed, dialogCapture, stripOf, viewOf, notesOpen,
 } from '../src/dialog.js';
 import { promptFromRows, modeFromRows, lastNonBlank, bypassWindow, isDialogEnd } from '../src/mode.js';
+import { modelDialogAt, nudgeFooterAt, footerEnd } from '../src/mode.js';
 import { readDraft, promptSig } from '../src/session-control.js';
 import { parseDraft, width } from '../src/draft.js';
 import { parseCapture } from '../src/mirror.js';
@@ -3060,5 +3061,233 @@ describe('R8: "Switch model?" is read as a variant of the plan dialog', () => {
 
   test('(−) src/mode.js and src/dialog.js stay ASCII after the R8 additions', () => {
     for (const f of ['../src/mode.js', '../src/dialog.js']) assert.equal(/[^\x00-\x7f]/.test(fs.readFileSync(new URL(f, import.meta.url), 'utf8')), false, f);
+  });
+});
+
+// ---- R8B (0.6.0): "Switch model?" as Claude 2.1.337 draws it on the picker path: IN PLACE of the input box ------------------------------------------
+// The footer is the screen's last row (no input box, no mode line under it) and the rule row over the title is made of U+2594 (upper one eighth block).
+// At 16 rows option 2 is not drawn. Synthetic words only (the same fixtures as R8, minus everything under the footer).
+const EIGHTH = '\u2594';
+const texts = (rows) => rows.map(text);
+function inPlaceParts(o = {}) {
+  const { cols = COLS, glyph = EIGHTH, opt2 = true } = o;
+  const parts = switchParts(o);
+  parts.top = [[span(glyph.repeat(cols), ACC)]];
+  if (!opt2) parts.opts = [parts.opts[0]]; // a 16-row pane: option 2 is not drawn, the blank row under option 1 stays
+  return parts;
+}
+/** A capture { rows, cursor, cols }: the parts and nothing under the footer (`shape.trail` adds blank rows). */
+function inPlaceScreen(o = {}, parts = inPlaceParts(o), shape = {}) {
+  const rows = rowsFrom(parts, shape);
+  return { rows, cursor: { x: 0, y: rows.length - 1 }, cols: o.cols ?? COLS };
+}
+const rowOf = (rows, wanted) => rowAt(rows, (t) => t.trim() === wanted);
+
+describe('R8B: "Switch model?" drawn in place of the input box (the footer is the last row)', () => {
+  test('(+) the 24-row shape reads as the plan variant with the title and two options, and every other reader fails closed on it', () => {
+    const s = inPlaceScreen();
+    const S = read(s.rows);
+    assert.equal(S.unreadable, undefined);
+    assert.equal(S.kind, 'plan');
+    assert.equal(S.at, 'plan');
+    assert.equal(S.title, SWITCH_TITLE);
+    assert.deepEqual(S.options, [{ n: 1, label: 'Yes, switch to model-alpha', text: false }, { n: 2, label: 'No, go back', text: false }]);
+    assert.equal(S.textRow, null);
+    assert.equal(S.focus, 1);
+    assert.equal(S.bypass, false);
+    assert.deepEqual(S.planRows, [SWITCH_LEAD, switchSentence()], 'one string per paragraph');
+    assert.equal(S.top, rowAt(s.rows, (t) => t === EIGHTH.repeat(COLS)), 'the U+2594 rule over the title');
+    const title = rowOf(s.rows, SWITCH_TITLE);
+    const foot = rowOf(s.rows, SWITCH_FOOT);
+    assert.equal(foot, s.rows.length - 1, 'the footer is the last row of the screen');
+    assert.deepEqual(modelDialogAt(texts(s.rows)), { foot, title, rule: title - 1 });
+    assert.equal(footerEnd(texts(s.rows)), foot);
+    assert.equal(nudgeFooterAt(texts(s.rows)), -1, 'it is no nudge');
+    assert.equal(dialogOnScreen(s.rows), true);
+    assert.equal(modeFromRows(s.rows), 'unknown');
+    assert.equal(readDraft(s), null, 'no input box');
+    assert.equal(parseDraft(s.rows, s.cursor, s.cols), null);
+    assert.equal(promptFromRows(s.rows), null, 'no permission prompt: the prompt road never answers it');
+    assert.equal(lastNonBlank(s.rows, 1)[0].trim(), SWITCH_FOOT);
+    const cap = dialogCapture(s.rows, COLS);
+    assert.equal(cap.state, 'ready');
+    assert.equal(cap.kind, 'plan');
+    assert.equal(cap.title, SWITCH_TITLE);
+    assert.deepEqual(cap.options.map((o) => [o.n, o.label]), [[1, 'Yes, switch to model-alpha'], [2, 'No, go back']]);
+    assert.equal(cap.sig, sigOf(S));
+  });
+
+  test('(+) the highlighted option 1 and the highlighted option 2 both read, and the sig does not move with the focus', () => {
+    const one = read(inPlaceScreen({ focus: 1 }).rows);
+    const two = read(inPlaceScreen({ focus: 2 }).rows);
+    assert.equal(one.focus, 1);
+    assert.equal(two.focus, 2);
+    assert.equal(sigOf(one), sigOf(two));
+    assert.equal(one.options.length, 2);
+    assert.equal(two.options.length, 2);
+  });
+
+  test('(+) a rule row of U+2500 over the title reads as well, and a taller pane (blank rows under the footer) changes nothing', () => {
+    const plain = inPlaceScreen({ glyph: '\u2500' });
+    const S = read(plain.rows);
+    assert.equal(S.unreadable, undefined);
+    assert.equal(S.title, SWITCH_TITLE);
+    assert.equal(S.options.length, 2);
+    assert.equal(S.top, rowAt(plain.rows, (t) => t === '\u2500'.repeat(COLS)));
+    const tall = inPlaceScreen({}, undefined, { trail: 4 });
+    assert.equal(read(tall.rows).unreadable, undefined);
+    assert.equal(modelDialogAt(texts(tall.rows)).foot, rowOf(tall.rows, SWITCH_FOOT), 'the footer is the last NON-BLANK row');
+    assert.equal(footerEnd(texts(tall.rows)), rowOf(tall.rows, SWITCH_FOOT));
+  });
+
+  test('(+) a rule row of U+2594 over the old shape (the box and the mode line under the footer) reads as well', () => {
+    const parts = switchParts();
+    parts.top = [[span(EIGHTH.repeat(COLS), ACC)]];
+    const s = switchScreen({}, 1, parts);
+    const S = read(s.rows);
+    assert.equal(S.unreadable, undefined);
+    assert.equal(S.title, SWITCH_TITLE);
+    assert.equal(S.options.length, 2);
+    assert.equal(S.top, rowAt(s.rows, (t) => t === EIGHTH.repeat(COLS)));
+    assert.ok(modelDialogAt(texts(s.rows)).foot < s.rows.length - 1, 'anchored by the box, not by the last row');
+  });
+
+  test('(+) at the live pane width (111 columns, the sentence on two rows) and at 70 and 45 columns it reads, with the same sig', () => {
+    const sigs = new Set();
+    for (const cols of [111, 70, 45]) {
+      const s = inPlaceScreen({ cols });
+      const S = read(s.rows, cols);
+      assert.equal(S.unreadable, undefined, `${cols} columns`);
+      assert.deepEqual(S.planRows, [SWITCH_LEAD, switchSentence()], `${cols} columns`);
+      assert.equal(S.options.length, 2, `${cols} columns`);
+      sigs.add(sigOf(S));
+    }
+    assert.equal(sigs.size, 1, 'the sig is over the text, not the wrapping');
+    assert.ok(inPlaceParts({ cols: 111 }).sentence.length >= 2, 'the live width wraps the sentence');
+  });
+
+  test('(+) at 16 rows option 2 is not drawn: the dialog is on screen (modelDialogAt is not null) and unreadable (`numbers`); the card keeps its Terminal-only note', () => {
+    const s = inPlaceScreen({ opt2: false });
+    const m = modelDialogAt(texts(s.rows));
+    assert.notEqual(m, null, 'a dialog on screen, never invisible');
+    assert.equal(m.foot, s.rows.length - 1);
+    assert.equal(dialogOnScreen(s.rows), true);
+    assert.deepEqual(read(s.rows), { unreadable: 'numbers', kind: null });
+    assert.deepEqual(dialogCapture(s.rows, COLS), { state: 'unreadable', kind: null, reason: 'numbers' });
+    assert.equal(modeFromRows(s.rows), 'unknown');
+    assert.equal(readDraft(s), null);
+    assert.equal(lastNonBlank(s.rows, 1)[0].trim(), SWITCH_FOOT);
+  });
+
+  test('(+) the old shape (the box and the mode line under the footer) is anchored as before: the footer is the row above the box, not the last row', () => {
+    const s = switchScreen();
+    const m = modelDialogAt(texts(s.rows));
+    assert.equal(m.foot, rowOf(s.rows, SWITCH_FOOT));
+    assert.ok(m.foot < s.rows.length - 1);
+    assert.equal(read(s.rows).options.length, 2);
+  });
+
+  test('(−) no title, or another footer, or none: not a dialog to nika (null), as before', () => {
+    const noTitle = inPlaceParts();
+    delete noTitle.title;
+    const noFooter = inPlaceParts();
+    delete noFooter.footer;
+    const cases = [['no title', noTitle], ['no footer', noFooter]];
+    for (const footer of ['Enter to confirm \u00b7 Esc to go back', 'Enter to select \u00b7 Esc to cancel', 'Enter to confirm', 'Esc to cancel', `${SWITCH_FOOT} now`, `x ${SWITCH_FOOT}`]) {
+      const parts = inPlaceParts();
+      parts.footer = [`  ${footer}`];
+      cases.push([footer, parts]);
+    }
+    for (const [name, parts] of cases) {
+      const s = inPlaceScreen({}, parts);
+      assert.equal(modelDialogAt(texts(s.rows)), null, name);
+      assert.equal(dialogOnScreen(s.rows), false, name);
+      assert.equal(read(s.rows), null, name);
+      assert.equal(dialogCapture(s.rows, COLS), null, name);
+    }
+  });
+
+  test('(−) the title twice (quoted above, far above, or inside the dialog) is a dialog on screen that is not read (`layout`)', () => {
+    for (const above of [['\u23fa I saw this:', `  ${SWITCH_TITLE}`, ''], [`  ${SWITCH_TITLE}`, ...Array(20).fill('\u23fa filler'), '']]) {
+      const s = inPlaceScreen({ above });
+      assert.equal(dialogOnScreen(s.rows), true);
+      assert.deepEqual(read(s.rows), { unreadable: 'layout', kind: null });
+    }
+    const inside = inPlaceParts();
+    inside.lead = [`  ${SWITCH_TITLE}`];
+    assert.deepEqual(read(inPlaceScreen({}, inside).rows), { unreadable: 'layout', kind: null });
+  });
+
+  test('(−) ANY row under the footer (text, a mode line, a rule row, a box with no mode line, a subagent list) makes it no dialog: the footer must be the last non-blank row', () => {
+    const under = {
+      text: ['  some text under it'],
+      'mode line': ['  \u23f5\u23f5 auto mode on (shift+tab to cycle)'],
+      'rule row': [[span('\u2500'.repeat(COLS), DIM)]],
+      'box without a mode line': [[span('\u2500'.repeat(COLS), DIM)], '\u276f', [span('\u2500'.repeat(COLS), DIM)]],
+      'blank rows, then text': ['', '', '  later text'],
+    };
+    for (const [name, rows] of Object.entries(under)) {
+      const s = inPlaceScreen({}, { ...inPlaceParts(), under: rows });
+      assert.equal(modelDialogAt(texts(s.rows)), null, name);
+      assert.equal(dialogOnScreen(s.rows), false, name);
+      assert.equal(read(s.rows), null, name);
+    }
+    const list = [...inPlaceScreen().rows, ...subagentRows({ agents: 2 })];
+    assert.equal(modelDialogAt(texts(list)), null, 'subagent list');
+    assert.equal(dialogOnScreen(list), false, 'subagent list');
+  });
+
+  test('(−) the title more than 24 non-blank rows above the footer is not recognised (MODEL_SPAN), 24 is', () => {
+    const lead = (n) => { const p = inPlaceParts(); p.lead = Array(n).fill('  filler row'); return p; };
+    const edge = inPlaceScreen({}, lead(20));
+    assert.equal(dialogOnScreen(edge.rows), true);
+    assert.equal(read(edge.rows).title, SWITCH_TITLE);
+    const past = inPlaceScreen({}, lead(21));
+    assert.equal(modelDialogAt(texts(past.rows)), null);
+    assert.equal(dialogOnScreen(past.rows), false);
+  });
+
+  test('(−) a rule row that is neither all U+2500 nor all U+2594 (mixed, one glyph, another glyph, a label, none) is a dialog on screen that is not read (`layout`)', () => {
+    const rules = {
+      mixed: EIGHTH.repeat(10) + '\u2500'.repeat(COLS - 10),
+      'one eighth glyph': EIGHTH,
+      'one line glyph': '\u2500',
+      'another block': '\u2581'.repeat(COLS),
+      dashed: '\u254c'.repeat(COLS),
+      labelled: `\u2500\u2500 name ${'\u2500'.repeat(COLS - 8)}`,
+    };
+    for (const [name, row] of Object.entries(rules)) {
+      const parts = inPlaceParts();
+      parts.top = [[span(row)]];
+      const s = inPlaceScreen({}, parts);
+      const m = modelDialogAt(texts(s.rows));
+      assert.notEqual(m, null, name);
+      assert.equal(m.rule, -1, name);
+      assert.equal(dialogOnScreen(s.rows), true, name);
+      assert.deepEqual(read(s.rows), { unreadable: 'layout', kind: null }, name);
+      assert.deepEqual(dialogCapture(s.rows, COLS), { state: 'unreadable', kind: null, reason: 'layout' }, name);
+    }
+    const none = inPlaceParts();
+    delete none.top;
+    assert.deepEqual(read(inPlaceScreen({}, none).rows), { unreadable: 'layout', kind: null }, 'none');
+  });
+
+  test('(−) a bypass mention in the dialog rows is a ready step with bypass set (the route answers only Decline), as for the old shape', () => {
+    const s = inPlaceScreen({ model: 'bypass-model' });
+    assert.equal(read(s.rows).bypass, true);
+    assert.equal(dialogCapture(s.rows, COLS).bypass, true);
+    assert.equal(read(inPlaceScreen().rows).bypass, false, 'control');
+  });
+
+  test('(−) the nudge\'s title with the footer as the last row is still not the nudge, and is no "Switch model?"', () => {
+    const parts = inPlaceParts();
+    parts.title = [[span('  Teach auto mode about your environment?', { b: true })]];
+    const s = inPlaceScreen({}, parts);
+    assert.equal(nudgeFooterAt(texts(s.rows)), -1, 'nudgeFooterAt keeps its box-above anchor');
+    assert.equal(modelDialogAt(texts(s.rows)), null);
+    assert.equal(read(s.rows)?.title, undefined);
+    const nudge = nudgeScreen();
+    assert.ok(nudgeFooterAt(texts(nudge.rows)) >= 0, 'control: the real nudge, with its box under it, is still the nudge');
+    assert.equal(modelDialogAt(texts(nudge.rows)), null);
   });
 });

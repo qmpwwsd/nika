@@ -102,7 +102,7 @@ const NUDGE_SPAN = 8; // title to footer: at most this many non-blank rows apart
 // so a missing one makes the dialog unreadable and never invisible.
 const MODEL_TITLE = /^Switch model\?$/;
 const MODEL_SPAN = 24;
-const DIALOG_RULE = /^\u2500{2,}$/;
+const DIALOG_RULE = /^(?:\u2500{2,}|\u2594{2,})$/; // two or more U+2500 (above an input box) or two or more U+2594 (Claude 2.1.337, picker path), never a mix
 // A user status line (free content, claude-tui.md section 1) may sit between the box's lower rule and the mode line.
 // shortcut: at most STATUS_ROWS such rows are skipped; a taller status line leaves a real nudge unrecognised. Upgrade when one is seen.
 const STATUS_ROWS = 3;
@@ -139,14 +139,27 @@ export function nudgeFooterAt(texts, end = blockEnd(texts)) {
 }
 
 /**
+ * Index of the footer row of a dialog that REPLACES Claude's input box, else -1 (R8B, 0.6.0; the "Switch model?" question on the picker path of Claude 2.1.337):
+ * the last non-blank row of the block (from `end`, as footerAboveBox) reads NUDGE_FOOTER exactly. Nothing is drawn under it: no input box, no mode line, no text,
+ * so any row under the footer (a box, a mode line, a subagent list) is no match. Only modelDialogAt uses it; the nudge keeps its box-above anchor alone.
+ */
+function footerLastRow(texts, end) {
+  const x = skipBlank(texts, Math.min(end, texts.length - 1));
+  return x >= 0 && NUDGE_FOOTER.test(plain(texts[x])) ? x : -1;
+}
+
+/**
  * "Switch model?" (R8, 0.6.0), or null: `{ foot, title, rule }`, the row indexes of its footer, its title and the rule row right above the title (-1 when the
- * previous non-blank row is not a plain rule). The same anchor as the nudge's (footerAboveBox), and then a row that reads `Switch model?` within MODEL_SPAN
- * non-blank rows above the footer; the nearest one wins. The rule is NOT part of the recognition: a dialog whose rule is missing is still a dialog (the footer
- * ends there, every other reader fails closed) and src/dialog.js reads it as unreadable. Whether the dialog is READ (exactly one title on the screen, the rule,
- * the body, the options) is src/dialog.js's business.
+ * previous non-blank row is not a plain rule: two or more U+2500 or two or more U+2594, not a mix). Two anchors for the footer, the box-above one first and
+ * unchanged: the nudge's (footerAboveBox: the question is drawn above Claude's input box) or, when that finds none, the screen's last non-blank row
+ * (footerLastRow: R8B, the question replaces the input box, nothing under it). Then a row that reads `Switch model?` within MODEL_SPAN non-blank rows above the
+ * footer; the nearest one wins. The rule is NOT part of the recognition: a dialog whose rule is missing is still a dialog (the footer ends there, every other
+ * reader fails closed) and src/dialog.js reads it as unreadable. Whether the dialog is READ (exactly one title on the screen, the rule, the body, the options,
+ * which may be one at a small pane: `numbers`) is src/dialog.js's business.
  */
 export function modelDialogAt(texts, end = blockEnd(texts)) {
-  const foot = footerAboveBox(texts, end);
+  let foot = footerAboveBox(texts, end);
+  if (foot < 0) foot = footerLastRow(texts, end);
   if (foot < 0) return null;
   let t = skipBlank(texts, foot - 1);
   for (let seen = 0; t >= 0 && seen < MODEL_SPAN; seen += 1, t = skipBlank(texts, t - 1)) {

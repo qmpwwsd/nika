@@ -207,13 +207,15 @@ function screenOf(w) {
     case 'prompt': return pane(PERMISSION.map(line));
     case 'exit': return pane([line('⏺ Done planning.'), [], line(`  ${'─'.repeat(116)}`), line('   Exit plan mode?'), [], line('    Claude wants to exit plan mode'), [], line('    ❯ 1. Yes, and switch to default (ask each time) for this session'), line('      2. No')]);
     case 'model': { // R8 (0.6.0): "Switch model?", the nudge's footer above the input box, a rule row over the title; every word synthetic
-      const box = boxRows({ cols: w.cols, lines: [''], insert: w.vim });
+      // R8B (0.6.0): `inPlace` is the picker path of Claude 2.1.337: the question REPLACES the input box (the footer is the screen's last row, no box and no mode line
+      // under it) and its rule row is made of U+2594; `noOpt2` leaves option 2 undrawn, as a 16-row pane does.
+      const box = w.inPlace ? { rows: [] } : boxRows({ cols: w.cols, lines: [''], insert: w.vim });
       const para = (t) => wrap(t, w.cols - 4, w.cols - 4).map((r) => line(`  ${r}`));
       return pane([
-        line('\u23fa All done.'), [], ...(w.noRule ? [] : [[span('\u2500'.repeat(w.cols), ACC)]]), [span('  Switch model?', { b: true, fg: 153 })],
+        line('\u23fa All done.'), [], ...(w.noRule ? [] : [[span((w.inPlace ? '\u2594' : '\u2500').repeat(w.cols), ACC)]]), [span('  Switch model?', { b: true, fg: 153 })],
         ...para('Your next response will be slower and use more tokens'), [],
         ...para(`This conversation is cached for the current model. Switching to ${w.model.name} means the full history gets re-read.`), [],
-        line(`  ${ptr(w.mf === 1)} 1. Yes, switch to ${w.model.name}`), line(`  ${ptr(w.mf === 2)} 2. No, go back`), [],
+        line(`  ${ptr(w.mf === 1)} 1. Yes, switch to ${w.model.name}`), ...(w.noOpt2 ? [] : [line(`  ${ptr(w.mf === 2)} 2. No, go back`)]), [],
         [span('  Enter to confirm \u00b7 Esc to cancel', { fg: 246, i: true })], ...box.rows,
       ]);
     }
@@ -370,7 +372,7 @@ function key(w, name) {
 /**
  * dialogWorld(opts) builds the pane. Fields (all can be changed by a test between keys):
  *   phase    'ask' | 'review' | 'plan' | 'prompt' | 'exit' | 'nudge' | 'model' | 'idle' (a closed dialog leaves 'idle' and `result`)
- *   mf, model  the "Switch model?" confirmation's focus (1 or 2) and its { name } (default 'model-alpha'); digit 1 closes it as 'switched', 2 as 'kept' (a fake: nothing real is answered); `noRule` leaves out the rule row over the title (the dialog is then on screen and not read)
+ *   mf, model  the "Switch model?" confirmation's focus (1 or 2) and its { name } (default 'model-alpha'); digit 1 closes it as 'switched', 2 as 'kept' (a fake: nothing real is answered); `noRule` leaves out the rule row over the title (the dialog is then on screen and not read); `inPlace` draws it as Claude 2.1.337 does on the picker path (no input box under the footer, a U+2594 rule row, R8B) and `noOpt2` leaves option 2 undrawn (a 16-row pane)
  *   tabs     the form (TAB.project by default); i the current tab; focus the focused slot (1..k, k+1 the text row, 'button', k+2 chat)
  *   rf, pf   the review's and the plan's focus; plan { labels, prose, text }
  *   v328     the Review is drawn the way Claude Code 2.1.328 does: no `Ready to submit your answers?` row (default: the 2.1.326 shape)

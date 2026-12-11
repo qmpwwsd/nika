@@ -2218,3 +2218,80 @@ describe('answerDialog: the "Switch model?" confirmation (R8)', () => {
     safe(decline, { escape: true });
   });
 });
+
+// ---- R8B (0.6.0): the same question drawn IN PLACE of the input box (Claude 2.1.337, the picker path): the footer is the screen's last row, the rule row is U+2594. Still the
+// fake only: no test answers a real Claude, no digit or Enter goes to a real pane.
+describe('answerDialog: the "Switch model?" confirmation drawn in place of the input box (R8B)', () => {
+  test('(+) it is read, and a choice goes as its digit and nothing else, on either focus: 1 closes the fake as switched, 2 as kept', async () => {
+    const one = dialogWorld({ phase: 'model', inPlace: true });
+    assert.equal(one.read().title, 'Switch model?');
+    ok(await one.answer({ choice: 1 }), 'chosen', 1);
+    assert.deepEqual(one.keysLog(), ['text:1']);
+    assert.equal(one.result, 'switched');
+    safe(one);
+    const two = dialogWorld({ phase: 'model', inPlace: true, mf: 2 });
+    ok(await two.answer({ choice: 2 }), 'chosen', 1);
+    assert.deepEqual(two.keysLog(), ['text:2']);
+    assert.equal(two.result, 'kept');
+    safe(two);
+    for (const w of [one, two]) assert.ok(!w.keysLog().some((k) => k.includes('Enter')), 'no Enter');
+  });
+
+  test('(+) a Decline goes as Escape and nothing else', async () => {
+    const w = dialogWorld({ phase: 'model', inPlace: true });
+    ok(await w.answer({ cancel: true }), 'declined', 1);
+    assert.deepEqual(w.keysLog(), ['Escape']);
+    assert.equal(w.result, 'declined');
+    safe(w, { escape: true });
+  });
+
+  test('(−) Send\'s Enter refuses it with 409 prompt-open and the commands with 409, and no key goes out (an Enter would confirm "Yes")', async () => {
+    for (const state of ['attn', 'idle']) { // the registry may say anything: the screen decides
+      const w = dialogWorld({ phase: 'model', inPlace: true, state });
+      assert.deepEqual(code(await w.ctl.submit('%2', {})), [409, 'prompt-open'], state);
+      assert.equal((await w.ctl.runCommand('%2', '/model model-beta')).status, 409, state);
+      assert.deepEqual(w.log, [], `${state}: no key at all`);
+    }
+  });
+
+  test('(−) at 16 rows option 2 is not drawn: the dialog is unreadable (`numbers`) and still a dialog on screen, so Send, the commands and every answer refuse and no key goes out', async () => {
+    const w = dialogWorld({ phase: 'model', inPlace: true, noOpt2: true });
+    assert.deepEqual(w.read(), { unreadable: 'numbers', kind: null });
+    assert.deepEqual(code(await w.ctl.submit('%2', {})), [409, 'prompt-open']);
+    assert.equal((await w.ctl.runCommand('%2', '/model model-beta')).status, 409);
+    assert.deepEqual(code(await w.answer({ sig: '0123456789abcdef', choice: 1 })), [409, 'dialog-unread']);
+    assert.deepEqual(code(await w.answer({ sig: '0123456789abcdef', cancel: true })), [409, 'dialog-unread']);
+    assert.deepEqual(w.log, [], 'no key at all');
+  });
+
+  test('(+) after the one key the screen may be a boxless menu with no dialog, no input box and no mode line (Claude back at its picker): 200 for Decline and for either digit, exactly one key, nothing after it', async () => {
+    const menu = (cols) => ({
+      rows: [[span('\u23fa All done.')], [], [span('\u2594'.repeat(cols))], [span('  Select alpha', { b: true })], [], [span('  \u276f 1. model-alpha')], [span('    2. model-beta')], [], [span('  arrows move \u00b7 Enter picks \u00b7 Esc goes back')]],
+      cursor: { x: 0, y: 0, visible: true }, cols,
+    });
+    for (const [name, opts, body, done, keys] of [['decline', {}, { cancel: true }, 'declined', ['Escape']], ['no', { mf: 2 }, { choice: 2 }, 'chosen', ['text:2']], ['yes', {}, { choice: 1 }, 'chosen', ['text:1']]]) {
+      const w = dialogWorld({ phase: 'model', inPlace: true, ...opts, onKey: (n, world) => { world.screen = () => menu(world.cols); } });
+      ok(await w.answer(body), done, 1);
+      assert.deepEqual(w.keysLog(), keys, name);
+      safe(w, { escape: body.cancel === true });
+    }
+  });
+
+  test('(−) a row under the footer is no dialog: Send\'s Enter is refused by the generic road (409 screen-unclear), a command 409, no key (and no card)', async () => {
+    const w = dialogWorld({ phase: 'model', inPlace: true });
+    const base = w.screen;
+    w.screen = () => { const s = base(); return { ...s, rows: [...s.rows, [span('  a row under the footer')]] }; };
+    assert.equal(w.read(), null, 'not read: not a dialog to nika');
+    assert.deepEqual(code(await w.ctl.submit('%2', {})), [409, 'screen-unclear']);
+    assert.equal((await w.ctl.runCommand('%2', '/model model-beta')).status, 409);
+    assert.deepEqual(w.log, [], 'no key at all');
+  });
+
+  test('(−) with no rule row over the title it is a dialog nika cannot read: refused, nothing sent', async () => {
+    const w = dialogWorld({ phase: 'model', inPlace: true, noRule: true });
+    assert.deepEqual(w.read(), { unreadable: 'layout', kind: null });
+    assert.deepEqual(code(await w.ctl.submit('%2', {})), [409, 'prompt-open']);
+    assert.deepEqual(code(await w.answer({ sig: '0123456789abcdef', choice: 1 })), [409, 'dialog-unread']);
+    assert.deepEqual(w.log, [], 'no key at all');
+  });
+});
