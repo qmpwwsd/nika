@@ -1927,7 +1927,7 @@ Keyboard: a Tab stop before the textarea; Enter or Space toggles and leaves focu
 
 ### 9.7 Command palette
 
-A list that opens above the message box (absolute, anchored to the box's left and right edges, opens upward, `--elev-2`, `--line-strong` edge, `--r-md`, max-height 360 px, scrolls).
+A list that opens above the message box (absolute, anchored to the box's left and right edges, opens upward, `--elev-2`, `--line-strong` edge, `--r-md`, max-height 360 px, scrolls). Its height is the smaller of 360 px and the room above the box (the box's top less the heading and note rows, a 6 px gap and a 12 px margin, never under 96 px; `--pal-room`), so the heading stays on screen unless that 96 px floor applies. The room is recomputed on each keystroke, on a resize of the session column and when the live box changes height.
 
 Opens when the message box starts with `/` and the text after it has no whitespace (`paletteQuery`), or from the **Commands** button (`i-cmd` ghost icon button inside the box, before Send; `aria-label="Commands (/)"`; with an empty box it inserts `/` and opens; with text in the box it is aria-disabled, `title` "Empty the message box to pick a command"). **Never while Shell is on**: a `/` there is shell text, and the Commands button is aria-disabled with `title` "Turn Shell off to pick a command".
 

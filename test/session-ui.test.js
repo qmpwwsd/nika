@@ -1096,6 +1096,95 @@ describe('command palette wiring (spec 9.7, Task 11)', () => {
     assert.match(fnOf('function renderArgHint()'), /PL\.argFor/);
   });
 
+  // ---- the room above the box (--pal-room, spec 9.7): the list never reaches above the window top ----------------------------------------
+  /** The page's own palette functions run in a vm with the palette's few elements faked. `top` is the message box's top edge (its .inbox). */
+  const roomRig = ({ top = 302.8, heading = 36, note = 0, open = false } = {}) => {
+    const r = { top, heading, note, props: [] };
+    const plain = () => ({ hidden: false, textContent: '', children: [], replaceChildren() {}, getBoundingClientRect: () => ({ top: 0, height: 0 }) });
+    const pal = Object.assign(plain(), {
+      style: { setProperty: (k, v) => r.props.push([k, v]) },
+      parentElement: { getBoundingClientRect: () => ({ top: r.top, height: 0 }) },
+      querySelector: (sel) => (sel === '.pal-h' ? { getBoundingClientRect: () => ({ top: 0, height: r.heading }) } : null),
+    });
+    const noteEl = Object.assign(plain(), { hidden: true, getBoundingClientRect: () => ({ top: 0, height: r.note }) });
+    const els = { pal, 'pal-note': noteEl };
+    const ctx = {
+      PL: { open, shown: [], active: -1, said: null, at: null, busy: false },
+      S: { on: false }, composer: () => ({ value: '/co', setAttribute() {}, removeAttribute() {} }),
+      $: (id) => els[id] ?? plain(), paletteQuery: paletteQueryReal, paletteView: () => ({ items: [], head: '', note: '', say: '' }),
+      optionEl: () => null, setActive() {}, sayPalette() {}, shouldFetch: () => false, loadCommands() {}, closePalette() {}, Date,
+    };
+    const api = vm.runInNewContext(`${['function setPalRoom()', 'function palRoomIfOpen()', 'function renderPalette(', 'function syncPalette()'].map(fnOf).join('\n')}; ({ setPalRoom, palRoomIfOpen, renderPalette, syncPalette })`, ctx);
+    return { r, ...api };
+  };
+
+  test('(+) the list cap reads --pal-room: min(360px, 50vh, max(96px, var(--pal-room, 360px))) after the 0.6 declaration, which the pin above still reads', () => {
+    const body = /\.pal-l\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    assert.deepEqual([...body.matchAll(/max-height:\s*([^;]+);/g)].map((m) => m[1].trim()), ['min(360px, 50vh)', 'min(360px, 50vh, max(96px, var(--pal-room, 360px)))']);
+  });
+
+  test('(+) opening the palette writes --pal-room from the message box: its top less the heading, a 6 px gap and a 12 px margin, rounded down', () => {
+    const rig = roomRig({ top: 302.8, heading: 36, open: false });
+    rig.syncPalette();
+    assert.deepEqual(rig.r.props, [['--pal-room', '248px']]);
+  });
+
+  test('(+) the room is clamped to 96 to 360 px: a taller room is written as 360, a short one as 96, and a shown note row counts', () => {
+    const tall = roomRig({ top: 600 });
+    tall.syncPalette();
+    assert.deepEqual(tall.r.props, [['--pal-room', '360px']]);
+    const short = roomRig({ top: 140 });
+    short.syncPalette();
+    assert.deepEqual(short.r.props, [['--pal-room', '96px']]);
+    const noted = roomRig({ top: 302.8, note: 20 });
+    noted.syncPalette();
+    assert.deepEqual(noted.r.props, [['--pal-room', '228px']]);
+  });
+
+  test('(+) a resize while the palette is open recomputes the room from the box\'s new top', () => {
+    const rig = roomRig({ top: 302.8, heading: 36, open: true });
+    rig.palRoomIfOpen();
+    rig.r.top = 200;
+    rig.palRoomIfOpen();
+    assert.deepEqual(rig.r.props, [['--pal-room', '248px'], ['--pal-room', '146px']]);
+  });
+
+  test('(−) a closed palette writes nothing, and closing clears nothing', () => {
+    const rig = roomRig({ top: 302.8, open: false });
+    rig.palRoomIfOpen();
+    assert.deepEqual(rig.r.props, []);
+    assert.doesNotMatch(fnOf('function closePalette()'), /pal-room/);
+  });
+
+  test('(−) the room is written only through setProperty: no style attribute, no style.top, no cssText, and one --pal-room in the page code', () => {
+    const room = fnOf('function setPalRoom()');
+    assert.match(room, /pal\.style\.setProperty\('--pal-room', `\$\{Math\.min\(360, Math\.max\(96, Math\.floor\(room\)\)\)\}px`\);/);
+    assert.deepEqual(findSinks(room), []);
+    assert.doesNotMatch(room, /style\.top|style\.cssText|setAttribute\('style'|style=/);
+    assert.equal([...src.matchAll(/--pal-room/g)].length, 1, 'named once in the page code');
+  });
+
+  test('(+) renderPalette sets the room after the note and the list are shown or hidden, and before the active row scrolls into view', () => {
+    const rp = fnOf('function renderPalette(');
+    const at = rp.indexOf('setPalRoom();');
+    assert.ok(at > 0, 'renderPalette sets the room');
+    assert.ok(at > rp.indexOf('note.hidden = '), 'after the note row');
+    assert.ok(at > rp.indexOf('ul.hidden = '), 'after the list');
+    assert.ok(at < rp.indexOf('setActive('), 'before the active row scrolls');
+  });
+
+  test('(+) the column observer in wireTabs calls palRoomIfOpen first, so a window resize moves the room; there is still one window resize listener', () => {
+    assert.match(fnOf('function wireTabs()'), /new ResizeObserver\(\(\) => \{\s*palRoomIfOpen\(\);/);
+    assert.equal([...src.matchAll(/addEventListener\('resize'/g)].length, 1);
+  });
+
+  test('(+) wireTabs observes #sess-col and #term on the same observer, and the page still builds exactly two ResizeObservers', () => {
+    const body = fnOf('function wireTabs()');
+    assert.match(body, /const ro = new ResizeObserver\(\(\) => \{/);
+    assert.match(body, /ro\.observe\(\$\('sess-col'\)\);\s*ro\.observe\(\$\('term'\)\);/);
+    assert.equal([...src.matchAll(/new ResizeObserver\(/g)].length, 2);
+  });
+
   test('(−) palette.js is imported by name, and session.js never builds the command text by hand', () => {
     assert.match(JS['session.js'], /import \{[^}]*\bpaletteQuery\b[^}]*\} from '\.\/palette\.js';/);
     assert.doesNotMatch(src, /`\/\$\{c\.name\} `|'\/' \+ c\.name/);
@@ -15636,7 +15725,7 @@ describe('0.6.0 (NAV): the session sidebar and the column split rule', () => {
   // -- wireTabs: the tab roles follow the column (2.5)
 
   const tabsRig = ({ col = 1200, ro = true } = {}) => {
-    const log = { roles: [], observed: [], cb: null };
+    const log = { roles: [], observed: [], cb: null, room: 0 };
     const els = {};
     const node = (id) => ({
       id, attrs: {}, dataset: {}, listeners: {}, tabIndex: 0,
@@ -15644,13 +15733,15 @@ describe('0.6.0 (NAV): the session sidebar and the column split rule', () => {
       removeAttribute(k) { delete this.attrs[k]; if (k === 'role') log.roles.push([id, null]); },
       addEventListener(t, f) { this.listeners[t] = f; }, focus() {},
     });
-    for (const id of ['tab-term', 'tab-hist', 'split', 'sess-term', 'sess-hist']) els[id] = node(id);
+    for (const id of ['tab-term', 'tab-hist', 'split', 'sess-term', 'sess-hist', 'term']) els[id] = node(id); // term: the live box, observed with the column
     els['sess-col'] = { clientWidth: col };
-    const ctx = { $: (id) => els[id] ?? null, innerWidth: col > 1000 ? 800 : 1600, window: {} }; // no matchMedia: a window test would throw
+    const ctx = { $: (id) => els[id] ?? null, innerWidth: col > 1000 ? 800 : 1600, window: {}, palRoomIfOpen() { log.room++; } }; // no matchMedia: a window test would throw; the palette's room is counted here (no palette in this rig)
     if (ro) ctx.ResizeObserver = class { constructor(cb) { log.cb = cb; } observe(el) { log.observed.push(el); } };
     const { wireTabs } = mk(['function wireTabs()'], ctx, NARROW_COL());
     const resize = (w) => { els['sess-col'].clientWidth = w; log.cb?.([]); };
-    return { wireTabs, els, log, resize };
+    // the callback takes no argument: a change of #term runs it only when #term is observed
+    const fireTerm = () => { if (log.observed.includes(els.term)) log.cb?.([]); };
+    return { wireTabs, els, log, resize, fireTerm };
   };
   const WIDE = [['sess-term', null], ['sess-hist', null]];
   const TABS = [['sess-term', 'tabpanel'], ['sess-hist', 'tabpanel']];
@@ -15659,7 +15750,7 @@ describe('0.6.0 (NAV): the session sidebar and the column split rule', () => {
     const wide = tabsRig({ col: 1001 });
     wide.wireTabs();
     assert.deepEqual(wide.log.roles, WIDE);
-    assert.deepEqual(wide.log.observed, [wide.els['sess-col']]);
+    assert.deepEqual(wide.log.observed, [wide.els['sess-col'], wide.els.term]);
     const narrow = tabsRig({ col: 1000 });
     narrow.wireTabs();
     assert.deepEqual(narrow.log.roles, TABS);
@@ -15678,6 +15769,23 @@ describe('0.6.0 (NAV): the session sidebar and the column split rule', () => {
     assert.deepEqual(r.log.roles, [], 'still narrow');
     r.resize(1001);
     assert.deepEqual(r.log.roles, WIDE);
+  });
+
+  test('(+) the column observer calls palRoomIfOpen once per callback, so an open list takes its room on a column resize', () => {
+    const r = tabsRig({ col: 1200 });
+    r.wireTabs();
+    assert.equal(r.log.room, 0, 'nothing is called at start');
+    r.log.cb();
+    assert.equal(r.log.room, 1);
+  });
+
+  test('(+) a change of #term alone runs the same callback once: an open list takes its new room, and no role changes', () => {
+    const r = tabsRig({ col: 1200 });
+    r.wireTabs();
+    r.log.roles.length = 0;
+    r.fireTerm();
+    assert.equal(r.log.room, 1, 'the live box changed height with no column resize');
+    assert.deepEqual(r.log.roles, [], 'the width did not change, so no role does');
   });
 
   test('(\u2212) without ResizeObserver wireTabs sets the roles once and does not throw', () => {

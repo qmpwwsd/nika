@@ -264,7 +264,7 @@ button.fit:hover, button.fit[aria-expanded="true"] { border-color: currentColor;
 .pal-k { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--text-muted); }
 .pal-k kbd + kbd { margin-left: -1px; }
 .pal-note { margin: 0; padding: 10px 12px; color: var(--text-muted); font-size: var(--fs-small); overflow-wrap: anywhere; }
-.pal-l { position: relative; list-style: none; margin: 0; padding: 4px 0; max-height: min(360px, 50vh); overflow: auto; }
+.pal-l { position: relative; list-style: none; margin: 0; padding: 4px 0; max-height: min(360px, 50vh); max-height: min(360px, 50vh, max(96px, var(--pal-room, 360px))); overflow: auto; }   /* 0.6.0 (PAL): the second cap adds the room above the message box (--pal-room, set by session.js; spec 9.7); the first is the fallback for an engine that rejects it */
 .pal-o { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 12px; padding: 6px 10px 6px 12px; border-left: 3px solid transparent; cursor: pointer; }
 .pal-o:hover { background: var(--surface-2); }
 .pal-o[aria-selected="true"] { background: var(--accent-soft); border-left-color: var(--accent); }

@@ -3090,8 +3090,22 @@ function renderPalette(keep = null) {
   const ul = $('palette');
   ul.replaceChildren(...v.items.map(optionEl));
   ul.hidden = v.items.length === 0;
+  setPalRoom(); // the note and the list are shown now: the room is worked out before the active row scrolls into view
   setActive(v.items.length === 0 ? -1 : Math.max(0, v.items.findIndex((c) => c.name === keep)));
   sayPalette(v.say);
+}
+
+/** The room above the message box for the list (spec 9.7), so the heading never leaves the window's top. The palette hangs from .inbox (position: relative): the room is the box's top less the heading and the note row, a 6 px gap and a 12 px margin, and the list is 96 to 360 px of it. */
+function setPalRoom() {
+  const pal = $('pal');
+  const above = pal.querySelector('.pal-h').getBoundingClientRect().height + $('pal-note').getBoundingClientRect().height;
+  const room = pal.parentElement.getBoundingClientRect().top - above - 6 - 12;
+  pal.style.setProperty('--pal-room', `${Math.min(360, Math.max(96, Math.floor(room)))}px`);
+}
+
+/** The column moved or the window was resized: an open list takes its new room. A closed list has none to set. */
+function palRoomIfOpen() {
+  if (PL.open) setPalRoom();
 }
 
 function closePalette() {
@@ -3474,12 +3488,15 @@ function wireTabs() {
   };
   // 0.6.0 (NAV): the column's width decides (design 2.5); a sidebar toggle resizes the column without resizing the window
   if (typeof ResizeObserver === 'function') {
-    new ResizeObserver(() => {
+    const ro = new ResizeObserver(() => {
+      palRoomIfOpen(); // a resize of the column moves the message box: an open list takes its new room
       const now = narrowCol();
       if (now === narrow) return;
       narrow = now;
       roles();
-    }).observe($('sess-col'));
+    });
+    ro.observe($('sess-col'));
+    ro.observe($('term')); // the live box moves with no keystroke and no column resize (its hug): an open list follows it
   }
   roles();
 }
