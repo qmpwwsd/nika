@@ -181,17 +181,40 @@ fn inline_modules<'a>(t: &[(usize, &'a str)]) -> Vec<Vec<&'a str>> {
     out
 }
 
-/// `path` with a leading `self` or `super` replaced by what it names inside `module`.
-fn absolute(module: &[&str], path: &str) -> String {
+/// A child module that a file declares, with the inline modules around the declaration.
+type Child<'a> = (Vec<&'a str>, &'a str);
+
+/// The `mod name;` and `mod name { … }` declarations of the whole file, wherever they stand.
+fn child_modules<'a>(t: &[(usize, &'a str)], inline: &[Vec<&'a str>]) -> Vec<Child<'a>> {
+    let declares = |&i: &usize| {
+        let raw = i.checked_sub(1).is_some_and(|j| text(t, j) == "#");
+        text(t, i) == "mod"
+            && !raw
+            && is_name(text(t, i + 1))
+            && matches!(text(t, i + 2), ";" | "{")
+    };
+    let found = (0..t.len()).filter(declares);
+    found.map(|i| (inline[i].clone(), text(t, i + 1))).collect()
+}
+
+/// `path` with a leading `self`, `super` or child module replaced by what it names. `module` is the
+/// file's module path, `inline` the modules around the statement and `children` the modules that
+/// the file declares: only one declared in the module of the statement is in scope there.
+fn absolute(module: &[&str], inline: &[&str], children: &[Child<'_>], path: &str) -> String {
     let (names, alias) = path.split_at(path.find(' ').unwrap_or(path.len()));
-    let mut base = module.to_vec();
+    let mut base = [module, inline].concat();
     let mut segments = names.split("::").peekable();
     if segments.next_if_eq(&"self").is_none() {
-        if segments.peek() != Some(&"super") {
+        let in_scope = |first: &&str| {
+            let here = |(scope, name): &Child<'_>| scope == inline && name == first;
+            children.iter().any(here)
+        };
+        if segments.peek() == Some(&"super") {
+            while segments.next_if_eq(&"super").is_some() {
+                base.pop();
+            }
+        } else if !segments.peek().is_some_and(in_scope) {
             return path.to_owned();
-        }
-        while segments.next_if_eq(&"super").is_some() {
-            base.pop();
         }
     }
     base.extend(segments);
@@ -200,18 +223,19 @@ fn absolute(module: &[&str], path: &str) -> String {
 
 /// Every path of every `use` statement (braces, `self` and `as` flattened; an alias stays as
 /// ` as name`), with the line of the statement. `extern crate a as b;` counts as `use a as b;`.
-/// `self` and `super` are resolved from `module`, the file's module path, plus the inline modules
-/// around the statement.
+/// `self`, `super` and the child modules that the file declares are resolved from `module`, the
+/// file's module path, plus the inline modules around the statement.
 pub(crate) fn use_paths(code: &str, module: &[&str]) -> Vec<(usize, String)> {
     let t = tokens(code);
     let inline = inline_modules(&t);
+    let children = child_modules(&t, &inline);
     let mut out = Vec::new();
     for (i, &(line, _)) in t.iter().enumerate() {
         if starts_use(&t, i) {
             let mut leaves = Vec::new();
             tree(&t, &mut (i + 1), "", &mut leaves);
-            let from = [module, &inline[i]].concat();
-            out.extend(leaves.iter().map(|path| (line, absolute(&from, path))));
+            let resolve = |path: &String| absolute(module, &inline[i], &children, path);
+            out.extend(leaves.iter().map(|path| (line, resolve(path))));
         }
     }
     out
@@ -275,10 +299,11 @@ fn join(prefix: &str, name: &str) -> String {
 }
 
 /// Every path of two or more segments outside `use` statements, with its line. A leading `::` is
-/// dropped, and `self` and `super` are resolved as in [`use_paths`].
+/// dropped, and `self`, `super` and child modules are resolved as in [`use_paths`].
 pub(crate) fn qualified_paths(code: &str, module: &[&str]) -> Vec<(usize, String)> {
     let t = tokens(code);
     let inline = inline_modules(&t);
+    let children = child_modules(&t, &inline);
     let mut out = Vec::new();
     let mut i = 0;
     while i < t.len() {
@@ -293,8 +318,7 @@ pub(crate) fn qualified_paths(code: &str, module: &[&str]) -> Vec<(usize, String
             }
             if end > i {
                 let path: String = t[i..=end].iter().map(|token| token.1).collect();
-                let from = [module, &inline[i]].concat();
-                out.push((t[i].0, absolute(&from, &path)));
+                out.push((t[i].0, absolute(module, &inline[i], &children, &path)));
                 i = end;
             }
         }

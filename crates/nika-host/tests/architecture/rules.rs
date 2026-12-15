@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::scan;
+use crate::{manifest, scan};
 
 /// One broken rule.
 #[derive(Debug)]
@@ -217,26 +217,59 @@ fn paths_where(
     out
 }
 
-/// A domain does no I/O: no OS part of `std`, no clock, no platform or Claude crate, and none of
-/// the I/O parts of `shared`.
+/// The OS parts of `std`, by their full paths: the environment, files, the network, processes,
+/// threads, the standard streams and the hasher's random seed. The rest of `std::io` (`Read`,
+/// `Write`, `ErrorKind`, `Cursor`, …) is free everywhere. [`reaches_os`] also finds the streams and
+/// the seed behind a module import, by their last segments.
+const OS_PATHS: [&str; 10] = [
+    "std::env",
+    "std::fs",
+    "std::os",
+    "std::net",
+    "std::process",
+    "std::thread",
+    "std::io::stdin",
+    "std::io::stdout",
+    "std::io::stderr",
+    "std::hash::RandomState",
+];
+
+/// What a domain may not use on top of [`OS_PATHS`]: the platform and Claude crates and the I/O
+/// parts of `shared`.
+const DOMAIN_NEVER: [&str; 5] = [
+    "nika_platform",
+    "nika_claude",
+    "crate::shared::server",
+    "crate::shared::log",
+    "crate::shared::instance",
+];
+
+/// `path` reads the clock, `Instant::now` or `SystemTime::now`, however it is imported.
+fn reads_clock(path: &str) -> bool {
+    let clock = |w: &[&str]| matches!(w, ["SystemTime" | "Instant", "now"]);
+    segments(path).windows(2).any(clock)
+}
+
+/// `path` names a standard stream (`io::stdin`, `io::stdout`, `io::stderr`) or the hasher's
+/// `RandomState` by its last segments, whatever module it is imported through: `use std::io;`
+/// and `use std::collections::hash_map;` are free, so the full paths of [`OS_PATHS`] would miss
+/// `io::stdout()` and `hash_map::RandomState::new()`.
+fn reads_stream_or_seed(path: &str) -> bool {
+    let stream = |w: &[&str]| matches!(w, ["io", "stdin" | "stdout" | "stderr"]);
+    let names = segments(path);
+    names.windows(2).any(stream) || names.contains(&"RandomState")
+}
+
+/// `path` reaches the OS: one of [`OS_PATHS`], the clock, a standard stream or the random seed.
+fn reaches_os(path: &str) -> bool {
+    under_any(path, &OS_PATHS) || reads_clock(path) || reads_stream_or_seed(path)
+}
+
+/// A domain does no I/O: nothing of the OS, no platform or Claude crate, and none of the I/O parts
+/// of `shared`.
 fn domain_purity(sources: &[Source]) -> Vec<Violation> {
-    const NEVER: [&str; 11] = [
-        "std::env",
-        "std::fs",
-        "std::os",
-        "std::net",
-        "std::process",
-        "std::thread",
-        "nika_platform",
-        "nika_claude",
-        "crate::shared::server",
-        "crate::shared::log",
-        "crate::shared::instance",
-    ];
     paths_where(sources, "domain-purity", |s, path| {
-        let clock = |w: &[&str]| matches!(w, ["SystemTime" | "Instant", "now"]);
-        s.layer() == Some("domain")
-            && (under_any(path, &NEVER) || segments(path).windows(2).any(clock))
+        s.layer() == Some("domain") && (reaches_os(path) || under_any(path, &DOMAIN_NEVER))
     })
 }
 
@@ -246,6 +279,16 @@ fn may_use(layer: &str) -> &'static [&'static str] {
         "api" => &["app", "domain"],
         "app" | "infra" => &["domain"],
         _ => &[],
+    }
+}
+
+/// `path` goes to `feature`'s own facade (`crate::features::<feature>` or something of it that is
+/// not a layer). The facade may re-export any layer, so it would hide the direction.
+fn own_facade(feature: &str, path: &str) -> bool {
+    match segments(path).as_slice() {
+        ["crate", "features", owner] => *owner == feature,
+        ["crate", "features", owner, name, ..] => *owner == feature && !LAYERS.contains(name),
+        _ => false,
     }
 }
 
@@ -261,7 +304,9 @@ fn layer_direction(sources: &[Source]) -> Vec<Violation> {
                     && *other != layer && !may_use(layer).contains(other)
         );
         let outer = ["nika_platform", "nika_claude", "nika_screen"];
-        inward || (matches!(layer, "app" | "api") && under_any(path, &outer))
+        inward
+            || own_facade(feature, path)
+            || (matches!(layer, "app" | "api") && under_any(path, &outer))
     })
 }
 
@@ -318,10 +363,10 @@ fn shared_below_features(sources: &[Source]) -> Vec<Violation> {
     })
 }
 
+/// The kernel and the screen are as pure as a domain: nothing of the OS.
 fn kernel_screen_purity(sources: &[Source]) -> Vec<Violation> {
     paths_where(sources, "kernel-screen-purity", |s, path| {
-        matches!(s.krate.as_str(), "nika-kernel" | "nika-screen")
-            && under_any(path, &["std::fs", "std::net", "std::process"])
+        matches!(s.krate.as_str(), "nika-kernel" | "nika-screen") && reaches_os(path)
     })
 }
 
@@ -343,27 +388,17 @@ fn manifest_path(krate: &str) -> PathBuf {
     Path::new("crates").join(krate).join("Cargo.toml")
 }
 
-/// Every line of a crate's manifest, with its number and the name of its table.
-fn manifest(root: &Path, krate: &str) -> Vec<(usize, String, String)> {
+/// The text of a crate's manifest.
+fn manifest_text(root: &Path, krate: &str) -> String {
     // A manifest that cannot be read has no lints table, which `crate_lints` reports.
-    let text = fs::read_to_string(root.join(manifest_path(krate))).unwrap_or_default();
-    let mut table = String::new();
-    let mut out = Vec::new();
-    for (n, line) in text.lines().enumerate() {
-        let line = line.split('#').next().unwrap_or_default().trim();
-        if let Some(name) = line.strip_prefix('[') {
-            name.trim_end_matches(']').clone_into(&mut table);
-        }
-        out.push((n + 1, table.clone(), line.to_owned()));
-    }
-    out
+    fs::read_to_string(root.join(manifest_path(krate))).unwrap_or_default()
 }
 
 fn crate_lints(root: &Path, crates: &[String]) -> Vec<Violation> {
     let inherits = |krate: &&String| {
-        manifest(root, krate)
-            .iter()
-            .any(|(_, table, line)| table == "lints" && line.replace(' ', "") == "workspace=true")
+        let text = manifest_text(root, krate);
+        let mut lines = manifest::lines(&text);
+        lines.any(|(_, table, line)| table == "lints" && line.replace(' ', "") == "workspace=true")
     };
     let without = crates.iter().filter(|krate| !inherits(krate));
     let report = |krate: &String| {
@@ -393,37 +428,9 @@ fn forbid_unsafe(sources: &[Source], crates: &[String]) -> Vec<Violation> {
     out
 }
 
-/// The `package = "…"` of a dependency line.
-fn renamed(line: &str) -> Option<&str> {
-    line.split(['{', ',']).find_map(|pair| {
-        let value = pair.trim().strip_prefix("package")?.trim_start();
-        value.strip_prefix('=')?.split('"').nth(1)
-    })
-}
-
-/// The package a manifest line declares as a dependency of shipped code.
-fn dependency<'a>(table: &'a str, line: &'a str) -> Option<&'a str> {
-    // `[dependencies.name]`, also below `[target.….`.
-    let own_table = table
-        .strip_prefix("dependencies.")
-        .or_else(|| table.split_once(".dependencies.").map(|(_, name)| name));
-    let listed = table == "dependencies" || table.ends_with(".dependencies");
-    if own_table.is_none() && !listed {
-        return None;
-    }
-    if let Some(package) = renamed(line) {
-        return Some(package);
-    }
-    match own_table {
-        Some(name) => line.starts_with('[').then_some(name),
-        None => line
-            .split(['=', '.'])
-            .next()
-            .map(|key| key.trim().trim_matches('"')),
-    }
-}
-
-/// The internal dependencies of each crate against [`EDGES`]; dev-dependencies are free.
+/// The internal dependencies of each crate against [`EDGES`]: `[dependencies]` and
+/// `[build-dependencies]`, below `target.<spec>.` too, as a line, as a table of their own or
+/// renamed with `package`. Dev-dependencies are free.
 fn crate_edges(root: &Path, crates: &[String]) -> Vec<Violation> {
     let internal = |name: &str| EDGES.iter().any(|(krate, _)| *krate == name);
     let mut out = Vec::new();
@@ -434,8 +441,12 @@ fn crate_edges(root: &Path, crates: &[String]) -> Vec<Violation> {
             out.push(violation(&file, 1, "crate-edges", detail));
             continue;
         };
-        for (n, table, line) in manifest(root, krate) {
-            let dep = dependency(&table, &line);
+        let text = manifest_text(root, krate);
+        for (n, table, line) in manifest::lines(&text) {
+            let Some((false, named)) = manifest::dependency_table(table) else {
+                continue;
+            };
+            let dep = manifest::declared(line, named);
             if let Some(dep) = dep.filter(|dep| internal(dep) && !allowed.contains(dep)) {
                 let detail = format!("`{krate}` must not depend on `{dep}`");
                 out.push(violation(&file, n, "crate-edges", detail));
