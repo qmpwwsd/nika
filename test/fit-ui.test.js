@@ -861,7 +861,11 @@ describe('fitPanelView: the panel behind the chip (F1, design F12 2.3)', () => {
     ['blocked', null, 'blocked:', null, null, 'Fit again'],
     ['blocked', 'user-zoom', 'blocked:user-zoom', 'Unzoom it in tmux (prefix, then z) and nika fits the window by itself.', null, null],
     ['blocked', 'size-option', 'blocked:size-option', null, null, null],
-    ['blocked', 'foreign-tag', 'blocked:foreign-tag', 'If no other nika runs, clear the mark in that tmux window, then nika fits it by itself:', 'tmux set-option -wu @nika-fit', null],
+    // 0.6.0 (FITB) (requirement change, design 4.3): the command clears the mark and the size setting nika left; without a pane id it names no target
+    ['blocked', 'foreign-tag', 'blocked:foreign-tag', 'If no other nika app runs, run this in that tmux window to clear this mark and the size setting nika left; nika then fits it by itself:', 'tmux set-option -wu @nika-fit \\; set-option -wu window-size', null],
+    // 0.6.0 (FITB): another nika app fits the window; no command and no action
+    ['app', null, 'app:', 'Close this session in the other nika app, or quit that app, and this one fits the window within 5 seconds. If that app stops without quitting, this one takes over within about 20 seconds.', null, null],
+    ['app', 'older', 'app:older', 'Quit the older nika app and this one fits the window within 5 seconds. If none is open, quit and reopen this app: it gives the window back when it starts.', null, null],
     ['other', null, 'other:', 'The other nika window stops fitting it.', null, 'Fit here'],
   ];
 
@@ -3614,9 +3618,9 @@ describe('0.5.4 P2: chipView per mode (M-17, M-18, ruling 1)', () => {
   });
 
   test('(\u2212) a (state, mode) sweep never throws and never gives an empty chip: every known state in every mode, with odd reasons and counts, has a key, look, icon, words, label, title and announcement', () => {
-    const LOOKS = ['fitted', 'zoomed', 'blocked', 'other', 'terminal', 'fill', 'term-set', 'off-set'];
-    const ICONS = ['fit', 'zoom', 'off', 'window', 'term', 'fit-pin', 'term-pin', 'fit-off'];
-    for (const state of ['fitted', 'zoomed', 'blocked', 'other', 'terminal', 'off']) {
+    const LOOKS = ['fitted', 'zoomed', 'blocked', 'other', 'terminal', 'fill', 'term-set', 'off-set', 'app']; // 0.6.0 (FITB): a ninth look, app
+    const ICONS = ['fit', 'zoom', 'off', 'window', 'term', 'fit-pin', 'term-pin', 'fit-off', 'logo'];
+    for (const state of ['fitted', 'zoomed', 'blocked', 'other', 'terminal', 'off', 'app']) {
       for (const mode of ['auto', 'fill', 'terminal', 'off', undefined, 'x']) {
         for (const reason of [null, undefined, 'terminal', 'switching', 'panel-smaller', 'user-zoom', 'zzz', 7, {}]) {
           for (const panes of [undefined, 1, 3]) {
@@ -3968,5 +3972,90 @@ describe('0.5.4 QP + O2: frameReady and the redraw hold for a preview and a cut 
   test('(\u2212) without cutBefore a preview with hidden lines is a dialog as before: it ends the F10 hold', () => {
     assert.equal(frameReady({ body: body(PVH), draft: null, want, plainBefore: true }), true);
     assert.equal(frameReady({ body: body(PLANCUT), draft: null, want, plainBefore: true }), true);
+  });
+});
+
+// ---- 0.6.0 (FITB): the chip and panel while another nika app fits the tmux window ------------------------------------------
+describe('FITB: another nika app fits this tmux window', () => {
+  const body = (state, reason = null, mode = 'auto') => ({ fit: { state, reason, pane: { cols: 120, rows: 39 }, panes: 3, userZoom: true, mode } });
+  const APP = {
+    state: 'app', look: 'app', icon: 'logo', text: `Fit ${DOT} another nika app`, label: 'Fit: another nika app',
+  };
+  const TITLE = 'Another nika app fits this tmux window, so this one leaves it alone';
+  const OLDER = 'An older nika app fits this tmux window, so this one leaves it alone';
+  const HINT = 'Close this session in the other nika app, or quit that app, and this one fits the window within 5 seconds. If that app stops without quitting, this one takes over within about 20 seconds.';
+  const OLDER_HINT = 'Quit the older nika app and this one fits the window within 5 seconds. If none is open, quit and reopen this app: it gives the window back when it starts.';
+  const IDLE = { pending: false, note: false };
+
+  test('(+) app / null has its own key, look, icon, words and sentence; app / older has its own key and sentence', () => {
+    assert.deepEqual(chipView(body('app')), { key: 'app:', ...APP, mode: 'auto', title: TITLE, say: `${APP.label}. ${TITLE}` });
+    assert.deepEqual(chipView(body('app', 'older')), { key: 'app:older', ...APP, mode: 'auto', title: OLDER, say: `${APP.label}. ${OLDER}` });
+  });
+
+  test('(+) a Fit mode never changes this look: fill, terminal and auto draw the same chip (never the look of fill)', () => {
+    for (const mode of ['fill', 'terminal', 'auto']) {
+      for (const [reason, key, title] of [[null, 'app:', TITLE], ['older', 'app:older', OLDER]]) {
+        const v = chipView(body('app', reason, mode));
+        assert.deepEqual([v.key, v.state, v.look, v.icon, v.text, v.label, v.title, v.mode], [key, 'app', 'app', 'logo', APP.text, APP.label, title, mode], `${mode} ${reason}`);
+      }
+    }
+  });
+
+  test('(\u2212) any other reason on app is app:, and nothing the server said reaches the chip', () => {
+    const hostile = '<img src=x onerror=alert(1)>';
+    for (const reason of [hostile, 'Older', 'older ', 'user-zoom', 'terminal', 42, {}, [], ['older'], undefined, '']) {
+      const v = chipView(body('app', reason, 'fill'));
+      assert.equal(v.key, 'app:', JSON.stringify(reason));
+      assert.equal(v.title, TITLE);
+      assert.doesNotMatch(JSON.stringify(v), /img|onerror/);
+    }
+    for (const state of ['App', 'APP', 'app ', ' app', 'apps', 'ap']) assert.equal(chipView({ fit: { state, reason: null } }), null, state);
+  });
+
+  test('(+) the two panels say what to do, with no command and no button', () => {
+    for (const [reason, hint] of [[null, HINT], ['older', OLDER_HINT]]) {
+      const view = chipView(body('app', reason));
+      assert.deepEqual(fitPanelView(view, IDLE), { heading: view.label, why: view.title, hint, code: null, action: null, note: null }, String(reason));
+    }
+  });
+
+  test('(\u2212) neither panel ever has an action, not while a request is pending and not after a refusal', () => {
+    for (const reason of [null, 'older']) {
+      for (const ui of [{ pending: true, note: false }, { pending: true, note: true }, { pending: false, note: true }, undefined]) {
+        assert.equal(fitPanelView(chipView(body('app', reason)), ui).action, null, `${reason} ${JSON.stringify(ui)}`);
+      }
+    }
+  });
+
+  const FOREIGN = (extra = {}) => fitPanelView(chipView(body('blocked', 'foreign-tag')), { ...IDLE, ...extra });
+
+  test('(+) foreign-tag: the full clear command for this page\'s pane, the mark and the size setting', () => {
+    for (const pane of ['%0', '%7', '%12345']) {
+      const p = FOREIGN({ pane });
+      assert.equal(p.code, `tmux set-option -wu -t ${pane} @nika-fit \\; set-option -wu -t ${pane} window-size`, pane);
+      assert.equal(p.hint, 'If no other nika app runs, clear this mark and the size setting nika left on that tmux window; nika then fits it by itself:');
+      assert.equal(p.action, null);
+    }
+  });
+
+  test('(\u2212) foreign-tag: a pane id that is not % and digits is never put into the command: no -t, run it in that window', () => {
+    for (const pane of [undefined, null, '', '%', '7', '%7;ls', '%7 x', '% 7', '%7\n', '@7', '%-1', 42, ['%7'], { toString: () => '%7' }]) {
+      const p = FOREIGN({ pane });
+      assert.equal(p.code, 'tmux set-option -wu @nika-fit \\; set-option -wu window-size', JSON.stringify(pane));
+      assert.equal(p.hint, 'If no other nika app runs, run this in that tmux window to clear this mark and the size setting nika left; nika then fits it by itself:');
+    }
+  });
+
+  test('(+) the heartbeat goes on while the answer is app, and the next fitted answer changes the chip with no click', async () => {
+    const r = rig();
+    r.planner.size(120, 39);
+    r.planner.start();
+    await r.answer({ status: 200, body: body('app') });
+    await r.clk.advance(BEAT_MS);
+    await r.answer({ status: 200, body: body('app') });
+    await r.clk.advance(BEAT_MS);
+    assert.deepEqual(r.log.sent.map((s) => s.open), [true, false, false]);
+    await r.answer(OK('fitted'));
+    assert.deepEqual(r.log.chips.map((v) => v.key), ['app:', 'fitted:']);
   });
 });

@@ -669,3 +669,102 @@ The live check LC18 (R4b) attached a real tmux client after a question had opene
 5. The three chip colours are 0.013 to 0.035 OKLab from some `--m-*` colours (accepted: every look also has its own icon and words).
 6. Found in the live check and fixed before release: after a question closed in `terminal` or `off`, a later switch back to `auto` asked the stale grown size again (a grow that ends now retargets the planner's base, with no request, whatever the mode), the pin dots touched the corner bracket at 14 px (now a small dot with a clear gap), and the Settings card icons sat high against their titles (one CSS rule).
 7. `docs/design/spec.md` (§9.22), `docs/contracts/api-app.md` and `docs/security.md` (T66) carry the details.
+
+## Amendment 2026-12-04 (0.6.0 FITB): one nika app at a time fits a tmux window
+
+**Context.** Two nika apps on one tmux window (the installed app and a debug build, same state dir) could not tell each other apart. A second app read the first
+one's live lease file and took it for what a crash left. When that takeover met one fault, it removed the file and left the tag and the size:
+- one refused connect at the first read: "no tmux server" also matches a refused connect, so the lease was dropped and its file removed with no tmux call;
+- every change timing out: the untag failed, and the file was removed anyway.
+
+The first app then held the window with no file (a heartbeat never writes it again), the second answered `blocked / foreign-tag` for good, and once the
+first app was killed the mark had no file anywhere. One app alone reached the same end through the watch's "no server" branch. With no faults the two apps
+swapped the window back and forth but lost no file (about 2,000 fuzz runs on a fake tmux).
+
+**Decision** (owner direction 2026-12-04: one nika app at a time takes the fit, the second says so instead of fighting).
+- **The mark carries the holder's time.** `@nika-fit` is `<nonce>.<unix seconds>`. One write carries both, so no listing shows the time of another nonce. The
+  holder writes it again every 5 s from its watch, in the window queue and not in the pane lock (it changes nothing a control action reads, and a locked write
+  would answer a Send or a key with 409 now and then). No new tmux read.
+- **Another app's mark.** While it is fresh, nika answers `app` and changes nothing; Fit again does not override it. It is stale when its time is 15 s old or
+  more and this run saw the same value at looks spanning 5 s, none more than 15 s apart. Then nika takes the window over (FITBGAP: each time it goes stale, through a claim): by its lease file when one is here (the exact restore), else by unsetting `window-size` and the mark inside the pane lock. One app per tmux window, not one
+  per machine.
+- **An older nika** (the 16 hex alone): with its lease file here `app / older`, else `blocked / foreign-tag`. At the app's start such a file still gives the
+  window back (the upgrade after a crash). A file of this nika gives its window back at start only when the mark is 30 s old or more.
+- **New file name** `fit2-<nonce>.json`. A `fit-` file is only read and removed, so an older app never reads the new app's file.
+- **A file is removed only on proof (F1, F2).** After a release the file goes only once the untag succeeded. "No tmux server" is not proof that a window is gone:
+  leases and files stay until a listing that works decides, or the next start does. This replaces two statements of the first decision: a server that does not
+  answer no longer drops a lease, and a failed untag no longer loses the file.
+- **The second app's chip** says "Fit - another nika app" (with the middle dot), has its own icon and colour in every mode, and its panel has no button: it says
+  how the other app gives the window back. The `foreign-tag` panel shows the command that takes off the mark and the `window-size` setting.
+- **Rule text** (rules 3, 4, 11 and 12) is the owner's, approved with this change.
+
+**Alternatives.**
+- *A process id in the file or the tag, checked with `process.kill(pid, 0)`:* a recycled pid makes a dead holder look alive for good, the check cannot tell which
+  app or which tmux server it is, a holder on another state dir has no file to carry it, and nika never signals a process.
+- *A second option `@nika-fit-beat`:* two writes, so a listing can show the time of another nonce; an older app would still see 16 hex, read a same-dir file and
+  take the window.
+- *`tmux wait-for -L` as a lock:* it blocks, and a holder that dies keeps it until the server restarts.
+- *One lease for the whole app:* two apps that fit different windows never conflict.
+- *Keeping for 7 days the files of windows this tmux server does not list:* not the case at hand, and with the time in the mark a lost file no longer blocks a window.
+- *Adopting a mark of 16 hex that has no file:* it cannot be told apart from a live older app, so it stays `foreign-tag` and the panel shows the command.
+
+**Consequences.**
+1. One `set-option` every 5 s per fitted window, outside the pane lock. A user's tmux hook on option changes, or a status line that shows `@nika-fit`, sees it. A mark cleared by hand while the holder runs is not written back (FITBGAP: the fenced rewrite misses and the holder drops its lease).
+2. An app that starts within seconds of a system wake, while another app holds a window whose mark is 30 s old, gives that window back once; the other app then
+   sees a fresh mark and says `app`.
+3. Two apps that acquire a free window in the same instant (FITBGAP): tmux lets one of them mark it; the other changes nothing and answers `blocked / changed` once, then `app`.
+4. A takeover with no lease file keeps the size and a zoom the dead app made: the new lease takes them as the window's own, so the zoom stays after its release,
+   and a panel smaller than that size, without focus, is only zoomed.
+5. After an untag that failed, the same run sees its own leftover mark and answers `app` until the mark is stale (about 20 s), then takes it back from the kept file.
+6. The times come from tests on a fake clock; real ticks, exec latency and a page that is throttled when hidden only make them longer. A hidden page never takes a
+   window over.
+7. Windows already marked by an older nika with no file anywhere stay `foreign-tag` until the command shown in the panel is run once.
+8. `docs/contracts/api-app.md` ("Another nika app") and `docs/security.md` (T88) carry the details.
+
+**0.6.0 FITBGAP: the gap is closed (owner direction 2026-12-05).**
+
+**Context.** FITB's rewrite and its takeover each decide from a listing and write one or more tmux calls later, and two apps share no lock (the pane
+lock is per app). On a fake tmux, a late rewrite put the old holder's mark back after a takeover (PROBE-4, 4S, 4T), and a holder stalled inside its
+release or renew landed a zoom, a resize, a `window-size`, a focus or an untag on a window another app had taken over and fitted (PROBE-G1). Making only
+the mark's writes conditional leaves the second.
+
+**Decision.**
+- Every fit change is the one change of a fenced call: `if-shell -F -t @W` and three argv elements, the condition, `<change> ; display-message -p
+  nika-fit-hit` and `display-message -p nika-fit-miss`. tmux expands the condition and runs the chosen command string right after it in the same client's
+  queue, and the server runs one client's queue until it is empty or an item waits, so no other client's command runs between the check and the change
+  (`server_loop`, `cmdq_next`, `cmd_if_shell_exec`, `cmdq_insert_after`; tmux 3.2 to 3.8, source read for 3.2, 3.2a, 3.3a, 3.4, 3.5a, 3.6b, 3.7c and
+  3.8; tmux 3.7c and 3.8 cut a format off after 100 ms, which 3.6b and earlier do not, and the trailing `,1` makes a cut-off condition false). One change
+  per call: `set-option`, `resize-pane`, `resize-window` and `select-layout` run a user's after-hook, which may wait and let other clients in.
+- Two condition forms: the mark starts with nonce N and a dot (`#{&&:#{m:N.*,#{@nika-fit}},1}`), and the mark is exactly V
+  (`#{&&:#{==:#{@nika-fit},V},1}`, V empty for no mark). The stored mark is substituted once and never expanded again (no `E:` or `T:`); the command
+  strings are parsed, never format-expanded. A condition cut off by the time limit is false: a miss, never a hit.
+- nika reads exit 0 with `nika-fit-hit` as done, exit 0 with `nika-fit-miss` as not done, and anything else as a failed call.
+- The holder's rewrite is fenced on its own nonce; a miss ends its lease with no other change once a listing right after it no longer shows the nonce
+  (a listing that still shows it keeps the lease: a cut-off condition). A miss of any other change fenced on the holder's nonce (a fit step, a renew, a
+  move, a release step) is read the same way; a request whose change missed that way answers `blocked / changed`. A fresh fit marks the window fenced
+  on no mark.
+- A takeover claims first: a claim file under a new nonce when it restores a file, then one fenced call on exactly the value judged stale that writes
+  `<claim nonce>.<seconds>`, then a listing in the lock from which every restore step is decided; every later change is fenced on the claim's nonce.
+  With no file, it unsets `window-size` only when a read after the claim shows `manual`. The start-up give-back does the same. There is no limit per
+  nonce: each time a mark goes stale, it is taken over.
+
+**Alternatives.**
+- *Conditional writes of the mark only:* a stalled holder's zoom, resize and untag still land on the other app's window (PROBE-G1).
+- *`set-option -o` (set only when unset):* atomic, but it covers only the fresh fit's mark, and a refusal is told apart only by its stderr text.
+- *`wait-for -L` as a lock between apps:* see above; a holder that dies keeps it.
+- *`if-shell` without `-F`:* it runs `/bin/sh` (rule 3).
+- *Time margins (the holder stops early, the taker waits longer):* a paused process between its check and its write breaks any margin.
+
+**Consequences.**
+1. Each change is still one tmux call. A takeover adds the claim and, with a file, a claim file write and one listing after the claim; with no file,
+   one `window-size` read after the claim. A start-up give-back adds the claim and the listing. A miss on the holder's own nonce adds one listing.
+2. A mark cleared by hand while the holder runs is not written back; the holder drops its lease. A window whose lease ended without a restore (a hand
+   clear, a takeover with no lease file) stays as fitted: nika changes nothing without its mark (owner, 2026-12-06).
+3. Of two apps that fit a free window at once, one marks it; the other changes nothing (`blocked / changed` once, then `app`).
+4. Each stale mark is taken over; a claim left by a crash or a failed untag goes stale and is taken over in turn, so no window stays blocked for a run.
+5. tmux 3.2 is the floor (rule 3); the FITBGAP spike checks the primitive and both condition strings on the installed tmux (run on 3.2a and 3.8).
+   Nothing checks a newer tmux at run time.
+6. **Older nika apps (owner, 2026-12-06).** The fix holds only between nika apps that have it. Apps that do not run this code (0.5.x, and 0.6.0
+   debug builds made before it) write unconditionally, so between such an app and this build the gap stays. Do not run an older nika app beside this
+   build. nika does not detect one.
+7. A user's hook on option changes runs inside the fenced call: a hook that waits only delays the answer, and a hook that fails makes it a failed call.

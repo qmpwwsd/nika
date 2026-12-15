@@ -16,7 +16,8 @@ import {
   subagentView, subagentHref, agentLabelView, KINDS, KIND_TEXT, ROLE_KIND, kindFromModel,
 } from '../public/dash-model.js';
 import { parseModes, modesAfter, modeEl, settingModeEl, MODE_META } from '../public/modes.js';
-import { pluginView, pluginSave, sortIds, countText, filterNote } from '../public/plugin-view.js';
+import { sortIds, countText, filterNote } from '../public/plugin-view.js';
+import { summaryText } from '../public/ps-view.js';
 import { ROLES, ROLE_LABEL, CUSTOM, MODEL_ID, MODEL_HINT, modelLabel, fillModelSelect, fillRoleOverride, effectiveRoleModels } from '../public/models-ui.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -640,7 +641,7 @@ function projRig({ agents = family(), project = {}, settings = SETTINGS, me = { 
   };
   const ctx = {
     h, icon, $: node, state, hooks: {}, appFetch, menuEl, sessionHref, roleTag, orchState, savedPick, otherRunning, spawnLimits, effectiveAgents, parseModes, modesAfter, settingModeEl, MODE_META, RX,
-    pluginView, pluginSave, sortIds, countText, filterNote, ROLES, ROLE_LABEL, CUSTOM, MODEL_ID, MODEL_HINT, modelLabel, fillModelSelect, fillRoleOverride, effectiveRoleModels,
+    sortIds, countText, filterNote, summaryText, ROLES, ROLE_LABEL, CUSTOM, MODEL_ID, MODEL_HINT, modelLabel, fillModelSelect, fillRoleOverride, effectiveRoleModels,
     KINDS, KIND_TEXT, ROLE_KIND, kindFromModel,
     location: { set href(v) { navs.push(v); }, get href() { return ''; }, hash: '' }, document: { title: '' },
     toast: (msg, o) => {

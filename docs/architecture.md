@@ -158,7 +158,8 @@ The session window measures its terminal panel and the app tier makes the mirror
    `fit.js`.
 3. `fit.js` reads tmux's own listing and decides: zoom a window with several panes, resize it to the panel when the panel is at least as big as
    the window or, since F15, whenever the session window has focus (it reads the window's layout first, keeps it in memory, and puts it back when the
-   window loses focus); without focus a smaller panel only zooms. It takes a lease on the window (memory, `<state>/fit/fit-<nonce>.json`, the window option `@nika-fit`); a 1 s watch, a
+   window loses focus); without focus a smaller panel only zooms. It takes a lease on the window (memory, `<state>/fit/fit2-<nonce>.json`, the window option
+   `@nika-fit`; 0.6.0, FITB: an older nika's `fit-<nonce>.json` is only read and removed); a 1 s watch, a
    15 s lapse, `DELETE`, quit and the next start give the window back, and a change by the user ends the lease for good until the
    session window is opened again or the user presses Fit again. A split or an exit of one of nika's own agent panes (the pane tag
    `@nika-role`, the 12th field of the fit's listing, is `agent` or `sub-orchestrator`) is not a change of the user's (F2): the watch
@@ -223,7 +224,7 @@ A detected folder or a session row without a tmux pane can be taken off nika's l
 3. `hidden-routes.js` `hiddenRoutes({ ctx, cap, snapshot })` adds the five app-tier routes (`POST /api/app/session/:id/remove` and `unhide`,
    `POST /api/app/groups/:key/remove` and `unhide`, `GET /api/app/hidden`), mounted by `api-app.js`, never on :3335.
 4. `public/removed.js` is the page side: `removeOutcome` (fixed copy by status and code), `removeRow` and `removeGroup` (one click, a toast with
-   Undo), `removedLineEl` (the count line, both tiers), `removedView` and `openRemovedList` (Show removed, with Show again). The Remove entries
+   Undo), `removedLineEl` (the browser tier's count line) and `removedButtonEl` (the app tier's "Show N removed" button in the top bar, 0.6.0), `removedView` and `openRemovedList` (Show removed, with Show again). The Remove entries
    show in the app tier only.
 
 Contract: `contracts/api-app.md`. Page: design spec 9.24. Threats: T67 to T71 in [security](security.md).
@@ -464,7 +465,7 @@ latency. `--optimize-for-size` saved about 10 MB more but made history requests 
 | `plugin-view.js` | The "Choose plugins" dialog's model: the rows and their fixed order, the filter, the counts and what Save sends. Pure; the dialog itself lives in `project.js`. |
 | `project.js` | App tier only: projects, add project, start orchestrator, project view (the Project setup card and its Choose plugins dialog), spawn sheet, apply-rules dialog, the poll of `/api/app/modes`, the Add to Applications install and dismiss requests. |
 | `quick-actions.js` | The quick actions', prompt buttons', End dialog's and Shell mode's rules and fixed copy. No DOM, no requests. |
-| `removed.js` | Remove from the list, page side (0.5.4): `removeOutcome` (fixed copy by status and code), `removeRow`, `removeGroup`, `removedLineEl`, `removedView`, `openRemovedList` (Show removed, Show again). |
+| `removed.js` | Remove from the list, page side (0.5.4): `removeOutcome` (fixed copy by status and code), `removeRow`, `removeGroup`, `removedLineEl` (the browser tier's count line), `removedButtonEl` (the app tier's "Show N removed" button in the top bar, 0.6.0), `removedView`, `openRemovedList` (Show removed, Show again). |
 | `settings.js` | App tier only: the settings screen (defaults for every project; the Save and Discard bar shows only after a real change). Since 0.5.4 it has the Session window section, the four Fit mode cards. |
 | `session.js` | App tier only: the session window (history, live mirror, composer, mode switcher, quick actions, prompt buttons, Shell mode, command palette) and, with `agent=<id>` in the address (0.5, W8), the read-only view of one of Claude's subagents: the same page with the transcript only (it reads the subagent history route, builds no pane request and wires no terminal, composer, attachments, switcher, quick actions or fit), a header taken from the parent's snapshot, and a Back link to the parent's window. In a session window it also draws the folded list of the session's subagents (`renderSubs`) and the link from an `Agent` call to its subagent. |
 | `scroll.js` | Scrolling Claude's view, page side (0.5): `wheelRows`, `routeFor` (the mirror's own overflow first), `pageRowsOf`, `scrollGate` (the page twin of the server's gate), `refusalLine`, `noteView` and `createScrollPlanner` (whole pages, one request in flight, 100 ms apart, 8 pages at most). No DOM, no requests of its own; `session.js` wires it. |
@@ -484,7 +485,7 @@ nika's own files follow XDG ([ADR 0008](adr/0008-xdg-config-state.md)). Folders 
 | `${NIKA_CONFIG_DIR or XDG_CONFIG_HOME or ~/.config}/nika/config.json` | Settings, the project registry and each project's own settings (`perProject`: its plugins, models and saved orchestrator). Validated on load; garbage falls back to defaults with a warning. |
 | `…/nika/templates/<name>.md` | Rule templates you imported locally. |
 | `${XDG_STATE_HOME or ~/.local/state}/nika/projects/<key>/reports/` | Per spawned agent: brief, settings, session id, pane, exit code, report. |
-| `${XDG_STATE_HOME or ~/.local/state}/nika/fit/fit-<nonce>.json` | The fit's lease while a window is held (0.5): written before the first tmux change, removed on release, read back at the app tier's start to restore what a crash left. |
+| `${XDG_STATE_HOME or ~/.local/state}/nika/fit/fit2-<nonce>.json` | The fit's lease while a window is held (0.5): written before the first tmux change, removed only once its mark is off the window, or a tmux that answers shows the window gone or with another nonce (0.6.0, FITB), read back at the app tier's start and when a mark has gone stale, to restore what a crash left. An older nika's `fit-<nonce>.json` is only read and removed. |
 | `…/nika/hidden.json` (in the state dir, like the rows above) | What the user removed from the lists (0.5.4): session ids, folder keys and times only, no name or path. Written by the app tier through `fwrite.js`; read by both tiers and the CLI. Entries expire after 90 days; at most 500. |
 | `…/nika/attachments/<key>/<id>.<ext>` (in the state dir) | The files attached in the session window (0.5, 0600 in 0700 folders), until the user removes them, their session ends, or they expire (`attachments.keepDays` in `config.json`, 1 to 30, default 7) or the store passes 256 MiB or 500 files. Served back only as the thumbnail of an unsent image to its own pane's page (0.5.1, [ADR 0020](adr/0020-images-in-the-app-tier.md)). |
 | `${XDG_STATE_HOME or ~/.local/state}/nika/backups/<key>/<ISO>/` | Byte-for-byte copies taken before "apply rules" overwrites a file; the last 10 folders per project are kept. Never inside a repo. |

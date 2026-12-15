@@ -12,9 +12,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { main, COMMAND_NAMES, sessionTarget } from '../src/cli.js';
 import { deniedTools } from '../src/spawn.js';
-import { reportsDir } from '../src/paths.js';
+import { reportsDir, projectStateDir } from '../src/paths.js';
 import { listProjects, getOrchestrator, setOrchestrator } from '../src/store.js';
 import { fakeTmux, makeWorld, TMUX } from './tmux-fake.js';
+import { preview as rulesPreview, apply as rulesApply } from '../src/rules.js';
 
 const APP_ID = 'io.github.qmpwwsd.nika';
 const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
@@ -809,6 +810,98 @@ describe('rules', () => {
     assert.equal(fs.readFileSync(path.join(backupDir, 'rules', 'orchestration.md'), 'utf8'), mine);
     assert.ok(backupDir.startsWith(w.env.XDG_STATE_HOME), 'backups live in nika\'s state dir, not in the repo');
   });
+
+  // 0.6.0 (PS, P2AU): the apply's own warnings print after written: and backups:, one warning: line each, as the preview's do
+  test('(+) a record that cannot be written: apply still writes the files and prints one warning: line after written: and backups:', { skip: process.getuid?.() === 0 && 'root ignores a read-only folder' }, async () => {
+    const w = await world();
+    fs.writeFileSync(path.join(w.project.dir, 'CLAUDE.md'), '# acme-api\n'); // 0.6.0 (LC): a file that was there before, so a backup folder is made
+    const state = projectStateDir(w.project.key, w.env);
+    fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+    fs.chmodSync(state, 0o500);
+    let a;
+    try {
+      a = await cli(['rules', 'apply', '--yes'], { env: w.cliEnv, cwd: w.nested });
+    } finally {
+      fs.chmodSync(state, 0o700);
+    }
+    assert.equal(a.code, 0, a.err);
+    assert.match(a.out, /\nwritten: [^\n]+\nbackups: [^\n]+\nwarning: the apply record was not saved; a later Not set may not undo this Apply\n$/);
+    assert.equal(fs.existsSync(path.join(w.project.dir, 'rules', 'orchestration.md')), true);
+    assert.deepEqual(fs.readdirSync(state), [], 'no record and no temp file');
+  });
+
+  // 0.6.0 (PS, P2AU): a pending removal whose apply record nika cannot cut before the first write refuses the whole apply
+  test('(\u2212) a pending removal whose record cannot be cut: apply exits 3 with the refusal\'s fixed text, prints no written: line and writes nothing', { skip: process.getuid?.() === 0 && 'root ignores a read-only folder' }, async () => {
+    const w = await world();
+    const state = projectStateDir(w.project.key, w.env);
+    fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+    const record = path.join(state, 'apply-record.json');
+    fs.writeFileSync(record, '{"v":1,"plugins":{},"skills":{"tidy":"off"}}\n', { mode: 0o600 }); // an earlier Apply set tidy Off; it has no state now
+    const settings = path.join(w.project.dir, '.claude', 'settings.local.json');
+    fs.mkdirSync(path.dirname(settings), { recursive: true });
+    fs.writeFileSync(settings, '{"skillOverrides":{"tidy":"off"}}\n');
+    fs.chmodSync(state, 0o500);
+    let a;
+    try {
+      a = await cli(['rules', 'apply', '--yes'], { env: w.cliEnv, cwd: w.nested });
+    } finally {
+      fs.chmodSync(state, 0o700);
+    }
+    assert.equal(a.code, 3, a.err);
+    assert.equal(a.err, 'nika: refused: nika could not update its apply record, so nothing was written\n');
+    assert.match(a.out, /-\s+"tidy": "off"/, 'the preview showed the removal first');
+    assert.doesNotMatch(a.out, /^written:/m);
+    assert.equal(`${a.out}${a.err}`.includes(state), false, 'no path of the state folder');
+    assert.equal(fs.readFileSync(settings, 'utf8'), '{"skillOverrides":{"tidy":"off"}}\n');
+    assert.equal(fs.readFileSync(record, 'utf8'), '{"v":1,"plugins":{},"skills":{"tidy":"off"}}\n');
+    assert.equal(fs.existsSync(path.join(w.project.dir, 'rules', 'orchestration.md')), false);
+  });
+
+  test('(\u2212) a normal apply prints no warning: line after backups:', async () => {
+    const w = await world();
+    fs.writeFileSync(path.join(w.project.dir, 'CLAUDE.md'), '# acme-api\n'); // 0.6.0 (LC): a file that was there before, so a backup folder is made
+    const a = await cli(['rules', 'apply', '--yes'], { env: w.cliEnv, cwd: w.nested });
+    assert.equal(a.code, 0, a.err);
+    assert.match(a.out, /\nbackups: [^\n]+\n$/, 'backups: is the last line');
+    assert.doesNotMatch(a.out, /apply record/);
+    assert.equal(fs.existsSync(path.join(projectStateDir(w.project.key, w.env), 'apply-record.json')), true, 'the record was written');
+  });
+
+  // 0.6.0 (LC): nika backs up only a file that was there before, so apply names the backup folder only when a written file was an update in
+  // the preview
+  const BACKUPS = '/state/backups/acme-api/20261113T000000Z';
+  const act = (file, action) => ({ path: file, action, diff: '' });
+  const MIXED = [act('rules/orchestration.md', 'create'), act('CLAUDE.md', 'update'), act('.gitignore', 'update')];
+  test('(+) the lines after an apply name the backup folder when a written file was an update, and apply prints exactly those lines', async () => {
+    const { appliedLines } = await import('../src/cli.js');
+    assert.equal(appliedLines({ written: ['rules/orchestration.md', 'CLAUDE.md'], backupDir: BACKUPS }, MIXED), `written: rules/orchestration.md, CLAUDE.md\nbackups: ${BACKUPS}\n`);
+    const src = fs.readFileSync(new URL('../src/cli.js', import.meta.url), 'utf8');
+    assert.match(src, /\n  cx\.out\.write\(appliedLines\(done, p\.files\)\);\n/);
+  });
+
+  test('(\u2212) the lines after an apply name no backup folder when no written file was an update', async () => {
+    const { appliedLines } = await import('../src/cli.js');
+    assert.equal(appliedLines({ written: [], backupDir: BACKUPS }, MIXED), 'written: \n');
+    assert.equal(appliedLines({ written: ['rules/orchestration.md'], backupDir: BACKUPS }, MIXED), 'written: rules/orchestration.md\n', 'updates in the preview that were not written');
+    const fresh = [act('rules/orchestration.md', 'create'), act('CLAUDE.md', 'create')];
+    assert.equal(appliedLines({ written: ['rules/orchestration.md', 'CLAUDE.md'], backupDir: BACKUPS }, fresh), 'written: rules/orchestration.md, CLAUDE.md\n');
+  });
+
+  test('(\u2212) a first apply that only creates files makes no backup folder, and apply names none', async () => {
+    const { appliedLines } = await import('../src/cli.js');
+    const w = await world();
+    const p = await rulesPreview(w.project, { env: w.cliEnv });
+    const done = await rulesApply(w.project, { hash: p.body.hash }, { env: w.cliEnv });
+    assert.equal(done.status, 200);
+    assert.deepEqual(done.body.written, ['rules/orchestration.md', 'CLAUDE.md']);
+    assert.equal(fs.existsSync(done.body.backupDir), false, 'no folder was made');
+    assert.equal(appliedLines(done.body, p.body.files), 'written: rules/orchestration.md, CLAUDE.md\n');
+    const other = await world();
+    const a = await cli(['rules', 'apply', '--yes'], { env: other.cliEnv, cwd: other.nested });
+    assert.equal(a.code, 0, a.err);
+    assert.match(a.out, /\nwritten: rules\/orchestration\.md, CLAUDE\.md\n$/, 'written: is the last line');
+    assert.doesNotMatch(a.out, /^backups:/m);
+  });
 });
 
 describe('spawn', () => {
@@ -849,7 +942,7 @@ describe('spawn', () => {
       { env: w.cliEnv, cwd: w.root, exec, stdin: input(brief) });
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(reportsDir(w.project.key, w.env), 'planner.agent.json'), 'utf8')),
-      { model: 'opus', permissionMode: 'plan', rc: 'team-planner', role: 'agent', parent: null, depth: 1, compact: { window: 400000, pct: '84.2106' } });
+      { model: 'opus', permissionMode: 'plan', rc: 'team-planner', role: 'agent', parent: null, depth: 1, compact: { window: 400000, pct: '84.2106' }, parentName: null, run: null, kind: 'agent' });
     assert.equal(exec.tmux.of('split-window')[0][3], '%1'); // 0.5.4 P1: the active pane of the session's current window (was `=My-App:`)
   });
 
@@ -1040,7 +1133,9 @@ describe('spawn --kind (0.5, W9)', () => {
     assert.equal(lines[3], 'kind: tester');
     assert.equal(lines[4], `report: ${path.join(reportsDir(w.project.key, w.env), 'builder-1.md')}`);
     assert.equal(lines.length, 5);
-    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(reportsDir(w.project.key, w.env), 'builder-1.agent.json'), 'utf8'))).sort(), ['compact', 'depth', 'model', 'parent', 'permissionMode', 'rc', 'role'], 'the kind is not stored for claude');
+    const saved = JSON.parse(fs.readFileSync(path.join(reportsDir(w.project.key, w.env), 'builder-1.agent.json'), 'utf8'));
+    assert.deepEqual(Object.keys(saved).sort(), ['compact', 'depth', 'kind', 'model', 'parent', 'parentName', 'permissionMode', 'rc', 'role', 'run'], '0.6.0 (RES): the record keeps what a resume needs');
+    assert.equal(saved.kind, 'tester');
   });
 
   test('(+) without --kind the output names the kind nika derived from the model: coder for the Builder model, agent for an alias', async () => {
@@ -1440,7 +1535,7 @@ describe('spawn: nesting from $TMUX_PANE and --role (0.4)', () => {
     const exec = tmuxExec([main(w)]);
     const r = await cli(['spawn', 'planner', 'opus', '-', '--role', 'orchestrator'], at(w, '%1', { exec }));
     assert.equal(r.code, 0, r.err);
-    assert.deepEqual(stored(w, 'planner'), { model: 'opus', permissionMode: 'default', rc: '', role: 'sub-orchestrator', parent: '%1', depth: 2, compact: { window: 400000, pct: '84.2106' } });
+    assert.deepEqual(stored(w, 'planner'), { model: 'opus', permissionMode: 'default', rc: '', role: 'sub-orchestrator', parent: '%1', depth: 2, compact: { window: 400000, pct: '84.2106' }, parentName: 'orchestrator', run: null, kind: null });
     const p = exec.tmux.panes.find((x) => x.id === '%20');
     assert.deepEqual([p.role, p.depth, p.parent], ['sub-orchestrator', '2', '%1']);
   });
@@ -1598,5 +1693,36 @@ describe('_run-agent', () => {
     assert.notEqual(missing.code, 0, 'no stored brief, nothing runs');
     assert.equal((await cli(['_run-agent', w.project.key], { env: w.cliEnv })).code, 2);
     assert.equal((await cli(['_run-agent'], { env: w.cliEnv })).code, 2);
+  });
+
+  const RID = '44444444-4444-4444-8444-444444444444';
+  const spawned = async (w) => {
+    const made = await cli(['spawn', 'builder-1', 'sonnet', '-'], { env: { ...w.cliEnv, TMUX: 'x' }, cwd: w.nested, exec: tmuxExec(), stdin: input('Do the thing.\n') });
+    assert.equal(made.code, 0, made.err);
+  };
+
+  test('(+) 0.6.0 (RES): `--resume <id>` after the name hands the id to runAgent: claude resumes it and gets no brief', async () => {
+    const w = await world();
+    await spawned(w);
+    const spawn = spawnLog(7);
+    const r = await cli(['_run-agent', w.project.key, 'builder-1', '--resume', RID], { env: { ...w.cliEnv, TMUX_PANE: '%5' }, spawn });
+    assert.equal(r.code, 7, r.err);
+    const { args } = spawn.calls[0];
+    assert.deepEqual(args.slice(0, 2), ['--resume', RID]);
+    assert.equal(args.includes('--'), false);
+    assert.equal(args.includes('Do the thing.\n'), false);
+    assert.equal(fs.readFileSync(path.join(reportsDir(w.project.key, w.env), 'builder-1.session'), 'utf8'), `${RID}\n`);
+  });
+
+  test('(-) 0.6.0 (RES): any other form after the name is a usage error (2) and claude is never run', async () => {
+    const w = await world();
+    await spawned(w);
+    for (const rest of [['--resume'], [RID], ['--resume', 'x'], ['--resume', ''], ['--resume', `${RID} `], ['--resume', RID.toUpperCase().replace('4', 'A')], ['--session-id', RID], [`--resume=${RID}`], ['--resume', RID, 'x'], [RID, '--resume']]) {
+      const spawn = spawnLog();
+      const r = await cli(['_run-agent', w.project.key, 'builder-1', ...rest], { env: w.cliEnv, spawn });
+      assert.equal(r.code, 2, rest.join(' '));
+      assert.equal(spawn.calls.length, 0, rest.join(' '));
+    }
+    assert.equal(fs.existsSync(path.join(reportsDir(w.project.key, w.env), 'builder-1.session')), false);
   });
 });

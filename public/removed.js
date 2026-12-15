@@ -1,6 +1,6 @@
 // 0.5.4 RM: Remove from the list, on the page (design-053-rm 2 and 6.6). A removed session or detected folder is only hidden from nika's lists
 // (hidden.json in nika's own state folder): nothing is deleted and no process is touched. This module is loaded on both tiers (app.js imports it
-// statically for the removed line); everything that sends a request checks isApp first, and appFetch refuses to run outside the app tier anyway.
+// statically for the browser tier's removed line and the app tier's Show N removed button); everything that sends a request checks isApp first, and appFetch refuses to run outside the app tier anyway.
 // The server's own message text is never shown: the status and the error code pick one of the fixed texts below. Every string that came from the
 // server is set as text (h() text attribute or text node), never as markup.
 import { appFetch, isApp } from './api.js';
@@ -153,14 +153,17 @@ export async function removeGroup(g, { refresh }) {
   }
 }
 
-/** The removed line of the dashboard (`where: 'dash'`) or a project page (`'project'`): null for no count; the Show button only in the app tier. */
-export function removedLineEl(n, { where, refresh } = {}) {
-  if (!Number.isSafeInteger(n) || n < 1) return null;
-  const line = !isApp ? `${n} removed from the list in the nika app` : where === 'project' ? `${n} removed from this project's list` : `${n} removed from the list`;
-  return h('p', { class: 'rm-line' },
-    isApp ? icon('eye-off') : null,
-    h('span', { class: 'rm-text', text: line }),
-    isApp ? h('button', { type: 'button', class: 'btn', 'data-fk': 'rm-show', 'aria-label': `Show ${n} removed`, onclick: () => openRemovedList({ refresh }) }, 'Show') : null);
+/** The browser tier's line at the end of the dashboard list (it cannot show or undo): null for no count, and null in the app tier, whose count is the top bar's button. */
+export function removedLineEl(n) {
+  if (isApp || !Number.isSafeInteger(n) || n < 1) return null;
+  return h('p', { class: 'rm-line' }, h('span', { class: 'rm-text', text: `${n} removed from the list in the nika app` }));
+}
+
+/** 0.6.0 (RMV): the "Show N removed" button of the top bar, app tier; null for no count. It focuses itself first (some web views do not focus a clicked button), so closing the dialog gives the focus back to it. */
+export function removedButtonEl(n, { refresh } = {}) {
+  if (!isApp || !Number.isSafeInteger(n) || n < 1) return null;
+  return h('button', { type: 'button', class: 'btn rm-show', 'data-fk': 'rm-show', onclick: (e) => { e?.currentTarget?.focus?.(); openRemovedList({ refresh }); } },
+    icon('eye-off'), `Show ${n} removed`);
 }
 
 /** The answer of GET /api/app/hidden as rows for the dialog, or null when it does not have the route's shape (the dialog then shows its error state). */

@@ -63,7 +63,8 @@ const NO_RETRY = new Set([404, 413, 415]); // the same request would give the sa
  *   the 415 line. With neither, the 404 line shows. The returned promise settles when the load is over and never rejects. An answer for an earlier open,
  *   or for a viewer closed meanwhile, is dropped.
  * - The picture failing to decode shows the decode line (no Retry: the bytes would be the same).
- * - Esc (the browser's own cancel), the X, the Close button and a click on the backdrop close it; focus goes back to `opener` when it is still on the
+ * - Esc (the browser's own cancel), the X, the Close button and a click on the backdrop close it (the backdrop click is the page's: 0.6.0 DLG, dom.js
+ *   wireOutsideClose, session.html data-outside); focus goes back to `opener` when it is still on the
  *   page, else to the message box (#composer). The picture is dropped from the page on close, so a big data URL is not kept.
  */
 export function createImageViewer({ dialog } = {}) {
@@ -173,7 +174,6 @@ export function createImageViewer({ dialog } = {}) {
     if (o && o.isConnected !== false && typeof o.focus === 'function') o.focus();
     else document.getElementById('composer')?.focus();
   });
-  dialog.addEventListener('click', (e) => { if (e.target === dialog) close(); }); // only the backdrop: everything inside the dialog is a child
   E.x.addEventListener('click', close);
   E.close.addEventListener('click', close);
   E.retry.addEventListener('click', () => {

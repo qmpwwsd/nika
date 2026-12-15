@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { CLAUDE_COMMAND } from './ids.js';
 import { clean } from './text.js';
 import { MODE_TARGETS, OPTION, PROMPT_ROWS, bypassWindow, lastNonBlank, mentionsBypass, modeFromRows, promptFromRows, rowText, surveyOrFollowUpShown } from './mode.js';
-import { RULE_ROW, SIG, parseDraft, boxSquash, boxInput, normDraft, sameDraft, inEnvelope, chunks, CHUNK_GAP_MS } from './draft.js';
+import { RULE_ROW, SIG, parseDraft, boxSquash, boxInput, normDraft, sameDraft, inEnvelope, chunks, CHUNK_GAP_MS, pastedHintDraft } from './draft.js';
 import { TEXT_MAX, STEPS_MAX, PLAIN_TEXT, PLAN_PICK, dialogOnScreen, readDialogScreen, identityOf, sigOf, viewOf, notesOpen, otherAllowed, stripOf } from './dialog.js';
 import { surveyOf, SURVEY_UNDO_MS } from './survey.js';
 import { turnRunning } from './turn.js';
@@ -95,6 +95,25 @@ export function readDraft(seen) {
   return input === null ? null : parseDraft(input.rows, input.cursor, input.cols);
 }
 const draftOf = readDraft;
+/**
+ * The mode line hintBox puts in the row of Claude's paste hint, to read the screen as it will be once the hint has gone: the `manual` entry of
+ * src/mode.js FOOTER (not bypass, not the shell footer). Used only for that check; never shown, sent or returned. (0.6.0, FU-4, 4d.)
+ */
+export const AFTER_HINT_MODE_LINE = '  \u23f8 manual mode on';
+/**
+ * The box under Claude's paste hint (src/draft.js pastedHintDraft), read from a capture as readDraft reads one; null without one. The same
+ * capture with the hint's row (the last non-blank row) replaced by AFTER_HINT_MODE_LINE must also show no permission prompt, no dialog and a
+ * box that readDraft reads as pasted: the auto-mode nudge (src/mode.js nudgeFooterAt) is found only from a mode line in the last row, and the
+ * hint holds that row. Only `submit` asks (0.6.0, FU-4, 4d).
+ */
+function hintBox(seen) {
+  const input = boxInput(seen);
+  const hint = input === null ? null : pastedHintDraft(input.rows, input.cursor);
+  if (hint === null) return null;
+  const last = seen.rows.findLastIndex((row) => rowText(row).trim() !== '');
+  const after = { ...seen, rows: seen.rows.map((row, i) => (i === last ? [{ t: AFTER_HINT_MODE_LINE, s: {} }] : row)) };
+  return promptFromRows(after.rows) === null && !dialogOnScreen(after.rows) && readDraft(after)?.reason === 'pasted' ? hint : null;
+}
 /** The box of a capture with its whitespace-blind text (src/draft.js boxSquash, the attachment send's reader): { draft, squash, ghost } or null. */
 function boxOf(seen) {
   const input = boxInput(seen);
@@ -965,15 +984,24 @@ export function createSessionControl({
    * Every answer that has a box carries `draft` (the parse plus `edit`): 200 { draft, typed }, 409 not-idle | mode-unknown |
    * input-unreadable | draft-unreadable { reason } | draft-changed | screen-changed | draft-mismatch | cursor-not-at-end |
    * clear-stopped, 400 invalid, or a failed capture or key send's own status and body.
+   * A refusal that comes after a key went out (or after a key send that failed with a 5xx, which may have landed) also carries `typed` (REQ7): the
+   * characters of this write's text that went out, 0 when only keys that clear or probe did. Claude's input may then hold a part of nika's own
+   * text, so the page keeps the user's text and does not take the screen's draft over it. No `typed`: this write changed nothing.
    */
   function writeDraft(pane, body) {
     const bad = checkDraftBody(body);
     if (bad) return Promise.resolve(bad);
     const { base } = body;
     const text = body.text.replace(/[ \t]+$/, ''); // trailing spaces are invisible on screen and never read back: they are not typed
+    let typed = 0; // characters of the text that went out
+    let keyed = false; // a key of any kind went out
     return exclusive(pane, async (ctx) => {
-      const { view, reply, refused, check, press, idleNow, intake } = draftTools(pane, ctx);
-      let typed = 0;
+      const { view, reply, refused, check, press: tap, idleNow, intake } = draftTools(pane, ctx);
+      const press = async (keyBody) => {
+        const res = await tap(keyBody);
+        if (res === null || res.status >= 500) keyed = true; // a tmux error may come after the key landed
+        return res;
+      };
       let onScreen = ''; // what the box should hold now, in the page's form (a `!` box reads `!` + its text)
 
       // Waits up to `ms` (steps of draftPollMs, counted by the sleeps, not by a clock): every poll is a pre-key check;
@@ -1132,10 +1160,12 @@ export function createSessionControl({
         const parts = chunks(part);
         for (let k = 0; k < parts.length; k += 1) {
           if (k > 0) await sleep(chunkGapMs);
-          const res = await send([onScreen], /[\n\t]/.test(parts[k]) ? { paste: parts[k] } : { text: parts[k] });
+          const gate = (await check([onScreen])).res;
+          if (gate) return gate;
+          const res = await press(/[\n\t]/.test(parts[k]) ? { paste: parts[k] } : { text: parts[k] });
+          if (!res || res.status >= 500) typed += [...parts[k]].length;
           if (res) return res;
           onScreen += parts[k];
-          typed += [...parts[k]].length;
         }
         return null;
       };
@@ -1192,7 +1222,7 @@ export function createSessionControl({
       if (back.res) return back.res;
       if (back.rows) return { status: 200, body: { draft: await view(back.seen), typed } };
       return reply(409, 'draft-mismatch', back.lastSeen);
-    });
+    }).then((res) => (keyed && res.status !== 200 ? { status: res.status, body: { ...res.body, typed } } : res));
   }
 
   /**
@@ -1242,7 +1272,9 @@ export function createSessionControl({
    * `base` is the draft sig the page last synced on. Under the per-pane lock (409 busy-switching), in this order and with nothing sent before the
    * last check: no Stop/End interrupt and no Escape of one < 40 ms ago (409 not-idle); one fresh capture (its own failure passes through); a
    * bypass window with a permission prompt or an unreadable footer (409 bypass-prompt, as the keys route, T26); a permission prompt or a dialog
-   * (409 prompt-open: an Enter would confirm its highlighted option); an unreadable footer and no input box (409 screen-unclear); with a `base`,
+   * (409 prompt-open: an Enter would confirm its highlighted option); an unreadable footer and no input box (409 screen-unclear), except, with
+   * no `base`, Claude's paste hint over a box that holds only a `[Pasted text #N]` placeholder (0.6.0, FU-4, 4d: src/draft.js pastedHintDraft,
+   * which goes on to the Enter); with a `base`,
    * a plain box with the cursor in it (409 input-unreadable) whose `sig` is `base` (409 draft-changed { draft }; an unreadable box has no sig,
    * and `''` matches nothing); with no `base`, no box that reads, the box's two rule rows on screen and the cursor below the bottom one (409
    * input-unreadable: Claude's focus is on the shells pill or an agent list; a cursor above the top rule, a status line under the box, goes on); an
@@ -1264,7 +1296,10 @@ export function createSessionControl({
       if (seen.res) return seen.res;
       if (bypassWindow(seen.rows) && (promptFromRows(seen.rows) !== null || modeFromRows(seen.rows) === 'unknown')) return conflict('bypass-prompt');
       if (promptOpen(seen.rows)) return conflict('prompt-open');
-      if (unknownScreen(seen)) return conflict('screen-unclear');
+      // 0.6.0 (FU-4, 4d; owner LT3-1 = A): Claude's paste hint over a box that holds only a `[Pasted text #N]` placeholder (src/draft.js
+      // pastedHintDraft) is plain input for a Send with no `base`: it goes on to the one Enter. With a `base` it stays screen-unclear (a pasted
+      // box has no sig to match), so no refusal code changes. Only here: every other reader keeps the hint screen as no box.
+      if (unknownScreen(seen) && (base !== undefined || hintBox(seen) === null)) return conflict('screen-unclear');
       const box = readDraft(seen);
       if (base !== undefined) {
         if (box === null || !cursorInBox(seen, box)) return conflict('input-unreadable');
@@ -1462,7 +1497,7 @@ export function createSessionControl({
 
       const same = (S2) => S2 !== null && S2.unreadable === undefined && identityOf(S2) === id0; // still this step, readable
       const drift = (seen, S) => lost(seen, S) ?? (identityOf(S) === id0 ? null : 'dialog-changed');
-      const gone = (S2, kind) => S2 === null || S2.kind !== kind; // the dialog of that kind is no longer on screen
+      const gone = (S2, kind) => S2 === null || (S2.kind !== kind && !(S0.title !== undefined && S2.unreadable !== undefined)); // the dialog of that kind is no longer on screen; an unreadable "Switch model?" is still up
       const tabs = (S) => JSON.stringify(S.tabs.map((t) => t.header));
       // where a question step goes once its tab is answered: a one-question single-select form is done, the others show the review or the next tab.
       // 0.5.4 (QP, O3): the move is proven by the strip alone (stripOf reads it on every step nika can find, a step with a preview or a clipped option included): the

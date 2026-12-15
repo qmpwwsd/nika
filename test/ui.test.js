@@ -11,8 +11,9 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { makeFixture, cleanup, fakeExec, NOW } from './helpers.js';
 import { createServer } from '../src/server.js';
 import { CUSTOM as CUSTOM_VALUE } from '../public/models-ui.js';
-import { wantsHelp, wantsBack, isTextEntry, helpHint, backHint } from '../public/shortcuts.js';
+import { wantsHelp, wantsBack, isTextEntry, helpHint, backHint, navKey } from '../public/shortcuts.js';
 import { copyBanner, copyErrorText, copyToast } from '../public/app-copy.js';
+import { backAction as backActionReal, makeRef as makeRefReal, SETTINGS_SECTIONS as SECTIONS_REAL } from '../public/nav.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const read = (f) => fs.readFileSync(path.join(PUBLIC, f), 'utf8');
@@ -111,14 +112,14 @@ describe('HTML pages under the strict CSP', () => {
     });
   }
 
-  test('(+) index.html: one module script, tokens.css then app.css, one token placeholder, no external URL', () => {
+  test('(+) index.html: one module script, tokens.css then app.css, then the sidebar\'s side.css and side-rail.css, one token placeholder, no external URL', () => {
     const src = read('index.html');
     const scripts = [...src.matchAll(/<script\b([^>]*)>/gi)].map((m) => m[1]);
     assert.equal(scripts.length, 1);
     assert.match(scripts[0], /type="module"/);
     assert.match(scripts[0], /src="\/?app\.js"/);
     const links = [...src.matchAll(/<link\b[^>]*rel="stylesheet"[^>]*>/gi)].map((m) => /href="([^"]+)"/.exec(m[0])[1]);
-    assert.deepEqual(links.map((l) => l.replace(/^\//, '')), ['tokens.css', 'app.css']);
+    assert.deepEqual(links.map((l) => l.replace(/^\//, '')), ['tokens.css', 'app.css', 'side.css', 'side-rail.css']); // 0.6.0 (NAV): the sidebar's two stylesheets
     assert.equal(src.split('__NIKA_TOKEN__').length - 1, 1, 'the server replaces the placeholder once');
     assert.deepEqual([...src.matchAll(/(?:src|href)="(https?:[^"]*)"/g)].map((m) => m[1]), []);
   });
@@ -146,12 +147,12 @@ describe('HTML pages under the strict CSP', () => {
     assert.match(src, /<nav\b/);
     assert.match(src, /id="announce"[^>]*aria-live="polite"/);
     assert.equal((src.match(/<h1\b/g) ?? []).length, 3, 'dashboard, project and settings');
-    assert.equal((src.match(/<dialog\b/g) ?? []).length, 10, 'setup drawer, spawn, rules, plugins, models, confirm, report, end, keyboard shortcuts, removed (0.5.4)');
+    assert.equal((src.match(/<dialog\b/g) ?? []).length, 11, 'plugin or skill Configure (0.6.0), setup drawer, spawn, rules, plugins, models, confirm, report, end, keyboard shortcuts, removed (0.5.4)');
   });
 
   test('(+) index.html: app-only controls are marked so the browser tier removes them', () => {
     const src = read('index.html');
-    assert.match(src, /<body[^>]*data-tier="browser"/);
+    assert.doesNotMatch(src, /<body\b[^>]*data-tier/); // 0.6.0 (LC): boot() names the tier, the file ships none
     assert.match(src, /<nav\b[^>]*data-app-only/);
     assert.match(src, /data-browser-only/);
   });
@@ -374,7 +375,7 @@ describe('Back button and the Keyboard shortcuts window on the dashboard (spec 3
   };
 
   test('(+) the project view back link is a .back button: icon, then the label in a span, to #dashboard', () => {
-    assert.match(html, /<a class="back" href="#dashboard"><svg class="ic" aria-hidden="true"><use href="#i-back"\/><\/svg><span>Dashboard<\/span><\/a>/);
+    assert.match(html, /<a class="back" href="#dashboard" data-nav-up><svg class="ic" aria-hidden="true"><use href="#i-back"\/><\/svg><span>Dashboard<\/span><\/a>/);
   });
 
   test('(−) no .crumb is left: not in a page, not in a stylesheet', () => {
@@ -460,16 +461,17 @@ describe('Back button and the Keyboard shortcuts window on the dashboard (spec 3
   });
 
   // The keydown handler of app.js, run for real: the shortcut rules (shortcuts.js) are the real ones, the page is a stub.
-  const keyRig = ({ isApp = true, settings = { ui: { singleKeyShortcuts: true } }, route = 'dashboard', dialog = false, mac = false } = {}) => {
+  const keyRig = ({ isApp = true, settings = { ui: { singleKeyShortcuts: true } }, route = 'dashboard', dialog = false, mac = false, ref = null, length = 2 } = {}) => {
     const app = read('app.js');
-    const log = { kbd: [], hash: [], prevented: 0 };
+    const log = { kbd: [], hash: [], prevented: 0, go: [], back: 0, clicks: 0 };
     let handler;
     const state = { settings, route: { name: route } };
     const ctx = {
-      isApp, state, MAC: mac, hooks: {}, wantsHelp, wantsBack, isTextEntry,
+      isApp, state, MAC: mac, hooks: {}, wantsHelp, wantsBack, isTextEntry, navKey,
       openKbd: (opener) => log.kbd.push(opener),
       location: { set hash(v) { log.hash.push(v); } },
-      $: (sel) => (sel === 'dialog[open]' && dialog ? { id: 'open-dialog' } : null),
+      go: (href) => log.go.push(href), currentRef: () => ref, backAction: backActionReal, history: { length, back: () => { log.back += 1; } }, // 0.6.0 (NAV)
+      $: (sel) => (sel === 'dialog[open]' && dialog ? { id: 'open-dialog' } : sel === '[data-screen="project"] a.back' ? { click: () => { log.clicks += 1; } } : null),
       document: { activeElement: { id: 'active' }, addEventListener: (type, fn) => { if (type === 'keydown') handler = fn; } },
     };
     vm.runInNewContext(`${topFn(app, 'singleKey')}\n${topFn(app, 'initKeys')}\ninitKeys()`, ctx);
@@ -528,10 +530,11 @@ describe('Back button and the Keyboard shortcuts window on the dashboard (spec 3
     assert.equal(r.log.kbd.length, 1);
   });
 
-  test('(+) Back: Alt+Left on Linux and Command+[ on macOS go to the dashboard from another screen', () => {
+  test('(+) Back: Alt+Left on Linux and Command+[ on macOS: the project view clicks its Back link, Settings with no ref goes to the dashboard', () => {
     const lin = keyRig({ route: 'project' });
     lin.press('ArrowLeft', { altKey: true });
-    assert.deepEqual(lin.log.hash, ['#dashboard']);
+    assert.equal(lin.log.clicks, 1, '0.6.0 (NAV): the same path as the link (history.back() or its fallback href)');
+    assert.deepEqual(lin.log.hash, []);
     const mac = keyRig({ route: 'settings', mac: true });
     mac.press('[', { metaKey: true });
     assert.deepEqual(mac.log.hash, ['#dashboard']);
@@ -612,7 +615,8 @@ describe('tier separation in the page code', () => {
   test('(−) /api/app appears only in the app-tier modules (best-effort: strings in comments are ignored)', () => {
     // end-dialog.js serves the app tier only (the session window, and the dashboard's End item behind isApp)
     // removed.js (0.5.4) is imported statically by both tiers for the removed line; every request in it checks isApp and appFetch refuses outside the app tier
-    for (const f of JS.filter((x) => !['api.js', 'project.js', 'settings.js', 'session.js', 'end-dialog.js', 'removed.js'].includes(x))) {
+    // ps.js (0.6.0) is imported only by project.js and settings.js, which app.js loads behind isApp
+    for (const f of JS.filter((x) => !['api.js', 'project.js', 'settings.js', 'session.js', 'end-dialog.js', 'removed.js', 'ps.js'].includes(x))) {
       assert.doesNotMatch(code(read(f)), /\/api\/app/, `${f} is loaded on the browser tier and must not name an app route`);
     }
   });
@@ -657,7 +661,7 @@ describe('tier separation in the page code', () => {
   test('(+) #add-project (tray) calls the folder picker once, behind isApp, after replacing the hash', () => {
     const app = code(read('app.js'));
     const route = app.slice(app.indexOf('function route('), app.indexOf('function initControls('));
-    assert.match(route, /if \(isApp && location\.hash === '#add-project'\) \{\s*history\.replaceState\(null, '', '#dashboard'\);\s*hooks\.addProject\?\.\(\);\s*\}/);
+    assert.match(route, /^function route\(initial = false\) \{\s*arrive\(\);\s*if \(isApp && location\.hash === '#add-project'\) \{\s*history\.replaceState\(history\.state, '', '#dashboard'\);\s*hooks\.addProject\?\.\(\);\s*\}/);
     assert.equal(route.match(/addProject/g).length, 1, 'one call in route()');
   });
 
@@ -666,7 +670,13 @@ describe('tier separation in the page code', () => {
     const parse = app.slice(app.indexOf('function parseRoute('), app.indexOf('function route('));
     assert.doesNotMatch(parse, /add-project/);
     assert.match(parse, /if \(isApp\) \{/); // the screen routes themselves stay app-only
-    for (const f of JS.filter((x) => x !== 'app.js')) assert.doesNotMatch(code(read(f)), /add-project/, f);
+    for (const f of JS.filter((x) => x !== 'app.js' && x !== 'nav.js' && x !== 'session.js')) assert.doesNotMatch(code(read(f)), /add-project/, f);
+    const session = code(read('session.js'));
+    assert.equal(session.match(/add-project/g).length, 1, '0.6.0 (NAV): session.js names it once, as the target of its sidebar +');
+    assert.match(session, /onAdd: \(\) => go\('\/#add-project'\),/);
+    const nav = code(read('nav.js'));
+    assert.equal(nav.match(/add-project/g).length, 1, 'nav.js names it once');
+    assert.match(nav, /^const INDEX_HASHES = \['', '#dashboard', '#settings', '#add-project'\];$/m, 'only as a target nikaTarget accepts');
   });
 
   test('(+) every appFetch call site in project.js and settings.js targets an /api/app/ path', () => {
@@ -1093,6 +1103,17 @@ describe('static files served by the server', () => {
     assert.equal(r.body.toString('utf8'), fs.readFileSync(path.join(PUBLIC, 'shortcuts.js'), 'utf8'));
   });
 
+  test('(+) 0.6.0 (NAV): /nav.js is served (both pages load it) byte for byte, as JavaScript', async () => {
+    const r = await get('/nav.js');
+    assert.equal(r.status, 200);
+    assert.equal(r.headers['content-type'], 'text/javascript; charset=utf-8');
+    assert.equal(r.body.toString('utf8'), fs.readFileSync(path.join(PUBLIC, 'nav.js'), 'utf8'));
+  });
+
+  test('(-) 0.6.0 (NAV): only that one address: /nav.mjs, /nav.js/, /nav.js.map, /public/nav.js and /Nav.js are 404', async () => {
+    for (const p of ['/nav.mjs', '/nav.js/', '/nav.js.map', '/public/nav.js', '/Nav.js']) assert.equal((await get(p)).status, 404, p);
+  });
+
   test('(+) the page gets this process\'s token in its meta tag and no placeholder is left', async () => {
     const r = await get('/');
     const body = r.body.toString('utf8');
@@ -1189,5 +1210,484 @@ describe('ui.js restoreFocus: a dialog opened from a menu item gives focus back 
   test('(+) the source asks for the menu through aria-controls and the id, never through sibling order', () => {
     assert.match(body, /\.closest\('\.menu'\)/);
     assert.match(body, /aria-controls="\$\{CSS\.escape\(/);
+  });
+});
+
+describe('0.6.0 (NAV): Back through history on index.html (design-060-nav 4.4, 4.5, 4.7, 4.8)', () => {
+  const APP_SRC = read('app.js');
+  const topFn = (src, name) => {
+    const m = new RegExp(`\n(?:async )?function ${name}\\([^)]*\\) \\{[^]*?\n\\}\n`).exec(src);
+    assert.ok(m, `app.js defines ${name}()`);
+    return m[0];
+  };
+  const KEY = '0123456789abcdef';
+  const WEB = { kind: 'project', name: 'web-shop' };
+  const plain = (v) => JSON.parse(JSON.stringify(v));
+  let loads = 0;
+  const nav = () => import(`../public/nav.js?ui=${++loads}`);
+
+  /** One tab at an index.html address: location.hash and history.state, with replaceState moving the hash. */
+  const tabOf = (hash, state = null) => {
+    const t = { url: new URL(`http://127.0.0.1:4100/${hash}`), state, replaced: [] };
+    t.location = { get hash() { return t.url.hash; }, get href() { return t.url.href; }, assign() {} };
+    t.history = {
+      get state() { return t.state; }, length: 2, back() {},
+      replaceState(s, _title, u) { t.replaced.push([s, u]); t.state = s; if (u !== undefined) t.url = new URL(u, t.url); },
+    };
+    return t;
+  };
+
+  /** route() and parseRoute() of app.js, run for real; arrive and projBack are spies unless `real` hands the real nav.js in. */
+  // 0.6.0 (PSUX): the Settings pages index.html has today (market and mcp are listed for later pages and have no section yet)
+  const BUILT = ['appearance', 'models', 'compact', 'rc', 'perm', 'panes', 'fit', 'attach', 'tpl', 'plugins', 'skills'];
+  const routeRig = ({ hash = '#dashboard', isApp = true, state = null, real = null, projBack = true, built = BUILT } = {}) => {
+    const t = tabOf(hash, state);
+    const log = { calls: [], ids: [] };
+    const screens = ['dashboard', 'project', 'settings'].map((name) => ({ dataset: { screen: name }, hidden: true }));
+    // the sidebar's two nav links (0.6.0 (NAV)): only their aria-current is read back
+    const links = ['dashboard', 'settings'].map((name) => ({ dataset: { nav: name }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; } }));
+    const ctx = {
+      isApp, state: { route: null }, location: t.location, history: t.history, SETTINGS_SECTIONS: SECTIONS_REAL,
+      document: { title: '', getElementById: (id) => { log.ids.push(id); return built.some((b) => id === `s-${b}`) ? { id } : null; } },
+      hooks: { addProject: () => log.calls.push('addProject'), enterProject: (k) => log.calls.push(['enterProject', k]), enterSettings: (sec) => log.calls.push(['enterSettings', sec]) },
+      $$: (sel) => (sel === '[data-screen]' ? screens : sel === '[data-nav]' ? links : []), $: () => ({ focus() {} }), render: () => log.calls.push('render'),
+      arrive: real?.arrive ?? (() => log.calls.push(['arrive', t.url.hash])),
+      projBack: projBack ? { paint: () => log.calls.push(['paint', screens.filter((x) => !x.hidden).map((x) => x.dataset.screen)]) } : null,
+    };
+    const api = vm.runInNewContext(`${topFn(APP_SRC, 'parseRoute')}\n${topFn(APP_SRC, 'route')}\n({ route })`, ctx);
+    return { ...api, t, log, ctx, links };
+  };
+
+  test('(+) the sidebar\'s nav links: aria-current="page" follows the route name, not the address (no hash and an unknown hash are the dashboard)', () => {
+    const current = (r) => r.links.map((a) => a.attrs['aria-current'] ?? null);
+    for (const [hash, want] of [['', ['page', null]], ['#nope', ['page', null]], ['#dashboard', ['page', null]], ['#settings', [null, 'page']], [`#project/${KEY}`, [null, null]]]) {
+      const r = routeRig({ hash });
+      r.links[1].attrs['aria-current'] = 'page'; // left from an earlier route: route() clears it unless Settings is the route
+      r.route(true);
+      assert.deepEqual(current(r), want, `hash ${JSON.stringify(hash)}`);
+    }
+  });
+
+  test('(+) route() calls arrive() first, before the #add-project replace and the screen switch', () => {
+    const r = routeRig({ hash: '#add-project' });
+    r.route(true);
+    assert.deepEqual(r.log.calls[0], ['arrive', '#add-project'], 'arrive sees the address it arrived at');
+    assert.equal(r.log.calls.indexOf('addProject'), 1);
+  });
+
+  test('(+) on the project route, route() repaints the project Back label after the screens are switched', () => {
+    const r = routeRig({ hash: `#project/${KEY}` });
+    r.route(true);
+    assert.deepEqual(r.log.calls, [['arrive', `#project/${KEY}`], ['paint', ['project']], ['enterProject', KEY], 'render']);
+  });
+
+  test('(-) on the dashboard and Settings routes, and in the browser tier (no project screen), nothing is painted', () => {
+    for (const hash of ['#dashboard', '#settings', '']) {
+      const r = routeRig({ hash });
+      r.route(true);
+      assert.equal(r.log.calls.filter((c) => c[0] === 'paint').length, 0, hash);
+    }
+    const browser = routeRig({ hash: `#project/${KEY}`, isApp: false, projBack: false });
+    assert.doesNotThrow(() => browser.route(true));
+    assert.equal(browser.ctx.state.route.name, 'dashboard');
+  });
+
+  test('(+) decision 5: an arrival at #add-project with a valid hand-off ends at #dashboard with history.state = { nika: 1, back: <ref> }', async () => {
+    const N = await nav();
+    const store = new Map([['nika.backHandOff', JSON.stringify({ nika: 1, to: '/#add-project', back: WEB })]]);
+    const r = routeRig({ hash: '#add-project', real: N });
+    const saved = { window: globalThis.window, history: globalThis.history, location: globalThis.location };
+    Object.assign(globalThis, { window: { sessionStorage: { getItem: (k) => store.get(k) ?? null, setItem() {}, removeItem: (k) => store.delete(k) } }, history: r.t.history, location: r.t.location });
+    try {
+      r.route(true);
+    } finally {
+      Object.assign(globalThis, saved);
+    }
+    assert.equal(r.t.url.hash, '#dashboard');
+    assert.deepEqual(plain(r.t.state), { nika: 1, back: WEB });
+    assert.equal(store.size, 0);
+    assert.deepEqual(r.log.calls.filter((c) => c === 'addProject'), ['addProject']);
+    assert.equal(r.ctx.state.route.name, 'dashboard');
+  });
+
+  test('(-) decision 5: with no hand-off the replace still keeps the stamp nika just wrote ({ nika: 1, back: null }, not null)', async () => {
+    const N = await nav();
+    const r = routeRig({ hash: '#add-project', real: N });
+    const saved = { window: globalThis.window, history: globalThis.history, location: globalThis.location };
+    Object.assign(globalThis, { window: {}, history: r.t.history, location: r.t.location });
+    try {
+      r.route(true);
+    } finally {
+      Object.assign(globalThis, saved);
+    }
+    assert.deepEqual(plain(r.t.state), { nika: 1, back: null });
+    assert.deepEqual(r.t.replaced.map(([, u]) => u), [undefined, '#dashboard']);
+  });
+
+  // ---- 0.6.0 (PSUX): one address per Settings page (design-060-psux 1.2, 1.4) ----
+  test('(+) 0.6.0 (PSUX): #settings/<id> is the Settings route with that page; the address is kept and the page is handed to Settings', () => {
+    for (const sec of BUILT) {
+      const stamp = { nika: 1, back: WEB };
+      const r = routeRig({ hash: `#settings/${sec}`, state: stamp });
+      r.route(true);
+      assert.deepEqual(plain(r.ctx.state.route), { name: 'settings', sec }, sec);
+      assert.equal(r.t.url.hash, `#settings/${sec}`, sec);
+      assert.deepEqual(r.t.replaced, [], `${sec}: an address that is already right is not replaced`);
+      assert.deepEqual(r.log.calls.filter((c) => c[0] === 'enterSettings'), [['enterSettings', sec]], sec);
+      assert.equal(r.ctx.document.title, 'Settings \u00b7 nika', `${sec}: the fallback title until the Settings screen names the page`);
+    }
+  });
+
+  test('(\u2212) 0.6.0 (PSUX): a bare, empty, unknown, changed-case, suffixed or not-yet-built id shows Appearance and is replaced with history.state kept, never null', () => {
+    for (const hash of ['#settings', '#settings/', '#settings/x', '#settings/Plugins', '#settings/plugins/x', '#settings/plugins?x', '#settings/market', '#settings/mcp', '#settings/s-models', '#settings/%70lugins']) {
+      const stamp = { nika: 1, back: WEB };
+      const r = routeRig({ hash, state: stamp });
+      r.route(true);
+      assert.deepEqual(plain(r.ctx.state.route), { name: 'settings', sec: 'appearance' }, hash);
+      assert.equal(r.t.replaced.length, 1, `${hash}: one replace`);
+      assert.equal(r.t.replaced[0][0], stamp, `${hash}: the same history.state object, not null and not a copy`);
+      assert.equal(r.t.replaced[0][1], '#settings/appearance', hash);
+      assert.equal(r.t.url.hash, '#settings/appearance', hash);
+      assert.deepEqual(r.log.calls.filter((c) => c[0] === 'enterSettings'), [['enterSettings', 'appearance']], hash);
+    }
+    const built = routeRig({ hash: '#settings/models', built: BUILT.filter((b) => b !== 'models') });
+    built.route(true);
+    assert.equal(built.ctx.state.route.sec, 'appearance', 'a listed id whose page is missing is not shown');
+    assert.equal(built.t.url.hash, '#settings/appearance');
+  });
+
+  test('(\u2212) 0.6.0 (PSUX): an id is looked up as s-<id> only after it passed the list; nothing else from the hash reaches the document', () => {
+    for (const hash of ['#settings/x', '#settings/models"]', '#settings/s-models', '#settings/Plugins', '#settings/market', '#settings']) {
+      const r = routeRig({ hash });
+      r.route(true);
+      const listed = SECTIONS_REAL.map((sec) => `s-${sec}`);
+      assert.deepEqual(r.log.ids.filter((id) => !listed.includes(id)), [], `${hash}: ${JSON.stringify(r.log.ids)}`);
+    }
+    const ok = routeRig({ hash: '#settings/plugins' });
+    ok.route(true);
+    assert.deepEqual(ok.log.ids, ['s-plugins'], 'the listed id is looked up once');
+  });
+
+  test('(\u2212) 0.6.0 (PSUX): the browser tier has no Settings route: #settings/<id> is the dashboard and nothing is replaced', () => {
+    const r = routeRig({ hash: '#settings/plugins', isApp: false });
+    r.route(true);
+    assert.deepEqual(plain(r.ctx.state.route), { name: 'dashboard' });
+    assert.deepEqual(r.t.replaced, []);
+    assert.deepEqual(r.log.ids, []);
+    const app = routeRig({ hash: '#settings/plugins' });
+    app.route(true);
+    assert.deepEqual(plain(app.ctx.state.route), { name: 'settings', sec: 'plugins' }, 'the control: the app tier has it');
+  });
+
+  test('(+) 0.6.0 (PSUX): an arrival at bare #settings with a hand-off keeps the hand-off\'s stamp at #settings/appearance (arrive first, then the replace)', async () => {
+    const N = await nav();
+    const store = new Map([['nika.backHandOff', JSON.stringify({ nika: 1, to: '/#settings', back: WEB })]]);
+    const r = routeRig({ hash: '#settings', real: N });
+    const saved = { window: globalThis.window, history: globalThis.history, location: globalThis.location };
+    Object.assign(globalThis, { window: { sessionStorage: { getItem: (k) => store.get(k) ?? null, setItem() {}, removeItem: (k) => store.delete(k) } }, history: r.t.history, location: r.t.location });
+    try {
+      r.route(true);
+    } finally {
+      Object.assign(globalThis, saved);
+    }
+    assert.equal(r.t.url.hash, '#settings/appearance');
+    assert.deepEqual(plain(r.t.state), { nika: 1, back: WEB }, 'the hand-off was matched at /#settings, before the replace');
+    assert.equal(store.size, 0);
+    assert.deepEqual(r.t.replaced.map(([, u]) => u), [undefined, '#settings/appearance'], 'arrive() stamps first, the canonical address second');
+  });
+
+  // -- wireNav: what boot wires, per tier
+  const wireRig = ({ isApp = true } = {}) => {
+    const log = { calls: [], win: [], here: null, onLabel: null };
+    const link = { attrs: {}, title: '', setAttribute(k, v) { this.attrs[k] = v; } };
+    const ctx = {
+      isApp, MAC: false, backHint, projBack: null, state: { route: { name: 'dashboard' } },
+      $: (sel) => (sel === '[data-screen="project"] a.back' ? link : null),
+      window: { addEventListener: (type, fn) => log.win.push([type, fn]) },
+      document: {},
+      setHere: (fn) => { log.calls.push('setHere'); log.here = fn; },
+      wireLinks: (w) => log.calls.push(['wireLinks', w === ctx.window]),
+      wireSkipLinks: (d) => log.calls.push(['wireSkipLinks', d === ctx.document]),
+      bindBack: (a, opts) => { log.calls.push(['bindBack', a === link, opts.fallbackLabel]); log.onLabel = opts.onLabel; return { paint: () => log.calls.push('paint') }; },
+      arrive: () => log.calls.push('arrive'), makeRef: makeRefReal,
+    };
+    const api = vm.runInNewContext(`${topFn(APP_SRC, 'hereIndex')}\n${topFn(APP_SRC, 'wireNav')}\n({ wireNav, hereIndex })`, ctx);
+    const pageshow = (persisted) => { for (const [type, fn] of log.win) if (type === 'pageshow') fn({ type, persisted }); };
+    return { ...api, ctx, log, link, pageshow };
+  };
+
+  test('(+) app tier: wireNav registers hereIndex, wires the links on the window and the skip links of the document, and binds the project Back link with the Dashboard fallback', () => {
+    const r = wireRig();
+    r.wireNav();
+    assert.deepEqual(r.log.calls, ['setHere', ['wireLinks', true], ['wireSkipLinks', true], ['bindBack', true, 'Dashboard']]);
+    assert.equal(r.log.here, r.hereIndex);
+    assert.ok(r.ctx.projBack, 'projBack is the bound link');
+    r.log.onLabel('web-shop');
+    assert.equal(r.link.title, 'Back to web-shop (Alt+\u2190)');
+    assert.equal(r.link.attrs['aria-keyshortcuts'], 'Alt+ArrowLeft');
+  });
+
+  test('(-) browser tier: the links and the skip links are wired and the page describes itself, but no Back link is bound (the project screen was removed); projBack stays null', () => {
+    const r = wireRig({ isApp: false });
+    r.wireNav();
+    assert.deepEqual(r.log.calls, ['setHere', ['wireLinks', true], ['wireSkipLinks', true]]);
+    assert.equal(r.ctx.projBack, null);
+  });
+
+  test('(+) decision 4: a pageshow with persisted true arrives again and repaints the project Back label; in the browser tier it only arrives', () => {
+    const r = wireRig();
+    r.wireNav();
+    assert.deepEqual(r.log.win.map(([type]) => type), ['pageshow'], 'one listener');
+    r.log.calls.length = 0;
+    r.pageshow(true);
+    assert.deepEqual(r.log.calls, ['arrive', 'paint']);
+    const b = wireRig({ isApp: false });
+    b.wireNav();
+    b.log.calls.length = 0;
+    assert.doesNotThrow(() => b.pageshow(true));
+    assert.deepEqual(b.log.calls, ['arrive']);
+  });
+
+  test('(-) decision 4: a pageshow with persisted false (or none) does nothing extra', () => {
+    const r = wireRig();
+    r.wireNav();
+    r.log.calls.length = 0;
+    r.pageshow(false);
+    r.pageshow(undefined);
+    assert.deepEqual(r.log.calls, []);
+  });
+
+  test('(+) hereIndex: the dashboard, Settings, and a project by its name in state.projects, else its heading, else "Project"', () => {
+    const r = wireRig();
+    const head = { textContent: '' };
+    r.ctx.$ = (sel) => (sel === '#proj-h' ? head : null);
+    const at = (route, projects) => { r.ctx.state = { route, projects }; return plain(r.hereIndex()); };
+    assert.deepEqual(at({ name: 'dashboard' }), { kind: 'dashboard', name: 'Dashboard' });
+    assert.deepEqual(at({ name: 'settings' }), { kind: 'settings', name: 'Settings' });
+    assert.deepEqual(at({ name: 'project', key: KEY }, [{ key: KEY, name: 'web-shop' }]), WEB);
+    head.textContent = 'from-heading';
+    assert.deepEqual(at({ name: 'project', key: KEY }, [{ key: 'ffffffffffffffff', name: 'other' }]), { kind: 'project', name: 'from-heading' });
+    assert.deepEqual(at({ name: 'project', key: KEY }, null), { kind: 'project', name: 'from-heading' }, 'projects not loaded yet');
+    head.textContent = '';
+    assert.deepEqual(at({ name: 'project', key: KEY }, []), { kind: 'project', name: 'Project' });
+  });
+
+  test('(+) boot runs wireNav once, right after the tier removal and before the dialogs, the keys and route(true)', () => {
+    const boot = code(topFn(APP_SRC, 'boot'));
+    const at = (s) => { const i = boot.indexOf(s); assert.ok(i >= 0, s); return i; };
+    assert.ok(at('el.remove();') < at('wireNav();'));
+    assert.ok(at('wireNav();') < at('initDialogs();'));
+    assert.ok(at('wireNav();') < at('route(true);'));
+    assert.equal(boot.split('wireNav(').length, 2);
+  });
+
+  test('(+) app.js imports the Back pieces from nav.js and keeps the project Back link in a module let', () => {
+    assert.match(APP_SRC, /^import \{ arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef, go, currentRef, backAction, SETTINGS_SECTIONS \} from '\.\/nav\.js';$/m);
+    assert.match(APP_SRC, /^let projBack = null;/m);
+  });
+
+  test('(+) index.html: the project view\'s Back link is the only element with data-nav-up', () => {
+    const html = read('index.html');
+    assert.equal(html.match(/data-nav-up/g).length, 1);
+    assert.match(html, /<a class="back" href="#dashboard" data-nav-up>/);
+  });
+});
+
+describe('0.6.0 (NAV): the dashboard keys hand off through go() (decision 1, design-060-nav 4.5, 4.8)', () => {
+  const app = read('app.js');
+  const topFn = (src, name) => {
+    const m = new RegExp(`\nfunction ${name}\\([^)]*\\) \\{[^]*?\n\\}\n`).exec(src);
+    assert.ok(m, `app.js defines ${name}()`);
+    return m[0];
+  };
+  const rig = ({ isApp = true, route = 'dashboard', dialog = false, mac = false, ref = null, length = 2 } = {}) => {
+    const log = { hash: [], go: [], back: 0, clicks: 0 };
+    let handler;
+    const ctx = {
+      isApp, state: { settings: null, route: { name: route } }, MAC: mac, hooks: {}, wantsHelp, wantsBack, isTextEntry, navKey, openKbd() {},
+      location: { set hash(v) { log.hash.push(v); } }, go: (href) => log.go.push(href), currentRef: () => ref, backAction: backActionReal,
+      history: { length, back: () => { log.back += 1; } },
+      $: (sel) => (sel === 'dialog[open]' && dialog ? { id: 'open-dialog' } : sel === '[data-screen="project"] a.back' ? { click: () => { log.clicks += 1; } } : null),
+      document: { activeElement: null, addEventListener: (type, fn) => { if (type === 'keydown') handler = fn; } },
+    };
+    vm.runInNewContext(`${topFn(app, 'singleKey')}\n${topFn(app, 'initKeys')}\ninitKeys()`, ctx);
+    const press = (key, more = {}) => handler({ key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, target: { tagName: 'BODY' }, preventDefault() {}, ...more });
+    return { log, press };
+  };
+  const WEB = { kind: 'project', name: 'web-shop' };
+
+  test('(+) Mod+1 and Mod+, go to the dashboard and Settings through go(), on both platforms, never by setting the hash', () => {
+    for (const [mac, mod] of [[false, 'ctrlKey'], [true, 'metaKey']]) {
+      const r = rig({ mac, route: 'project' });
+      r.press('1', { [mod]: true });
+      r.press(',', { [mod]: true });
+      assert.deepEqual(r.log.go, ['#dashboard', '#settings']);
+      assert.deepEqual(r.log.hash, []);
+    }
+  });
+
+  test('(-) Mod+1 and Mod+, do nothing in the browser tier or over a dialog', () => {
+    for (const r of [rig({ isApp: false }), rig({ dialog: true })]) {
+      r.press('1', { ctrlKey: true });
+      r.press(',', { ctrlKey: true });
+      assert.deepEqual([r.log.go, r.log.hash], [[], []]);
+    }
+  });
+
+  test('(+) Back on Settings with a ref and an earlier entry: history.back(), no hash, no hand-off', () => {
+    for (const [mac, key, more] of [[false, 'ArrowLeft', { altKey: true }], [true, '[', { metaKey: true }]]) {
+      const r = rig({ route: 'settings', mac, ref: WEB });
+      r.press(key, more);
+      assert.equal(r.log.back, 1);
+      assert.deepEqual([r.log.hash, r.log.go, r.log.clicks], [[], [], 0]);
+    }
+  });
+
+  test('(-) Back on Settings without a ref, with an invalid one, or with no earlier entry: the plain #dashboard fallback, no hand-off', () => {
+    for (const over of [{ ref: null }, { ref: { kind: 'project', name: '' } }, { ref: WEB, length: 1 }]) {
+      const r = rig({ route: 'settings', ...over });
+      r.press('ArrowLeft', { altKey: true });
+      assert.deepEqual([r.log.hash, r.log.go, r.log.back], [['#dashboard'], [], 0], JSON.stringify(over));
+    }
+  });
+
+  test('(-) Back never clicks the project Back link on the dashboard, over a dialog or with the other platform\'s key', () => {
+    for (const r of [rig({ route: 'dashboard' }), rig({ route: 'project', dialog: true }), rig({ route: 'project', mac: true })]) {
+      r.press('ArrowLeft', { altKey: true });
+      assert.deepEqual([r.log.clicks, r.log.back, r.log.hash], [0, 0, []]);
+    }
+  });
+
+  test('(+) the source: Mod+1 / Mod+, come from navKey and call go(), and the Back branch keeps one plain location.hash for the Settings fallback', () => {
+    const keys = code(topFn(app, 'initKeys'));
+    assert.match(keys, /const nav = navKey\(e, \{ mac: MAC, passthrough: false, dialogOpen: Boolean\(modal\) \}\);\s*if \(nav\) \{\s*e\.preventDefault\(\);\s*if \(nav === 'dashboard'\) go\('#dashboard'\);\s*else if \(state\.route\.name !== 'settings'\) go\('#settings'\);/);
+    assert.doesNotMatch(keys, /e\.key === '1'|e\.key === ','/, 'one rule for the two keys, in shortcuts.js');
+    assert.equal(keys.match(/location\.hash = /g).length, 1);
+  });
+
+  test('(+) Mod+, on Settings does nothing: no go(), no hash, no new entry; Mod+1 there still goes to the dashboard', () => {
+    for (const [mac, mod] of [[false, 'ctrlKey'], [true, 'metaKey']]) {
+      const r = rig({ mac, route: 'settings' });
+      r.press(',', { [mod]: true });
+      assert.deepEqual([r.log.go, r.log.hash, r.log.back], [[], [], 0], `mac: ${mac}`);
+      r.press('1', { [mod]: true });
+      assert.deepEqual(r.log.go, ['#dashboard']);
+    }
+  });
+
+  test('(-) app.js no longer fills the sidebar\'s key hints: side.js does it on both pages (route() still sets aria-current by route name)', () => {
+    assert.doesNotMatch(code(topFn(app, 'initControls')), /kbd\[data-mod\]|\[data-nav\]|aria-keyshortcuts', `\$\{MAC/);
+    assert.doesNotMatch(code(app), /kbd\[data-mod\]/);
+    assert.match(app, /^import \{[^}]*\bnavKey\b[^}]*\} from '\.\/shortcuts\.js';$/m);
+  });
+});
+
+// 0.6.0 (LC): the page ships no tier and the shell stays unseen until boot() names one, so it never lays out as the wrong tier
+describe('0.6.0 (LC): the page shell waits for its tier (first paint)', () => {
+  /** Selector parts of every rule in index.html's stylesheets that name the .app shell and hide it, whatever the media or container query around it. */
+  function hidesShell() {
+    const sheets = [...read('index.html').matchAll(/<link rel="stylesheet" href="\/([a-z-]+\.css)"/g)].map((m) => m[1]);
+    assert.deepEqual(sheets, ['tokens.css', 'app.css', 'side.css', 'side-rail.css']);
+    const hide = /(?:^|;)\s*(?:visibility\s*:\s*(?:hidden|collapse)|display\s*:\s*none|content-visibility\s*:\s*hidden|opacity\s*:\s*0)\s*(?:!important\s*)?(?:;|$)/;
+    const found = [];
+    for (const f of sheets) {
+      for (const [, sel, decl] of read(f).replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (!hide.test(decl.trim())) continue;
+        for (const part of sel.split(',').map((x) => x.trim())) if (/\.app(?![\w-])[^\s>+~]*$/.test(part)) found.push(`${f}: ${part} {${decl.trim()}}`);
+      }
+    }
+    return found;
+  }
+
+  test('(+) index.html has one body tag with no data-tier, and app.css hides .app while body has none', () => {
+    const src = read('index.html');
+    assert.deepEqual(src.match(/<body\b[^>]*>/g), ['<body>']);
+    assert.ok(hidesShell().includes('app.css: body:not([data-tier]) .app {visibility: hidden;}'), hidesShell().join(' | '));
+  });
+
+  test('(\u2212) no rule hides .app once a tier is set: the only rule that hides the shell is scoped to a body without data-tier', () => {
+    assert.deepEqual(hidesShell(), ['app.css: body:not([data-tier]) .app {visibility: hidden;}']);
+  });
+
+  /** boot() from app.js with every DOM entry point logged; storage reads (load, loadFlag) touch no DOM and are not logged. */
+  async function bootLog(isApp) {
+    const app = read('app.js');
+    const fn = new RegExp('\nasync function boot\\(\\) \\{[^]*?\n\\}\n').exec(app)?.[0];
+    assert.ok(fn, 'app.js defines boot()');
+    const log = [];
+    const call = (name, result) => () => { log.push(name); return result; };
+    const dataset = new Proxy({}, { set: (t, k, v) => { log.push(`body.dataset.${String(k)}=${v}`); t[k] = v; return true; } });
+    const ctx = {
+      isApp, MAC: false, SINCE: ['7d'], state: {}, console: { error() {} },
+      load: (key, fallback) => fallback, loadFlag: () => false,
+      document: { body: { dataset } },
+      $: call('$', null), $$: call('$$', []),
+      wireNav: call('wireNav'), initDialogs: call('initDialogs'), initMenus: call('initMenus'), initControls: call('initControls'), initKeys: call('initKeys'),
+      wireWindowKeys: call('wireWindowKeys'), windowCommand: call('windowCommand'), route: call('route'), refresh: call('refresh'),
+    };
+    await vm.runInNewContext(`${fn}\nboot()`, ctx);
+    return log;
+  }
+
+  test('(+) boot() sets the tier before any other DOM work, in both tiers', async () => {
+    for (const [isApp, tier] of [[false, 'browser'], [true, 'app']]) {
+      const log = await bootLog(isApp);
+      assert.equal(log[0], `body.dataset.tier=${tier}`, log.join(' > '));
+      assert.ok(log.length > 5 && log.includes('route'), `the rest of boot() ran: ${log.join(' > ')}`);
+      assert.equal(log.filter((x) => x.startsWith('body.dataset.')).length, 1);
+    }
+  });
+});
+
+// 0.6.0 (LC): the "!" of a field error is only a picture: empty alternative text keeps it out of the accessibility tree
+describe('0.6.0 (LC): the "!" before an error message is drawn, never read', () => {
+  /** Every ::before / ::after rule of the stylesheets that sets content, with its values in order (comments removed). */
+  const generated = () => CSS.flatMap((f) => [...read(f).replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([, sel]) => /::?(?:before|after)\b/.test(sel))
+    .map(([, sel, decl]) => ({ at: `${f}: ${sel.trim()}`, content: [...decl.matchAll(/(?:^|;)\s*content\s*:\s*([^;]+?)\s*(?=;|$)/g)].map((m) => m[1]) }))
+    .filter((r) => r.content.length));
+
+  test('(+) .err::before has a plain content line for engines without the syntax, then the "!" with empty alternative text', () => {
+    assert.deepEqual(generated().find((r) => r.at === 'app.css: .err::before')?.content, ['"!"', '"!" / ""']);
+  });
+
+  test('(\u2212) no ::before or ::after that draws a glyph is left without empty alternative text in its last content value', () => {
+    const drawn = generated().filter((r) => r.content.some((v) => !/^(?:""|''|none|normal)$/.test(v)));
+    assert.ok(drawn.some((r) => r.at === 'app.css: .err::before'), 'the scan sees the error mark');
+    for (const r of drawn) assert.match(r.content.at(-1), /\/\s*""$/, r.at);
+  });
+});
+
+// 0.6.0 (LC): WebKit compares the width of a zoomed container with a raw px length, so under page zoom a px query switched at the wrong width
+describe('0.6.0 (LC): every @container width is in rem, so a query switches at the same CSS width at any page zoom', () => {
+  const bare = (f) => read(f).replace(/\/\*[\s\S]*?\*\//g, '');
+  const queries = () => CSS.flatMap((f) => [...bare(f).matchAll(/@container\s+([^{]+)\{/g)].map((m) => `${f}: ${m[1].trim()}`));
+  /** Each query as it was in px; at 16 px to the rem the rem value must be exactly this width divided by 16. */
+  const WIDTHS = [
+    ['app.css', 'cname', 'max-width', 269], ['app.css', 'cwhat', 'max-width', 188], ['app.css', 'rows', 'max-width', 860],
+    ['app.css', 'rows', 'max-width', 1010], ['app.css', 'rows', 'max-width', 600], ['app.css', 'setmain', 'max-width', 519],
+    ['session.css', 'sesscol', 'min-width', 1001], ['session.css', 'sesscol', 'max-width', 1000], ['session.css', 'sesscol', 'max-width', 760],
+    ['session.css', 'composer', 'max-width', 360], ['session.css', 'composer', 'max-width', 560],
+  ];
+
+  // 0.6.0 (PSUX): the list table's width steps (design 2.5) are written in rem from the start, so they have no pixel original; 2b adds the switcher's six
+  const PSHOST = [32.5, 40, 25, 32.5, 39, 54, 22.5, 25, 30, 34].map((w) => `app.css: pshost (width < ${w}rem)`);
+  test('(+) the eleven conditions are the old pixel widths divided by 16, one value each, and the ten list steps follow the Settings step in rem', () => {
+    const old = WIDTHS.map(([f, name, feature, px]) => `${f}: ${name} (${feature}: ${px / 16}rem)`);
+    assert.deepEqual(queries(), [...old.slice(0, 6), ...PSHOST, ...old.slice(6)]);
+  });
+
+  test('(\u2212) no container condition of any stylesheet is written in px', () => {
+    assert.ok(queries().length >= WIDTHS.length, 'the scan sees the queries');
+    for (const q of queries()) assert.doesNotMatch(q, /[\d.]px\b/, q);
+  });
+
+  test('(\u2212) no html or :root rule sets a font size, so 1rem stays 16 px', () => {
+    const roots = CSS.flatMap((f) => [...bare(f).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter((m) => m[1].split(',').some((s) => /^(?:html|:root)(?:\[[^\]]*\])?$/.test(s.trim())))
+      .map((m) => ({ at: `${f}: ${m[1].trim()}`, decl: m[2] })));
+    assert.ok(roots.length >= 4, `the scan sees the root rules: ${roots.map((r) => r.at).join(' | ')}`);
+    for (const r of roots) assert.doesNotMatch(r.decl, /(?:^|;)\s*font(?:-size)?\s*:/, r.at);
+    for (const f of JS) assert.doesNotMatch(code(read(f)), /documentElement\.style\.(?:fontSize|font\b|zoom)/, f);
   });
 });

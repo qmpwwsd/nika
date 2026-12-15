@@ -13,7 +13,8 @@ import { h, icon } from '../public/dom.js';
 import * as ui from '../public/ui.js';
 import { orchState, roleTag, savedPick, otherRunning, spawnLimits, effectiveAgents } from '../public/dash-model.js';
 import { parseModes, modesAfter, settingModeEl, MODE_META } from '../public/modes.js';
-import { pluginView, pluginSave, sortIds, countText, filterNote } from '../public/plugin-view.js';
+import { sortIds, countText, filterNote } from '../public/plugin-view.js';
+import { summaryText } from '../public/ps-view.js';
 import {
   CUSTOM, MODEL_ID, MODEL_HINT, ROLES, ROLE_LABEL, modelLabel, fillModelSelect, fillRoleOverride, effectiveRoleModels,
 } from '../public/models-ui.js';
@@ -99,7 +100,7 @@ describe('the drawer markup (index.html)', () => {
     const at = (id) => header.indexOf(`id="${id}"`);
     for (const id of ['proj-h', 'proj-rules', 'proj-settings', 'proj-ended-wrap', 'proj-actions']) assert.ok(at(id) >= 0, id);
     assert.ok(at('proj-h') < at('proj-rules') && at('proj-rules') < at('proj-settings') && at('proj-settings') < at('proj-ended-wrap') && at('proj-ended-wrap') < at('proj-actions'));
-    const group = /<span class="bar-end">[\s\S]*?<\/label>\s*<\/span>/.exec(header)?.[0] ?? '';
+    const group = /<span class="bar-end">[\s\S]*?<span class="rm-host" id="proj-removed" data-app-only><\/span>\s*<\/span>/.exec(header)?.[0] ?? '';
     assert.ok(group.includes('id="proj-settings"') && group.includes('id="proj-ended-wrap"'), 'one group: the two wrap together');
     assert.ok(!group.includes('id="proj-actions"'), 'the actions are not in it');
   });
@@ -217,6 +218,9 @@ class PEl extends El {
 
   getBoundingClientRect() { return this.rect ?? { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }; }
 
+  /** As the browser: the listeners run, and the answer is false when one of them cancelled the event (0.6.0 DLG: the outside click fires `cancel`). */
+  dispatchEvent(ev) { return !this.fire(ev.type, { cancelable: ev.cancelable }).defaultPrevented; }
+
   scrollIntoView(o) { this.scrolled = o ?? {}; }
 
   close() { if (this.open) super.close(); } // a dialog that is not open ignores close(), as in a browser
@@ -269,6 +273,8 @@ function buildPage() {
   };
   const dlg = {};
   for (const n of ['setup', 'spawn', 'rules', 'plugins', 'models', 'confirm']) dlg[n] = add(body, 'dialog', `dlg-${n}`, n === 'setup' ? 'sheet' : '');
+  dlg.setup.attrs['data-outside'] = 'close'; // as index.html: ui.initDialogs() wires the click outside it (0.6.0, DLG)
+  dlg.setup.rect = { left: 100, top: 100, right: 500, bottom: 400 }; // the drawer's box; the backdrop is everywhere else
   const head = add(dlg.setup, 'div', null, 'dlg-head');
   add(head, 'h2', 'su-h').attrs.tabindex = '-1';
   add(head, 'p', 'su-d');
@@ -279,10 +285,11 @@ function buildPage() {
   const main = add(body, 'section', null, 'screen');
   const h1 = add(main, 'h1', 'proj-h');
   h1.attrs.tabindex = '-1';
-  for (const id of ['proj-rules', 'proj-settings', 'proj-ended-wrap', 'proj-actions', 'proj-agents', 'proj-setup']) add(main, id === 'proj-setup' ? 'aside' : 'div', id);
+  for (const id of ['proj-rules', 'proj-settings', 'proj-ended-wrap', 'proj-removed', 'proj-actions', 'proj-agents', 'proj-setup']) add(main, id === 'proj-setup' ? 'aside' : 'div', id);
   return { body, dlg, x, docL: {} };
 }
 
+const OUT = { button: 0, clientX: 20, clientY: 20 }; // a primary-button point on the backdrop, outside the drawer's box (0.6.0, DLG)
 const KEY = '0123456789abcdef';
 const SETTINGS = {
   models: { orchestrator: 'claude-fable-5-1', reasoner: 'claude-opus-5-5', builder: 'claude-sonnet-5-5', scout: 'claude-haiku-5-5' },
@@ -312,13 +319,14 @@ function rig({ narrow = false, matchMedia = true, rules = 'nika', sub = true } =
   const swap = vm.runInNewContext(`${SWAP_SRC}\nswap`, { document: globalThis.document, $: ui.$, CSS: globalThis.CSS });
   const ctx = {
     h, icon, $: ui.$, state, hooks: {}, appFetch, applyTheme: () => {}, menuEl: ui.menuEl, sessionHref: ui.sessionHref, RX: ui.RX, roleTag, orchState, savedPick, otherRunning, spawnLimits, effectiveAgents,
-    syncRadioCards: () => {}, parseModes, modesAfter, settingModeEl, MODE_META, pluginView, pluginSave, sortIds, countText, filterNote,
+    syncRadioCards: () => {}, parseModes, modesAfter, settingModeEl, MODE_META, sortIds, countText, filterNote, summaryText,
+    createPanel: () => ({ swallow: false }), loadPanel: async () => null, // 0.6.0 (PS, P2a): ps.js is not under test here
     CUSTOM, MODEL_ID, MODEL_HINT, ROLES, ROLE_LABEL, modelLabel, fillModelSelect, fillRoleOverride, effectiveRoleModels,
     location: { set href(v) {}, get href() { return ''; }, hash: '' }, document: { title: '', getElementById: () => null, get activeElement() { return focus.el; } }, CSS: globalThis.CSS,
     toast: () => ({ remove() {} }), announce: () => {}, errText: (r) => r?.body?.message ?? `The server answered ${r?.status}.`, copyText: () => {},
     setBusy: () => {}, fieldError: () => {}, openDialog: ui.openDialog, closeMenu: ui.closeMenu, render: (force) => renders.push(force),
     buildGroups: () => [g], agentNodes: () => [h('ul')], swap, interacting: () => false, rulesEl: () => h('span', { class: 'rules' }),
-    removedLineEl: () => null, removeGroup: () => {}, refresh: () => {}, // 0.5.4 RM: project.js uses these from removed.js and app.js
+    removedButtonEl: () => null, removeGroup: () => {}, refresh: () => {}, // 0.5.4 RM, 0.6.0 RMV: project.js uses these from removed.js and app.js
     setTimeout, clearTimeout, AbortController, TextEncoder, window,
   };
   const api = vm.runInNewContext(`${PROJECT_SRC}\n({ renderProject, wireSetup, openSetup })`, ctx);
@@ -535,8 +543,8 @@ describe('opening and closing the drawer', () => {
   test('(+) a click on the backdrop (the dialog itself, pressed and released there) closes it and focus returns to the Settings button', () => {
     const r = rig({ narrow: true });
     open(r);
-    r.drawer.fire('pointerdown', { target: r.drawer });
-    r.drawer.fire('click', { target: r.drawer });
+    r.drawer.fire('pointerdown', { target: r.drawer, ...OUT });
+    r.drawer.fire('click', { target: r.drawer, ...OUT });
     assert.equal(r.drawer.open, false);
     assert.equal(focus.el, r.setupBtn());
   });
@@ -545,19 +553,19 @@ describe('opening and closing the drawer', () => {
     const r = rig({ narrow: true });
     open(r);
     const card = r.body.kids[0];
-    r.drawer.fire('pointerdown', { target: card });
-    r.drawer.fire('click', { target: card });
+    r.drawer.fire('pointerdown', { target: card, button: 0, clientX: 300, clientY: 250 });
+    r.drawer.fire('click', { target: card, button: 0, clientX: 300, clientY: 250 });
     assert.equal(r.drawer.open, true);
   });
 
   test('(−) a press that starts inside and is released on the backdrop (a text selection dragged out) does not close it', () => {
     const r = rig({ narrow: true });
     open(r);
-    r.drawer.fire('pointerdown', { target: r.body.kids[0] });
-    r.drawer.fire('click', { target: r.drawer }); // the browser reports the common ancestor
+    r.drawer.fire('pointerdown', { target: r.body.kids[0], button: 0, clientX: 300, clientY: 250 });
+    r.drawer.fire('click', { target: r.drawer, ...OUT }); // the browser reports the common ancestor
     assert.equal(r.drawer.open, true);
-    r.drawer.fire('pointerdown', { target: r.drawer }); // and a later real backdrop click still works
-    r.drawer.fire('click', { target: r.drawer });
+    r.drawer.fire('pointerdown', { target: r.drawer, ...OUT }); // and a later real backdrop click still works
+    r.drawer.fire('click', { target: r.drawer, ...OUT });
     assert.equal(r.drawer.open, false);
   });
 
@@ -804,7 +812,7 @@ describe('the window width changes', () => {
   // ---- focus that sits in a card when the layout flips: it follows the card, or lands on a control that is on screen -----------------
 
   describe('focus on a card control when the layout flips', () => {
-    const KEEP = 'choose-plugins';
+    const KEEP = 'ps-open';
 
     test('(+) growing with the drawer open: the focused card control is focused again in the column, and the drawer is closed', () => {
       const r = rig({ narrow: true });
@@ -928,7 +936,7 @@ describe('the window width changes', () => {
 // ---- dialogs opened from inside the drawer ------------------------------------------------------------------------------------------
 
 describe('dialogs opened from the cards in the drawer stack on top of it', () => {
-  const CASES = [['rules-open', 'rules'], ['choose-plugins', 'plugins'], ['choose-models', 'models']];
+  const CASES = [['rules-open', 'rules'], ['ps-open', 'plugins'], ['choose-models', 'models']];
 
   for (const [fk, name] of CASES) {
     test(`(+) ${fk}: its dialog opens on top, the drawer stays open, and closing it returns focus to that button`, async () => {
@@ -954,11 +962,11 @@ describe('dialogs opened from the cards in the drawer stack on top of it', () =>
     r.api.wireSetup();
     r.api.renderProject(true);
     r.press(r.setupBtn());
-    const btn = r.body.byFk('choose-plugins');
+    const btn = r.body.byFk('ps-open');
     r.press(btn);
     await settle();
     r.api.renderProject(true);
-    const fresh = r.body.byFk('choose-plugins');
+    const fresh = r.body.byFk('ps-open');
     assert.notEqual(fresh, btn);
     r.esc(r.dlg.plugins);
     assert.equal(focus.el, fresh);
@@ -967,7 +975,7 @@ describe('dialogs opened from the cards in the drawer stack on top of it', () =>
   test('(+) wide, with no drawer: the same buttons open the same dialogs and focus returns to the button in the column', async () => {
     const r = rig({ narrow: false });
     r.api.renderProject(true);
-    const btn = r.column.byFk('choose-plugins');
+    const btn = r.column.byFk('ps-open');
     btn.focus();
     r.press(btn);
     await settle();
@@ -995,7 +1003,7 @@ describe('dialogs opened from the cards in the drawer stack on top of it', () =>
     r.api.wireSetup();
     r.api.renderProject(true);
     r.press(r.setupBtn());
-    r.body.byFk('choose-plugins').focus();
+    r.body.byFk('ps-open').focus();
     ui.openDialog(r.dlg.spawn);
     assert.equal(r.drawer.open, false);
     assert.equal(r.dlg.spawn.open, true);
@@ -1046,7 +1054,7 @@ describe('dialogs opened from the cards in the drawer stack on top of it', () =>
       r.api.wireSetup();
       r.api.renderProject(true);
       r.press(r.setupBtn());
-      r.press(r.body.byFk('choose-plugins'));
+      r.press(r.body.byFk('ps-open'));
       await settle();
       r.dlg.confirm.showModal(); // opened by something that did not go through openDialog: it is still on screen
       focus.el = null;
@@ -1061,7 +1069,7 @@ describe('dialogs opened from the cards in the drawer stack on top of it', () =>
     assert.match(uiSrc, /export function openDialog\(dlg, \{ focus, keep \} = \{\}\)/);
     assert.match(uiSrc, /if \(d !== dlg && d !== keep\) d\.close\(\)/);
     assert.match(PROJECT_SRC, /const overSetup = \(\) => \(\{ keep: \$\('#dlg-setup'\) \}\)/);
-    for (const opener of ['openRules', 'openPlugins', 'openModels', 'confirmRemove']) {
+    for (const opener of ['openRules', 'openPS', 'openModels', 'confirmRemove']) {
       const src = PROJECT_SRC.slice(PROJECT_SRC.indexOf(`function ${opener}(`));
       assert.match(src.slice(0, src.indexOf('\n}\n')), /openDialog\([^;]*\boverSetup\(\)/, opener);
     }

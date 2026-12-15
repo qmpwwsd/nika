@@ -2,7 +2,7 @@
 // Leaf module: the router and the CLI call startOrchestrator() with injected deps; every subprocess goes through
 // ctx.exec (execFile, fixed argv arrays, never a shell). src/spawn.js reuses the helpers exported here.
 import crypto from 'node:crypto';
-import { loadConfig, setOrchestrator, effectiveModels, effectiveAgents } from './store.js';
+import { loadConfig, setOrchestrator, ensureRun, effectiveModels, effectiveAgents } from './store.js';
 import { compactLaunch, WINDOW_ENV, PCT_ENV } from './compact.js';
 import { clean } from './text.js';
 import { paneDead } from './collect/tmux.js';
@@ -283,6 +283,8 @@ export async function startOrchestrator(projectKey, ctx) {
     }
     // the pane already runs: failing to remember it (the project was removed meanwhile) must not fail the start
     if (!resume) await setOrchestrator(projectKey, sessionId, ctx.env).catch(() => {});
+    // 0.6.0 (RES): a Resume gives the pick a run when it has none; the pick itself is not written, so one saved during the wait stays
+    else await ensureRun(projectKey, pick, ctx.env).catch(() => {});
     return { status: 200, body: { pane, session, sessionId, created: true, ...cleared } };
   } catch (err) {
     return tmuxFail(err);

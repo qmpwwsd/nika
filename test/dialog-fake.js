@@ -1,6 +1,6 @@
 // A synthetic Claude Code dialog for the key-script tests (nika 0.5, W1-T2, design W1 section 8). It renders the rows of Claude's question
-// dialog (AskUserQuestion: its tabs and its review step), its plan approval (ExitPlanMode), "Exit plan mode?", the auto-mode nudge, a
-// permission prompt and an idle input box from a scripted state, and changes that state the way Claude does after each key (shapes and key
+// dialog (AskUserQuestion: its tabs and its review step), its plan approval (ExitPlanMode), "Exit plan mode?", the auto-mode nudge, the "Switch model?"
+// confirmation (R8), a permission prompt and an idle input box from a scripted state, and changes that state the way Claude does after each key (shapes and key
 // effects from spikes S3, W1-T0, W1-T0b and W1-T0c). It records every key together with the screen it landed in, and it can inject a change
 // between two keys, drop a key, swallow a redraw or fail a send. Synthetic text only (acme-api, web-shop, demo-api).
 import { createSessionControl } from '../src/session-control.js';
@@ -206,6 +206,19 @@ function screenOf(w) {
     case 'plan': return pane(planRows(w));
     case 'prompt': return pane(PERMISSION.map(line));
     case 'exit': return pane([line('⏺ Done planning.'), [], line(`  ${'─'.repeat(116)}`), line('   Exit plan mode?'), [], line('    Claude wants to exit plan mode'), [], line('    ❯ 1. Yes, and switch to default (ask each time) for this session'), line('      2. No')]);
+    case 'model': { // R8 (0.6.0): "Switch model?", the nudge's footer above the input box, a rule row over the title; every word synthetic
+      // R8B (0.6.0): `inPlace` is the picker path of Claude 2.1.337: the question REPLACES the input box (the footer is the screen's last row, no box and no mode line
+      // under it) and its rule row is made of U+2594; `noOpt2` leaves option 2 undrawn, as a 16-row pane does.
+      const box = w.inPlace ? { rows: [] } : boxRows({ cols: w.cols, lines: [''], insert: w.vim });
+      const para = (t) => wrap(t, w.cols - 4, w.cols - 4).map((r) => line(`  ${r}`));
+      return pane([
+        line('\u23fa All done.'), [], ...(w.noRule ? [] : [[span((w.inPlace ? '\u2594' : '\u2500').repeat(w.cols), ACC)]]), [span('  Switch model?', { b: true, fg: 153 })],
+        ...para('Your next response will be slower and use more tokens'), [],
+        ...para(`This conversation is cached for the current model. Switching to ${w.model.name} means the full history gets re-read.`), [],
+        line(`  ${ptr(w.mf === 1)} 1. Yes, switch to ${w.model.name}`), ...(w.noOpt2 ? [] : [line(`  ${ptr(w.mf === 2)} 2. No, go back`)]), [],
+        [span('  Enter to confirm \u00b7 Esc to cancel', { fg: 246, i: true })], ...box.rows,
+      ]);
+    }
     case 'nudge': {
       const box = boxRows({ cols: w.cols, lines: [''], insert: true });
       return pane([
@@ -222,6 +235,7 @@ function screenOf(w) {
 function slotOf(w) {
   if (w.phase === 'review') return `review${w.rf}`;
   if (w.phase === 'plan') return w.pf > w.plan.labels.length ? 'plan-text' : 'plan-option';
+  if (w.phase === 'model') return 'model-option';
   if (w.phase !== 'ask') return w.phase;
   if (w.tabs[w.i].preview) return w.focus === 'chat' ? 'chat' : w.tabs[w.i].noteOpen ? 'note' : 'option';
   const k = w.tabs[w.i].options.length;
@@ -269,6 +283,7 @@ function move(w, by) {
     if (w.focus === w.tabs[w.i].options.length + 1) w.vimMode = 'insert'; // vim: the text row takes INSERT at once (T0b)
   } else if (w.phase === 'review') w.rf = Math.max(1, Math.min(2, w.rf + by));
   else if (w.phase === 'plan') w.pf = Math.max(1, Math.min(w.plan.labels.length + 1, w.pf + by));
+  else if (w.phase === 'model') w.mf = Math.max(1, Math.min(2, w.mf + by));
 }
 
 /** Typed characters reach the text row only while it has focus and vim is not in NORMAL mode (there they are vim commands). */
@@ -306,12 +321,16 @@ function digit(w, d) {
   } else if (w.phase === 'plan') {
     if (w.pf === w.plan.labels.length + 1) return typeIn(w, d);
     if (n <= w.plan.labels.length) close(w, `approved ${n}`);
+  } else if (w.phase === 'model') {
+    if (n === 1) close(w, 'switched'); // the digit answers at once (the owner's description); the real Claude's answer is never sent from a test
+    if (n === 2) close(w, 'kept');
   }
 }
 
 function enter(w) {
   if (w.phase === 'review') return close(w, w.rf === 1 ? 'submitted' : 'cancelled');
   if (w.phase === 'plan') return w.pf <= w.plan.labels.length ? close(w, `approved ${w.pf}`) : undefined;
+  if (w.phase === 'model') return close(w, w.mf === 1 ? 'switched' : 'kept');
   if (w.phase !== 'ask') return undefined;
   const tab = w.tabs[w.i];
   const k = tab.options.length;
@@ -346,13 +365,14 @@ function key(w, name) {
     else if (w.phase === 'review') { w.phase = 'ask'; w.i = w.tabs.length - 1; w.focus = 1; }
   } else if (name === 'Escape') {
     if (w.phase === 'ask' && w.vim && w.vimMode === 'insert' && w.focus === w.tabs[w.i].options.length + 1) w.vimMode = 'normal'; // the first Escape leaves INSERT (T0b L6a)
-    else if (['ask', 'review', 'plan', 'exit', 'nudge'].includes(w.phase)) close(w, 'declined');
+    else if (['ask', 'review', 'plan', 'exit', 'nudge', 'model'].includes(w.phase)) close(w, 'declined');
   }
 }
 
 /**
  * dialogWorld(opts) builds the pane. Fields (all can be changed by a test between keys):
- *   phase    'ask' | 'review' | 'plan' | 'prompt' | 'exit' | 'nudge' | 'idle' (a closed dialog leaves 'idle' and `result`)
+ *   phase    'ask' | 'review' | 'plan' | 'prompt' | 'exit' | 'nudge' | 'model' | 'idle' (a closed dialog leaves 'idle' and `result`)
+ *   mf, model  the "Switch model?" confirmation's focus (1 or 2) and its { name } (default 'model-alpha'); digit 1 closes it as 'switched', 2 as 'kept' (a fake: nothing real is answered); `noRule` leaves out the rule row over the title (the dialog is then on screen and not read); `inPlace` draws it as Claude 2.1.337 does on the picker path (no input box under the footer, a U+2594 rule row, R8B) and `noOpt2` leaves option 2 undrawn (a 16-row pane)
  *   tabs     the form (TAB.project by default); i the current tab; focus the focused slot (1..k, k+1 the text row, 'button', k+2 chat)
  *   rf, pf   the review's and the plan's focus; plan { labels, prose, text }
  *   v328     the Review is drawn the way Claude Code 2.1.328 does: no `Ready to submit your answers?` row (default: the 2.1.326 shape)
@@ -376,7 +396,7 @@ function key(w, name) {
  */
 export function dialogWorld(opts = {}) {
   const w = {
-    phase: 'ask', i: 0, focus: 1, lastOption: 1, named: false, rf: 1, pf: 1, vim: false, vimMode: 'insert', cols: 120, state: 'attn', mem: { vim: false, plain: false }, lag: 0,
+    phase: 'ask', i: 0, focus: 1, lastOption: 1, named: false, rf: 1, pf: 1, mf: 1, model: { name: 'model-alpha' }, vim: false, vimMode: 'insert', cols: 120, state: 'attn', mem: { vim: false, plain: false }, lag: 0,
     plan: { labels: ['Yes, and use auto mode', 'Yes, manually approve edits'], prose: ['- Reply with the single word done.', '- Stop.'], text: null },
     failSend: null, drop: null, mangle: null, onKey: null, before: null, hold: null, result: null, t: 1_000_000, log: [], slept: [], captures: 0, ...opts,
   };
@@ -413,7 +433,7 @@ export function dialogWorld(opts = {}) {
     },
   };
   w.keysLog = () => w.log.filter((e) => !e.failed).map((e) => (e.keys ? e.keys.join('+') : `text:${e.text}`));
-  w.leaks = () => w.log.filter((e) => !['ask', 'review', 'plan'].includes(e.phase));
+  w.leaks = () => w.log.filter((e) => !['ask', 'review', 'plan', 'model'].includes(e.phase));
   w.read = () => readDialogScreen(w.screen().rows, w.cols);
   /** The sig the page would hold for the screen as it is now. */
   w.sig = () => sigOf(w.read());

@@ -25,7 +25,7 @@ import {
 } from '../public/fit-ui.js';
 import { createScrollPlanner as createScrollPlannerReal, routeFor as routeForReal, wheelRows as wheelRowsReal, scrollGate as scrollGateReal, viewRowsOf as viewRowsOfReal, pageRowsOf as pageRowsOfReal, refusalLine as refusalLineReal, noteView as scrollNoteViewReal, scrolledSay as scrolledSayReal, NOTE_MS as NOTE_MS_REAL } from '../public/scroll.js';
 import { createGlideArm as createGlideArmReal, frameOf as frameOfReal, glideFrom as glideFromReal, matrixY as matrixYReal, paneWriteDisarms as paneWriteDisarmsReal, GLIDE_MS as GLIDE_MS_REAL } from '../public/glide.js';
-import { h as hReal, icon as iconReal, roleTagEl as roleTagElReal, subStateEl as subStateElReal, subagentItemEl as subagentItemElReal, labelEl as labelElReal } from '../public/dom.js';
+import { h as hReal, icon as iconReal, roleTagEl as roleTagElReal, subStateEl as subStateElReal, subagentItemEl as subagentItemElReal, labelEl as labelElReal, wireOutsideClose as wireOutsideCloseReal } from '../public/dom.js';
 import { subagentView as subagentViewReal, subagentHref as subagentHrefReal, SUBAGENT_ID as SUBAGENT_ID_REAL, agentLabelView as agentLabelViewReal, subLabelView as subLabelViewReal } from '../public/dash-model.js';
 import { SESSION_ID as SESSION_ID_REAL, PANE_ID as PANE_ID_REAL } from '../public/quick-actions.js';
 import { cleanDialog as cleanDialogReal, createDialogForm as createDialogFormReal } from '../public/dialog-form.js';
@@ -35,7 +35,12 @@ import { panelOf as panelOfReal, cropOf as cropOfReal, layoutOf as layoutOfReal,
 import { subagentGroups as subagentGroupsReal } from '../public/dash-model.js';
 import { timeEl as timeElReal } from '../public/dom.js';
 import { acView, cleanNote } from '../public/ctx.js';
+import { joinGroups as joinGroupsReal } from '../public/dash-model.js';
+import { navKey as navKeyReal } from '../public/shortcuts.js';
 import { dataUrlOf as dataUrlOfReal, sizeLabel as sizeLabelReal, MAX_THUMBS as MAX_THUMBS_REAL, MAX_THUMB_BYTES as MAX_THUMB_BYTES_REAL, IMAGE_MIME as IMAGE_MIME_REAL } from '../public/image-viewer.js';
+
+// 0.6.0 (NAV): the sidebar names that refreshAgent and loadSettings read (session.js); a rig that runs them in a vm gets these
+const SIDE_STUBS = () => ({ SIDE: null, SIDE_DATA: { projects: null, me: null, groups: [] }, joinGroups: joinGroupsReal, renderSide() {} });
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const read = (f) => fs.readFileSync(path.join(PUBLIC, f), 'utf8');
@@ -140,9 +145,9 @@ describe('session.html under the strict CSP', () => {
     assert.doesNotMatch(HTML, /<(iframe|object|embed|form|base)\b/i);
   });
 
-  test('(+) it links tokens.css and session.css only, and no external resource', () => {
+  test('(+) it links tokens.css, session.css and the sidebar\'s side.css and side-rail.css only, and no external resource', () => {
     const links = [...HTML.matchAll(/<link\b[^>]*rel="stylesheet"[^>]*>/gi)].map((m) => /href="([^"]+)"/.exec(m[0])[1]);
-    assert.deepEqual(links, ['tokens.css', 'session.css']);
+    assert.deepEqual(links, ['tokens.css', 'session.css', 'side.css', 'side-rail.css'], '0.6.0 (NAV): the sidebar\'s two stylesheets');
     const urls = [...HTML.matchAll(/(?:src|href)="(https?:[^"]*)"/g)].map((m) => m[1]);
     assert.deepEqual(urls, ['https://claude.ai/code/'], 'the only absolute URL is the claude.ai link placeholder (JS validates and sets the real one)');
     assert.match(HTML, /<a\b[^>]*id="claude-link"[^>]*rel="noopener noreferrer"/);
@@ -159,7 +164,7 @@ describe('session.html under the strict CSP', () => {
     assert.match(term, /tabindex="0"/);
     assert.doesNotMatch(term, /aria-live|role="log"|role="status"|role="alert"/);
     assert.match(HTML, /id="echo" aria-live="polite"/);
-    assert.match(HTML, /id="problem" role="alert"/);
+    assert.match(HTML, /id="problem-alert" role="alert"/); // 0.6.0 (FU-2, C2): the alert is the wrapper of the word and the message; #problem is the message only
     assert.match(HTML, /<label for="composer"/);
   });
 
@@ -184,7 +189,7 @@ describe('session.html under the strict CSP', () => {
 describe('contracts with the other UI modules', () => {
   test('(+) session.js imports only names the shared modules export, from sibling files', () => {
     const imports = [...JS['session.js'].matchAll(/import \{([^}]+)\} from '([^']+)'/g)];
-    assert.deepEqual(imports.map((m) => m[2]), ['./dom.js', './ctx.js', './api.js', './dash-model.js', './mirror-render.js', './draft-sync.js', './modes.js', './quick-actions.js', './models-ui.js', './end-dialog.js', './palette.js', './shortcuts.js', './fit-ui.js', './scroll.js', './glide.js', './crop.js', './attach.js', './image-viewer.js', './dialog-form.js', './survey-panel.js']);
+    assert.deepEqual(imports.map((m) => m[2]), ['./dom.js', './ctx.js', './api.js', './dash-model.js', './mirror-render.js', './draft-sync.js', './modes.js', './quick-actions.js', './models-ui.js', './end-dialog.js', './palette.js', './shortcuts.js', './fit-ui.js', './scroll.js', './glide.js', './crop.js', './attach.js', './image-viewer.js', './dialog-form.js', './survey-panel.js', './nav.js', './side.js']); // 0.6.0 (NAV): side.js, the sidebar
     for (const [, names, from] of imports) {
       const exported = read(from.slice(2));
       for (const n of names.split(',').map((x) => x.trim())) assert.match(exported, new RegExp(`export (async )?(function|const|let) ${n}\\b`), `${from} exports ${n}`);
@@ -195,7 +200,7 @@ describe('contracts with the other UI modules', () => {
     const src = code(JS['session.js']);
     const paths = [...src.matchAll(/['"`](\/api\/[^'"`]*)/g)].map((m) => m[1]);
     assert.ok(paths.length > 0);
-    for (const p of paths) assert.match(p, /^\/api\/(app\/(session|pane|settings|projects|models|commands)|agents\?since=all)/, p);
+    for (const p of paths) assert.match(p, /^\/api\/(app\/(session|pane|settings|projects|models|commands|me)|agents\?since=all)/, p); // 0.6.0 (NAV): me, for the sidebar's environment
     assert.match(src, /getJSON\('\/api\/agents\?since=all'\)/);
   });
 
@@ -383,7 +388,7 @@ describe('quick actions, prompt buttons, End dialog and Shell (spec 9.4-9.8)', (
       assert.match(whole(id), /<span class="lbl">/, id);
       assert.match(tag(id), /\baria-label="[A-Z][a-z]+"/, id);
     }
-    assert.match(strip(CSS), /@media \(max-width: 760px\)[\s\S]*\.q-narrow \.lbl\s*\{[^}]*display:\s*none/);
+    assert.match(strip(CSS), /@container sesscol \(max-width: 47\.5rem\)[\s\S]*\.q-narrow \.lbl\s*\{[^}]*display:\s*none/);
   });
 
   test('(+) every key name sent, in the script and in the rules module, is on the server allow-list', () => {
@@ -1091,6 +1096,95 @@ describe('command palette wiring (spec 9.7, Task 11)', () => {
     assert.match(fnOf('function renderArgHint()'), /PL\.argFor/);
   });
 
+  // ---- the room above the box (--pal-room, spec 9.7): the list never reaches above the window top ----------------------------------------
+  /** The page's own palette functions run in a vm with the palette's few elements faked. `top` is the message box's top edge (its .inbox). */
+  const roomRig = ({ top = 302.8, heading = 36, note = 0, open = false } = {}) => {
+    const r = { top, heading, note, props: [] };
+    const plain = () => ({ hidden: false, textContent: '', children: [], replaceChildren() {}, getBoundingClientRect: () => ({ top: 0, height: 0 }) });
+    const pal = Object.assign(plain(), {
+      style: { setProperty: (k, v) => r.props.push([k, v]) },
+      parentElement: { getBoundingClientRect: () => ({ top: r.top, height: 0 }) },
+      querySelector: (sel) => (sel === '.pal-h' ? { getBoundingClientRect: () => ({ top: 0, height: r.heading }) } : null),
+    });
+    const noteEl = Object.assign(plain(), { hidden: true, getBoundingClientRect: () => ({ top: 0, height: r.note }) });
+    const els = { pal, 'pal-note': noteEl };
+    const ctx = {
+      PL: { open, shown: [], active: -1, said: null, at: null, busy: false },
+      S: { on: false }, composer: () => ({ value: '/co', setAttribute() {}, removeAttribute() {} }),
+      $: (id) => els[id] ?? plain(), paletteQuery: paletteQueryReal, paletteView: () => ({ items: [], head: '', note: '', say: '' }),
+      optionEl: () => null, setActive() {}, sayPalette() {}, shouldFetch: () => false, loadCommands() {}, closePalette() {}, Date,
+    };
+    const api = vm.runInNewContext(`${['function setPalRoom()', 'function palRoomIfOpen()', 'function renderPalette(', 'function syncPalette()'].map(fnOf).join('\n')}; ({ setPalRoom, palRoomIfOpen, renderPalette, syncPalette })`, ctx);
+    return { r, ...api };
+  };
+
+  test('(+) the list cap reads --pal-room: min(360px, 50vh, max(96px, var(--pal-room, 360px))) after the 0.6 declaration, which the pin above still reads', () => {
+    const body = /\.pal-l\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    assert.deepEqual([...body.matchAll(/max-height:\s*([^;]+);/g)].map((m) => m[1].trim()), ['min(360px, 50vh)', 'min(360px, 50vh, max(96px, var(--pal-room, 360px)))']);
+  });
+
+  test('(+) opening the palette writes --pal-room from the message box: its top less the heading, a 6 px gap and a 12 px margin, rounded down', () => {
+    const rig = roomRig({ top: 302.8, heading: 36, open: false });
+    rig.syncPalette();
+    assert.deepEqual(rig.r.props, [['--pal-room', '248px']]);
+  });
+
+  test('(+) the room is clamped to 96 to 360 px: a taller room is written as 360, a short one as 96, and a shown note row counts', () => {
+    const tall = roomRig({ top: 600 });
+    tall.syncPalette();
+    assert.deepEqual(tall.r.props, [['--pal-room', '360px']]);
+    const short = roomRig({ top: 140 });
+    short.syncPalette();
+    assert.deepEqual(short.r.props, [['--pal-room', '96px']]);
+    const noted = roomRig({ top: 302.8, note: 20 });
+    noted.syncPalette();
+    assert.deepEqual(noted.r.props, [['--pal-room', '228px']]);
+  });
+
+  test('(+) a resize while the palette is open recomputes the room from the box\'s new top', () => {
+    const rig = roomRig({ top: 302.8, heading: 36, open: true });
+    rig.palRoomIfOpen();
+    rig.r.top = 200;
+    rig.palRoomIfOpen();
+    assert.deepEqual(rig.r.props, [['--pal-room', '248px'], ['--pal-room', '146px']]);
+  });
+
+  test('(−) a closed palette writes nothing, and closing clears nothing', () => {
+    const rig = roomRig({ top: 302.8, open: false });
+    rig.palRoomIfOpen();
+    assert.deepEqual(rig.r.props, []);
+    assert.doesNotMatch(fnOf('function closePalette()'), /pal-room/);
+  });
+
+  test('(−) the room is written only through setProperty: no style attribute, no style.top, no cssText, and one --pal-room in the page code', () => {
+    const room = fnOf('function setPalRoom()');
+    assert.match(room, /pal\.style\.setProperty\('--pal-room', `\$\{Math\.min\(360, Math\.max\(96, Math\.floor\(room\)\)\)\}px`\);/);
+    assert.deepEqual(findSinks(room), []);
+    assert.doesNotMatch(room, /style\.top|style\.cssText|setAttribute\('style'|style=/);
+    assert.equal([...src.matchAll(/--pal-room/g)].length, 1, 'named once in the page code');
+  });
+
+  test('(+) renderPalette sets the room after the note and the list are shown or hidden, and before the active row scrolls into view', () => {
+    const rp = fnOf('function renderPalette(');
+    const at = rp.indexOf('setPalRoom();');
+    assert.ok(at > 0, 'renderPalette sets the room');
+    assert.ok(at > rp.indexOf('note.hidden = '), 'after the note row');
+    assert.ok(at > rp.indexOf('ul.hidden = '), 'after the list');
+    assert.ok(at < rp.indexOf('setActive('), 'before the active row scrolls');
+  });
+
+  test('(+) the column observer in wireTabs calls palRoomIfOpen first, so a window resize moves the room; there is still one window resize listener', () => {
+    assert.match(fnOf('function wireTabs()'), /new ResizeObserver\(\(\) => \{\s*palRoomIfOpen\(\);/);
+    assert.equal([...src.matchAll(/addEventListener\('resize'/g)].length, 1);
+  });
+
+  test('(+) wireTabs observes #sess-col and #term on the same observer, and the page still builds exactly two ResizeObservers', () => {
+    const body = fnOf('function wireTabs()');
+    assert.match(body, /const ro = new ResizeObserver\(\(\) => \{/);
+    assert.match(body, /ro\.observe\(\$\('sess-col'\)\);\s*ro\.observe\(\$\('term'\)\);/);
+    assert.equal([...src.matchAll(/new ResizeObserver\(/g)].length, 2);
+  });
+
   test('(−) palette.js is imported by name, and session.js never builds the command text by hand', () => {
     assert.match(JS['session.js'], /import \{[^}]*\bpaletteQuery\b[^}]*\} from '\.\/palette\.js';/);
     assert.doesNotMatch(src, /`\/\$\{c\.name\} `|'\/' \+ c\.name/);
@@ -1108,7 +1202,7 @@ describe('Back button and Keyboard shortcuts window in the session window (spec 
   };
 
   test('(+) the back link is a .back button: icon, then the project name (or Dashboard) in #proj', () => {
-    assert.match(HTML, /<a class="back" id="back" href="\/#dashboard"><svg class="ic" aria-hidden="true"><use href="#i-back"\/><\/svg><span id="proj">Dashboard<\/span><\/a>/);
+    assert.match(HTML, /<a class="back" id="back" href="\/#dashboard" data-nav-up><svg class="ic" aria-hidden="true"><use href="#i-back"\/><\/svg><span id="proj">Dashboard<\/span><\/a>/);
   });
 
   test('(−) no .crumb is left in the page or the stylesheet', () => {
@@ -1184,7 +1278,7 @@ describe('Back button and Keyboard shortcuts window in the session window (spec 
   // loadSettings reads GET /api/app/settings once: theme and ui.singleKeyShortcuts
   const loadRig = async (response) => {
     const themes = [];
-    const ctx = { UI: { singleKey: true }, hints: 0, call: async () => response, applyTheme: (t) => themes.push(t), syncKbdHint() { ctx.hints += 1; } };
+    const ctx = { UI: { singleKey: true }, hints: 0, call: async () => response, applyTheme: (t) => themes.push(t), syncKbdHint() { ctx.hints += 1; }, ...SIDE_STUBS() };
     await vm.runInNewContext(`${fn('async function loadSettings()')}; loadSettings`, ctx)();
     return { singleKey: ctx.UI.singleKey, themes, hints: ctx.hints };
   };
@@ -1355,7 +1449,7 @@ describe('Task 14b: wiring of the page rules', () => {
       sending: false, composer: () => ta, DF: null, SV: null, S: { on: shell }, W: { promptOpen, prompt, pane, mode: 'default', confirmed: true }, A: { kind }, sendGate: sendGateReal, hasAnswerButtons: hasAnswerButtonsReal, planShell: planShellReal, planSend: planSendReal,
       showProblem: (m, k) => log.problems.push([m, k]), $: () => el(), say: (m) => log.said.push(m),
       paneId: '%12', setShell: () => { log.shellOff += 1; }, grow() {}, updateChip() {},
-      DS: { screen: () => null, beginSend() {}, endSend() {}, sent() {}, submitted() {}, restoring: () => false }, draftSendPlan: draftSendPlanReal, M: { cols: 120, gone: false }, ATT: { pending: () => false },
+      DS: { screen: () => null, beginSend() {}, endSend() {}, sent() {}, submitted() {}, restoring: () => false, partial: () => false }, draftSendPlan: draftSendPlanReal, M: { cols: 120, gone: false }, ATT: { pending: () => false },
       ...sendIo(log),
     };
     return { log, ta, ctx, send: mk(SEND_FUNCS, ctx).sendComposer };
@@ -1984,7 +2078,7 @@ describe('Task 14b: wiring of the page rules', () => {
   const backRig = (projectKey, group) => {
     const log = { proj: null, back: [] };
     const proj = { set textContent(v) { log.proj = v; } };
-    mk(['function applyBackLabel(group)'], { projectKey, $: () => proj, setBack: (l) => log.back.push(l) }).applyBackLabel(group);
+    mk(['function applyBackLabel(group)'], { projectKey, BACK: { ref: null }, $: () => proj, setBack: (l) => log.back.push(l) }).applyBackLabel(group);
     return log;
   };
 
@@ -2010,8 +2104,8 @@ describe('Task 14b: wiring of the page rules', () => {
     const ctx = {
       sessionId, paneId, projectKey, H: { loaded: true }, A: { projectLooked: true }, followSession: followSessionReal,
       getJSON: async () => ({ groups: [{ label: 'demo', agents }] }), call: async () => ({ status: 200, body: {} }), $: () => ({}),
-      history: { replaceState: (...a) => log.replaced.push(a) }, resetHistory: () => { log.resets += 1; }, historyNote: (m) => log.notes.push(m), refreshHistory: () => { log.refreshed += 1; },
-      applyAgent: (a) => log.applied.push(a.id), announce: (m) => log.announced.push(m),
+      history: { state: null, replaceState: (...a) => log.replaced.push(a) }, resetHistory: () => { log.resets += 1; }, historyNote: (m) => log.notes.push(m), refreshHistory: () => { log.refreshed += 1; },
+      applyAgent: (a) => log.applied.push(a.id), announce: (m) => log.announced.push(m), ...SIDE_STUBS(),
     };
     const api = mk(['function followPane(id)', 'async function refreshAgent()'], ctx);
     return { log, ctx, refresh: api.refreshAgent };
@@ -2070,7 +2164,7 @@ describe('Task 14b: wiring of the page rules', () => {
 
   test('(+) B8: sessionId is a let, and the follow only ever puts a validated id into the address', () => {
     assert.match(SRC, /let sessionId = param\('session', SESSION_ID\)/);
-    assert.match(fnOf('function followPane(id)'), /history\.replaceState\(null, '', `\?\$\{q\.join\('&'\)\}`\)/);
+    assert.match(fnOf('function followPane(id)'), /history\.replaceState\(history\.state, '', `\?\$\{q\.join\('&'\)\}`\)/);
     assert.match(fnOf('async function refreshAgent()'), /followSession\(\{ sessionId, paneId, agents:/);
   });
 
@@ -2138,7 +2232,7 @@ describe('Task 14b: the header and the 320 px table (markup and stylesheet)', ()
   test('(−) 320 px: the one grid with a fixed pixel column (.split, 300 px) collapses to a single shrinkable column below 1000 px, so the composer fix is not undone one level up', () => {
     const wide = [...css.matchAll(/([^{}@]+)\{[^{}]*grid-template-columns:\s*([^;}]*\b\d{3,}px\b[^;}]*)[;}]/g)].map((m) => m[1].trim());
     assert.deepEqual(wide, ['.split'], 'a new fixed-width grid column needs its own 320 px check');
-    assert.match(css, /@media \(max-width:\s*1000px\)\s*\{[^@]*?\.split \{ grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+    assert.match(css, /@container sesscol \(max-width:\s*62\.5rem\)\s*\{[^@]*?\.split \{ grid-template-columns:\s*minmax\(0,\s*1fr\);/);
   });
 
   test('(−) B7: the grouping adds no colour and no token', () => {
@@ -2349,7 +2443,7 @@ describe('0.3.3: the hint line, the mode row and the message box name (markup, s
     assert.doesNotMatch(css, /hintline|\.tip\b/);
     assert.doesNotMatch(SRC, /renderTips|hintTips|hintline/);
     assert.doesNotMatch(code(JS['shortcuts.js']), /hintTips/);
-    assert.doesNotMatch(css, /@container composer \(max-width:\s*940px\)/, 'the 940 px query only served the tips'); // 0.5 (W1) adds a 560 px composer query for the dialog form, so only the old width is pinned
+    assert.doesNotMatch(css, /@container composer \(max-width:\s*(?:940px|58\.75rem)\)/, 'the 940 px query only served the tips'); // 0.5 (W1) adds a 560 px composer query for the dialog form, so only the old width is pinned
   });
 
   test('(+) F7: #echo stays a polite live region and is visually hidden by the page\'s screen-reader-only class', () => {
@@ -2368,8 +2462,8 @@ describe('0.3.3: the hint line, the mode row and the message box name (markup, s
   });
 
   test('(+) F7: the notes row keeps the problem line as an alert, the shell hint and the argument hint', () => {
-    for (const id of ['problem', 'shell-hint', 'arg-hint']) assert.match(HTML, new RegExp(`id="${id}"`), id);
-    assert.match(HTML, /id="problem" role="alert"/);
+    for (const id of ['problem', 'problem-alert', 'shell-hint', 'arg-hint']) assert.match(HTML, new RegExp(`id="${id}"`), id);
+    assert.match(HTML, /id="problem-alert" role="alert"/); // 0.6.0 (FU-2, C2): was id="problem" role="alert"
     assert.match(css, /\.notes \{[^}]*display:\s*flex[^}]*flex-wrap:\s*wrap/);
   });
 
@@ -2456,13 +2550,13 @@ describe('0.3.3: the hint line, the mode row and the message box name (markup, s
 
   test('(+) W11: boot wires the watcher, and the problem line keeps its alert role and the echo its live region inside the quiet row', () => {
     assert.match(code(JS['session.js']), /\bwatchNotes\(\);/);
-    assert.match(HTML, /id="problem" role="alert"/);
+    assert.match(HTML, /id="problem-alert" role="alert"/); // 0.6.0 (FU-2, C2): was id="problem" role="alert"
     assert.match(/<[a-z]+\b[^>]*\bid="echo"[^>]*>/.exec(HTML)?.[0] ?? '', /\baria-live="polite"/);
     assert.ok(HTML.indexOf('id="notes"') < HTML.indexOf('id="echo"') && HTML.indexOf('id="echo"') < HTML.indexOf('id="att-help"'));
   });
 
   test('(−) the 760 px block no longer hides the tips or the switcher\'s words', () => {
-    const block = /@media \(max-width: 760px\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
+    const block = /@container sesscol \(max-width: 47\.5rem\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
     assert.ok(block.length > 50, 'the block was found');
     assert.doesNotMatch(block, /\.hintline/);
     assert.doesNotMatch(block, /\.msw/);
@@ -2529,19 +2623,19 @@ describe('0.3.4: the transcript toggle', () => {
     assert.ok(at >= 0, head);
     return SRC.slice(at, SRC.indexOf('\n}\n', at) + 2);
   };
-  const mk = (names, ctx) => vm.runInNewContext(`${names.map(fnOf).join('\n')}; ({ ${names.map((n) => n.replace(/^(async )?function /, '').replace(/\(.*$/, '')).join(', ')} })`, ctx);
+  const mk = (names, ctx, pre = '') => vm.runInNewContext(`${pre}\n${names.map(fnOf).join('\n')}; ({ ${names.map((n) => n.replace(/^(async )?function /, '').replace(/\(.*$/, '')).join(', ')} })`, ctx);
   const tagOf = (id) => new RegExp(`<[a-z]+\\b[^>]*\\bid="${id}"[^>]*>`).exec(HTML)?.[0] ?? '';
   const head = /<div class="term-head"[^>]*>([\s\S]*?)<div class="pass-banner"/.exec(HTML)?.[1] ?? '';
 
-  test('(+) #hist-toggle is the first control of .term-head: a pressed .btn that controls the transcript, with icon, word and on/off chip', () => {
+  test('(+) #hist-toggle is the first control of .term-head: a pressed .btn that controls the transcript, with its icon and its name', () => {
     const btn = tagOf('hist-toggle');
     assert.match(btn, /^<button type="button" class="btn"/);
     assert.match(btn, /aria-pressed="true"/);
     assert.match(btn, /aria-controls="sess-hist"/);
     assert.match(btn, /aria-keyshortcuts="Control\+Shift\+H"/);
-    assert.match(btn, /title="Show or hide the transcript \(Ctrl\+Shift\+H\)"/);
+    assert.match(btn, /title="Transcript: on\. Hide it \(Ctrl\+Shift\+H\)"/);
     assert.match(head.trim(), /^<button\b[^>]*\bid="hist-toggle"/, 'first in the head');
-    assert.match(head, /<button\b[^>]*\bid="hist-toggle"[^>]*><svg class="ic" aria-hidden="true"><use id="hist-use" href="#i-hist-on"\/><\/svg><span class="lbl">Transcript<\/span><span class="onoff" id="hist-onoff" aria-hidden="true">on<\/span><\/button>/);
+    assert.match(head, /<button\b[^>]*\bid="hist-toggle"[^>]*><svg class="ic" aria-hidden="true"><use id="hist-use" href="#i-hist-on"\/><\/svg><span class="lbl sr-only">Transcript<\/span><\/button>/);
     assert.ok(HTML.indexOf('id="hist-toggle"') < HTML.indexOf('id="live-label"'), 'before the live dot');
   });
 
@@ -2555,17 +2649,51 @@ describe('0.3.4: the transcript toggle', () => {
   });
 
   test('(+) wide windows: .hist-off gives the terminal the full width; narrow windows keep their tabs and hide the button', () => {
-    assert.match(css, /@media \(min-width: 1001px\)\s*\{[^@]*\.split\.hist-off:not\(\.no-term\)\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);\s*\}[^@]*\.split\.hist-off:not\(\.no-term\) \.hist\s*\{\s*display:\s*none;\s*\}/);
-    const narrow = /@media \(max-width: 1000px\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
+    assert.match(css, /@container sesscol \(min-width: 62\.5625rem\)\s*\{[^@]*\.split\.hist-off:not\(\.no-term\)\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);\s*\}[^@]*\.split\.hist-off:not\(\.no-term\) \.hist\s*\{\s*display:\s*none;\s*\}/);
+    const narrow = /@container sesscol \(max-width: 62\.5rem\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
     assert.match(narrow, /#hist-toggle\s*\{\s*display:\s*none;\s*\}/);
     assert.doesNotMatch(css, /\.hist-off[^{]*\.pane-tabs|\.split\.hist-off[^{]*\.termcol/, 'the narrow tab and the terminal stay');
   });
 
-  test('(+) the state is told in words, colour and icon: the shared pressed look and the on/off chip', () => {
+  test('(+) 0.6.0 (LC): the state is told by colour and icon on the button, by aria-pressed and by the title', () => {
     assert.match(css, /\.btn\[aria-pressed="true"\]\s*\{[^}]*background: var\(--accent-soft\)/);
+    assert.match(css, /(?:^|\n)#hist-toggle\[aria-pressed="true"\] \{ color: var\(--accent\); background: var\(--accent-soft\); border-color: var\(--accent-line\); \}/);
+    assert.match(css, /(?:^|\n)#hist-toggle\[aria-pressed="false"\] \{ color: var\(--text-muted\); border: 1px dashed var\(--line-strong\); \}/);
     assert.match(fnOf('function setHist('), /'#i-hist-on' : '#i-hist-off'/);
-    assert.match(fnOf('function setHist('), /'on' : 'off'/);
     assert.match(fnOf('function setHist('), /setAttribute\('aria-pressed', String\(on\)\)/);
+    assert.match(fnOf('function setHist('), /syncHistHint\(\);/);
+  });
+
+  test('(+) 0.6.0 (LC): hovered, the on state changes its fill as #side-tg\'s Full state does, and keeps its colour and border', () => {
+    assert.match(css, /(?:^|\n)#hist-toggle\[aria-pressed="true"\]:hover \{ background: var\(--surface-3\); \}/);
+    // the Full state's hover: .btn.ghost:hover's fill over .btn.side-tg, whose colour and border stay
+    assert.match(css, /(?:^|\n)\.btn\.ghost:hover \{ background: var\(--surface-3\); \}/);
+  });
+
+  test('(\u2212) 0.6.0 (LC): no on/off word on the button: no chip in the page, and setHist writes no text on screen', () => {
+    assert.doesNotMatch(HTML, /hist-onoff/);
+    assert.doesNotMatch(SRC, /hist-onoff/);
+    assert.doesNotMatch(fnOf('function setHist('), /textContent|'on' : 'off'/);
+  });
+
+  test('(+) 0.6.0 (LC): an icon-only square button, as wide as #side-tg: its name is still "Transcript", text in the markup that is clipped from view', () => {
+    assert.match(head, /<span class="lbl sr-only">Transcript<\/span><\/button>/);
+    assert.doesNotMatch(tagOf('hist-toggle'), /aria-label|aria-hidden|\shidden\b/, 'nothing replaces or removes the name');
+    assert.match(css, /(?:^|\n)\.notes\.quiet, \.sr-only \{ position: absolute; width: 1px; height: 1px;[^}]*overflow: hidden; clip: rect\(0 0 0 0\);[^}]*\}/);
+    assert.match(css, /(?:^|\n)#hist-toggle \{ width: var\(--h-ctl\); padding: 0; \}/);
+    assert.match(strip(read('side.css')), /(?:^|\n)\.side-tg \{ margin-left: auto; width: var\(--h-ctl\); padding: 0; \}/, 'the sidebar toggle has the same width');
+    assert.match(css, /(?:^|\n)\.btn \{[^}]*min-height: var\(--h-ctl\);/, 'and the height equals the width');
+  });
+
+  test('(\u2212) 0.6.0 (LC): no word on screen: all text in the button sits in an sr-only span, and no rule of the page takes the clip off it', () => {
+    const inner = /<button\b[^>]*\bid="hist-toggle"[^>]*>([\s\S]*?)<\/button>/.exec(HTML)?.[1] ?? '';
+    assert.equal(inner.replace(/<svg\b[\s\S]*?<\/svg>/g, '').replace(/<span class="(?:[^"]* )?sr-only(?: [^"]*)?">[^<]*<\/span>/g, ''), '');
+    // a rule that can reach the word (by .lbl, by .sr-only, or as a span under the button or its head) is the clip itself, or hides it whole
+    const all = ['tokens.css', 'session.css', 'side.css', 'side-rail.css'].map((f) => strip(read(f))).join('\n');
+    const reaches = (sel) => /\.lbl\b|\.sr-only\b|#hist-toggle(?:\[[^\]]*\]|:[a-z-]+)*\s*[ >+~]|(?:\.btn|\.term-head)\b[^,]*[ >+~](?:span\b|\*)/.test(sel);
+    const rules = [...all.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => [m[1].trim(), m[2].trim()]).filter(([sel]) => sel.split(',').some((s) => reaches(s.trim())));
+    assert.ok(rules.some(([sel]) => sel === '.notes.quiet, .sr-only'), 'the scan sees the clip rule itself');
+    for (const [sel, body] of rules) if (sel !== '.notes.quiet, .sr-only') assert.equal(body, 'display: none;', sel);
   });
 
   // ---- behaviour, run for real in a vm against fakes ----
@@ -2587,7 +2715,7 @@ describe('0.3.4: the transcript toggle', () => {
       addEventListener(type, f) { this.listeners[type] = f; },
       focus() { this.focused += 1; doc.activeElement = this; },
     });
-    const els = Object.fromEntries(['split', 'sess-hist', 'hist-scroll', 'hist-toggle', 'hist-use', 'hist-onoff'].map((id) => [id, node(id)]));
+    const els = Object.fromEntries(['split', 'sess-hist', 'hist-scroll', 'hist-toggle', 'hist-use'].map((id) => [id, node(id)]));
     els.split.classList = classList(flags);
     // a browser drops focus from an element that becomes display:none: the fake does it the moment hist-off is set, so a read of
     // document.activeElement after the class flip sees the body, not the element that held focus
@@ -2603,17 +2731,19 @@ describe('0.3.4: the transcript toggle', () => {
       getItem(k) { if (broken) throw new Error('blocked'); return store.has(k) ? store.get(k) : null; },
       setItem(k, v) { if (broken) throw new Error('blocked'); log.writes += 1; store.set(k, String(v)); },
     };
-    const api = mk(['function storeGet(key)', 'function storeSet(key, value)', 'function histToggleable()', 'function setHist(on, user = false)', 'function toggleHist()', 'function wireHist()'], {
-      $: (id) => els[id], document: doc, localStorage, window: { matchMedia: () => ({ matches: narrow }) }, announce: (m) => log.said.push(m),
+    // 0.6.0 (NAV): the split rule measures the session column (design 2.5); the window says the opposite, so a rule that read it would fail
+    els['sess-col'] = { clientWidth: narrow ? 1000 : 1001 };
+    const api = mk(['function storeGet(key)', 'function storeSet(key, value)', 'function histToggleable()', 'function setHist(on, user = false)', 'function toggleHist()', 'function wireHist()', 'function syncHistHint()'], {
+      $: (id) => els[id], document: doc, localStorage, window: {}, innerWidth: narrow ? 1600 : 800, announce: (m) => log.said.push(m), MAC: false, histHint,
       HIST: { at: null }, nearBottom: vm.runInNewContext(`${/const nearBottom = [^\n]*/.exec(SRC)[0]}; nearBottom`),
-    });
-    const state = () => ({ hidden: els.split.classList.has('hist-off'), pressed: els['hist-toggle'].attrs['aria-pressed'], icon: els['hist-use'].attrs.href, word: els['hist-onoff'].textContent });
+    }, /const narrowCol = [^\n]*/.exec(SRC)?.[0] ?? '');
+    const state = () => ({ hidden: els.split.classList.has('hist-off'), pressed: els['hist-toggle'].attrs['aria-pressed'], icon: els['hist-use'].attrs.href, title: els['hist-toggle'].title });
     return { ...api, els, log, store, state, inside, click: () => els['hist-toggle'].listeners.click() };
   };
-  const SHOWN = { hidden: false, pressed: 'true', icon: '#i-hist-on', word: 'on' };
-  const HIDDEN = { hidden: true, pressed: 'false', icon: '#i-hist-off', word: 'off' };
+  const SHOWN = { hidden: false, pressed: 'true', icon: '#i-hist-on', title: 'Transcript: on. Hide it (Ctrl+Shift+H)' };
+  const HIDDEN = { hidden: true, pressed: 'false', icon: '#i-hist-off', title: 'Transcript: off. Show it (Ctrl+Shift+H)' };
 
-  test('(+) the toggle hides and shows the transcript, sets aria-pressed, swaps the icon and the word, says what happened and keeps the choice', () => {
+  test('(+) the toggle hides and shows the transcript, sets aria-pressed, swaps the icon and the title, says what happened and keeps the choice', () => {
     const r = rig();
     r.wireHist();
     assert.deepEqual(r.state(), SHOWN, 'shown by default');
@@ -2736,19 +2866,21 @@ describe('0.3.4: the transcript toggle', () => {
       assert.deepEqual(r.state(), HIDDEN, JSON.stringify(opts));
     }
     // ... and it never hides the transcript of a window with no terminal (the column would leave an empty window), nor applies below 1001 px
-    const rules = /@media \(min-width: 1001px\)\s*\{([^@]*)\}\s*\n/.exec(css)?.[1] ?? '';
+    const rules = /@container sesscol \(min-width: 62\.5625rem\)\s*\{([^@]*)\}\s*\n/.exec(css)?.[1] ?? '';
     assert.match(rules, /\.hist-off:not\(\.no-term\) \.hist/);
-    assert.doesNotMatch(css.replace(/@media \(min-width: 1001px\)\s*\{[^@]*\}\s*\n/, ''), /hist-off/, 'the class has no effect outside that media query');
+    assert.doesNotMatch(css.replace(/@container sesscol \(min-width: 62\.5625rem\)\s*\{[^@]*\}\s*\n/, ''), /hist-off/, 'the class has no effect outside that query');
   });
 
-  test('(+) syncHistHint puts the platform\'s key in the title and aria-keyshortcuts', () => {
-    const run = (mac) => {
-      const btn = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+  test('(+) syncHistHint puts the state, the action and the platform\'s key in the title and aria-keyshortcuts', () => {
+    const run = (mac, pressed) => {
+      const btn = { attrs: { 'aria-pressed': pressed }, getAttribute(k) { return this.attrs[k] ?? null; }, setAttribute(k, v) { this.attrs[k] = v; } };
       mk(['function syncHistHint()'], { MAC: mac, histHint, $: () => btn }).syncHistHint();
       return [btn.title, btn.attrs['aria-keyshortcuts']];
     };
-    assert.deepEqual(run(false), ['Show or hide the transcript (Ctrl+Shift+H)', 'Control+Shift+H']);
-    assert.deepEqual(run(true), ['Show or hide the transcript (\u2318\u21e7H)', 'Meta+Shift+H']);
+    assert.deepEqual(run(false, 'true'), ['Transcript: on. Hide it (Ctrl+Shift+H)', 'Control+Shift+H']);
+    assert.deepEqual(run(true, 'true'), ['Transcript: on. Hide it (\u2318\u21e7H)', 'Meta+Shift+H']);
+    assert.deepEqual(run(false, 'false'), ['Transcript: off. Show it (Ctrl+Shift+H)', 'Control+Shift+H']);
+    assert.deepEqual(run(true, 'false'), ['Transcript: off. Show it (\u2318\u21e7H)', 'Meta+Shift+H']);
   });
 
   test('(+) boot: the hint and the saved choice are applied, the click is wired, and the button hides when there is no transcript', () => {
@@ -2878,6 +3010,7 @@ describe('F2: Type into pane keys (wirePassthrough), copy, and the window keys',
       $: () => ({ contains: (n) => inside.has(n) }), document: { getSelection: () => selection },
       navigator: { clipboard: { writeText: async (t) => { log.written.push(t); return writeText(t); } } },
       say: (m) => log.said.push(m), showProblem: (m, kind, ms) => log.problems.push([m, kind, ms]),
+      selectedText: (s) => s.toString(), M: { cols: 120 }, // REQ7: what the builder gives for the fake selection (test/mirror-copy.test.js covers the builder)
     };
     return { log, copy: mk(['async function copySelection()'], ctx).copySelection };
   };
@@ -2969,19 +3102,19 @@ describe('0.5: the cut and the draft note (markup and stylesheet)', () => {
     assert.match(tag('composer'), /\baria-describedby="draft-note"/);
   });
 
-  test('(+) the sprite draws every note icon: paused, long, hold, cursor, queued and suggest each have their own, and the page draws no other', () => {
-    const icons = ['paused', 'long', 'hold', 'cursor', 'queued', 'suggest'].map((k) => noteViewReal({ kind: k, reason: 'tall' }).icon);
-    assert.deepEqual(icons, ['pause', 'info', 'dialog', 'window', 'send', 'kbd']);
-    assert.equal(new Set(icons).size, 6);
+  test('(+) the sprite draws every note icon: paused, long, hold, cursor, queued, suggest and partial each have their own, and the page draws no other', () => {
+    const icons = ['paused', 'long', 'hold', 'cursor', 'queued', 'suggest', 'partial'].map((k) => noteViewReal({ kind: k, reason: 'tall' }).icon);
+    assert.deepEqual(icons, ['pause', 'info', 'dialog', 'window', 'send', 'kbd', 'warn']);
+    assert.equal(new Set(icons).size, 7);
     for (const n of icons) assert.match(HTML, new RegExp(`<symbol id="i-${n}"`), n);
   });
 
-  test('(+) the strip is muted terminal ink on its own row; each note kind has its own colour (paused, long, hold, cursor, queued, suggest) and a bold word', () => {
+  test('(+) the strip is muted terminal ink on its own row; each note kind has its own colour (paused, long, hold, cursor, queued, suggest, partial) and a bold word', () => {
     assert.match(css, /\.tl\.cut\s*\{[^}]*display:\s*flex[^}]*color:\s*var\(--a8\)/);
-    const KINDS = ['paused', 'long', 'hold', 'cursor', 'queued', 'suggest'];
+    const KINDS = ['paused', 'long', 'hold', 'cursor', 'queued', 'suggest', 'partial'];
     for (const k of KINDS) assert.match(css, new RegExp(`\\.dnote\\[data-k="${k}"\\]\\s*\\{[^}]*color:\\s*var\\(--[a-z-]+\\)`), k);
     const colours = KINDS.map((k) => new RegExp(`\\.dnote\\[data-k="${k}"\\]\\s*\\{[^}]*color:\\s*(var\\(--[a-z-]+\\))`).exec(css)[1]);
-    assert.equal(new Set(colours).size, 6, `six kinds, six colours: ${colours}`);
+    assert.equal(new Set(colours).size, 7, `seven kinds, seven colours: ${colours}`);
     assert.doesNotMatch(css, /\.dnote\[data-k="wait"\]/, 'the old wait rule is gone');
     for (const [k, fg, bg] of [['hold', '--attn', '--attn-soft'], ['cursor', '--fit-other', '--fit-other-soft'], ['queued', '--busy', '--busy-soft']]) {
       assert.match(css, new RegExp(`\\.dnote\\[data-k="${k}"\\]\\s*\\{[^}]*color:\\s*var\\(${fg}\\)[^}]*background:\\s*var\\(${bg}\\)`), `${k}: ${fg} on ${bg}`);
@@ -2990,23 +3123,23 @@ describe('0.5: the cut and the draft note (markup and stylesheet)', () => {
     assert.match(css, /\.dnote b\s*\{[^}]*font-weight:\s*(600|700)/);
   });
 
-  test('(+) SF-1: the over note has its own rule: --danger on --danger-soft, a colour no other note kind uses, and its icon i-warn is drawn by the page', () => {
-    const KINDS = ['paused', 'long', 'hold', 'cursor', 'queued', 'suggest'];
+  test('(+) SF-1: the over note has its own rule: --danger on --danger-soft, a colour no other note kind uses, and its icon i-error is drawn by the page', () => {
+    const KINDS = ['paused', 'long', 'hold', 'cursor', 'queued', 'suggest', 'partial'];
     assert.match(css, /\.dnote\[data-k="over"\]\s*\{[^}]*color:\s*var\(--danger\)[^}]*background:\s*var\(--danger-soft\)/);
     for (const k of KINDS) {
       const rule = new RegExp(`\\.dnote\\[data-k="${k}"\\]\\s*\\{([^}]*)\\}`).exec(css)[1];
       assert.doesNotMatch(rule, /--danger/, `${k} does not use the over note's colours`);
     }
-    assert.match(HTML, /<symbol id="i-warn"/);
-    assert.equal(noteViewReal({ kind: 'over' }).icon, 'warn');
-    for (const k of KINDS) assert.notEqual(noteViewReal({ kind: k, reason: 'tall' }).icon, 'warn', `${k} has another icon`);
+    assert.match(HTML, /<symbol id="i-error"/);
+    assert.equal(noteViewReal({ kind: 'over' }).icon, 'error');
+    for (const k of KINDS) assert.notEqual(noteViewReal({ kind: k, reason: 'tall' }).icon, 'error', `${k} has another icon`);
     assert.doesNotMatch(css, /\.dnote\[data-k="over"\][^{]*\{[^}]*(?:#|rgb\()/, 'tokens only, no literal colour');
   });
 
   test('(+) SF-5 (N-b): the comment above the note rules names every kind with its colour, the over note included', () => {
     const note = /\/\*\s*the draft sync note[^*]*\*\//.exec(CSS)?.[0] ?? '';
     assert.ok(note.length > 0, 'the comment is there');
-    for (const word of ['paused (amber)', 'not mirrored (ink)', 'on hold (attention pink)', 'cursor (blue)', 'queued (green)', 'suggestion (accent)', 'over 16 KB (danger)']) assert.ok(note.includes(word), word);
+    for (const word of ['paused (amber)', 'not mirrored (ink)', 'on hold (attention pink)', 'cursor (blue)', 'queued (green)', 'suggestion (accent)', 'over 16 KB (danger)', 'not copied (magenta)']) assert.ok(note.includes(word), word);
   });
 
   test('(−) no inline style anywhere for the new parts, and the new files stay out of the sinks', () => {
@@ -3367,7 +3500,7 @@ describe('0.5: the note, the pull and the edits (wiring)', () => {
 
   test('(+) every user edit of the box tells the sync: typing, composing, Clear, the Commands button, the palette insert and the Shell toggle', () => {
     const wire = fnOf('function wireComposer()');
-    assert.match(wire, /addEventListener\('input', \(\) => \{ grow\(\); updateChip\(\); DS\.edited\(\); sizeLineGone\(\); \}\)/); // 0.5.4 (final, S2): the size line goes with the same edit
+    assert.match(wire, /addEventListener\('input', \(e\) => \{ grow\(\); updateChip\(\); DS\.edited\(e\.inputType\); sizeLineGone\(\); \}\)/); // 0.5.4 (final, S2): the size line goes with the same edit; 0.6.0 (REQ7, round 3): its inputType tells a paste or a drop from typing
     assert.match(wire, /addEventListener\('compositionstart', \(\) => DS\.composition\(true\)\)/);
     assert.match(wire, /addEventListener\('compositionend', \(\) => DS\.composition\(false\)\)/);
     assert.match(wire, /\$\('paste-clear'\)\.addEventListener\('click', \(\) => \{[^}]*DS\.edited\(\);/);
@@ -3383,15 +3516,15 @@ describe('0.5: the note, the pull and the edits (wiring)', () => {
     const ta = { ...el('composer'), value: '', selectionStart: 0, selectionEnd: 0 };
     const ctx = {
       composer: () => ta, $: el, grow: () => calls.push('grow'), updateChip: () => calls.push('chip'), sizeLineGone: () => calls.push('size'), wirePalette() {}, endArrows() {}, sendComposer() {}, setShell: (on) => calls.push(`shell ${on}`), S: { on: false },
-      DS: { edited: () => calls.push('edited'), composition: (on) => calls.push(`composition ${on}`) },
+      DS: { edited: (inputType) => calls.push(`edited ${inputType}`), composition: (on) => calls.push(`composition ${on}`) },
     };
     vm.runInNewContext(`${fnOf('function wireComposer()')}; wireComposer`, ctx)();
-    listeners['composer:input']();
+    listeners['composer:input']({ inputType: 'insertFromPaste' }); // the sync gets the event's inputType: it decides what a paste or a drop is (REQ7, round 3)
     listeners['composer:compositionstart']();
     listeners['composer:compositionend']();
     listeners['shell-toggle:click']();
     listeners['paste-clear:click']();
-    assert.deepEqual(calls, ['grow', 'chip', 'edited', 'size', 'composition true', 'composition false', 'shell true', 'edited', 'grow', 'chip', 'edited']);
+    assert.deepEqual(calls, ['grow', 'chip', 'edited insertFromPaste', 'size', 'composition true', 'composition false', 'shell true', 'edited undefined', 'grow', 'chip', 'edited undefined']);
   });
 
   test('(+) a lost connection ends with a retry that follows the first-capture rule; a gone pane stops the sync', () => {
@@ -3438,6 +3571,7 @@ describe('0.5: Send with the synced box (design W5, section 4)', () => {
       DS: {
         screen: () => screen,
         restoring: () => false,
+        partial: () => false,
         beginSend: () => log.order.push('begin'), endSend: () => log.order.push('end'), sent: () => log.order.push('sent'),
         submitted: (r) => { log.order.push('submitted'); log.told.push(jsonClone(r)); },
         send: async (text) => { log.order.push('push'); log.pushed.push(text); return pushAnswer; },
@@ -3448,6 +3582,25 @@ describe('0.5: Send with the synced box (design W5, section 4)', () => {
     return { log, ta, ctx, send: mk(SEND_FUNCS, ctx).sendComposer };
   };
   const SUBMIT = (base) => [['submit', base === undefined ? {} : { base }]];
+
+  test('(+) REQ7: after a write that stopped part-way, Send over the part refuses and sends nothing; the text stays in the box', async () => {
+    const r = rig({ value: 'one\n\ntwo', screen: D('text', 'one') });
+    r.ctx.DS.partial = () => true;
+    await r.send();
+    assert.equal(r.log.problems.length, 1);
+    assert.match(r.log.problems[0][0], /nika stopped part-way.*Nothing was sent/);
+    assert.deepEqual([r.log.order, r.log.sent, r.log.pushed], [[], [], []]);
+    assert.equal(r.ta.value, 'one\n\ntwo');
+  });
+
+  test('(+) REQ7: once Claude\'s input is empty, Send takes the paste road, never the sync\'s own typing', async () => {
+    const r = rig({ value: 'one\n\ntwo', screen: D('empty') });
+    r.ctx.DS.partial = () => true;
+    await r.send();
+    assert.deepEqual(r.log.pushed, []);
+    assert.deepEqual(r.log.order, ['begin', 'keys', 'submit', 'submitted', 'sent', 'end']);
+    assert.deepEqual(r.log.problems, []);
+  });
 
   test('(+) 0.5 attachments pending: sendComposer hands the box text to ATT.send and sends nothing itself (no keys, no submit, no push, no begin/end, the box is left to ATT)', async () => {
     const handed = [];
@@ -4164,7 +4317,7 @@ describe('W4: Claude\'s prompt suggestion in the message box (wiring)', () => {
   });
 
   test('(+) it follows every change: a capture, any change of the box text (updateChip), the Shell toggle, the input being enabled', () => {
-    assert.match(fnOf('function handleCapture(r)'), /DS\.capture\(M\.draft, cols\);[\s\S]*renderSuggestion\(\)/);
+    assert.match(fnOf('function handleCapture(r)'), /DS\.capture\(M\.draft, cols, r\.seq, r\.t0\);[\s\S]*renderSuggestion\(\)/);
     assert.match(fnOf('function updateChip()'), /renderSuggestion\(\)/);
     assert.match(fnOf('function setShell(on)'), /renderSuggestion\(\)/);
     assert.match(fnOf('function setInputEnabled('), /renderSuggestion\(\)/);
@@ -4857,10 +5010,11 @@ describe('0.5.4 P2: the chip looks fill, term-set and off-set have their own tok
     assert.doesNotMatch(rule('blocked'), /background:/, 'blocked has no ground of its own');
   });
 
-  test('(+) the eight looks have eight different text colours (every look its own colour, never colour alone: icon and words differ too)', () => {
-    const colours = ['fitted', 'zoomed', 'blocked', 'other', 'terminal', 'fill', 'term-set', 'off-set'].map((k) => /(?:^|[\s;])color:\s*(var\(--[a-z-]+\))/.exec(rule(k))?.[1]);
+  // 0.6.0 (FITB) (requirement change): a ninth look, app, with a colour of its own
+  test('(+) the nine looks have nine different text colours (every look its own colour, never colour alone: icon and words differ too)', () => {
+    const colours = ['fitted', 'zoomed', 'blocked', 'other', 'terminal', 'fill', 'term-set', 'off-set', 'app'].map((k) => /(?:^|[\s;])color:\s*(var\(--[a-z-]+\))/.exec(rule(k))?.[1]);
     assert.ok(colours.every(Boolean), `${colours}`);
-    assert.equal(new Set(colours).size, 8, colours.join(' '));
+    assert.equal(new Set(colours).size, 9, colours.join(' '));
   });
 
   test('(\u2212) the earlier five looks keep their colours', () => {
@@ -4871,9 +5025,13 @@ describe('0.5.4 P2: the chip looks fill, term-set and off-set have their own tok
     assert.match(rule('terminal'), /(^|[\s;])color:\s*var\(--fit-term\)/);
   });
 
-  test('(\u2212) the new tokens are used by their chip rule only, defined once per theme block in tokens.css, which stays ASCII with no color-mix() or :has()', () => {
+  test('(\u2212) the new tokens are used only by their chip rules in session.css and, for fill and set, by the Name only and Slash only state chips and the state switcher\'s two segments in app.css (0.6.0), defined once per theme block in tokens.css, which stays ASCII with no color-mix() or :has()', () => {
     const users = ['session.css', 'app.css', 'tokens.css'].flatMap((f) => (read(f).match(/var\(--fit-(?:fill|set|off)[a-z-]*\)/g) ?? []).map((u) => `${f} ${u}`));
-    assert.deepEqual(users, NAMES.map((n) => `session.css var(${n})`), 'only session.css, in the order of the rules');
+    // 0.6.0 (PS, P2a): design 6.6 gives the Name only and Slash only state chips (app.css .ps-st) the fill and set tokens
+    const PS = ['--fit-fill', '--fit-fill-soft', '--fit-fill-line', '--fit-set', '--fit-set-soft', '--fit-set-line'].map((n) => `app.css var(${n})`);
+    // 0.6.0 (PSUX, 2b): then the switcher's rules (design 8.4): the two icon colours, the picked Name only face (fill, fill-soft), the picked Slash only face (set, set-soft)
+    const SW = ['--fit-fill', '--fit-set', '--fit-fill', '--fit-fill-soft', '--fit-set', '--fit-set-soft'].map((n) => `app.css var(${n})`);
+    assert.deepEqual(users, [...NAMES.map((n) => `session.css var(${n})`), ...PS, ...SW], 'session.css, in the order of the rules, then the two .ps-st state chips, then the switcher\'s segments');
     const rules = read('session.css').split('\n').filter((l) => /var\(--fit-(?:fill|set|off)/.test(l)).map((l) => l.slice(0, l.indexOf(' {')));
     assert.deepEqual(rules, ['.fit[data-k="fill"]', '.fit[data-k="term-set"]', '.fit[data-k="off-set"]']);
     for (const n of NAMES) assert.equal([...TOKENS.matchAll(new RegExp(`${n}:`, 'g'))].length, 3, `${n}: the light block and the two dark blocks`);
@@ -4908,6 +5066,15 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
       clearTimeout(id) { timers.delete(id); },
       get now() { return now; },
       get pending() { return timers.size; },
+      /** FIX-RO-2: runs the timers due at `now`, in advance's order, without yielding (an observer's callback is synchronous): what the callback scheduled runs at once, `now` does not move. */
+      runDue() {
+        for (;;) {
+          const due = [...timers.entries()].filter(([, t]) => t.at <= now).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+          if (!due) break;
+          timers.delete(due[0]);
+          due[1].fn();
+        }
+      },
       async advance(ms) {
         const end = now + ms;
         for (;;) {
@@ -4925,7 +5092,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
   };
 
   const NAMES = [
-    'function fitCall(', 'function fitMeasure()', 'function fitScale()', 'function fitResize()', 'function fitCaptured()',
+    'function fitCall(', 'function fitMeasure()', 'function fitScale()', 'function fitResize()', 'function fitResizeSoon()', 'function fitCaptured()',
     'function drawFitPop()', 'function openFitPop()', 'function closeFitPop(refocus)', 'function fitAway(e)', 'function fitAgainEvent(e)',
     'function renderFit(view, opts)', 'function wireFitPop()', 'function wireFit()', 'function setGone()', 'function handleCapture(r)', 'function fitFocused()',
     // F10 (design F10 2 to 6)
@@ -4943,6 +5110,8 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     'function boxShortened()', 'function fitPanelClosed()',
     // 0.5.2 R2: the column's layout (data-lay), read by fitCommit and fitScale through LAY
     'function renderLayout()',
+    // 0.6.0 R11-A: the hug (data-hug), which renderLayout asks for and fitProbe lifts while it measures
+    'function renderHug()',
     // FX3 (LC18 R4b): the size back is counted from a base that is looked at when the grow asks for it
     'function fitBaseFresh()',
     // 0.5.4 P2: whether nika resizes the window now (the gates of the room, the grow, FX2 and FX3)
@@ -4970,7 +5139,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
    */
   const rig = ({ pane = '%12', box: size = { w: 827, h: 562 }, cell = { w: 800, h: 18 }, replies = [], observer = true, realDraw = false, strip = 27 } = {}) => {
     const clk = fakeClock();
-    const log = { calls: [], said: [], props: [], ro: null, observed: null, events: {}, gone: 0, overlays: [], placed: [], kicks: [], noted: [], drawn: [], lives: [], scrolled: [], rowsOn: {}, classOps: [], cutRows: [], df: [], layout: [], watched: [] };
+    const log = { calls: [], said: [], props: [], ro: null, roRaw: null, observed: null, events: {}, gone: 0, overlays: [], placed: [], kicks: [], noted: [], drawn: [], lives: [], scrolled: [], rowsOn: {}, classOps: [], cutRows: [], df: [], layout: [], watched: [] };
     // F10: the page measures the border box (getBoundingClientRect), here the same numbers as the client box; scrollTop / scrollHeight show the re-pin
     const term = { clientWidth: size.w, clientHeight: size.h, scrollTop: 0, scrollHeight: 0, rectExtra: { w: 0, h: 0 }, getBoundingClientRect: () => ({ width: term.clientWidth + term.rectExtra.w, height: term.clientHeight + term.rectExtra.h }), style: { setProperty: (k, v) => log.props.push([k, v]) } };
     // F10: the mirror's rows element: the refit class (classList), the custom property (style.setProperty, never a style attribute) and the animationend listener
@@ -5005,6 +5174,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
       paneId: pane, M: { cols: 0, rows: 0, gone: false, timer: 0, errors: 0, inputOff: false, frozen: false, body: null, draft: null, etag: null, cut: null, crop: null, stripKind: null, waiters: [], sent: 0 },
       FIT: { planner: null, panel: null, frame: null, scale: 1, view: null, ui: { pending: false, note: false }, pop: false, state: null, room: false, d: 0, sentRows: 0, held: null, refitTimer: 0, hide: 0, strip: 0, sentCols: 0, scaledAt: null, base: null, short: false, free: false, mode: 'auto' }, SC: { planner: null, scrolled: false },
       LAY: { v: null }, PANEL_IDS: ['prompt-btns', 'dialog-form', 'survey-panel', 'attn-note'], layoutOf: layoutOfReal, panelFrame: panelFrameReal, // 0.5.2 R2
+      HUG: { on: false }, HUG_STATES: ['off', 'blocked', 'other', 'app', 'terminal'], // 0.6.0 R11-A (a source test pins that this is the page's list)
       // F16: the grow's state, the pure rules, what the form is told, the page's dialog and a clock the test sets (growTick reads Date.now())
       GR: GROW_IDLE_REAL, GROW_IDLE: GROW_IDLE_REAL, growStep: growStepReal, growRebase: growRebaseReal, growAsk: growAskReal, scaleRows: scaleRowsReal, cutQuestion: cutQuestionReal, growWanted: growWantedReal,
       // 0.5.4 QPF F6: the page's renderMode records what the form was told (GROWING_SHOWN); the stub does the same and logs it
@@ -5026,7 +5196,8 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
       placeMenuX: (m, btn) => log.placed.push(['place', m === pop, btn === chip, pop.hidden]),
       clearMenuPlacement: (m) => log.placed.push(['clear', m === pop, pop.hidden]),
       setTimeout: clk.setTimeout, clearTimeout: clk.clearTimeout,
-      ResizeObserver: observer ? class { constructor(cb) { log.ro = cb; } observe(el) { log.watched.push(el); if (log.observed === null) log.observed = el; } } : undefined, /* R2 fix round: every observed element is kept */
+      // FIX-RO-2: log.roRaw is the observer's callback as the page gave it; log.ro runs it and then flushes the timers it scheduled, so the callers see the fit at once
+      ResizeObserver: observer ? class { constructor(cb) { log.roRaw = cb; log.ro = () => { cb(); clk.runDue(); }; } observe(el) { log.watched.push(el); if (log.observed === null) log.observed = el; } } : undefined, /* R2 fix round: every observed element is kept */
       document: {
         fonts: { ready: Promise.resolve() },
         get visibilityState() { return page.visible ? 'visible' : 'hidden'; },
@@ -5042,7 +5213,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     let fns = null;
     ctx.HOLD = createRedrawHoldReal({ after: clk.setTimeout, cancel: clk.clearTimeout, timeout: (pending, c) => fns.holdTimeout(pending, c), ended: () => fns.holdEnded() });
     // F11: `realDraw` runs the page's own drawMirror (it sets M.cut and shows the strip) instead of the spy
-    fns = vm.runInNewContext(`${NAMES.concat(realDraw ? ['function drawMirror()', 'function cropFor(body, cut)', 'function paintStrip(kind)'] : []).map(fnOf).join('\n')}; ({ fitCall, fitMeasure, fitScale, fitResize, fitCaptured, drawFitPop, openFitPop, closeFitPop, fitAgainEvent, renderFit, wireFitPop, wireFit, setGone, handleCapture, fitFocused, fitProbe, fitCommit, fitChip, flushChip, fitSized, handleHeld, applyHeld, refit, endRefit, holdTimeout, holdEnded, fitStrip, nextCapture, captureHandled, growing, growTick, boxShortened, fitPanelClosed, fitBaseFresh, fitResizes, renderLayout${realDraw ? ', drawMirror' : ''} })`, ctx);
+    fns = vm.runInNewContext(`${NAMES.concat(realDraw ? ['function drawMirror()', 'function cropFor(body, cut)', 'function paintStrip(kind)'] : []).map(fnOf).join('\n')}; ({ fitCall, fitMeasure, fitScale, fitResize, fitCaptured, drawFitPop, openFitPop, closeFitPop, fitAgainEvent, renderFit, wireFitPop, wireFit, setGone, handleCapture, fitFocused, fitProbe, fitCommit, fitChip, flushChip, fitSized, handleHeld, applyHeld, refit, endRefit, holdTimeout, holdEnded, fitStrip, nextCapture, captureHandled, growing, growTick, boxShortened, fitPanelClosed, fitBaseFresh, fitResizes, renderLayout, renderHug${realDraw ? ', drawMirror' : ''} })`, ctx);
     const pointerdown = (target) => { for (const fn of [...(docOn.get('pointerdown') ?? [])]) fn({ type: 'pointerdown', target }); };
     return {
       ...fns, ctx, log, clk, page, term, rows, cutEl, col, chip, wrap, pop, popH, popWhy, popHint, popNote, close, again, histToggle, outside, pointerdown,
@@ -5391,7 +5562,8 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     const css = strip(CSS);
     // 0.5.4 P2 (requirement change, design-052d 2.4): the three looks that name the Fit mode (fill, term-set, off-set) have rules of their own, after the five of F9 (the pattern takes a hyphen now)
     const rules = [...css.matchAll(/(?:^|[\s}])\.fit\[data-k="([a-z-]+)"\]\s*\{/g)].map((m) => m[1]);
-    assert.deepEqual(rules, ['fitted', 'zoomed', 'blocked', 'other', 'terminal', 'fill', 'term-set', 'off-set'], 'the chip rules: the five states of F9, then the three looks of 0.5.4 P2');
+    // 0.6.0 (FITB) (requirement change): one new rule, for the state app, after other
+    assert.deepEqual(rules, ['fitted', 'zoomed', 'blocked', 'other', 'app', 'terminal', 'fill', 'term-set', 'off-set'], 'the chip rules: the five states of F9, app of 0.6.0, then the three looks of 0.5.4 P2');
     for (const b of [{ state: 'fitted', reason: 'terminal' }, { state: 'terminal', reason: 'switching', panes: 1 }, { state: 'terminal', reason: null, panes: 3 }]) {
       const v = chipViewReal({ fit: b });
       assert.ok(rules.includes(v.state), `${v.key}: its state has a rule`);
@@ -5430,6 +5602,113 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
   });
 
   // fix round 2, review minor 4
+  // FIX-RO-2 (0.6.0): the observer's callback only asks for the fit; the fit runs on the next frame, so no size changes inside the delivery (WebKit's
+  // "ResizeObserver loop completed with undelivered notifications" notice). probesOf counts the box measurements a fit makes (fitProbe reads #term).
+  const probesOf = (r) => {
+    let n = 0;
+    const measure = r.term.getBoundingClientRect;
+    r.term.getBoundingClientRect = () => { n += 1; return measure(); };
+    return () => n;
+  };
+
+  test('(+) FIX-RO-2: the observer callback measures nothing and asks nothing; the fit runs on the next frame and then asks for the new size', async () => {
+    const r = rig();
+    r.wireFit();
+    r.fitCaptured();
+    await r.clk.advance(0);
+    const probes = probesOf(r);
+    r.term.clientWidth = 24 + 8 * 110 + 1;
+    r.log.roRaw();
+    assert.equal(probes(), 0, 'nothing is measured inside the delivery');
+    assert.equal(r.log.calls.length, 1, 'and nothing is asked yet');
+    r.clk.runDue();
+    assert.ok(probes() > 0, 'the frame measures the box');
+    await r.clk.advance(250);
+    assert.deepEqual(calls(r), [PUT(100, 30, true), PUT(110, 30, false)]);
+  });
+
+  test('(+) FIX-RO-2: three callbacks before the frame give one fit; a callback after that frame gives another', async () => {
+    const r = rig();
+    r.wireFit();
+    r.fitCaptured();
+    await r.clk.advance(0);
+    const probes = probesOf(r);
+    r.fitResize(); // one fit, measured directly: the unit of this test
+    const unit = probes();
+    assert.ok(unit > 0);
+    const at = probes();
+    r.log.roRaw();
+    r.log.roRaw();
+    r.log.roRaw();
+    assert.equal(probes(), at, 'nothing is measured before the frame');
+    r.clk.runDue();
+    assert.equal(probes() - at, unit, 'the three callbacks give exactly one fit');
+    const again = probes();
+    r.log.roRaw();
+    r.clk.runDue();
+    assert.equal(probes() - again, unit, 'a callback after that frame gives another fit');
+  });
+
+  test('(+) FIX-RO-2: with requestAnimationFrame the fit is queued there: one frame for two callbacks, and no zero-delay timer', async () => {
+    const r = rig();
+    r.wireFit();
+    r.fitCaptured();
+    await r.clk.advance(0);
+    const frames = [];
+    r.ctx.requestAnimationFrame = (fn) => { frames.push(fn); };
+    const queued = r.clk.pending;
+    r.log.roRaw();
+    r.log.roRaw();
+    assert.equal(frames.length, 1, 'one frame for two callbacks');
+    assert.equal(r.clk.pending, queued, 'no timer is used');
+    frames[0]();
+    r.log.roRaw();
+    assert.equal(frames.length, 2, 'a callback after that frame queues another');
+  });
+
+  test('(−) FIX-RO-2: the flag is cleared before the fit runs, so a fit that throws does not stop the next frame', async () => {
+    const r = rig();
+    r.wireFit();
+    r.fitCaptured();
+    await r.clk.advance(0);
+    const measure = r.term.getBoundingClientRect;
+    r.term.getBoundingClientRect = () => { throw new Error('box unreadable'); };
+    r.log.roRaw(); // one zero-delay timer is queued for the frame
+    assert.throws(() => r.clk.runDue(), /box unreadable/, 'the frame runs the fit, and the fit throws');
+    r.term.getBoundingClientRect = measure;
+    const queued = r.clk.pending;
+    r.log.roRaw();
+    assert.equal(r.clk.pending, queued + 1, 'the next callback queues a frame: FIT.soon was already false when the fit threw');
+  });
+
+  test('(−) FIX-RO-2: without requestAnimationFrame the fit waits for a zero-delay timer, and nothing is measured before it', async () => {
+    const r = rig();
+    r.wireFit();
+    r.fitCaptured();
+    await r.clk.advance(0);
+    assert.equal(r.ctx.requestAnimationFrame, undefined);
+    const probes = probesOf(r);
+    const queued = r.clk.pending;
+    r.log.roRaw();
+    assert.equal(r.clk.pending, queued + 1, 'one zero-delay timer');
+    assert.equal(probes(), 0, 'nothing is measured before it runs');
+    r.clk.runDue(); // runs only timers due now: the delay is 0
+    assert.ok(probes() > 0, 'the timer runs the fit');
+  });
+
+  test('(−) FIX-RO-2: a direct fitResize still commits as before: the box is asked for 250 ms after the change, not at once', async () => {
+    const r = rig();
+    r.wireFit();
+    r.fitCaptured();
+    await r.clk.advance(0);
+    r.term.clientWidth = 24 + 8 * 110 + 1;
+    r.fitResize();
+    await r.clk.advance(249);
+    assert.equal(r.log.calls.length, 1);
+    await r.clk.advance(1);
+    assert.deepEqual(calls(r), [PUT(100, 30, true), PUT(110, 30, false)]);
+  });
+
   test('(−) a webview without ResizeObserver: wireFit does not throw, watches nothing, and the fit still starts after the first capture', async () => {
     const r = rig({ observer: false });
     assert.equal(r.ctx.ResizeObserver, undefined);
@@ -5802,7 +6081,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
 
   test('(+) setGone closes the planner and handleCapture is guarded: the hooks are in the source where the design puts them', () => {
     assert.match(fnOf('function setGone()'), /M\.gone = true;[\s\S]*FIT\.planner\?\.close\(\);/);
-    assert.match(fnOf('function handleCapture(r)'), /try \{\s*fitCaptured\(\);\s*\} catch \{[^}]*\}\s*try \{\s*scrollCaptured\(r\.body\);\s*\} catch \{[^}]*\}\s*if \(!M\.frozen\) term\.scrollTop = term\.scrollHeight;/);
+    assert.match(fnOf('function handleCapture(r)'), /try \{\s*fitCaptured\(\);\s*\} catch \{[^}]*\}\s*try \{\s*scrollCaptured\(r\.body\);\s*\} catch \{[^}]*\}\s*if \(!M\.frozen && !M\.sel\?\.held\(\)\) term\.scrollTop = term\.scrollHeight;/);
     assert.match(fnOf('function boot()'), /FIT\.planner\?\.beat\(\);/);
   });
 
@@ -6251,8 +6530,17 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     assert.equal(r.popHint.hidden, false);
     const code = r.popHint.all((n) => n.tag === 'code');
     assert.equal(code.length, 1);
-    assert.equal(code[0].textContent, 'tmux set-option -wu @nika-fit');
-    assert.match(r.popHint.textContent, /^If no other nika runs, clear the mark in that tmux window, then nika fits it by itself:tmux set-option -wu @nika-fit$/);
+    // 0.6.0 (FITB) (requirement change, design 4.3): the command clears the mark and the size setting, for this page's pane
+    const cmd = 'tmux set-option -wu -t %12 @nika-fit \\; set-option -wu -t %12 window-size';
+    assert.equal(code[0].textContent, cmd);
+    assert.equal(r.popHint.textContent, `If no other nika app runs, clear this mark and the size setting nika left on that tmux window; nika then fits it by itself:${cmd}`);
+  });
+
+  test('(\u2212) FITB: a page without a pane id puts none into the command', () => {
+    const r = rig({ pane: null });
+    r.ctx.FIT.view = chipViewReal(answer('blocked', 'foreign-tag').body);
+    r.drawFitPop();
+    assert.equal(r.popHint.all((n) => n.tag === 'code')[0].textContent, 'tmux set-option -wu @nika-fit \\; set-option -wu window-size');
   });
 
   // ---- F4 (design F4 3.5 to 3.7): the state `terminal` in the page ----
@@ -7254,6 +7542,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
       HOLD: hold, HOLD_POLL_MS: 100, M: { timer: 0, gone: false, fatal: false, busy: false, sent: 0, errors: 0, etag: null, waiters: [] },
       document: { hidden: false }, paneId: '%12', encodeURIComponent, call: async () => answers.shift(), kickMirror: (ms) => log.kicks.push(ms),
       cleanDraft: cleanDraftReal, handleCapture: (r) => log.handled.push(r), applyHeld: (r) => log.applied.push(r),
+      DS: { needsCapture: () => false },
       setPaneState() {}, setInputEnabled() {}, showOverlay() {}, setTimeout, clearTimeout, Date,
     };
     const fns = runFns(['function nextCapture(ms = 2500)', 'function captureHandled(n)', 'function handleHeld(r, n)', 'async function tickMirror()'], ['nextCapture', 'captureHandled', 'handleHeld', 'tickMirror'], ctx);
@@ -7367,6 +7656,59 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     return { ...r, calls, listeners, edit, capture, M: r.ctx.M };
   };
   const typingHeader = (call) => call[1].headers['X-Nika-Typing'];
+
+  // 0.6.0, REQ7: after a draft write that stopped, the sync takes only a capture that was asked for after it, so each answer carries its request's number
+  test('(+) REQ7: every capture answer carries the number of its request, and one the redraw hold keeps back keeps its own', async () => {
+    const r = tickRig();
+    const plain = [shot(120, 30), shot(120, 30)];
+    r.answers.push(...plain);
+    await r.tickMirror();
+    await r.tickMirror();
+    r.hold.start({ want: { cols: 145, rows: 21 }, plainBefore: true });
+    const kept = shot(171, 45, { draft: BOXED });
+    r.answers.push(kept);
+    await r.tickMirror();
+    assert.deepEqual([...plain, kept].map((x) => x.seq), [1, 2, 3]);
+    assert.equal(r.log.handled.length, 2, 'the third one was kept back');
+  });
+
+  test('(+) REQ7: while the draft sync waits for such a capture, the screen is asked for in full: no If-None-Match, so no 304', async () => {
+    const t = typingRig();
+    let waiting = true;
+    t.ctx.DS = { needsCapture: () => waiting };
+    t.M.etag = 'ab12';
+    assert.equal((await t.capture())[1].headers['If-None-Match'], undefined);
+    waiting = false;
+    t.M.etag = 'ab12';
+    assert.equal((await t.capture())[1].headers['If-None-Match'], '"ab12"');
+  });
+
+  test('(+) REQ7: handleCapture hands the number to the sync, and the sync reads the newest number issued from M.sent', () => {
+    const seen = [];
+    const ctx = {
+      recovered() {}, noteScreen() {}, $: () => ({ style: {}, scrollTop: 0, scrollHeight: 9 }), M: { frozen: false }, setLive() {}, MID: ' - ', TIMES: 'x', ETAG: /^[0-9a-f]{1,64}$/,
+      cleanDraft: cleanDraftReal, Q: { queued: false }, renderQuick() {}, DS: { capture: (d, cols, seq) => seen.push(seq) }, drawMirror() {}, renderSuggestion() {}, ATT: { sending: () => false },
+      setGone() {}, serverMessage: () => '', setPaneState() {}, setInputEnabled() {}, showOverlay() {},
+    };
+    vm.runInNewContext(`${fnOf('function handleCapture(r)')}; handleCapture`, ctx)({ status: 200, seq: 7, body: { ...BODY, etag: 'ab12' } });
+    assert.deepEqual(seen, [7]);
+    assert.match(SRC, /const DS = createDraftSync\(\{[\s\S]{0,900}?captureSeq: \(\) => M\.sent,\s*\}\);/);
+  });
+
+  test('(+) REQ7 round 4 (S1): handleCapture hands the request\'s start with its number, and tickMirror takes it from the clock the sync\'s `now` uses', () => {
+    const seen = [];
+    const ctx = {
+      recovered() {}, noteScreen() {}, $: () => ({ style: {}, scrollTop: 0, scrollHeight: 9 }), M: { frozen: false }, setLive() {}, MID: ' - ', TIMES: 'x', ETAG: /^[0-9a-f]{1,64}$/,
+      cleanDraft: cleanDraftReal, Q: { queued: false }, renderQuick() {}, DS: { capture: (d, cols, seq, startedAt) => seen.push([seq, startedAt]) }, drawMirror() {}, renderSuggestion() {}, ATT: { sending: () => false },
+      setGone() {}, serverMessage: () => '', setPaneState() {}, setInputEnabled() {}, showOverlay() {},
+    };
+    vm.runInNewContext(`${fnOf('function handleCapture(r)')}; handleCapture`, ctx)({ status: 200, seq: 7, t0: 1_700_000_000_123, body: { ...BODY, etag: 'ab12' } });
+    assert.deepEqual(seen, [[7, 1_700_000_000_123]]);
+    const tick = fnOf('async function tickMirror()');
+    assert.match(tick, /const t0 = Date\.now\(\);/);
+    assert.match(tick, /r\.seq = sent;[^\n]*\n\s*r\.t0 = t0;/);
+    assert.match(SRC, /const DS = createDraftSync\(\{\s*now: \(\) => Date\.now\(\),/, 'the sync\'s clock is Date.now, the clock of t0');
+  });
 
   test('(+) 12: an input and a compositionstart each add X-Nika-Typing: 1 to the NEXT capture only (as do compositionupdate and compositionend)', async () => {
     for (const type of ['input', 'compositionstart', 'compositionupdate', 'compositionend']) {
@@ -7612,7 +7954,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     assert.match(css, /\.sess-ac\[data-st="stopped"\]\s*\{\s*color:\s*var\(--idle\);\s*\}/);
     assert.match(css, /\.sess-ac\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;/);
     assert.match(css, /\.sess-ac \.ac-short\s*\{\s*display:\s*none;\s*\}/, 'wide: only the long text is drawn');
-    const narrow = /@media \(max-width: 1000px\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
+    const narrow = /@container sesscol \(max-width: 62\.5rem\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
     assert.match(narrow, /\.sess-ac \.ac-short\s*\{\s*display:\s*inline;\s*\}/, 'narrow: the short text is drawn');
     const longRule = /\.sess-meta \.sess-ac \.ac-long\s*\{([^}]*)\}/.exec(narrow)?.[1] ?? '';
     assert.match(longRule, /position:\s*absolute/);
@@ -7997,7 +8339,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
 
   test('(+) F11: drawMirror keeps the cut it drew, the planner\'s send keeps the asked columns, and holdTimeout passes the room gain', () => {
     assert.match(fnOf('function drawMirror()'), /M\.cut = on \? cut : null;/);
-    assert.match(fnOf('function drawMirror()'), /if \(!M\.frozen\) term\.scrollTop = term\.scrollHeight;/);
+    assert.match(fnOf('function drawMirror()'), /if \(!M\.frozen && !held\) term\.scrollTop = term\.scrollHeight;/);
     assert.match(fnOf('function wireFit()'), /send: \(body\) => \{[^}]*FIT\.sentCols = body\.cols;[^}]*FIT\.sentRows = body\.rows;/);
     assert.match(fnOf('function holdTimeout(pending, ctx)'), /gain: [a-z.]*rows > FIT\.sentRows/);
     assert.match(fnOf('function holdTimeout(pending, ctx)'), /fillSize\(frame, true, FIT\.d, FIT\.hide, FIT\.strip\)/);
@@ -8401,7 +8743,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     assert.match(fnOf('function fitScale()'), /scaleRows\(\{ paneRows: M\.rows, G: GR, fitted: FIT\.state === 'fitted', baseRows: FIT\.base\?\.rows, d: FIT\.d, hide: FIT\.hide \}\)/);
     assert.match(fnOf('function fitScale()'), /FIT\.scaledAt = \{ cols: M\.cols, rows: M\.rows \};/, 'the record keeps the real pane size');
     assert.match(fnOf('function fitSized(pane)'), /const cutBefore = GR\.phase === 'stepping' && growWanted\(M\.body\.dialog\);\s*HOLD\.start\(\{ want: \{ cols: pane\.cols, rows: pane\.rows \}, plainBefore, modeBefore, cutBefore \}\);/);
-    assert.match(fnOf('function drawFitPop()'), /fitPanelView\(FIT\.view, \{ \.\.\.FIT\.ui, room: FIT\.room, grow: GR\.phase === 'stepping' \|\| GR\.phase === 'held' \}\)/);
+    assert.match(fnOf('function drawFitPop()'), /fitPanelView\(FIT\.view, \{ \.\.\.FIT\.ui, room: FIT\.room, grow: GR\.phase === 'stepping' \|\| GR\.phase === 'held', pane: paneId \}\)/);
     assert.match(fnOf('function fitCaptured()'), /growTick\(\);\s*\}/);
     assert.match(fnOf('function handleCapture(r)'), /if \(r\.status === 304\) \{\s*recovered\(\);\s*try \{\s*growTick\(\);\s*\} catch \{[^}]*\}\s*try \{\s*DS\.tick\(\);\s*\} catch \{[^}]*\}\s*return;\s*\}/); // LTF MF-1 (requirement change): the 304 branch ends with the sync's tick in its own try block
     assert.match(fnOf('function setGone()'), /M\.gone = true;\s*GR = GROW_IDLE;/);
@@ -8627,6 +8969,20 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     }
   });
 
+  // 0.6.0 (FITB): the window another nika app holds is not this page's to size
+  test('(\u2212) FX2: the chip says another nika app: no commit and no PUT when the panel closes', async () => {
+    const { r, w } = await focusedUnder('dialog-form');
+    r.ctx.FIT.state = 'app';
+    const puts = rowsOfPuts(r);
+    closePanel(r, 'dialog-form');
+    r.term.clientHeight = 20 + 18 * 40; // a taller box than the base: a commit now would ask for 40 rows
+    r.growTick();
+    await r.clk.advance(300);
+    assert.deepEqual(rowsOfPuts(r), puts);
+    assert.equal(w.n, 1);
+    assert.equal(r.ctx.FIT.short, false, 'the flag ends anyway');
+  });
+
   test('(−) FX2: no commit with no planner, a gone or lost pane, or while a panel is still shown', async () => {
     const a = await focusedUnder('dialog-form');
     closePanel(a.r, 'dialog-form');
@@ -8654,7 +9010,8 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     assert.match(fnOf('function growTick()'), /if \(!FIT\.planner \|\| !FIT\.base \|\| M\.gone \|\| M\.fatal\) return;\s*fitPanelClosed\(\);\s*const was = /);
     assert.match(fnOf('function fitCommit()'), /if \(!frame\) return;\s*FIT\.short = held \|\| boxShortened\(\);/); // 0.5.2 R2: a commit taken under a panel's layout is short too, whatever the panels say now
     // 0.5.4 P2 (requirement change, design-052d 2.3 step 5): the guard also stops when nika does not resize the window (fitResizes: the mode terminal or off, or the state off)
-    assert.match(fnOf('function fitPanelClosed()'), /if \(!FIT\.short \|\| boxShortened\(\)\) return;\s*FIT\.short = false;\s*if \(!FIT\.planner \|\| FIT\.state === null \|\| FIT\.state === 'blocked' \|\| !fitResizes\(\) \|\| !fitFocused\(\)\) return;\s*fitCommit\(\);/);
+    // 0.6.0 (FITB) (requirement change): the guard stops for the state app too, where another nika app holds the window
+    assert.match(fnOf('function fitPanelClosed()'), /if \(!FIT\.short \|\| boxShortened\(\)\) return;\s*FIT\.short = false;\s*if \(!FIT\.planner \|\| FIT\.state === null \|\| FIT\.state === 'blocked' \|\| FIT\.state === 'app' \|\| !fitResizes\(\) \|\| !fitFocused\(\)\) return;\s*fitCommit\(\);/);
     const body = code(fnOf('function fitPanelClosed()') + fnOf('function boxShortened()'));
     assert.doesNotMatch(body, /setTimeout|addEventListener|ResizeObserver|call\(|fetch\(|document\.|innerHTML/);
     assert.deepEqual(findSinks(body), []);
@@ -8912,8 +9269,9 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     assert.deepEqual(r.log.watched, [r.term, r.col]);
     assert.equal(r.log.observed, r.term, 'the terminal box first, as before');
     const src = code(JS['session.js']);
-    assert.match(src, /const ro = new ResizeObserver\(fitResize\);\s*ro\.observe\(\$\('term'\)\);[^\n]*\n\s*ro\.observe\(\$\('sess-term'\)\);/);
-    assert.equal([...src.matchAll(/new ResizeObserver\(/g)].length, 1, 'one observer: one callback per frame for both elements');
+    assert.match(src, /const ro = new ResizeObserver\(fitResizeSoon\);\s*ro\.observe\(\$\('term'\)\);[^\n]*\n\s*ro\.observe\(\$\('sess-term'\)\);/);
+    assert.equal([...src.matchAll(/new ResizeObserver\(fitResizeSoon\)/g)].length, 1, 'one fit observer: one callback per frame for both elements');
+    assert.equal([...src.matchAll(/new ResizeObserver\(/g)].length, 2, '0.6.0 (NAV): the other one is wireTabs\', on the session column (design 2.5)');
     assert.equal([...src.matchAll(/addEventListener\('resize'/g)].length, 1, 'the one window resize listener is the Fit popover\'s');
     assert.doesNotMatch(src.slice(src.indexOf("window.addEventListener('resize'"), src.indexOf("window.addEventListener('resize'") + 160), /fitResize|fitCommit|fitMeasure/);
   });
@@ -8987,7 +9345,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
   });
 
   test('(+) R2: the page asks for the layout where the design puts it: after every drawn capture (before the pin), at every panel change, and with the attention note', () => {
-    assert.match(fnOf('function drawMirror()'), /paintStrip\(M\.crop\?\.kind \?\? \(M\.cut !== null \? 'input' : null\)\);\s*renderLayout\(\);[^\n]*\n\s*const term = \$\('term'\);\s*if \(!M\.frozen\) term\.scrollTop = term\.scrollHeight;/);
+    assert.match(fnOf('function drawMirror()'), /paintStrip\(M\.crop\?\.kind \?\? \(M\.cut !== null \? 'input' : null\)\);\s*renderLayout\(\);[^\n]*\n\s*const term = \$\('term'\);\s*if \(!M\.frozen && !held\) term\.scrollTop = term\.scrollHeight;/);
     assert.match(fnOf('function panelsChanged()'), /renderBar\(\);\s*renderLayout\(\);[^\n]*\n\s*if \(!M\.body\) return;/);
     assert.match(fnOf('function renderAttn()'), /attnNote\(A\.name, A\.attention, passKeyLabel\(MAC\)\);\s*renderLayout\(\);[^\n]*\n\}/);
     assert.match(fnOf('function renderLayout()'), /layoutOf\(\{ measured: FIT\.frame !== null && FIT\.free === true, panelShown: boxShortened\(\), crop: M\.crop \}\)/);
@@ -9008,6 +9366,196 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     assert.doesNotMatch(src, /innerHTML|insertAdjacentHTML|setAttribute\('style'|\.style\.cssText|document\.|fetch\(|call\(|eval\(/);
     assert.deepEqual([...fnOf('function renderLayout()').matchAll(/(setAttribute|removeAttribute)\('data-lay'/g)].map((m) => m[1]), ['removeAttribute', 'setAttribute']);
     assert.equal([...code(JS['session.js']).matchAll(/--fit-scale/g)].length, 1, 'the scale is still set in one place');
+  });
+
+  // ---- 0.6.0 R11-A (owner request 11, "Move up"; S10): with no panel up and nika not filling the panel, the terminal box hugs the rows Claude drew ------------------
+  // #sess-term[data-hug] is the second layout attribute: it is not data-lay (no reader of LAY.v, FIT.free or boxShortened sees it), and fitProbe lifts it while it measures, so
+  // the frame a commit takes is the box a Fit that fills the panel would have (the hugged box is only as tall as its rows: 32 rows and a text scale of 0.80 would become 16, then 10, and 0.40).
+  const HUG_SET = ['off', 'blocked', 'other', 'app', 'terminal'];
+  const REASON_OF = { blocked: 'user-zoom', zoomed: 'panel-smaller' };
+  const layoutLog = (r) => r.log.layout.filter((e) => /data-lay/.test(e));
+  const hugLog = (r) => r.log.layout.filter((e) => /data-hug/.test(e));
+  /** The box as the browser has it: only as tall as its rows (`hugH`) while the attribute is on #sess-term, the full box otherwise; every read of its rect is logged between the attribute writes. */
+  const withHugGeometry = (r, hugH = 120) => {
+    const full = r.term.getBoundingClientRect;
+    r.term.getBoundingClientRect = () => {
+      r.log.layout.push('rect');
+      const b = full();
+      return 'data-hug' in r.col.attrs ? { ...b, height: hugH } : b;
+    };
+  };
+
+  test('(+) R11-A: data-hug is set with a capture drawn, no panel and a Fit state in which nika is not filling the panel: off, blocked, other, app and terminal; data-lay stays absent', async () => {
+    for (const state of HUG_SET) {
+      const r = await growRig({ state, first: answerAt(state, { cols: 100, rows: 30 }, REASON_OF[state] ?? null) });
+      assert.equal(r.ctx.FIT.state, state);
+      assert.equal(r.col.attrs['data-hug'], 'on', state);
+      assert.equal(r.ctx.HUG.on, true, state);
+      assert.deepEqual(hugLog(r), ['+data-hug=on'], `${state}: written once`);
+      assert.deepEqual(layoutLog(r), [], `${state}: data-lay is not touched`);
+      assert.equal(r.ctx.LAY.v, null, state);
+    }
+  });
+
+  test('(−) R11-A: never for fitted, zoomed or a missing state (Fit on keeps filling the panel, the page start must not hug and then jump)', async () => {
+    for (const state of ['fitted', 'zoomed']) {
+      const r = await growRig({ state, first: answerAt(state, { cols: 100, rows: 30 }, REASON_OF[state] ?? null) });
+      assert.equal(r.ctx.FIT.state, state);
+      assert.equal('data-hug' in r.col.attrs, false, state);
+      assert.deepEqual(r.log.layout, [], `${state}: no write at all`);
+    }
+    const none = rig(); // no answer yet: FIT.state is null
+    none.ctx.W.pane = 'ok';
+    none.ctx.M.body = shot(100, 30).body;
+    none.renderLayout();
+    assert.equal(none.ctx.FIT.state, null);
+    assert.deepEqual(none.log.layout, []);
+  });
+
+  test('(+) R11-A: the attribute leaves when the state becomes fitted or zoomed or goes missing, and comes back with a hug state', async () => {
+    const r = await growRig({ state: 'blocked', first: answerAt('blocked', { cols: 100, rows: 30 }, 'user-zoom'), more: [answerAt('fitted', { cols: 100, rows: 30 }), answerAt('terminal', { cols: 100, rows: 30 }), answerAt('zoomed', { cols: 100, rows: 30 }, 'panel-smaller')] });
+    assert.equal(r.col.attrs['data-hug'], 'on');
+    await r.clk.advance(6000);
+    assert.equal(r.ctx.FIT.state, 'fitted');
+    assert.equal('data-hug' in r.col.attrs, false, 'fitted: removed by the chip sink, with no capture in between');
+    await r.clk.advance(6000);
+    assert.equal(r.ctx.FIT.state, 'terminal');
+    assert.equal(r.col.attrs['data-hug'], 'on', 'terminal: back');
+    await r.clk.advance(6000);
+    assert.equal(r.ctx.FIT.state, 'zoomed');
+    assert.equal('data-hug' in r.col.attrs, false, 'zoomed: removed');
+    r.ctx.FIT.state = 'off';
+    r.renderLayout();
+    assert.equal(r.col.attrs['data-hug'], 'on');
+    r.ctx.FIT.state = null; // the chip went (a 403)
+    r.renderHug();
+    assert.equal('data-hug' in r.col.attrs, false, 'missing: removed');
+    assert.deepEqual(layoutLog(r), [], 'data-lay was never written');
+  });
+
+  test('(+) R11-A: a shown panel takes the box (data-lay owns it): the hug is removed in the same call that sets data-lay, and comes back when the panel goes', async () => {
+    const r = await growRig({ state: 'off' });
+    assert.equal(r.col.attrs['data-hug'], 'on');
+    openPanel(r, 'dialog-form');
+    assert.equal(r.col.attrs['data-lay'], 'panel');
+    assert.equal('data-hug' in r.col.attrs, false, 'no data-hug under a panel');
+    closePanel(r, 'dialog-form');
+    assert.equal('data-lay' in r.col.attrs, false);
+    assert.equal(r.col.attrs['data-hug'], 'on');
+    assert.deepEqual(r.log.layout, ['+data-hug=on', '-data-hug', '+data-lay=panel', '+data-hug=on', '-data-lay'], 'renderLayout asks the hug first: it goes before data-lay is set, and returns before data-lay is removed (one task, no paint between)');
+    for (const id of FX2_PANELS) {
+      openPanel(r, id);
+      assert.equal('data-hug' in r.col.attrs, false, id);
+      closePanel(r, id);
+      assert.equal(r.col.attrs['data-hug'], 'on', `${id}: back`);
+    }
+  });
+
+  test('(+) R11-A: the box goes back to its full height when the pane is not ok (the overlay covers the whole box) or no capture is drawn, and the attribute is written only when the value changes', async () => {
+    const r = await growRig({ state: 'terminal' });
+    r.renderLayout();
+    r.renderLayout();
+    r.renderHug();
+    assert.deepEqual(hugLog(r), ['+data-hug=on'], 'a draw every 250 ms rewrites nothing');
+    r.ctx.W.pane = 'gone';
+    r.renderHug();
+    assert.equal('data-hug' in r.col.attrs, false, 'gone');
+    r.ctx.W.pane = 'ok';
+    r.renderHug();
+    assert.equal(r.col.attrs['data-hug'], 'on');
+    r.ctx.M.body = null;
+    r.renderHug();
+    assert.equal('data-hug' in r.col.attrs, false, 'no capture drawn');
+    assert.deepEqual(hugLog(r), ['+data-hug=on', '-data-hug', '+data-hug=on', '-data-hug']);
+  });
+
+  test('(+) R11-A: commits under the hug ask the same rows and keep the same text scale as without it, commit after commit (the probe lifts the hug for the read; no ratchet down to the floor: 171 x 45 with 6 hidden rows, scale 0.5316)', async () => {
+    const answers = Array.from({ length: 5 }, () => answerAt('terminal', { cols: 171, rows: 45 }));
+    const quiet = fillRig({ replies: answers });
+    quiet.wireFit();
+    quiet.handleCapture(fshot(171, 45));
+    await quiet.clk.advance(0);
+    assert.equal(quiet.col.attrs['data-hug'], 'on', 'the terminal state hugs once the answer is in');
+    const state = () => ({ ask: norm(quiet.ctx.FIT.base), panel: norm(quiet.ctx.FIT.panel), height: quiet.ctx.FIT.frame.height, scale: quiet.ctx.FIT.scale });
+    const baseline = state();
+    assert.ok(Math.abs(baseline.scale - 0.5316) < 1e-3, String(baseline.scale));
+    const asked = () => calls(quiet).map((c) => c.json.rows);
+    const rows0 = asked()[0];
+    withHugGeometry(quiet, 100); // a box as tall as its rows and the strip: a read with the hug on would give 100 px, not the full box
+    quiet.log.layout.length = 0;
+    for (const round of [1, 2, 3]) { // three more commit points (a focus, a blur and a focus again, a focus): a ratchet would shrink the rows and the scale every time
+      quiet.page.focus = round !== 2;
+      quiet.log.events[round === 2 ? 'blur' : 'focus']({ target: quiet.ctx.window });
+      await quiet.clk.advance(FOCUS_SETTLE_REAL);
+      assert.deepEqual(state(), baseline, `round ${round}: the commit measured the full box`);
+      assert.equal(quiet.col.attrs['data-hug'], 'on', `round ${round}: and the hug is on again`);
+    }
+    assert.ok(asked().length >= 2, 'at least one more request was made');
+    assert.ok(asked().every((n) => n === rows0), `every request asks ${rows0} rows: ${JSON.stringify(asked())}`);
+    assert.ok(quiet.log.layout.filter((e) => e === 'rect').length >= 2, 'and the box was measured again');
+    quiet.ctx.HUG.on = false; // control: a probe that did not know of the hug reads the hugged box (this is what the lift prevents)
+    assert.equal(quiet.fitProbe().height, 100);
+    quiet.ctx.HUG.on = true;
+  });
+
+  test('(+) R11-A: fitProbe lifts the hug, reads the rect of the box and puts the hug back, in that order and in the same task (no paint between)', async () => {
+    const r = await growRig({ state: 'off' });
+    withHugGeometry(r, 90);
+    r.log.layout.length = 0;
+    const probe = r.fitProbe();
+    assert.deepEqual(r.log.layout, ['-data-hug', 'rect', '+data-hug=on']);
+    assert.equal(probe.height, 562, 'the full box, not the 90 px of the hug');
+    assert.equal(r.col.attrs['data-hug'], 'on');
+    assert.equal(r.ctx.HUG.on, true);
+  });
+
+  test('(−) R11-A: the hug is back after a probe that returns early (a box that cannot be measured) and after one that throws', async () => {
+    const r = await growRig({ state: 'off' });
+    withHugGeometry(r, 90);
+    r.log.layout.length = 0;
+    r.term.clientWidth = 0;
+    r.term.clientHeight = 0; // a hidden tab: panelSize gives nothing
+    assert.equal(r.fitProbe(), null);
+    assert.deepEqual(r.log.layout, ['-data-hug', 'rect', '+data-hug=on']);
+    assert.equal(r.col.attrs['data-hug'], 'on', 'early return');
+    r.term.getBoundingClientRect = () => { r.log.layout.push('rect'); throw new Error('no layout'); };
+    r.log.layout.length = 0;
+    assert.throws(() => r.fitProbe(), /no layout/);
+    assert.deepEqual(r.log.layout, ['-data-hug', 'rect', '+data-hug=on']);
+    assert.equal(r.col.attrs['data-hug'], 'on', 'throw: the finally put it back');
+  });
+
+  test('(−) R11-A: with no hug the probe writes nothing (a page that fills the panel never touches the attribute)', async () => {
+    const r = await growRig({ state: 'fitted' });
+    withHugGeometry(r);
+    r.log.layout.length = 0;
+    r.fitProbe();
+    assert.deepEqual(r.log.layout, ['rect']);
+  });
+
+  test('(+) R11-A: the page code: the hug set is exactly the five states, renderHug asks the state, the panels and the capture, and it is called where the layout, the Fit state and the pane state change', () => {
+    assert.match(SRC, /^const HUG_STATES = Object\.freeze\(\['off', 'blocked', 'other', 'app', 'terminal'\]\);/m);
+    assert.match(SRC, /^const HUG = \{ on: false \};/m);
+    assert.match(fnOf('function renderHug()'), /const on = W\.pane === 'ok' && M\.body !== null && !boxShortened\(\) && HUG_STATES\.includes\(FIT\.state\);\s*if \(on === HUG\.on\) return;\s*HUG\.on = on;\s*const col = \$\('sess-term'\);\s*if \(on\) col\.setAttribute\('data-hug', 'on'\);\s*else col\.removeAttribute\('data-hug'\);/);
+    assert.match(fnOf('function renderLayout()'), /^function renderLayout\(\) \{\s*renderHug\(\);/);
+    assert.match(fnOf('function fitChip(view, opts)'), /FIT\.state = view \? view\.state : null;\s*if \(!view\) FIT\.mode = 'auto';\s*renderHug\(\);\s*growSync\(\);/);
+    assert.match(fnOf('function wireFit()'), /mode: \(m\) => \{ FIT\.mode = m; renderHug\(\); growSync\(\); \},/);
+    assert.match(fnOf('function setPaneState(state)'), /W\.pane = state;\s*renderHug\(\);\s*renderMode\(\);/);
+    assert.match(fnOf('function fitProbe()'), /const col = \$\('sess-term'\);\s*const lifted = HUG\.on;[^\n]*\n\s*if \(lifted\) col\.removeAttribute\('data-hug'\);\s*let rect;\s*let cell;\s*try \{\s*rect = \$\('term'\)\.getBoundingClientRect\(\);\s*cell = \$\('fit-probe'\)\.getBoundingClientRect\(\);\s*\} finally \{\s*if \(lifted\) col\.setAttribute\('data-hug', 'on'\);\s*\}/);
+  });
+
+  test('(+) R11-A: the box is measured in one place: no other code reads the rect of #term, so every commit goes through the lifted probe', () => {
+    assert.equal([...code(JS['session.js']).matchAll(/\$\('term'\)\.getBoundingClientRect\(\)/g)].length, 1);
+    assert.equal([...code(JS['session.js']).matchAll(/\bfitProbe\(\)/g)].length, 5, 'the declaration and the four callers: fitMeasure, fitCommit (panel branch), fitBaseFresh, fitResize');
+  });
+
+  test('(−) R11-A: the new page code keeps constraint 6: data-hug is written only through setAttribute and removeAttribute, in renderHug and fitProbe; no markup sink, no style attribute, no dataset', () => {
+    const src = ['function renderHug()', 'function fitProbe()'].map(fnOf).join('\n');
+    assert.deepEqual(findSinks(src), []);
+    assert.doesNotMatch(src, /innerHTML|insertAdjacentHTML|setAttribute\('style'|\.style\.|dataset|classList|document\.|fetch\(|call\(|eval\(/);
+    assert.deepEqual([...code(JS['session.js']).matchAll(/(setAttribute|removeAttribute)\('data-hug'/g)].map((m) => m[1]), ['removeAttribute', 'setAttribute', 'setAttribute', 'removeAttribute'], 'fitProbe (lift, restore), then renderHug (set, remove)');
+    assert.equal([...code(JS['session.js']).matchAll(/'data-hug'/g)].length, 4);
+    assert.doesNotMatch(code(JS['session.js']), /\.hug\b|dataset\.hug/);
   });
 
   // ---- FX3 (live check LC18 R4b): the size back at the end of a grow is counted from a base measured fresh ---------------------------------------
@@ -9071,6 +9619,19 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
       assert.deepEqual(norm(r.ctx.FIT.base), { cols: 100, rows: 16 }, id);
       assert.equal(r.ctx.FIT.frame, frame, `${id}: the held frame is not measured again`);
     }
+  });
+
+  // 0.6.0 (FITB)
+  test('(\u2212) FX3: the chip says another nika app: no fresh base and no PUT with other rows when the question closes', async () => {
+    const r = await grownThenShort();
+    r.term.clientHeight = FULL_H;
+    r.ctx.FIT.state = 'app';
+    const frame = r.ctx.FIT.frame;
+    const puts = rowsOfPuts(r);
+    await closeQuestion(r);
+    assert.deepEqual(norm(r.ctx.FIT.base), { cols: 100, rows: 16 });
+    assert.equal(r.ctx.FIT.frame, frame, 'the held frame is not measured again');
+    assert.ok(!rowsOfPuts(r).slice(puts.length).includes(30), JSON.stringify(rowsOfPuts(r)));
   });
 
   test('(−) FX3: fitBaseFresh alone, with no base, no planner or nothing to measure (a hidden tab), throws nothing and changes nothing (growTick\'s caller swallows a throw, so it is looked at here)', async () => {
@@ -9305,7 +9866,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
 
   test('(+) M-20 the code: FIT starts with mode auto, the planner is given a mode sink, fitChip puts the mode back to auto with the chip, and the chip\'s data-k is the view\'s look', () => {
     assert.match(SRC, /const FIT = \{[^\n]*\bmode: 'auto'[^\n]*\};/);
-    assert.match(fnOf('function wireFit()'), /mode: \(m\) => \{ FIT\.mode = m; growSync\(\); \},/); // 0.5.4 QPF F6 (requirement change): the form hears of a mode change at once
+    assert.match(fnOf('function wireFit()'), /mode: \(m\) => \{ FIT\.mode = m; renderHug\(\); growSync\(\); \},/); // 0.5.4 QPF F6 (requirement change): the form hears of a mode change at once; 0.6.0 R11-A (requirement change): and the hug
     assert.match(fnOf('function fitChip(view, opts)'), /FIT\.state = view \? view\.state : null;\s*if \(!view\) FIT\.mode = 'auto';/);
     assert.match(fnOf('function renderFit(view, opts)'), /el\.setAttribute\('data-k', view\.look\);/);
     assert.doesNotMatch(fnOf('function renderFit(view, opts)'), /view\.state/);
@@ -9316,8 +9877,9 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
     assert.match(fnOf('function holdTimeout(pending, ctx)'), /if \(pending && frame && fitResizes\(\) && roomStep\(\{/);
     assert.match(fnOf('function growTick()'), /const resizes = fitResizes\(\);/);
     assert.match(fnOf('function growTick()'), /fitted: FIT\.state === 'fitted' && resizes,/); // round 4: one call, used for the input and for the guard below
-    assert.match(fnOf('function fitBaseFresh()'), /FIT\.state === 'blocked' \|\| !fitResizes\(\) \|\| !fitFocused\(\) \|\| boxShortened\(\)\) return;/);
-    assert.match(fnOf('function fitPanelClosed()'), /FIT\.state === 'blocked' \|\| !fitResizes\(\) \|\| !fitFocused\(\)\) return;/);
+    // 0.6.0 (FITB) (requirement change): both guards stop for the state app too
+    assert.match(fnOf('function fitBaseFresh()'), /FIT\.state === 'blocked' \|\| FIT\.state === 'app' \|\| !fitResizes\(\) \|\| !fitFocused\(\) \|\| boxShortened\(\)\) return;/);
+    assert.match(fnOf('function fitPanelClosed()'), /FIT\.state === 'blocked' \|\| FIT\.state === 'app' \|\| !fitResizes\(\) \|\| !fitFocused\(\)\) return;/);
     assert.equal([...SRC.matchAll(/\bfitResizes\(\)/g)].length, 6, 'the declaration, growing() (0.5.4 QPF F6) and the four places');
     assert.doesNotMatch(fnOf('function fitResizes()'), /setTimeout|addEventListener|call\(|fetch\(|document\.|innerHTML/);
   });
@@ -9750,7 +10312,7 @@ describe('W7-T3: the fit in the session window (wiring)', () => {
 
   test('(+) F6 the code: growSync is called where Fit changes (the mode sink, fitChip before its hold check) and ends growTick; the tick keeps no `before` of its own', () => {
     assert.match(fnOf('function growSync()'), /if \(growing\(\) !== GROWING_SHOWN\) renderMode\(\);/);
-    assert.match(fnOf('function fitChip(view, opts)'), /FIT\.state = view \? view\.state : null;\s*if \(!view\) FIT\.mode = 'auto';\s*growSync\(\);\s*if \(view && HOLD\.active\) \{/);
+    assert.match(fnOf('function fitChip(view, opts)'), /FIT\.state = view \? view\.state : null;\s*if \(!view\) FIT\.mode = 'auto';\s*renderHug\(\);\s*growSync\(\);\s*if \(view && HOLD\.active\) \{/); // 0.6.0 R11-A (requirement change): renderHug() before growSync()
     assert.match(fnOf('function growTick()'), /growSync\(\);\s*\}\s*$/);
     assert.doesNotMatch(fnOf('function growTick()'), /const before = growing\(\)|growing\(\) !== before/);
     assert.equal([...SRC.matchAll(/\bgrowSync\(\)/g)].length, 4, 'the declaration and the three calls');
@@ -10442,7 +11004,7 @@ describe('W3-T3: scroll in the session window (wiring)', () => {
 
   // -- the hooks, where the design puts them
   test('(+) the hooks sit where the design puts them: S3 handleCapture, S4 setFrozen, S5 jumpToLive, S6 setGone, the 403 branch and wireTerminal', () => {
-    assert.match(SRC, /try \{\s*fitCaptured\(\);\s*\} catch \{[^}]*\}\s*try \{\s*scrollCaptured\(r\.body\);\s*\} catch \{[^}]*\}\s*if \(!M\.frozen\) term\.scrollTop = term\.scrollHeight;/);
+    assert.match(SRC, /try \{\s*fitCaptured\(\);\s*\} catch \{[^}]*\}\s*try \{\s*scrollCaptured\(r\.body\);\s*\} catch \{[^}]*\}\s*if \(!M\.frozen && !M\.sel\?\.held\(\)\) term\.scrollTop = term\.scrollHeight;/);
     assert.match(fnOf('function setFrozen(on)'), /M\.frozen = on;\s*renderNote\(\);/);
     assert.doesNotMatch(fnOf('function setFrozen(on)'), /\.hidden = /, 'renderNote owns both elements now');
     assert.match(fnOf('function jumpToLive()'), /if \(SC\.scrolled && !M\.gone && !M\.fatal\) SC\.planner\?\.jump\('bottom'\);\s*setFrozen\(false\);/);
@@ -11207,7 +11769,7 @@ describe('W1-T3: question dialogs and plan approvals in the session window (hook
       sending: false, composer: () => ta, DF: form, SV: null, S: { on: false }, W: { promptOpen: true, prompt, pane: 'ok' }, A: { kind: 'attn' }, M: { cols: 120, gone: false },
       sendGate: sendGateReal, hasAnswerButtons: hasAnswerButtonsReal, planShell: planShellReal, planSend: planSendReal, draftSendPlan: draftSendPlanReal,
       showProblem: (m, k) => log.problems.push([m, k]), $: () => el(), say() {}, paneId: '%12', setShell() {}, grow() {}, updateChip() {},
-      DS: { screen: () => null, beginSend() {}, endSend() {}, sent() {}, submitted() {}, restoring: () => false },
+      DS: { screen: () => null, beginSend() {}, endSend() {}, sent() {}, submitted() {}, restoring: () => false, partial: () => false },
       ATT: { pending: att.pending, send: (v) => { log.atts.push(v); } },
       ...sendIo(log),
     };
@@ -11245,7 +11807,7 @@ describe('W1-T3: question dialogs and plan approvals in the session window (hook
       sending: false, composer: () => ta, DF: null, SV: null, S: { on: false }, W: { promptOpen: false, prompt: null, pane: 'ok', mode: 'default', confirmed: true }, A: { kind: 'idle' }, M: { cols: 120, gone: false },
       sendGate: sendGateReal, hasAnswerButtons: hasAnswerButtonsReal, planShell: planShellReal, planSend: planSendReal, draftSendPlan: draftSendPlanReal,
       showProblem() {}, $: () => el(), say() {}, paneId: '%12', setShell() {}, grow() {}, updateChip() {},
-      DS: { screen: () => null, beginSend() {}, endSend() {}, sent() {}, submitted() {}, restoring: () => false }, ATT: { pending: () => false },
+      DS: { screen: () => null, beginSend() {}, endSend() {}, sent() {}, submitted() {}, restoring: () => false, partial: () => false }, ATT: { pending: () => false },
       ...sendIo(log),
     };
     await mk(SEND_FUNCS, ctx).sendComposer();
@@ -11531,7 +12093,7 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
 
   // -- boot (4.4: 2 to 6)
 
-  const BOOT_SPIES = ['setBackHref', 'setBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes', 'showUrlNotice', 'wireTabs', 'wireHistory', 'wireHist', 'wireTerminal', 'wireComposer', 'wireTyping', 'wireSubs', 'wireSwitcher', 'wireQuick', 'wireFit', 'loadSettings', 'startAgentPoll', 'startHistoryPoll', 'kickMirror', 'refreshHistory', 'refreshAgent', 'wireWindowKeys', 'createDialogForm', 'createSurveyPanel', 'watchPanels', 'wireSubsDlg'];
+  const BOOT_SPIES = ['setBackHref', 'setBack', 'wireBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes', 'dropAppOnly', 'startSide', 'showUrlNotice', 'wireTabs', 'wireHistory', 'wireHist', 'wireTerminal', 'wireComposer', 'wireTyping', 'wireSubs', 'wireSwitcher', 'wireQuick', 'wireFit', 'loadSettings', 'startAgentPoll', 'startHistoryPoll', 'kickMirror', 'refreshHistory', 'refreshAgent', 'wireWindowKeys', 'createDialogForm', 'createSurveyPanel', 'watchPanels', 'wireSubsDlg', 'wireOutsideDialogs'];
   const bootRig = ({ sub = false, bad = false, session = S, pane = null, project = KEY, app = true, search = '' } = {}) => {
     const p = page();
     const log = { calls: [], doc: [], win: [] };
@@ -11596,7 +12158,7 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
     assert.equal(r.p.$('empty-text').textContent, 'This link has no valid subagent id. Open the subagent again from its session.');
     assert.equal(r.p.$('empty').hidden, false);
     assert.equal(r.p.$('split').hidden, true);
-    assert.deepEqual(r.log.calls.filter((n) => !['setBackHref', 'setBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes'].includes(n)), []);
+    assert.deepEqual(r.log.calls.filter((n) => !['setBackHref', 'setBack', 'wireBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes', 'startSide'].includes(n)), []);
   });
 
   test('(−) 4.4: a subagent link with no valid session id shows the empty state with its words and wires nothing (a pane id does not stand in for it)', () => {
@@ -11604,7 +12166,7 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
     r.boot();
     assert.equal(r.p.$('empty-text').textContent, 'This link has no valid session id. Open the subagent again from its session.');
     assert.equal(r.p.$('split').hidden, true);
-    assert.deepEqual(r.log.calls.filter((n) => !['setBackHref', 'setBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes'].includes(n)), []);
+    assert.deepEqual(r.log.calls.filter((n) => !['setBackHref', 'setBack', 'wireBack', 'syncKbdHint', 'syncHistHint', 'syncPassKeys', 'watchNotes', 'startSide'].includes(n)), []);
   });
 
   test('(−) the browser tier keeps its message for a subagent link too, and the shortcuts button is hidden there', () => {
@@ -11613,6 +12175,69 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
     assert.match(r.p.$('empty-text').textContent, /part of the nika app/);
     assert.equal(r.p.$('kbd-open').hidden, true);
     assert.ok(!r.log.calls.includes('startHistoryPoll'));
+  });
+
+  // -- 0.6.0 (NAV): the sidebar in boot (design-060-nav 2.4, 2.7)
+
+  test('(+) 0.6.0 (NAV): the app tier starts the sidebar once, after the Back wiring and before the bad-link returns, so a bad link still has it', () => {
+    const cases = [{ pane: '%12', search: `?session=${S}&pane=%2512` }, { bad: true, search: `?session=${S}&agent=..%2Fx` }, { sub: true, session: null, search: `?agent=${AG}` }, { session: null, search: '' }];
+    for (const over of cases) {
+      const r = bootRig(over);
+      r.boot();
+      assert.deepEqual(r.log.calls.filter((n) => n === 'startSide' || n === 'dropAppOnly'), ['startSide'], JSON.stringify(over));
+      assert.ok(r.log.calls.indexOf('startSide') > r.log.calls.indexOf('watchNotes'), 'after the page-wide wiring');
+    }
+    const ok = bootRig({ pane: '%12', search: `?session=${S}&pane=%2512` });
+    ok.boot();
+    assert.ok(ok.log.calls.indexOf('startSide') < ok.log.calls.indexOf('showUrlNotice'), 'before the rest of the window');
+  });
+
+  test('(\u2212) 0.6.0 (NAV): the browser tier removes the sidebar and never starts it', () => {
+    for (const sub of [false, true]) {
+      const r = bootRig({ app: false, sub, search: `?session=${S}` });
+      r.boot();
+      assert.deepEqual(r.log.calls.filter((n) => n === 'startSide' || n === 'dropAppOnly'), ['dropAppOnly'], `sub: ${sub}`);
+    }
+  });
+
+  test('(+) 0.6.0 (NAV): the source: dropAppOnly() opens the browser-tier branch; startSide() follows it, before if (BAD_AGENT)', () => {
+    const boot = fnOf('function boot()');
+    assert.match(boot, /if \(!appMode\) \{\s*dropAppOnly\(\);\s*\$\('kbd-open'\)\.hidden = true;/);
+    assert.match(boot, /return;\s*\}\s*startSide\(\);\s*if \(BAD_AGENT\) \{/);
+    assert.equal(boot.split('startSide(').length, 2, 'one call');
+    assert.equal(boot.split('dropAppOnly(').length, 2, 'one call');
+  });
+
+  // -- 0.6.0 (DLG): a click outside a dialog closes it (design-060-uireq 2)
+
+  test('(+) 0.6.0 (DLG): a window that boots (with a pane, with none, and a subagent window) wires the outside click of its five dialogs once, after the URL notice and before the history is wired', () => {
+    const cases = [{ pane: '%12', search: `?session=${S}&pane=%2512` }, { search: `?session=${S}` }, { sub: true, search: `?session=${S}&agent=${AG}` }];
+    for (const over of cases) {
+      const r = bootRig(over);
+      r.boot();
+      assert.equal(r.log.calls.filter((n) => n === 'wireOutsideDialogs').length, 1, JSON.stringify(over));
+      assert.ok(r.log.calls.indexOf('wireOutsideDialogs') > r.log.calls.indexOf('showUrlNotice'), 'after the URL notice');
+      assert.ok(r.log.calls.indexOf('wireOutsideDialogs') < r.log.calls.indexOf('wireHistory'), 'before the history');
+    }
+  });
+
+  test('(−) 0.6.0 (DLG): the browser tier and a bad link wire no dialog', () => {
+    for (const over of [{ app: false, search: `?session=${S}` }, { app: false, sub: true, search: `?session=${S}&agent=${AG}` }, { bad: true, search: `?session=${S}&agent=..%2Fx` }, { sub: true, session: null, search: `?agent=${AG}` }, { session: null, search: '' }]) {
+      const r = bootRig(over);
+      r.boot();
+      assert.ok(!r.log.calls.includes('wireOutsideDialogs'), JSON.stringify(over));
+    }
+  });
+
+  test('(+) 0.6.0 (DLG): wireOutsideDialogs wires exactly the five dialogs session.html marks data-outside="close", with the real helper, and boot calls it once', () => {
+    const src = fnOf('function wireOutsideDialogs()');
+    const ids = [...src.matchAll(/'([a-z-]+-dlg)'/g)].map((m) => m[1]);
+    const marked = [...HTML.matchAll(/<dialog id="([a-z-]+)"[^>]*data-outside="close"/g)].map((m) => m[1]);
+    assert.deepEqual([...ids].sort(), [...marked].sort());
+    assert.deepEqual([...marked].sort(), ['clear-dlg', 'end-dlg', 'img-dlg', 'kbd-dlg', 'subs-dlg']);
+    assert.match(src, /wireOutsideClose\(\$\(id\)\)/);
+    assert.equal(fnOf('function boot()').split('wireOutsideDialogs(').length, 2, 'one call');
+    assert.equal((HTML.match(/<dialog\b/g) ?? []).length, 5, 'every dialog of the page is one of the five');
   });
 
   test('(+) a session window (no agent) boots as before: tabs, toggle, terminal, composer, attachments, the subagent list, the mirror; the notice for a pane-less window is unchanged', () => {
@@ -11751,7 +12376,7 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
     for (const id of ['sess-ctx', 'meta-pane', 'sess-branch', 'claude-link', 'sess-model', 'sess-kind', 'sess-role', 'sess-st']) p.$(id).hidden = true; // as the markup has them
     const log = { said: [], history: 0, back: [], hrefs: [] };
     const ctx = {
-      $: p.$, A: { name: 'the agent', kind, subs: [] }, agentId: agent, sessionId: session, projectKey: project, MID: ' · ', document: { title: '' },
+      $: p.$, BACK: { ref: null }, A: { name: 'the agent', kind, subs: [] }, agentId: agent, sessionId: session, projectKey: project, MID: ' \u00b7 ', document: { title: '' },
       roleTagEl: roleTagElReal, subStateEl: subStateElReal, labelEl: labelElReal, subLabelView: subLabelViewReal, PANE_ID: PANE_ID_REAL,
       announce: (m) => log.said.push(m), refreshHistory: () => { log.history += 1; }, setBack: (l) => log.back.push(l), setBackHref: (u) => log.hrefs.push(u),
     };
@@ -11977,7 +12602,7 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
       getJSON: async (path) => { log.paths.push(path); if (fail) throw new Error('down'); return { groups }; },
       call: async (path) => { log.paths.push(path); return { status: 200, body: { projects: [] } }; },
       followSession: (arg) => { const next = followSessionReal(arg); log.followed.push(next); return next; }, followPane() {}, announce() {},
-      applyAgent: (a, g) => log.applied.push([a.id, g.label]),
+      applyAgent: (a, g) => log.applied.push([a.id, g.label]), ...SIDE_STUBS(),
     };
     const { refreshAgent } = mk(['async function refreshAgent()'], ctx);
     return { refreshAgent, log };
@@ -12028,7 +12653,7 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
       SUB: true, sessionId: S, agentId: AG, paneId: null, URLSearchParams, DOTS: '...', historyNote() {}, resetHistory() {}, cleanEntries: (l) => l, nextBefore: () => null, serverMessage: () => 'x',
       call: async (path) => { paths.push(path); return { status: 200, body: { entries: [], ui: {} } }; },
       getJSON: async (path) => { paths.push(path); return { groups: GROUPS }; }, applyTheme() {}, syncKbdHint() {}, UI: { singleKey: true },
-      followSession: () => null, applyAgent() {}, A: { projectLooked: true },
+      followSession: () => null, applyAgent() {}, A: { projectLooked: true }, ...SIDE_STUBS(),
     };
     const api = vm.runInNewContext([
       lineOf(/const fetchHistory = [\s\S]*?\n};/), fnOf('async function loadNewest()'), fnOf('async function refreshAgent()'), fnOf('async function loadSettings()'),
@@ -12087,10 +12712,10 @@ describe('W8-T3: the subagent list and the read-only subagent view (design W8, 4
     assert.deepEqual(said.notes, ['tmux is busy']);
   });
 
-  test('(−) 4.6: the session window keeps its own 404 note', async () => {
+  test('(\u2212) 4.6: the session window keeps its own 404 note (0.6.0 FU-5: it says why there is no transcript yet)', async () => {
     const missing = noteRig({ sub: false, status: 404 });
     await missing.run();
-    assert.deepEqual(missing.notes, ['No transcript found for this session yet. nika keeps looking.']);
+    assert.deepEqual(missing.notes, ['No messages yet. Claude writes the transcript after the first message; nika keeps looking.']);
   });
 
   const startRig = ({ sub }) => {
@@ -13088,14 +13713,15 @@ describe('0.5.1 stylesheet block (C, E, H, I): tokens only, appended at the end 
 describe('0.5.2 R2: the column layout (stylesheet)', () => {
   const MARK = '/* 0.5.2 R2:';
   const START = CSS.indexOf(MARK);
-  const BLOCK = strip(CSS.slice(START));
+  const HUG_AT = CSS.indexOf('/* 0.6.0 R11-A:'); // R11-A: the hug block is a second block after this one; these tests read the R2 block alone
+  const BLOCK = strip(CSS.slice(START, HUG_AT === -1 ? undefined : HUG_AT));
   const RULES = [...BLOCK.matchAll(/([^{}]+)\{([^}]*)\}/g)].map((m) => [m[1].trim().replace(/\s+/g, ' '), m[2].trim().replace(/\s+/g, ' ')]);
   const rule = (sel) => RULES.find(([x]) => x === sel)?.[1];
 
   test('(+) the rules sit at the end of session.css under their own heading, once, and every var() in them is an existing token', () => {
     assert.ok(START > CSS.indexOf(NEW_CSS_MARK), 'after the 0.5.1 block');
     assert.equal(CSS.indexOf(MARK, START + 1), -1, 'one heading');
-    assert.equal(RULES.length, 8);
+    assert.equal(RULES.length, 7);   // R11: the attention note's own rule went with the card's margin
     const defined = new Set([...TOKENS.matchAll(/(--[a-z0-9-]+)\s*:/g)].map((m) => m[1]));
     assert.deepEqual([...new Set([...BLOCK.matchAll(/var\((--[a-z0-9-]+)/g)].map((m) => m[1]))].filter((n) => !defined.has(n)), []);
   });
@@ -13106,11 +13732,17 @@ describe('0.5.2 R2: the column layout (stylesheet)', () => {
     assert.equal(rule('.termcol[data-lay] #term'), 'flex: 0 1 auto;');
   });
 
-  test('(+) the composer takes the rest as a column; its children keep their size; the panel scrolls inside itself and the left-over sits under it, above the message box (Q1)', () => {
-    assert.equal(rule('.termcol[data-lay] > .composer'), 'flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;');
+  test('(+) R11: the composer is a column that takes no free space (it may shrink); its children keep their size; the panel scrolls inside itself and the left-over sits under the message box, not between the panel and it', () => {
+    assert.equal(rule('.termcol[data-lay] > .composer'), 'flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column;');
     assert.equal(rule('.termcol[data-lay] > .composer > *'), 'flex: none; min-width: 0;');
-    assert.equal(rule('.termcol[data-lay] > .composer > .ask:not([hidden])'), 'position: relative; flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin-bottom: auto;');
-    assert.equal(rule('.termcol[data-lay] > .composer > .attn-note:not([hidden])'), 'margin-bottom: auto;');
+    assert.equal(rule('.termcol[data-lay] > .composer > .ask:not([hidden])'), 'position: relative; flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;');
+    assert.equal(rule('.termcol[data-lay] > .composer > .attn-note:not([hidden])'), undefined, 'the note has no rule of its own any more');
+  });
+
+  test('(−) R11: nothing in the block pushes the message box down: no margin of the panel or the note, no grow on the composer, no auto margin at all', () => {
+    assert.doesNotMatch(BLOCK, /margin(?:-[a-z]+)?\s*:/, 'no margin in the block');
+    assert.match(rule('.termcol[data-lay] > .composer'), /^flex: 0 1 auto;/, 'the composer does not grow: grow 0');
+    assert.doesNotMatch(BLOCK, /flex-grow|:\s*1 1 auto/, 'no other way to grow');
   });
 
   test('(+) only a crop lifts the form\'s height cap; the other layout keeps min(45vh, 420px)', () => {
@@ -13132,6 +13764,39 @@ describe('0.5.2 R2: the column layout (stylesheet)', () => {
   test('(−) the attribute has two values only and the page writes exactly those', () => {
     assert.deepEqual([...BLOCK.matchAll(/data-lay(?:="([a-z]+)")?/g)].map((m) => m[1]).filter(Boolean), ['crop', 'crop']);
     assert.deepEqual([...code(JS['session.js']).matchAll(/'data-lay'/g)].length, 2);
+  });
+});
+
+describe('0.6.0 R11-A: the hug layout (stylesheet)', () => {
+  const MARK = '/* 0.6.0 R11-A:';
+  const START = CSS.indexOf(MARK);
+  const BLOCK = strip(CSS.slice(START));
+  const RULES = [...BLOCK.matchAll(/([^{}]+)\{([^}]*)\}/g)].map((m) => [m[1].trim().replace(/\s+/g, ' '), m[2].trim().replace(/\s+/g, ' ')]);
+  const rule = (sel) => RULES.find(([x]) => x === sel)?.[1];
+
+  test('(+) the block sits at the very end of session.css under its own heading, once, after the R2 block, and holds exactly two rules', () => {
+    assert.ok(START > CSS.indexOf('/* 0.5.2 R2:'), 'after the R2 block');
+    assert.equal(CSS.indexOf(MARK, START + 1), -1, 'one heading');
+    assert.equal(RULES.length, 2);
+  });
+
+  test('(+) the box hugs its rows (it takes no free space, gives way first, keeps a 120 px floor) and the mirror inside does not stretch; the composer needs no rule (it already follows the box)', () => {
+    assert.equal(rule('.termcol[data-hug] > .termbox'), 'flex: 0 1000 auto; min-height: 120px;');
+    assert.equal(rule('.termcol[data-hug] #term'), 'flex: 0 1 auto;');
+    assert.doesNotMatch(BLOCK, /\.composer/);
+  });
+
+  test('(−) every selector needs the attribute (without data-hug nothing changes), it is a block of its own (no data-lay in it), and nothing else: no !important, no colour, no token, no overflow, no margin, no position, no second .term rule', () => {
+    assert.ok(START > 0, 'the block exists (an empty block would pass every check below)');
+    assert.deepEqual(RULES.filter(([sel]) => !sel.startsWith('.termcol[data-hug]')).map(([sel]) => sel), []);
+    assert.doesNotMatch(BLOCK, /data-lay/);
+    assert.doesNotMatch(BLOCK, /!important|#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(|color-mix\(|:has\(|@import|url\(|var\(|overflow|margin|position\s*:|max-height/);
+    assert.deepEqual(RULES.filter(([sel]) => /(^|[\s>])\.term(\s|$)/.test(sel)).map(([sel]) => sel), [], 'no second .term rule (the padding test of fit-ui.js reads the one)');
+  });
+
+  test('(−) the attribute has no value in the stylesheet (presence only), and the page writes one', () => {
+    assert.deepEqual([...BLOCK.matchAll(/data-hug(?:="([a-z]+)")?/g)].map((m) => m[1]).filter(Boolean), []);
+    assert.equal([...code(JS['session.js']).matchAll(/'data-hug', 'on'/g)].length, 2, 'renderHug and the restore in fitProbe');
   });
 });
 
@@ -13368,19 +14033,51 @@ describe('0.5.1 H: the Subagents button and dialog (design section 4)', () => {
     assert.equal(r.$('subs-dlg-sum').textContent, '');
   });
 
-  test('(+) Close, the X and a click on the backdrop close it; a click on a row\'s content does not', () => {
-    for (const how of ['close', 'x', 'backdrop']) {
+  test('(+) Close and the X close it; a click on a row\'s content does not', () => {
+    for (const how of ['close', 'x']) {
       const r = rig({ subs: [SUBAG()] });
       open(r);
       if (how === 'close') r.$('subs-dlg-close').fire('click');
       if (how === 'x') r.$('subs-dlg-x').fire('click');
-      if (how === 'backdrop') r.dlg.fire('click', { target: r.dlg });
       assert.equal(r.dlg.open, false, how);
     }
     const inside = rig({ subs: [SUBAG()] });
     open(inside);
     inside.dlg.fire('click', { target: inside.$('subs-dlg-sum') });
     assert.equal(inside.dlg.open, true);
+  });
+
+  // 0.6.0 (DLG): the backdrop is no longer wired by wireSubsDlg; the page's wireOutsideDialogs wires the real helper (dom.js wireOutsideClose, session.html data-outside="close")
+  const backdropRig = () => {
+    const r = rig({ subs: [SUBAG()] });
+    r.dlg.setAttribute('data-outside', 'close');
+    r.dlg.getBoundingClientRect = () => ({ left: 100, top: 100, right: 500, bottom: 400 });
+    r.dlg.dispatchEvent = (ev) => !r.dlg.fire(ev.type, { cancelable: ev.cancelable }).defaultPrevented;
+    r.dlg.querySelector = () => null; // the fake page's querySelector answers the first link: there is no menu in this dialog
+    wireOutsideCloseReal(r.dlg);
+    open(r);
+    return r;
+  };
+  const press = (r, at, up = at) => {
+    r.dlg.fire('pointerdown', { target: r.dlg, button: 0, ...at });
+    r.dlg.fire('click', { target: r.dlg, button: 0, ...up });
+  };
+
+  test('(+) a press and release on the backdrop closes the Subagents dialog (as its Close would)', () => {
+    const r = backdropRig();
+    press(r, { clientX: 20, clientY: 20 });
+    assert.equal(r.dlg.open, false);
+  });
+
+  test('(−) a click inside the box or on a row does not close it, and a press that starts inside and ends on the backdrop does not either', () => {
+    const r = backdropRig();
+    press(r, { clientX: 300, clientY: 250 });
+    assert.equal(r.dlg.open, true, 'inside the box');
+    r.dlg.fire('pointerdown', { target: r.$('subs-dlg-sum'), button: 0, clientX: 300, clientY: 250 });
+    r.dlg.fire('click', { target: r.dlg, button: 0, clientX: 20, clientY: 20 });
+    assert.equal(r.dlg.open, true, 'the press started inside');
+    r.dlg.fire('click', { target: r.$('subs-dlg-sum'), button: 0, clientX: 20, clientY: 20 });
+    assert.equal(r.dlg.open, true, 'a click on a row');
   });
 
   test('(+) on close, focus returns to the button when it shows, else to the message box', () => {
@@ -13915,7 +14612,7 @@ describe('0.5.1 C: image tiles in the transcript and their wiring (design sectio
   test('(+) the page has #img-dlg with the ids the viewer looks up, labelled by its heading, the state line a status, Retry hidden', () => {
     const dlg = /<dialog id="img-dlg"[\s\S]*?<\/dialog>/.exec(HTML)?.[0] ?? '';
     assert.ok(dlg, '<dialog id="img-dlg">');
-    assert.match(dlg, /<dialog id="img-dlg" class="dlg-img" aria-labelledby="img-h">/);
+    assert.match(dlg, /<dialog id="img-dlg" class="dlg-img" aria-labelledby="img-h" data-outside="close">/);
     for (const id of ['img-h', 'img-meta', 'img-x', 'img-stage', 'img-full', 'img-state', 'img-state-t', 'img-retry', 'img-close']) assert.match(dlg, new RegExp(`id="${id}"`), id);
     assert.match(dlg, /<h2 id="img-h">Image<\/h2>/);
     assert.match(dlg, /<img id="img-full" alt="" hidden>/);
@@ -14144,16 +14841,35 @@ describe('PL (0.5.4): the problem line tells a warning from an error by icon and
   // -- the markup and the sprite
 
   test('(+) the page wraps the line: icon, word, then the alert with the message, in the notes row between the draft note and the echo; it starts hidden as a warning', () => {
-    assert.match(HTML, /<span class="problem-line" id="problem-line" data-kind="warn" hidden><svg class="ic" aria-hidden="true"><use href="#i-warn" id="problem-use"\/><\/svg><span class="problem-label" id="problem-label">Warning:<\/span> <span class="problem" id="problem" role="alert"><\/span><\/span>/);
-    const order = ['id="arg-hint"', 'id="shell-hint"', 'id="draft-note"', 'id="problem-line"', 'id="problem"', 'id="echo"'].map((n) => HTML.indexOf(n));
+    assert.match(HTML, /<span class="problem-line" id="problem-line" data-kind="warn" hidden><svg class="ic" aria-hidden="true"><use href="#i-warn" id="problem-use"\/><\/svg><span class="problem-alert" id="problem-alert" role="alert"><span class="problem-label" id="problem-label">Warning:<\/span> <span class="problem" id="problem"><\/span><\/span><\/span>/); // 0.6.0 (FU-2, C2): the alert wraps the word and the message
+    const order = ['id="arg-hint"', 'id="shell-hint"', 'id="draft-note"', 'id="problem-line"', 'id="problem-alert"', 'id="problem-label"', 'id="problem"', 'id="echo"'].map((n) => HTML.indexOf(n));
     assert.ok(order.every((n) => n > 0) && order.every((n, i) => i === 0 || n > order[i - 1]), order.join(','));
   });
 
   test('(\u2212) the line brings no inline style, no event handler and no second alert region', () => {
-    const block = /<span class="problem-line"[\s\S]*?<\/span><\/span>/.exec(HTML)?.[0] ?? '';
+    const block = /<span class="problem-line"[\s\S]*?<\/span><\/span><\/span>/.exec(HTML)?.[0] ?? '';
     assert.ok(block.length > 0, 'the block is there');
     assert.doesNotMatch(block, /\sstyle=|\son[a-z]+=/);
-    assert.equal(block.split('role="alert"').length - 1, 1, 'only the message is the alert');
+    assert.equal(block.split('role="alert"').length - 1, 1, 'exactly one alert in the line'); // 0.6.0 (FU-2, C2): was 'only the message is the alert'; now the wrapper is that one alert
+    assert.match(block, /<span class="problem-alert" id="problem-alert" role="alert">/, 'and it is the wrapper');
+  });
+
+  test('(+) FU-2 (C2, 0.6.0): the alert wrapper holds both the word and the message, in that order; #problem is the message span alone and has no role', () => {
+    const wrapper = /<span class="problem-alert" id="problem-alert" role="alert">([\s\S]*?<\/span>)<\/span><\/span>/.exec(HTML)?.[1] ?? ''; // up to the message span's end, then the wrapper's and the line's
+    assert.equal(wrapper, '<span class="problem-label" id="problem-label">Warning:</span> <span class="problem" id="problem"></span>', 'the label span, one space, the message span');
+    assert.ok(wrapper.indexOf('id="problem-label"') < wrapper.indexOf('id="problem"'), 'the word comes first');
+    const tag = (id) => new RegExp(`<[a-z]+\\b[^>]*\\bid="${id}"[^>]*>`).exec(HTML)?.[0] ?? '';
+    assert.doesNotMatch(tag('problem'), /\brole=|\baria-live=/, 'the message span has no role');
+    assert.doesNotMatch(tag('problem-label'), /\brole=|\baria-live=/, 'the word span has no role');
+    assert.match(tag('problem-alert'), /\brole="alert"/);
+  });
+
+  test('(\u2212) FU-2 (C2, 0.6.0): no other element of the line is a live region; the page still has its other alerts (the End alert) and the echo stays polite', () => {
+    const line = /<span class="problem-line"[\s\S]*?<\/span><\/span><\/span>/.exec(HTML)?.[0] ?? '';
+    assert.equal((line.match(/role="alert"|role="status"|aria-live=/g) ?? []).length, 1, 'one live region in the line');
+    assert.match(HTML, /id="end-alert"/);
+    assert.match(HTML, /id="echo" aria-live="polite"/);
+    assert.doesNotMatch(HTML, /id="problem" role=/, 'the old shape is gone');
   });
 
   test('(+) the sprite draws i-error once in the 16 x 16 stroke style like i-info: a circle of r 6.2 with an x, and no fill, stroke or style', () => {
@@ -14246,6 +14962,15 @@ describe('PL (0.5.4): the problem line tells a warning from an error by icon and
     assert.doesNotMatch([line, rule('.problem-line[data-kind="error"]'), rule('.problem-line .ic')].join(' '), /#[0-9a-f]{3,8}\b|rgb|hsl/i);
   });
 
+  test('(+) FU-2 (C2, 0.6.0): the alert wrapper keeps the row as it was: a flex box that aligns to the top with the same 6px gap, so the word and the message stay two columns; tokens only, no colour of its own', () => {
+    const wrap = rule('.problem-alert');
+    assert.match(wrap, /display:\s*flex/);
+    assert.match(wrap, /align-items:\s*flex-start/);
+    assert.match(wrap, /gap:\s*6px/);
+    assert.match(wrap, /min-width:\s*0/);
+    assert.doesNotMatch(wrap, /(^|[\s;])color:|#[0-9a-f]{3,8}\b|rgb|hsl/i, 'the colour is the line\'s, one source');
+  });
+
   test('(\u2212) the message element has no colour of its own (one source for the colour), and the page\'s global [hidden] rule is what hides the line', () => {
     assert.doesNotMatch(rule('.problem'), /(^|[\s;])color:/);
     assert.doesNotMatch(css, /\.problem\.error|\.problem:empty/);
@@ -14283,13 +15008,13 @@ describe('0.5.4 final: the problem line keeps its owner (S3) and Send\'s size li
     const nodes = {};
     const $ = (id) => (nodes[id] ??= fake());
     const listeners = {};
-    const ta = { value, disabled: false, selectionStart: 0, selectionEnd: 0, addEventListener(type, f) { listeners[type] = f; } };
+    const ta = { value, disabled: false, selectionStart: 0, selectionEnd: 0, addEventListener(type, f) { listeners[type] = (e = {}) => f(e); } }; // a real `input` event always carries an event object (its inputType, REQ7 round 3)
     const ctx = {
       sending: false, composer: () => ta, DF: null, SV: null, S: { on: shell }, W: { promptOpen: false, prompt: null, pane: 'ok', mode: 'default', confirmed: true }, A: { kind }, M: { cols: 120, gone: false },
       sendGate: sendGateReal, hasAnswerButtons: hasAnswerButtonsReal, planShell: planShellReal, planSend: planSendReal, draftSendPlan: draftSendPlanReal,
       $, say: (m) => log.said.push(m), paneId: '%12', setShell() {}, grow() {}, updateChip() {}, wirePalette() {}, document: { querySelectorAll: () => [] },
       DS: {
-        screen: () => screen, restoring: () => false, beginSend() {}, endSend() {}, sent() {}, edited() {}, composition() {},
+        screen: () => screen, restoring: () => false, partial: () => false, beginSend() {}, endSend() {}, sent() {}, edited() {}, composition() {},
         submitted: (r) => { log.told.push(jsonClone(r)); },
         send: async (text) => { log.order.push('push'); log.pushed.push(text); return pushAnswer; },
       },
@@ -14356,9 +15081,10 @@ describe('0.5.4 final: the problem line keeps its owner (S3) and Send\'s size li
     const listeners = {};
     const el = (id) => ({ addEventListener(type, f) { listeners[`${id}:${type}`] = f; }, dataset: {}, scrollHeight: 0, scrollTop: 0, clientHeight: 0, setAttribute() {} });
     const M = { gone: true, fatal: true, inputOff: true, etag: 'x' };
+    const hold = { createMirrorHold: () => null, window: {}, holdChanged() {}, holdKey() {}, copyEvent() {} }; // REQ7: wireTerminal wires the selection hold too
     const W = { got: true };
     const ctx = {
-      $: el, M, W, setFrozen() {}, jumpToLive() {}, wireScroll() {}, wirePassthrough() {}, document: { querySelectorAll: () => [] }, storeGet: () => null, storeSet() {}, paneId: '%1', DOTS: '...',
+      $: el, M, W, setFrozen() {}, jumpToLive() {}, wireScroll() {}, wirePassthrough() {}, document: { querySelectorAll: () => [], addEventListener() {} }, storeGet: () => null, storeSet() {}, paneId: '%1', DOTS: '...', ...hold,
       DS: { reset: () => calls.push('DS.reset') }, ATT: { retryRestore: () => calls.push('ATT.retryRestore') },
       setPaneState: (s) => calls.push(`state ${s}`), setInputEnabled: (on) => calls.push(`input ${on}`), showOverlay: () => calls.push('overlay'), kickMirror: (ms) => calls.push(`kick ${ms}`),
     };
@@ -14526,5 +15252,951 @@ describe('0.5.4 final: the problem line keeps its owner (S3) and Send\'s size li
     await lost.api.sendComposer();
     assert.deepEqual(lost.log.posts, [], 'no Enter without the push');
     assert.equal(lost.line(), 'Claude\'s input changed while nika was copying your text.');
+  });
+});
+
+// ======================================================================================================================================
+// 0.6.0 (FU-5): a session outside tmux says where it runs (the app tier's `folder` and the start time under the not-in-tmux notice), a
+// missing transcript says why, and the model chip with no model has a label, an icon and its own look. Synthetic folders and times only.
+// ======================================================================================================================================
+describe('FU-5 (0.6.0): where a session outside tmux runs, the no-transcript line and the no-model chip', () => {
+  const SRC = code(JS['session.js']);
+  const css = strip(CSS);
+  const fnOf = (head) => {
+    const at = SRC.indexOf(head);
+    assert.ok(at >= 0, head);
+    return SRC.slice(at, SRC.indexOf('\n}\n', at) + 2);
+  };
+  const lineOf = (re) => {
+    const m = re.exec(SRC);
+    assert.ok(m, String(re));
+    return m[0];
+  };
+  const tagOf = (id) => new RegExp(`<[a-z]+\\b[^>]*\\bid="${id}"[^>]*>`).exec(HTML)?.[0] ?? '';
+  let restoreDom;
+  before(() => { restoreDom = installDom(); });
+  after(() => restoreDom());
+
+  /** A fake element whose `title` reflects the attribute, as in a browser (review nit 1: a chip with a model has no title attribute at all). */
+  const node = (id) => {
+    const n = new El(id === 'sess-where' ? 'dl' : 'span');
+    n.id = id;
+    Object.defineProperty(n, 'title', { get() { return this.attrs.title ?? ''; }, set(v) { this.attrs.title = String(v); } });
+    n.hidden = true;
+    return n;
+  };
+  const page = () => {
+    const els = new Map();
+    return { els, $: (id) => { if (!els.has(id)) els.set(id, node(id)); return els.get(id); } };
+  };
+  const NOW = new Date(2026, 10, 29, 18, 30).getTime(); // local time: "today" is the 29th
+  const TODAY = new Date(2026, 10, 29, 16, 13).getTime();
+  const EARLIER = new Date(2026, 10, 28, 9, 5).getTime();
+  const hhmm = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const dayTime = (ms) => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+  const whereRig = ({ pane = null } = {}) => {
+    const p = page();
+    const ctx = { $: p.$, h: hReal, paneId: pane, Date };
+    const pre = lineOf(/^const WHERE = [^\n]*$/m);
+    const api = vm.runInNewContext(`${pre}\n${fnOf('function whereStarted(')}\n${fnOf('function renderWhere(')}\n({ whereStarted, renderWhere })`, ctx);
+    return { ...api, p, dl: () => p.$('sess-where') };
+  };
+  /** The dl as [term, text, title, class] rows (dt and dd alike); the dd's text is read through its time element when it has one. */
+  const rowsOf = (dl) => dl.kids.map((k) => [k.tag, k.textContent, k.kids[0]?.attrs?.title ?? k.attrs.title ?? null, k.className || null]);
+
+  // -- decision 1: the folder and the start time
+
+  test('(+) the page has a hidden dl slot right after the notice, outside it (showNotice writes the notice with textContent)', () => {
+    assert.match(HTML, /<div class="notice" id="notice" role="status" hidden><\/div>\s*<dl class="where" id="sess-where" hidden><\/dl>/);
+    assert.match(tagOf('sess-where'), /\bhidden\b/);
+  });
+
+  test('(+) a session outside tmux started today: Folder in mono with its title, Started as HH:MM with the full date and time as title', () => {
+    const r = whereRig();
+    r.renderWhere({ folder: '~/work/app', startedAt: TODAY }, NOW);
+    const dl = r.dl();
+    assert.equal(dl.hidden, false);
+    assert.deepEqual(rowsOf(dl), [
+      ['dt', 'Folder', null, null], ['dd', '~/work/app', '~/work/app', 'mono'],
+      ['dt', 'Started', null, null], ['dd', hhmm(TODAY), new Date(TODAY).toLocaleString(), null],
+    ]);
+    const time = dl.kids[3].kids[0];
+    assert.equal(time.tag, 'time');
+    assert.equal(time.attrs.datetime, new Date(TODAY).toISOString());
+  });
+
+  test('(+) a session that started on another day shows the month, day and time', () => {
+    const r = whereRig();
+    r.renderWhere({ folder: '~/work/app', startedAt: EARLIER }, NOW);
+    assert.deepEqual(rowsOf(r.dl())[3], ['dd', dayTime(EARLIER), new Date(EARLIER).toLocaleString(), null]);
+    assert.notEqual(dayTime(EARLIER), hhmm(EARLIER));
+  });
+
+  test('(\u2212) no folder reads "not known" in the muted look; no start time leaves the Started line out', () => {
+    for (const folder of [null, undefined, '', 5, {}]) {
+      const r = whereRig();
+      r.renderWhere({ folder, startedAt: null }, NOW);
+      assert.equal(r.dl().hidden, false, String(folder));
+      assert.deepEqual(rowsOf(r.dl()), [['dt', 'Folder', null, null], ['dd', 'not known', null, 'unknown']], String(folder));
+    }
+  });
+
+  test('(\u2212) a start time that is not a finite number or not a real date leaves the Started line out', () => {
+    for (const startedAt of [undefined, null, NaN, Infinity, '2026-11-29T16:13:00Z', String(TODAY), 9e15, {}]) {
+      const r = whereRig();
+      r.renderWhere({ folder: '~/w', startedAt }, NOW);
+      assert.deepEqual(r.dl().kids.map((k) => k.textContent), ['Folder', '~/w'], String(startedAt));
+      assert.equal(r.whereStarted(startedAt, NOW), null, String(startedAt));
+    }
+  });
+
+  test('(\u2212) markup in a folder stays literal text: no element is made from it', () => {
+    const evil = '~/x<img src=x onerror=alert(1)><b>y</b>';
+    const r = whereRig();
+    r.renderWhere({ folder: evil, startedAt: null }, NOW);
+    const dd = r.dl().kids[1];
+    assert.equal(dd.textContent, evil);
+    assert.equal(dd.attrs.title, evil);
+    assert.deepEqual(dd.kids.map((k) => k.tag), [], 'set through textContent: no child nodes at all');
+  });
+
+  test('(\u2212) a session in tmux (a pane) shows no folder line: the slot stays hidden and empty', () => {
+    const r = whereRig({ pane: '%12' });
+    r.renderWhere({ folder: '~/work/app', startedAt: TODAY }, NOW);
+    assert.equal(r.dl().hidden, true);
+    assert.equal(r.dl().kids.length, 0);
+  });
+
+  test('(+) it follows each poll: a moved folder or a newly known start shows; the same values keep the same nodes (a selection survives)', () => {
+    const r = whereRig();
+    r.renderWhere({ folder: null, startedAt: null }, NOW);
+    r.renderWhere({ folder: '~/work/app', startedAt: TODAY }, NOW);
+    assert.deepEqual(r.dl().kids.map((k) => k.textContent), ['Folder', '~/work/app', 'Started', hhmm(TODAY)]);
+    const kept = r.dl().kids[1];
+    r.renderWhere({ folder: '~/work/app', startedAt: TODAY }, NOW);
+    assert.equal(r.dl().kids[1], kept, 'nothing redrawn');
+    r.renderWhere({ folder: '~/work/other', startedAt: TODAY }, NOW);
+    assert.equal(r.dl().kids[1].textContent, '~/work/other');
+  });
+
+  test('(\u2212) a subagent page shows no folder line: applyAgent hands over to applySubagent before renderWhere', () => {
+    const fn = fnOf('function applyAgent(');
+    const seen = [];
+    const run = vm.runInNewContext(`${fn}; applyAgent`, { SUB: true, applySubagent: () => seen.push('sub'), renderWhere: () => seen.push('where'), renderModelChip: () => seen.push('chip') });
+    run({ id: 'x', folder: '~/work/app' }, { label: 'x' });
+    assert.deepEqual(seen, ['sub']);
+    assert.ok(fn.indexOf('applySubagent(agent)') < fn.indexOf('renderWhere(agent)'));
+  });
+
+  test('(+) wiring: applyAgent draws the slot from the polled agent; renderWhere reads folder only, never the raw cwd', () => {
+    assert.match(fnOf('function applyAgent('), /renderWhere\(agent\);/);
+    const fn = fnOf('function renderWhere(');
+    assert.match(fn, /agent\.folder/);
+    assert.doesNotMatch(fn, /\.cwd\b/);
+    assert.doesNotMatch(SRC, /homedir|\$\{home\}/, 'the page never learns the home folder');
+  });
+
+  test('(+) the slot\'s style: two columns of terms and values under the notice, the folder wraps anywhere, "not known" muted; tokens only', () => {
+    assert.match(css, /\.where\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*max-content minmax\(0, 1fr\)/);
+    assert.match(css, /\.where dd\s*\{[^}]*margin:\s*0[^}]*overflow-wrap:\s*anywhere/);
+    assert.match(css, /\.where dd\.unknown\s*\{[^}]*color:\s*var\(--text-muted\)/);
+    assert.match(css, /^\[hidden\] \{ display: none !important; \}$/m, 'the page-wide rule hides the slot (display: grid does not win over it)');
+    assert.ok(CSS.indexOf('.where {') > CSS.indexOf(NEW_CSS_MARK), 'inside the block the 0.5.1 tokens-only scan covers');
+  });
+
+  // -- decision 3: no transcript
+
+  test('(+) a session with no transcript yet says why: Claude writes it after the first message', async () => {
+    const notes = [];
+    const ctx = { SUB: false, historyNote: (m) => notes.push(m), resetHistory() {}, cleanEntries: (l) => l, nextBefore: () => null, serverMessage: (r, f) => f, fetchHistory: async () => ({ status: 404, body: null }) };
+    await vm.runInNewContext(`${fnOf('async function loadNewest()')}; loadNewest`, ctx)();
+    assert.deepEqual(notes, ['No messages yet. Claude writes the transcript after the first message; nika keeps looking.']);
+    assert.doesNotMatch(SRC, /No transcript found for this session yet/);
+  });
+
+  // -- decision 4: the model chip with no model
+
+  const chipRig = () => {
+    const p = page();
+    const ctx = { $: p.$, h: hReal, icon: iconReal };
+    const pre = lineOf(/^const NO_MODEL = [^\n]*$/m);
+    const { renderModelChip } = vm.runInNewContext(`${pre}\n${fnOf('function renderModelChip(')}\n({ renderModelChip })`, ctx);
+    return { renderModelChip, chip: () => p.$('sess-model') };
+  };
+  const NO_MODEL_TITLE = 'Claude names its model in the transcript after the first message.';
+
+  test('(+) no model yet: the icon i-m-unknown, the words "No model yet", the title and its own look (data-st unknown); the chip shows', () => {
+    for (const agent of [{}, { model: null, modelLabel: null }, { model: '', modelLabel: '' }]) {
+      const r = chipRig();
+      r.renderModelChip(agent);
+      const c = r.chip();
+      assert.equal(c.hidden, false);
+      assert.equal(c.attrs['data-st'], 'unknown');
+      assert.equal(c.title, NO_MODEL_TITLE);
+      assert.equal(c.textContent, 'No model yet');
+      assert.equal(c.kids.length, 2);
+      assert.equal(c.kids[0].tag, 'svg');
+      assert.equal(c.kids[0].attrs['aria-hidden'], 'true');
+      assert.equal(c.kids[0].kids[0].attrs.href, '#i-m-unknown');
+      assert.equal(c.kids[1].textContent, 'No model yet');
+    }
+  });
+
+  test('(\u2212) a chip with a model keeps today\'s look: its label (or the id), no data-st, no title, no icon', () => {
+    for (const [agent, want] of [[{ model: 'claude-opus-5-5', modelLabel: 'Opus 5.5' }, 'Opus 5.5'], [{ model: 'claude-x-1' }, 'claude-x-1']]) {
+      const r = chipRig();
+      r.renderModelChip(agent);
+      const c = r.chip();
+      assert.equal(c.textContent, want);
+      assert.equal(c.attrs['data-st'], undefined);
+      assert.equal(c.title, '');
+      assert.equal(c.kids.length, 0);
+      assert.equal(c.hidden, false);
+    }
+  });
+
+  test('(+) a later poll moves the chip both ways: unknown -> known clears the look, the title and the icon; known -> unknown sets them again', () => {
+    const r = chipRig();
+    r.renderModelChip({});
+    r.renderModelChip({ model: 'claude-opus-5-5', modelLabel: 'Opus 5.5' });
+    assert.equal(r.chip().textContent, 'Opus 5.5');
+    assert.equal(r.chip().attrs['data-st'], undefined);
+    assert.equal(r.chip().title, '');
+    assert.equal(r.chip().kids.length, 0);
+    r.renderModelChip({ model: null });
+    assert.equal(r.chip().textContent, 'No model yet');
+    assert.equal(r.chip().attrs['data-st'], 'unknown');
+    assert.equal(r.chip().title, NO_MODEL_TITLE);
+  });
+
+  test('(\u2212) review nit 1: a chip that goes from "No model yet" to a model has no title attribute at all (the DOM is as before 0.6.0)', () => {
+    const r = chipRig();
+    r.renderModelChip({});
+    assert.equal(r.chip().getAttribute('title'), NO_MODEL_TITLE);
+    r.renderModelChip({ model: 'claude-opus-5-5', modelLabel: 'Opus 5.5' });
+    assert.equal(r.chip().hasAttribute('title'), false);
+    const fresh = chipRig();
+    fresh.renderModelChip({ modelLabel: 'Opus 5.5' });
+    assert.equal(fresh.chip().hasAttribute('title'), false, 'a first draw with a model sets none either');
+  });
+
+  test('(\u2212) the bare "-" is gone: applyAgent draws the chip through renderModelChip only', () => {
+    const fn = fnOf('function applyAgent(');
+    assert.match(fn, /renderModelChip\(agent\);/);
+    assert.doesNotMatch(fn, /\|\| '-'/);
+    assert.doesNotMatch(fn, /\$\('sess-model'\)/);
+  });
+
+  test('(+) the unknown chip\'s look: muted text, a dashed strong edge, no fill, the icon beside the words; the chip with a model keeps .model as it was', () => {
+    assert.match(css, /\.model\[data-st="unknown"\]\s*\{[^}]*display:\s*inline-flex[^}]*background:\s*none[^}]*color:\s*var\(--text-muted\)[^}]*border:\s*1px dashed var\(--line-strong\)/);
+    assert.match(css, /\.model \{ padding: 1px 8px; border-radius: var\(--r-sm\); background: var\(--surface-2\); color: var\(--text\); font-weight: 600; \}/);
+    assert.match(HTML, /<symbol id="i-m-unknown" /);
+  });
+});
+
+describe('0.6.0 (NAV): Back through history on the session page (design-060-nav 4.4, 4.6, 4.7, 4.9)', () => {
+  const SRC = code(JS['session.js']);
+  const fnOf = (head) => {
+    const at = SRC.indexOf(head);
+    assert.ok(at >= 0, head);
+    return SRC.slice(at, SRC.indexOf('\n}\n', at) + 2);
+  };
+  const mk = (names, ctx) => vm.runInNewContext(`${names.map(fnOf).join('\n')}; ({ ${names.map((n) => n.replace(/^(async )?function /, '').replace(/\(.*$/, '')).join(', ')} })`, ctx);
+  // synthetic ids only: the repeated-digit UUID of the other tests, a 16-character project key, a 17-hex subagent id
+  const S = '11111111-1111-4111-8111-111111111111';
+  const KEY = '0123456789abcdef';
+  const AG = 'a0000000000000001';
+  const WEB = { kind: 'project', name: 'web-shop' };
+  const FIX = { kind: 'session', name: 'fix-login' };
+  let loads = 0;
+  const nav = () => import(`../public/nav.js?session-ui=${++loads}`);
+
+  /** The Back link as the markup draws it: an icon, then the label span. */
+  const backLink = (label = 'Dashboard') => {
+    const a = new El('a');
+    const span = new El('span', label);
+    a.append(new El('svg'), span);
+    a.querySelector = (sel) => (sel === 'span' ? span : null);
+    return { a, span };
+  };
+
+  // -- wireBack with spies for nav.js: what it calls, in which order, with what
+  const spyRig = ({ sub = false, h1 = 'fix-login', refs = [FIX] } = {}) => {
+    const log = { calls: [], win: [] };
+    const back = backLink();
+    const head = { textContent: h1 };
+    let here = null;
+    let n = 0;
+    const ctx = {
+      BACK: { ref: null }, SUB: sub, $: (id) => ({ back: back.a, 'sess-h': head })[id] ?? null, setBack() {},
+      window: { addEventListener: (type, fn) => log.win.push([type, fn]) },
+      document: {},
+      arrive: () => { log.calls.push('arrive'); return refs[Math.min(n++, refs.length - 1)]; },
+      setHere: (fn) => { log.calls.push('setHere'); here = fn; },
+      wireLinks: (w) => log.calls.push(['wireLinks', w === ctx.window]),
+      wireSkipLinks: (d) => log.calls.push(['wireSkipLinks', d === ctx.document]),
+      bindBack: (a, opts) => { log.calls.push(['bindBack', a === back.a, opts.onLabel === ctx.setBack, Object.keys(opts)]); return { paint: () => log.calls.push('paint') }; },
+    };
+    return { ...mk(['function wireBack()'], ctx), ctx, log, head, describe: () => here() };
+  };
+
+  test('(+) wireBack: arrive() first into BACK.ref, then the describer, wireLinks(window), wireSkipLinks(document), bindBack(#back, { onLabel: setBack }) with no fallback label, and one paint', async () => {
+    const { makeRef } = await nav();
+    const r = spyRig();
+    r.ctx.makeRef = makeRef;
+    r.wireBack();
+    assert.deepEqual(r.log.calls, ['arrive', 'setHere', ['wireLinks', true], ['wireSkipLinks', true], ['bindBack', true, true, ['onLabel']], 'paint']);
+    assert.deepEqual(r.ctx.BACK.ref, FIX);
+  });
+
+  test('(+) wireBack: the page describes itself from its heading when it hands off, as a session or a subagent, with a default for an empty heading', async () => {
+    const { makeRef } = await nav();
+    const session = spyRig({ h1: 'fix-login' });
+    session.ctx.makeRef = makeRef;
+    session.wireBack();
+    assert.deepEqual(JSON.parse(JSON.stringify(session.describe())), { kind: 'session', name: 'fix-login' });
+    session.head.textContent = 'renamed later';
+    assert.equal(session.describe().name, 'renamed later', 'read at hand-off time, not at boot');
+    session.head.textContent = '';
+    assert.deepEqual(JSON.parse(JSON.stringify(session.describe())), { kind: 'session', name: 'Session' });
+    const sub = spyRig({ sub: true, h1: '' });
+    sub.ctx.makeRef = makeRef;
+    sub.wireBack();
+    assert.deepEqual(JSON.parse(JSON.stringify(sub.describe())), { kind: 'subagent', name: 'Subagent' });
+    sub.head.textContent = 'List project files';
+    assert.deepEqual(JSON.parse(JSON.stringify(sub.describe())), { kind: 'subagent', name: 'List project files' });
+  });
+
+  test('(+) wireBack adds exactly one pageshow listener and one hashchange listener, and nothing else on the window', () => {
+    const r = spyRig();
+    r.wireBack();
+    assert.deepEqual(r.log.win.map(([type]) => type), ['pageshow', 'hashchange']);
+  });
+
+  test('(+) a hashchange arrives again into BACK.ref and repaints, as a restore from the cache does', () => {
+    const r = spyRig({ refs: [FIX, null, WEB] });
+    r.wireBack();
+    r.log.calls.length = 0;
+    const [, onHash] = r.log.win.find(([type]) => type === 'hashchange');
+    onHash({ type: 'hashchange' });
+    assert.deepEqual(r.log.calls, ['arrive', 'paint']);
+    assert.equal(r.ctx.BACK.ref, null, 'a fragment entry with no stamp');
+    onHash({ type: 'hashchange' });
+    assert.equal(r.ctx.BACK.ref, WEB, 'back on a stamped entry');
+  });
+
+  test('(-) a hashchange or a restore adds no second pageshow or hashchange listener (exactly one each)', () => {
+    const r = spyRig({ refs: [FIX, null, WEB, FIX] });
+    r.wireBack();
+    const fire = (type, e) => { for (const [t, fn] of [...r.log.win]) if (t === type) fn(e); };
+    fire('hashchange', { type: 'hashchange' });
+    fire('pageshow', { type: 'pageshow', persisted: true });
+    fire('hashchange', { type: 'hashchange' });
+    assert.deepEqual(r.log.win.map(([type]) => type), ['pageshow', 'hashchange']);
+  });
+
+  // -- the real wireBack on the real nav.js: a page restored from the back/forward cache (decision 4)
+  const realRig = async ({ url = `/session.html?session=${S}&pane=%2512&project=${KEY}`, state = null, items = [] } = {}) => {
+    const N = await nav();
+    const store = new Map(items);
+    const log = { win: [], back: [] };
+    const win = { sessionStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) }, addEventListener: (type, fn) => log.win.push([type, fn]) };
+    const hist = { state, length: 3, replaceState(s) { this.state = s; }, back() {} };
+    const loc = { href: `http://127.0.0.1:4100${url}`, assign() {} };
+    const saved = { window: globalThis.window, history: globalThis.history, location: globalThis.location };
+    Object.assign(globalThis, { window: win, history: hist, location: loc });
+    const back = backLink();
+    const ctx = {
+      ...N, BACK: { ref: null }, SUB: false, MAC: false, backHint, window: win, document: { querySelectorAll: () => [] },
+      $: (id) => ({ back: back.a, proj: back.span, 'sess-h': { textContent: 'fix-login' } })[id] ?? null,
+    };
+    const api = mk(['function setBack(label)', 'function wireBack()'], ctx);
+    const restore = () => Object.assign(globalThis, saved);
+    const pageshow = (persisted) => { for (const [type, fn] of log.win) if (type === 'pageshow') fn({ type, persisted }); };
+    return { ...api, ctx, store, hist, back, restore, pageshow };
+  };
+
+  test('(+) decision 4: a pageshow with persisted true arrives again: the stored key is read and removed, BACK.ref is the restored entry\'s ref, and the label and its title are repainted', async () => {
+    const r = await realRig();
+    try {
+      r.wireBack();
+      assert.equal(r.ctx.BACK.ref, null);
+      assert.equal(r.back.span.textContent, 'Dashboard', 'no ref, no fallback label: the label is left to the poll');
+      r.hist.state = { nika: 1, back: { ...WEB } }; // the entry the cache gives back
+      r.store.set('nika.backHandOff', JSON.stringify({ nika: 1, to: '/#settings', back: FIX }));
+      r.pageshow(true);
+      assert.equal(r.store.has('nika.backHandOff'), false, 'read and removed');
+      assert.deepEqual(JSON.parse(JSON.stringify(r.ctx.BACK.ref)), WEB);
+      assert.equal(r.back.span.textContent, 'web-shop');
+      assert.equal(r.back.a.title, 'Back to web-shop (Alt+\u2190)');
+    } finally {
+      r.restore();
+    }
+  });
+
+  test('(-) decision 4: a pageshow with persisted false (a first load) does nothing extra: the key stays, BACK.ref and the label are unchanged', async () => {
+    const r = await realRig();
+    try {
+      r.wireBack();
+      r.hist.state = { nika: 1, back: { ...WEB } };
+      r.store.set('nika.backHandOff', 'kept');
+      r.pageshow(false);
+      r.pageshow(undefined);
+      assert.equal(r.store.get('nika.backHandOff'), 'kept');
+      assert.equal(r.ctx.BACK.ref, null);
+      assert.equal(r.back.span.textContent, 'Dashboard');
+      assert.equal(r.back.a.title, undefined, 'setBack was never called');
+    } finally {
+      r.restore();
+    }
+  });
+
+  test('(+) wireBack on the real nav.js: a hand-off for this address labels Back with its name at boot', async () => {
+    const r = await realRig({ items: [['nika.backHandOff', JSON.stringify({ nika: 1, to: `/session.html?session=${S}&pane=%2512&project=${KEY}`, back: WEB })]] });
+    try {
+      r.wireBack();
+      assert.deepEqual(JSON.parse(JSON.stringify(r.ctx.BACK.ref)), WEB);
+      assert.equal(r.back.span.textContent, 'web-shop');
+      assert.equal(r.back.a.title, 'Back to web-shop (Alt+\u2190)');
+      assert.equal(r.store.size, 0);
+      assert.deepEqual(JSON.parse(JSON.stringify(r.hist.state)), { nika: 1, back: WEB });
+    } finally {
+      r.restore();
+    }
+  });
+
+  // -- boot: where wireBack runs
+  test('(+) boot calls wireBack right after setBack(\'Dashboard\'), before the tier check, every early return and showUrlNotice', () => {
+    const boot = fnOf('function boot()');
+    const at = (s) => { const i = boot.indexOf(s); assert.ok(i >= 0, s); return i; };
+    assert.ok(at("setBack('Dashboard');") < at('wireBack();'));
+    assert.ok(at('wireBack();') < at('if (!appMode)'));
+    assert.ok(at('wireBack();') < at('if (BAD_AGENT)'));
+    assert.ok(at('wireBack();') < at('showUrlNotice();'));
+    assert.equal(boot.split('wireBack(').length, 2, 'one call');
+    assert.match(boot, /setBack\('Dashboard'\);\n {2}wireBack\(\);\n/);
+  });
+
+  // -- the three label writers keep a history label (4.7)
+  test('(+) with BACK.ref set, applyBackLabel writes neither #proj nor the hint', () => {
+    const log = { proj: null, back: [] };
+    const proj = { set textContent(v) { log.proj = v; } };
+    mk(['function applyBackLabel(group)'], { projectKey: KEY, BACK: { ref: FIX }, $: () => proj, setBack: (l) => log.back.push(l) }).applyBackLabel({ label: 'web-shop' });
+    assert.deepEqual(log, { proj: null, back: [] });
+  });
+
+  const lazyRig = (ref) => {
+    const log = { proj: [] };
+    const proj = { set textContent(v) { log.proj.push(v); } };
+    const ctx = {
+      sessionId: S, paneId: null, projectKey: KEY, A: { projectLooked: false }, BACK: { ref }, $: (id) => (id === 'proj' ? proj : {}),
+      getJSON: async () => ({ groups: [] }), call: async () => ({ status: 200, body: { projects: [{ key: KEY, name: 'web-shop' }] } }),
+      followSession: () => null, followPane() {}, announce() {}, applyAgent() {}, ...SIDE_STUBS(),
+    };
+    return { ...mk(['async function refreshAgent()'], ctx), log };
+  };
+
+  test('(+) with BACK.ref set, the lazy project lookup leaves #proj alone', async () => {
+    const r = lazyRig(FIX);
+    await r.refreshAgent();
+    assert.deepEqual(r.log.proj, []);
+  });
+
+  test('(-) without a ref, the lazy project lookup names the project in #proj as today', async () => {
+    const r = lazyRig(null);
+    await r.refreshAgent();
+    assert.deepEqual(r.log.proj, ['web-shop']);
+  });
+
+  const subBackRig = (ref) => {
+    const log = { hrefs: [], back: [], proj: [] };
+    const proj = { set textContent(v) { log.proj.push(v); } };
+    const ctx = {
+      BACK: { ref }, sessionId: S, projectKey: KEY, PANE_ID: PANE_ID_REAL, $: (id) => (id === 'proj' ? proj : {}),
+      setBackHref: (u) => log.hrefs.push(u), setBack: (l) => log.back.push(l),
+    };
+    return { ...mk(['function subBack(parent)'], ctx), log };
+  };
+
+  test('(+) with BACK.ref set, subBack still sets the fallback to the parent window, but writes neither #proj nor the hint', () => {
+    const r = subBackRig({ kind: 'session', name: 'fix-login' });
+    r.subBack({ name: 'renamed-later', live: true, pane: { id: '%12' } });
+    assert.deepEqual(r.log.hrefs, [`session.html?session=${S}&pane=%2512&project=${KEY}`]);
+    assert.deepEqual([r.log.proj, r.log.back], [[], []]);
+  });
+
+  test('(-) without a ref, subBack sets the fallback and names the parent as today', () => {
+    const r = subBackRig(null);
+    r.subBack({ name: 'fix-login', live: false });
+    assert.deepEqual(r.log, { hrefs: [`session.html?session=${S}&project=${KEY}`], back: ['fix-login'], proj: ['fix-login'] });
+  });
+
+  test('(+) the guards: each of the three writers tests BACK.ref, and BACK is module state that only wireBack sets', () => {
+    assert.match(SRC, /^const BACK = \{ ref: null \};/m);
+    assert.match(fnOf('function applyBackLabel('), /if \(!projectKey \|\| !group\?\.label \|\| BACK\.ref\) return;/);
+    assert.match(fnOf('async function refreshAgent()'), /if \(typeof name === 'string' && !BACK\.ref\) \$\('proj'\)\.textContent = name;/);
+    const sub = fnOf('function subBack(parent)');
+    assert.ok(sub.indexOf('setBackHref(') < sub.indexOf('if (BACK.ref) return;'), 'the fallback is set first');
+    assert.ok(sub.indexOf('if (BACK.ref) return;') < sub.indexOf("$('proj').textContent"));
+    assert.deepEqual(SRC.match(/BACK\.ref = /g), ['BACK.ref = ', 'BACK.ref = ', 'BACK.ref = '], 'wireBack at boot, on a restore from the cache and on a hashchange');
+  });
+
+  // -- followPane keeps the entry's stamp (4.4)
+  test('(+) followPane keeps history.state: the stamp survives the address change after /clear', () => {
+    const replaced = [];
+    const state = { nika: 1, back: { ...WEB } };
+    const ctx = {
+      sessionId: S, paneId: '%7', projectKey: KEY, H: { loaded: true }, history: { state, replaceState: (...a) => replaced.push(a) },
+      resetHistory() {}, historyNote() {}, refreshHistory() {},
+    };
+    mk(['function followPane(id)'], ctx).followPane('22222222-2222-4222-8222-222222222222');
+    assert.equal(replaced.length, 1);
+    assert.equal(replaced[0][0], state, 'the same object, not null');
+    assert.equal(replaced[0][2], `?session=22222222-2222-4222-8222-222222222222&pane=%257&project=${KEY}`);
+  });
+
+  // -- imports and markup
+  test('(+) session.js imports the Back pieces from nav.js, and #back carries data-nav-up (its fallback never hands off)', () => {
+    assert.match(SRC, /^import \{ arrive, setHere, wireLinks, wireSkipLinks, bindBack, makeRef, go \} from '\.\/nav\.js';$/m); // 0.6.0 (NAV): go, for the sidebar's + and keys
+    assert.match(HTML, /<a class="back" id="back" href="\/#dashboard" data-nav-up>/);
+    assert.equal(HTML.match(/data-nav-up/g).length, 1);
+  });
+});
+
+// ---- 0.6.0 (NAV): the sidebar beside the session column, and the split rule that measures the column (design-060-nav 1.3, 2.4, 2.5, 2.7, 2.8) ----
+
+describe('0.6.0 (NAV): the session sidebar and the column split rule', () => {
+  const SRC = code(JS['session.js']);
+  const css = strip(CSS);
+  const fnOf = (head) => {
+    const at = SRC.indexOf(head);
+    assert.ok(at >= 0, head);
+    return SRC.slice(at, SRC.indexOf('\n}\n', at) + 2);
+  };
+  const lineOf = (re) => {
+    const m = re.exec(SRC);
+    assert.ok(m, String(re));
+    return m[0];
+  };
+  const mk = (names, ctx, pre = '') => vm.runInNewContext(`${pre}\n${names.map(fnOf).join('\n')}; ({ ${names.map((n) => n.replace(/^(async )?function /, '').replace(/\(.*$/, '')).join(', ')} })`, ctx);
+  const settle = () => new Promise((resolve) => { setImmediate(resolve); });
+  const norm = (v) => JSON.parse(JSON.stringify(v)); // objects built inside the vm have another Object.prototype
+  const NARROW_COL = () => lineOf(/const narrowCol = [^\n]*/);
+  const rule = (sel) => new RegExp(`(?:^|[}\\s])${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? null;
+
+  // -- the stylesheet (2.4, 2.5)
+
+  test('(+) .sess-app is the row under the mode frame; .sess-col is the column beside the sidebar and the sesscol inline-size container', () => {
+    assert.match(rule('.sess-app') ?? '', /^\s*flex: 1; min-height: 0; display: flex;\s*$/);
+    const col = rule('.sess-col') ?? '';
+    assert.match(col, /flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column;/);
+    assert.match(col, /container: sesscol \/ inline-size;/);
+  });
+
+  test('(+) the three column blocks are container queries on the session column, once each, in their old order', () => {
+    const at = ['@container sesscol (min-width: 62.5625rem) {', '@container sesscol (max-width: 62.5rem) {', '@container sesscol (max-width: 47.5rem) {'].map((q) => {
+      assert.equal(css.split(q).length, 2, q);
+      return css.indexOf(q);
+    });
+    assert.deepEqual(at, [...at].sort((a, b) => a - b));
+  });
+
+  test('(\u2212) no window rule is left for those widths; the image dialog keeps its window rule (top layer); nothing in session.css is position: fixed', () => {
+    for (const q of ['@media (min-width: 1001px)', '@media (max-width: 1000px)', '@media (max-width: 760px)']) assert.equal(css.includes(q), false, q);
+    assert.equal(css.split('@media (max-width: 600px)').length, 2, 'the dialog rule stays');
+    assert.doesNotMatch(css, /position:\s*fixed/, 'a fixed element inside the container would be laid out against the column');
+    assert.doesNotMatch(SRC, /matchMedia\('\(max-width: 1000px\)'\)/, 'no window test in the script either');
+  });
+
+  // -- narrowCol and histToggleable (2.5)
+
+  test('(+) narrowCol measures #sess-col: 1000 px is narrow, 1001 px is wide, whatever the window says', () => {
+    for (const [col, win, want] of [[1000, 1600, true], [1001, 800, false], [640, 1920, true], [1400, 900, false]]) {
+      const narrowCol = vm.runInNewContext(`${NARROW_COL()}; narrowCol`, { $: (id) => (id === 'sess-col' ? { clientWidth: col } : null), innerWidth: win });
+      assert.equal(narrowCol(), want, `column ${col}, window ${win}`);
+    }
+  });
+
+  test('(\u2212) narrowCol with no #sess-col falls back to the window width', () => {
+    for (const [win, want] of [[1000, true], [1001, false]]) {
+      const narrowCol = vm.runInNewContext(`${NARROW_COL()}; narrowCol`, { $: () => null, innerWidth: win });
+      assert.equal(narrowCol(), want, String(win));
+    }
+  });
+
+  test('(+) histToggleable follows the column: a wide window with a narrow column has no toggle, a narrow window with a wide column has one', () => {
+    const split = { classList: { contains: () => false } };
+    for (const [col, win, want] of [[1000, 1600, false], [1001, 800, true]]) {
+      const { histToggleable } = mk(['function histToggleable()'], { $: (id) => (id === 'split' ? split : id === 'sess-col' ? { clientWidth: col } : null), innerWidth: win, window: {} }, NARROW_COL());
+      assert.equal(histToggleable(), want, `column ${col}`);
+    }
+  });
+
+  test('(\u2212) histToggleable stays off without a transcript or a terminal, on a wide column too', () => {
+    for (const flag of ['no-hist', 'no-term']) {
+      const split = { classList: { contains: (c) => c === flag } };
+      const { histToggleable } = mk(['function histToggleable()'], { $: (id) => (id === 'split' ? split : id === 'sess-col' ? { clientWidth: 1400 } : null), innerWidth: 1400, window: {} }, NARROW_COL());
+      assert.equal(histToggleable(), false, flag);
+    }
+  });
+
+  // -- wireTabs: the tab roles follow the column (2.5)
+
+  const tabsRig = ({ col = 1200, ro = true } = {}) => {
+    const log = { roles: [], observed: [], cb: null, room: 0 };
+    const els = {};
+    const node = (id) => ({
+      id, attrs: {}, dataset: {}, listeners: {}, tabIndex: 0,
+      setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'role') log.roles.push([id, String(v)]); },
+      removeAttribute(k) { delete this.attrs[k]; if (k === 'role') log.roles.push([id, null]); },
+      addEventListener(t, f) { this.listeners[t] = f; }, focus() {},
+    });
+    for (const id of ['tab-term', 'tab-hist', 'split', 'sess-term', 'sess-hist', 'term']) els[id] = node(id); // term: the live box, observed with the column
+    els['sess-col'] = { clientWidth: col };
+    const ctx = { $: (id) => els[id] ?? null, innerWidth: col > 1000 ? 800 : 1600, window: {}, palRoomIfOpen() { log.room++; } }; // no matchMedia: a window test would throw; the palette's room is counted here (no palette in this rig)
+    if (ro) ctx.ResizeObserver = class { constructor(cb) { log.cb = cb; } observe(el) { log.observed.push(el); } };
+    const { wireTabs } = mk(['function wireTabs()'], ctx, NARROW_COL());
+    const resize = (w) => { els['sess-col'].clientWidth = w; log.cb?.([]); };
+    // the callback takes no argument: a change of #term runs it only when #term is observed
+    const fireTerm = () => { if (log.observed.includes(els.term)) log.cb?.([]); };
+    return { wireTabs, els, log, resize, fireTerm };
+  };
+  const WIDE = [['sess-term', null], ['sess-hist', null]];
+  const TABS = [['sess-term', 'tabpanel'], ['sess-hist', 'tabpanel']];
+
+  test('(+) wireTabs sets the roles from the column at start and watches #sess-col', () => {
+    const wide = tabsRig({ col: 1001 });
+    wide.wireTabs();
+    assert.deepEqual(wide.log.roles, WIDE);
+    assert.deepEqual(wide.log.observed, [wide.els['sess-col'], wide.els.term]);
+    const narrow = tabsRig({ col: 1000 });
+    narrow.wireTabs();
+    assert.deepEqual(narrow.log.roles, TABS);
+  });
+
+  test('(+) a resize that crosses 1000 px sets the roles again; one that does not cross changes nothing', () => {
+    const r = tabsRig({ col: 1200 });
+    r.wireTabs();
+    r.log.roles.length = 0;
+    r.resize(1100);
+    assert.deepEqual(r.log.roles, [], 'still wide');
+    r.resize(1000);
+    assert.deepEqual(r.log.roles, TABS, 'the column became narrow (a sidebar toggle does this without a window resize)');
+    r.log.roles.length = 0;
+    r.resize(700);
+    assert.deepEqual(r.log.roles, [], 'still narrow');
+    r.resize(1001);
+    assert.deepEqual(r.log.roles, WIDE);
+  });
+
+  test('(+) the column observer calls palRoomIfOpen once per callback, so an open list takes its room on a column resize', () => {
+    const r = tabsRig({ col: 1200 });
+    r.wireTabs();
+    assert.equal(r.log.room, 0, 'nothing is called at start');
+    r.log.cb();
+    assert.equal(r.log.room, 1);
+  });
+
+  test('(+) a change of #term alone runs the same callback once: an open list takes its new room, and no role changes', () => {
+    const r = tabsRig({ col: 1200 });
+    r.wireTabs();
+    r.log.roles.length = 0;
+    r.fireTerm();
+    assert.equal(r.log.room, 1, 'the live box changed height with no column resize');
+    assert.deepEqual(r.log.roles, [], 'the width did not change, so no role does');
+  });
+
+  test('(\u2212) without ResizeObserver wireTabs sets the roles once and does not throw', () => {
+    const r = tabsRig({ col: 900, ro: false });
+    r.wireTabs();
+    assert.deepEqual(r.log.roles, TABS);
+    assert.equal(r.log.cb, null);
+    r.els['sess-col'].clientWidth = 1300;
+    assert.deepEqual(r.log.roles, TABS, 'nothing watches the column');
+  });
+
+  // -- dropAppOnly (2.7)
+
+  test('(+) dropAppOnly removes every element marked data-app-only', () => {
+    const asked = [];
+    const removed = [];
+    const els = ['side', 'other'].map((id) => ({ id, remove: () => removed.push(id) }));
+    const { dropAppOnly } = mk(['function dropAppOnly()'], { document: { querySelectorAll: (sel) => { asked.push(sel); return sel === '[data-app-only]' ? els : []; } } });
+    dropAppOnly();
+    assert.deepEqual([asked, removed], [['[data-app-only]'], ['side', 'other']]);
+  });
+
+  test('(\u2212) dropAppOnly with nothing marked removes nothing and does not throw', () => {
+    const { dropAppOnly } = mk(['function dropAppOnly()'], { document: { querySelectorAll: () => [] } });
+    assert.doesNotThrow(() => dropAppOnly());
+  });
+
+  // -- startSide (2.8, 1.3)
+
+  const P_OK = { status: 200, body: { projects: [{ key: '0123456789abcdef', name: 'web-shop', dir: '/w/web-shop' }] } };
+  const ME_OK = { status: 200, body: { tmux: true, claude: true, version: '0.6.0' } };
+  const sideRig = ({ mac = false, on = false, hidden = false, dialog = false, answers = { '/api/app/projects': P_OK, '/api/app/me': ME_OK } } = {}) => {
+    const log = { created: null, calls: [], renders: [], go: [], problems: [], toasts: [], doc: {}, win: {}, timers: [], prevented: 0 };
+    const ctx = {
+      MAC: mac, P: { on },
+      createSide: (opts) => { log.created = opts; return { render: (a) => log.renders.push(norm(a)), set() {} }; },
+      call: async (path, opts) => { log.calls.push(norm(opts ? [path, opts] : [path])); return answers[path] ?? { status: 0, body: null }; },
+      go: (href) => log.go.push(href), navKey: navKeyReal,
+      showProblem: (...a) => log.problems.push(a), toast: (...a) => log.toasts.push(a),
+      setInterval: (fn, ms) => { log.timers.push([fn, ms]); return 1; },
+      document: { hidden, querySelector: (sel) => (sel === 'dialog[open]' && dialog ? {} : null), addEventListener: (t, f) => { log.doc[t] = f; } },
+      window: { addEventListener: (t, f) => { log.win[t] = f; } },
+    };
+    const pre = [lineOf(/let SIDE = null;/), lineOf(/const SIDE_DATA = [^\n]*/), lineOf(/const SIDE_POLL_MS = [^\n]*/)].join('\n');
+    const api = mk(['function renderSide()', 'async function refreshSide()', 'function startSide()'], ctx, pre);
+    const key = (k, more = {}) => log.doc.keydown({ key: k, code: '', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, repeat: false, preventDefault() { log.prevented += 1; }, ...more });
+    return { ...api, ctx, log, key };
+  };
+  const fetched = (log) => log.calls.map((c) => c[0]);
+
+  test('(+) startSide hands createSide the session page\'s links, add, messages, save and load (design 2.8)', async () => {
+    const r = sideRig();
+    r.startSide();
+    await settle();
+    const o = r.log.created;
+    assert.equal(o.mac, false);
+    assert.equal(o.projectHref('0123456789abcdef'), '/#project/0123456789abcdef');
+    assert.equal(o.detectedHref, '/#dashboard');
+    assert.equal(o.onDetected, null, 'a Detected row is a plain link to the dashboard');
+    assert.equal(o.passthrough(), false);
+    r.ctx.P.on = true;
+    assert.equal(o.passthrough(), true, 'read at each key, not once');
+    o.onAdd();
+    assert.deepEqual(r.log.go, ['/#add-project']);
+    o.notify('bad', 'error');
+    o.notify('narrow', 'info');
+    assert.deepEqual(norm([r.log.problems, r.log.toasts]), [[['bad', 'error', 8000]], [['narrow']]]);
+    r.log.calls.length = 0;
+    await o.save('rail');
+    await o.load();
+    assert.deepEqual(r.log.calls, [['/api/app/settings', { method: 'PUT', json: { ui: { sidebar: 'rail' } } }], ['/api/app/settings']]);
+  });
+
+  test('(+) startSide reads the projects and the environment at start and draws them with no current row', async () => {
+    const r = sideRig();
+    r.startSide();
+    assert.deepEqual(r.log.renders, [], 'nothing before the answers');
+    await settle();
+    assert.deepEqual(fetched(r.log).sort(), ['/api/app/me', '/api/app/projects']);
+    assert.deepEqual(r.log.renders.at(-1), { projects: P_OK.body.projects, me: ME_OK.body, groups: [], current: '' });
+  });
+
+  test('(\u2212) a failed answer keeps the list loading (null) and the environment empty; a later good answer fills them', async () => {
+    for (const bad of [{ status: 0, body: null }, { status: 500, body: { error: 'x' } }, { status: 200, body: { projects: 'no' } }]) {
+      const answers = { '/api/app/projects': bad, '/api/app/me': { status: 0, body: null } };
+      const r = sideRig({ answers });
+      r.startSide();
+      await settle();
+      assert.deepEqual(r.log.renders.at(-1), { projects: null, me: null, groups: [], current: '' }, JSON.stringify(bad));
+      answers['/api/app/projects'] = P_OK;
+      answers['/api/app/me'] = ME_OK;
+      await r.refreshSide();
+      assert.deepEqual(r.log.renders.at(-1).projects, P_OK.body.projects);
+      answers['/api/app/projects'] = bad;
+      await r.refreshSide();
+      assert.deepEqual(r.log.renders.at(-1).projects, P_OK.body.projects, 'a failure keeps the last good list');
+    }
+  });
+
+  test('(+) the list is read again every 30 s while the window is shown, on visibilitychange to shown, and on a pageshow from the cache', async () => {
+    const r = sideRig();
+    r.startSide();
+    await settle();
+    assert.deepEqual(r.log.timers.map(([, ms]) => ms), [30000]);
+    r.log.calls.length = 0;
+    r.log.timers[0][0]();
+    await settle();
+    assert.equal(fetched(r.log).length, 2, 'the timer');
+    r.log.calls.length = 0;
+    r.log.doc.visibilitychange();
+    await settle();
+    assert.equal(fetched(r.log).length, 2, 'shown again');
+    r.log.calls.length = 0;
+    r.log.win.pageshow({ persisted: true });
+    await settle();
+    assert.equal(fetched(r.log).length, 2, 'back from the cache');
+  });
+
+  test('(\u2212) a hidden window, a visibilitychange to hidden and a fresh pageshow read nothing', async () => {
+    const r = sideRig();
+    r.startSide();
+    await settle();
+    r.log.calls.length = 0;
+    r.ctx.document.hidden = true;
+    r.log.timers[0][0]();
+    r.log.doc.visibilitychange();
+    r.ctx.document.hidden = false;
+    r.log.win.pageshow({ persisted: false });
+    r.log.win.pageshow({});
+    await settle();
+    assert.deepEqual(r.log.calls, []);
+  });
+
+  test('(+) Mod+1 and Mod+, go to the dashboard and Settings pages through go(), on both platforms', () => {
+    for (const [mac, mod] of [[false, 'ctrlKey'], [true, 'metaKey']]) {
+      const r = sideRig({ mac });
+      r.startSide();
+      r.key('1', { [mod]: true });
+      r.key(',', { [mod]: true });
+      assert.deepEqual(r.log.go, ['/#dashboard', '/#settings'], `mac: ${mac}`);
+      assert.equal(r.log.prevented, 2);
+    }
+  });
+
+  test('(\u2212) the nav keys do nothing in Type into pane (both platforms), over a dialog, with Alt or Shift, or with the other platform\'s key', () => {
+    const cases = [
+      [{ on: true }, { ctrlKey: true }], [{ on: true, mac: true }, { metaKey: true }], [{ dialog: true }, { ctrlKey: true }],
+      [{}, { ctrlKey: true, altKey: true }], [{}, { ctrlKey: true, shiftKey: true }], [{}, { metaKey: true }], [{ mac: true }, { ctrlKey: true }],
+    ];
+    for (const [opts, more] of cases) {
+      const r = sideRig(opts);
+      r.startSide();
+      r.key('1', more);
+      r.key(',', more);
+      assert.deepEqual([r.log.go, r.log.prevented], [[], 0], JSON.stringify([opts, more]));
+    }
+  });
+
+  test('(\u2212) onPageKey handles none of the sidebar keys: Mod+1, Mod+, and Mod+\\ live in startSide and side.js', () => {
+    const page = fnOf('function onPageKey(e)');
+    assert.doesNotMatch(page, /navKey|wantsSideToggle|SIDE\b|go\(/);
+    assert.equal(SRC.split('navKey(').length, 2, 'one caller: startSide');
+    assert.match(fnOf('function startSide()'), /navKey\(e, \{ mac: MAC, passthrough: P\.on, dialogOpen: Boolean\(document\.querySelector\('dialog\[open\]'\)\) \}\)/);
+  });
+
+  // -- refreshAgent and loadSettings hand the sidebar its counts and its state (2.8)
+
+  const S1 = '11111111-1111-4111-8111-111111111111';
+  const agentRig = (snapshot) => {
+    const log = { renders: [], applied: 0 };
+    const ctx = {
+      sessionId: S1, paneId: null, projectKey: null, A: { projectLooked: true }, getJSON: async () => { if (snapshot instanceof Error) throw snapshot; return snapshot; },
+      followSession: () => null, followPane() {}, announce() {}, applyAgent: () => { log.applied += 1; }, call: async () => ({ status: 0, body: null }),
+      joinGroups: joinGroupsReal, SIDE: { render: (a) => log.renders.push(norm(a)) },
+    };
+    const pre = [lineOf(/const SIDE_DATA = [^\n]*/)].join('\n');
+    const api = mk(['function renderSide()', 'async function refreshAgent()'], ctx, `${pre}\nSIDE_DATA.projects = [{ key: '0123456789abcdef', name: 'web-shop', dir: '/w/web-shop' }];`);
+    return { ...api, log };
+  };
+
+  test('(+) each agent snapshot gives the sidebar its groups, joined with the projects, before the window uses the hit', async () => {
+    const r = agentRig({ groups: [{ key: '0123456789abcdef', root: '/w/web-shop', label: 'web-shop', agents: [{ id: S1, live: true, status: 'busy' }] }] });
+    await r.refreshAgent();
+    assert.equal(r.log.applied, 1, 'the window still gets its agent');
+    assert.equal(r.log.renders.length, 1);
+    const [g] = r.log.renders[0].groups;
+    assert.equal(g.project.key, '0123456789abcdef');
+    assert.equal(g.counts.live, 1);
+    assert.equal(r.log.renders[0].current, '');
+  });
+
+  test('(\u2212) a snapshot group with no agents (missing or null) neither stops the header update nor the poll: applyAgent runs and the next run is scheduled', async () => {
+    const snapshot = { groups: [
+      { key: 'ffff6666ffff6666', label: 'odd' },
+      { key: 'eeee5555eeee5555', label: 'odd-null', agents: null },
+      { key: '0123456789abcdef', root: '/w/web-shop', label: 'web-shop', agents: [{ id: S1, live: true, status: 'busy' }] },
+    ] };
+    const r = agentRig(snapshot);
+    await assert.doesNotReject(r.refreshAgent());
+    assert.equal(r.log.applied, 1, 'the header still gets its agent');
+    const groups = r.log.renders[0].groups;
+    assert.deepEqual(groups.filter((g) => g.key !== '0123456789abcdef').map((g) => [g.key, g.counts.live, g.agents.length]), [['ffff6666ffff6666', 0, 0], ['eeee5555eeee5555', 0, 0]]);
+    // the poll loop of the session window, with the real refreshAgent: it reaches its setTimeout
+    const timers = [];
+    const applied = [];
+    const ctx = {
+      sessionId: S1, paneId: null, projectKey: null, A: { projectLooked: true }, getJSON: async () => snapshot, document: { hidden: false },
+      followSession: () => null, followPane() {}, announce() {}, applyAgent: (a) => applied.push(a.id), call: async () => ({ status: 0, body: null }),
+      setTimeout: (fn, ms) => { timers.push(ms); }, ...SIDE_STUBS(),
+    };
+    const poll = mk(['async function refreshAgent()', 'function startAgentPoll()'], ctx);
+    poll.startAgentPoll();
+    await settle();
+    await settle();
+    assert.deepEqual(timers, [3000], 'the next run is scheduled');
+    assert.deepEqual(applied, [S1]);
+  });
+
+  test('(\u2212) a failed poll or a snapshot without groups leaves the sidebar alone', async () => {
+    for (const snap of [new Error('down'), {}, { groups: 'x' }, null]) {
+      const r = agentRig(snap);
+      await r.refreshAgent();
+      assert.deepEqual(r.log.renders, [], String(snap));
+    }
+  });
+
+  test('(+) loadSettings hands the stored sidebar state to the sidebar', async () => {
+    const seen = [];
+    const ctx = { call: async () => ({ status: 200, body: { ui: { theme: 'dark', sidebar: 'rail' } } }), applyTheme() {}, UI: {}, syncKbdHint() {}, SIDE: { set: (v) => seen.push(v) } };
+    await mk(['async function loadSettings()'], ctx).loadSettings();
+    assert.deepEqual(seen, ['rail']);
+  });
+
+  test('(\u2212) loadSettings before the sidebar exists, or with no answer, does not throw (side.js ignores anything but full or rail)', async () => {
+    const none = { call: async () => ({ status: 0, body: null }), applyTheme() {}, UI: {}, syncKbdHint() {}, SIDE: null };
+    await assert.doesNotReject(mk(['async function loadSettings()'], none).loadSettings());
+    const seen = [];
+    const failed = { ...none, SIDE: { set: (v) => seen.push(v) } };
+    await mk(['async function loadSettings()'], failed).loadSettings();
+    assert.deepEqual(seen, [undefined]);
+  });
+
+  test('(+) session.js imports createSide, navKey, go and joinGroups from their modules', () => {
+    const src = JS['session.js'];
+    assert.match(src, /^import \{ createSide \} from '\.\/side\.js';$/m);
+    assert.match(src, /import \{[^}]*\bnavKey\b[^}]*\} from '\.\/shortcuts\.js';/);
+    assert.match(src, /import \{[^}]*\bgo\b[^}]*\} from '\.\/nav\.js';/);
+    assert.match(src, /import \{[^}]*\bjoinGroups\b[^}]*\} from '\.\/dash-model\.js';/);
+  });
+});
+
+// ---- 0.6.0 (FITB): the colour of the chip for "another nika app" -----------------------------------------------------------
+describe('FITB: the app chip has its own colour (the --rm tokens)', () => {
+  const css = strip(CSS);
+  const { THEME, ratio, dE, MIN_DE } = colourKit();
+  const rule = (k) => new RegExp(`\\.fit\\[data-k="${k}"\\]\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+  const OTHERS = ['fitted', 'zoomed', 'blocked', 'other', 'terminal', 'fill', 'term-set', 'off-set'];
+
+  test('(+) .fit[data-k="app"] reads --rm for text, fill and edge, with a solid edge', () => {
+    const r = rule('app');
+    assert.match(r, /(^|[\s;])color:\s*var\(--rm\)/);
+    assert.match(r, /background:\s*var\(--rm-soft\)/);
+    assert.match(r, /border-color:\s*var\(--rm-line\)/);
+    assert.doesNotMatch(r, /dashed/);
+  });
+
+  for (const name of Object.keys(THEME)) {
+    test(`(+) contrast (${name}): the chip text is 4.5:1 on its soft fill and on the surfaces it can sit on; the edge is 3:1`, () => {
+      const v = THEME[name];
+      for (const ground of ['--rm-soft', '--surface', '--bg', '--surface-2', '--surface-3', '--attn-row']) {
+        assert.ok(ratio(v['--rm'], v[ground]) >= 4.5, `text on ${ground}: ${ratio(v['--rm'], v[ground]).toFixed(2)}`);
+      }
+      for (const ground of ['--bg', '--surface', '--surface-2']) assert.ok(ratio(v['--rm-line'], v[ground]) >= 3, `edge on ${ground}: ${ratio(v['--rm-line'], v[ground]).toFixed(2)}`);
+    });
+
+    test(`(+) distinct (${name}): at least ${MIN_DE} OKLab from the text colour of every other chip look`, () => {
+      const v = THEME[name];
+      for (const k of OTHERS) {
+        const token = /(?:^|[\s;])color:\s*var\((--[a-z-]+)\)/.exec(rule(k))?.[1];
+        assert.ok(dE(v['--rm'], v[token]) >= MIN_DE, `${k} ${token}: ${dE(v['--rm'], v[token]).toFixed(3)}`);
+      }
+    });
+  }
+
+  test('(\u2212) no other chip look uses a --rm token', () => {
+    for (const k of OTHERS) assert.doesNotMatch(rule(k), /var\(--rm/, k);
+    assert.equal(css.split('\n').filter((l) => /var\(--rm/.test(l)).length, 1, 'one line of session.css reads them');
+  });
+
+  test('(+) the chip draws the nika mark, which the sprite has', () => {
+    const v = chipViewReal({ fit: { state: 'app', reason: null } });
+    assert.equal(v?.icon, 'logo');
+    assert.match(HTML, /<symbol id="i-logo" viewBox="0 0 24 24">/);
   });
 });

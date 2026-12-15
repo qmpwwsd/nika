@@ -310,7 +310,7 @@ export function serveApp({ config, env = process.env, stdin, stdout, stderr, exe
         appCopy: { state: () => appCopyState(copyArgs, copyDeps), install: () => installAppCopy(copyArgs, copyDeps), dismiss: () => dismissAppCopy(copyArgs, copyDeps) },
         ...(createAutoCompact ? { createAutoCompact } : {}), // a test seam
       };
-      server = createServer({ config: cfg, exec, token: crypto.randomBytes(24).toString('base64url'), now, version: VERSION, app: createAppApi({ secret, ctx, deps }) });
+      server = createServer({ config: cfg, exec, token: crypto.randomBytes(24).toString('base64url'), now, version: VERSION, app: createAppApi({ secret, ctx, deps }), pageSide: async () => (await loadConfig(env)).config.ui.sidebar });
       fit = ctx.fit;
       autoCompact = ctx.autoCompact;
       fit.setMode((await loadConfig(env)).config.fit.mode); // 0.5.4 (P2): the saved Fit mode, before the first request (recover() runs in every mode)

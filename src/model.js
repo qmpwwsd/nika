@@ -438,3 +438,22 @@ export async function findSessions(ids, { config, now = Date.now(), cache = {} }
   if (found.size < wanted.size && snapshot.sources.transcripts !== 'ok') throw Object.assign(new Error('transcript index unavailable'), { code: 'EINDEX' });
   return found;
 }
+
+/**
+ * 0.6.0 (RES): several sessions by id with ONE full read, registry, ps and tmux included, so a session that still runs answers as live:
+ * `Map(id -> { agent, group })` for the ids nika has a registry entry or a transcript for. The id of a host session (`hostId`) answers
+ * the row that continues it. Ids are lookup keys only. No id reads nothing. Throws EINDEX when an id is missing and the transcript index
+ * could not be read, as findSessions does.
+ * @param {object} o { config, exec, now?, cache? } as collect()
+ */
+export async function findSessionsLive(ids, { config, exec, now = Date.now(), cache = {} }) {
+  const found = new Map();
+  if (!ids.length) return found;
+  const { snapshot } = await collect({ config, exec, now, sinceMs: 0, cache, include: ids });
+  const wanted = new Set(ids);
+  for (const group of snapshot.groups) {
+    for (const agent of group.agents) for (const id of [agent.id, agent.hostId]) if (wanted.has(id) && !found.has(id)) found.set(id, { agent, group });
+  }
+  if (found.size < wanted.size && snapshot.sources.transcripts !== 'ok') throw Object.assign(new Error('transcript index unavailable'), { code: 'EINDEX' });
+  return found;
+}

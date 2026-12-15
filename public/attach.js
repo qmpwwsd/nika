@@ -90,6 +90,7 @@ const REFUSE = {
   uploading: 'Wait until the attachments have finished uploading.',
   failed: 'Remove the attachments that failed, then send.',
   long: 'This message is too long to go with attachments. Send the text first, then the attachments.',
+  notCopied: "nika couldn't copy this message into Claude's input, so it can't go with attachments. Remove them, send the text, then add them again.",
 };
 const RESTORING = 'nika is bringing back the attachments you added before. Try again in a moment.';
 const RESTORE_FAILED = "nika couldn't bring back the attachments you added before. Leave this session and open it again to try once more.";
@@ -482,9 +483,10 @@ export function createAttachTray(io) {
     if (chips.some((c) => c.state === 'uploading')) return refuse(REFUSE.uploading);
     if (chips.some((c) => c.state === 'failed')) return refuse(REFUSE.failed);
     const screen = io.ds.screen();
-    const plan = draftSendPlan({ value, shell: false, screen, cols: io.cols() });
+    const partial = io.ds.partial(); // REQ7: a write stopped part-way: nothing is pushed over what it left, and no Enter goes on top of it
+    const plan = draftSendPlan({ value, shell: false, screen, cols: io.cols(), partial });
     if (plan.act === 'refuse') return refuse(plan.message);
-    if (plan.act === 'legacy') return refuse(screen ? REFUSE.long : CANT_READ);
+    if (plan.act === 'legacy') return refuse(!screen ? CANT_READ : partial ? REFUSE.notCopied : REFUSE.long);
     if (!screen) return refuse(CANT_READ); // an empty message: only Claude's own box can say what Enter would do
     if (screen.state === 'unreadable') return refuse(DRAFT_UNREADABLE);
 

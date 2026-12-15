@@ -159,7 +159,7 @@ function splitRow(body, start) {
  * exactly `w` cells followed by a hard newline (the newline reads as a space); a full row that is one word of exactly `w` followed
  * by a space and a word, and the same at a wide junction (read as a cut word: the space is lost); a double space at a wrap (it
  * reads as one); a full row, a space and a word that does not fit behind it (Claude draws an empty row between; it reads as
- * newlines). The page adopts a misread text after the 409, so the next replace writes it back: one character is really changed.
+ * newlines). Since 0.6.0 (REQ7) the page does not adopt a misread text after that 409: it keeps the user's and says so.
  */
 function joinRows(bodies, w) {
   let text = bodies[0];
@@ -316,6 +316,44 @@ function readBox(rows, cursor, cols, { survey = false } = {}) {
   const state = empty ? 'empty' : 'text';
   const sig = createHash('sha256').update(`${state}\n${first.mode}\n${text}`).digest('hex').slice(0, 16);
   return { draft: { state, mode: first.mode, text, sig, box, cursorAtEnd, suggestion, queued, ghost: parts.some((p) => p.ghost) }, parts };
+}
+
+// 0.6.0 (FU-4, 4d): Claude's hint after a paste it folded into a placeholder (claude-tui.md section 1; LC-FU F3: for about 8 s, in place of the mode
+// line), and the one box row that may sit above it: the glyph, Claude's no-break space and the pasted-text placeholder alone (never `[Image #N]`).
+const PASTE_HINT = /^ {0,2}paste again to expand *$/;
+const PASTED_ONLY = /^\[Pasted text #\d+(?: \+\d+ lines)?\]$/;
+
+/**
+ * The Draft of the input box while Claude's paste hint stands in place of the mode line (0.6.0, FU-4, 4d; owner LT3-1 = A): the Draft the reader
+ * gives for the same box once the hint has gone (`unreadable` / `pasted`, no sig), except `mode`, which is `unknown`; else null. Only for exactly
+ * this screen: (1) the last non-blank row is the hint (at most two spaces before it, spaces after it, nothing else) and sits directly below the
+ * box's lower rule; (2) the box between the last two rules holds one row, the prompt glyph, Claude's no-break space and `[Pasted text #N]` or
+ * `[Pasted text #N +K lines]` (not `[Image #N]`, text, a `!` box or a second row), under an upper rule with no History label; (3) readBox's own
+ * gates: no feedback survey or its follow-up (surveyOrFollowUpShown) and no permission prompt (promptFromRows; it cannot fire
+ * under (1), whose hint owns the last row, as in readBox). A dialog is the caller's gate (src/dialog.js imports this module): src/session-control.js
+ * hintBox checks dialogOnScreen on the same capture with a mode line in the hint's row, because the nudge's anchor (src/mode.js nudgeFooterAt)
+ * needs a mode line in the last row. (4) readBox's cursor rule: a cursor with integer x and y sits between the two rules. `rows` and
+ * `cursor` are boxInput's. Only `submit` asks, so Stop, End, Send's typing, the capture route and the draft and attachment routes read the hint
+ * screen as no box, as before.
+ */
+export function pastedHintDraft(rows, cursor) {
+  if (!Array.isArray(rows) || surveyOrFollowUpShown(rows) || promptFromRows(rows) !== null) return null;
+  const last = rows.findLastIndex((row) => rowText(row).trim() !== '');
+  if (last < 0 || !PASTE_HINT.test(rowText(rows[last]))) return null;
+  const rules = [];
+  rows.forEach((row, i) => { if (RULE_ROW.test(rowText(row).trimEnd())) rules.push(i); });
+  if (rules.length < 2) return null;
+  const top = rules.at(-2);
+  const bottom = rules.at(-1);
+  if (bottom !== last - 1 || bottom - top !== 2) return null;
+  if (Number.isInteger(cursor?.x) && Number.isInteger(cursor?.y) && (cursor.y <= top || cursor.y >= bottom)) return null;
+  const first = firstRow(charsOf(rows[top + 1]));
+  if (first?.mode !== 'prompt' || !PASTED_ONLY.test(unpad(first.body).map((c) => c.ch).join(''))) return null;
+  const label = LABELLED.exec(rowText(rows[top]).trimEnd())?.[1];
+  if (label !== undefined && HISTORY_LABEL.test(label)) return null;
+  const tasks = taskBlockAbove(rows.slice(0, top + 1).map(rowText), top);
+  const box = tasks >= 0 ? { top, bottom, tasks } : { top, bottom };
+  return { state: 'unreadable', mode: 'unknown', text: '', sig: null, reason: 'pasted', box, cursorAtEnd: false, suggestion: null, queued: false, ghost: false };
 }
 
 /**
