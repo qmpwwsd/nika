@@ -12,6 +12,12 @@ workspace = true
 [features]
 test-fakes = []
 
-# The spike test (tests/spike_dumpable.rs) calls prctl, pidfd_open, pidfd_getfd and proc_pidpath.
-[target.'cfg(unix)'.dev-dependencies]
+[dependencies]
+getrandom.workspace = true
+nika-kernel.workspace = true
+sha2.workspace = true
+
+# paths.rs asks macOS for the user's private temp folder (confstr). The spike test
+# (tests/spike_dumpable.rs) calls prctl, pidfd_open, pidfd_getfd and proc_pidpath.
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
