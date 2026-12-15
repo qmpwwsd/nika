@@ -21,3 +21,9 @@ sha2.workspace = true
 # (tests/spike_dumpable.rs) calls prctl, pidfd_open, pidfd_getfd and proc_pidpath.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+# private_fs/windows.rs and user.rs read owners and set the user-only DACL (Win32_Security,
+# Win32_Security_Authorization), replace files with write-through and read file ids
+# (Win32_Storage_FileSystem), and read the process token (Win32_System_Threading).
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

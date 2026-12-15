@@ -1,0 +1,529 @@
+//! Tests of the private folder and file operations. Unix-only cases (links, modes, FIFOs, hard
+//! links) are marked; the Windows build runs the rest in CI.
+
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::sync::mpsc;
+#[cfg(unix)]
+use std::time::Duration;
+
+use super::{
+    FsError, create_temp_file, ensure_private_dir, file_identity, read_bounded,
+    read_private_bounded, write_private_atomic, write_via_temp,
+};
+use crate::testing::TempDir;
+use crate::user::{Owner, current_owner};
+
+/// The current user.
+pub(crate) fn me() -> Owner {
+    current_owner().unwrap()
+}
+
+/// An owner that is not the current user.
+pub(crate) fn not_me() -> Owner {
+    match me() {
+        Owner::Uid(uid) => Owner::Uid(uid.wrapping_add(1)),
+        Owner::Sid(_) => Owner::Sid("S-1-5-21-1111111111-1111111111-1111111111-1001".to_owned()),
+    }
+}
+
+/// The names in `dir`, sorted.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[cfg(unix)]
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+/// Makes a folder with exactly `mode`, whatever the umask says.
+#[cfg(unix)]
+fn make_dir_with_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir(path).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+fn make_fifo(path: &Path) {
+    let status = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+// --- FsError -----------------------------------------------------------------------------------
+
+#[test]
+fn pos_fs_error_converts_from_io_and_displays() {
+    let e = FsError::from(io::Error::from(io::ErrorKind::NotFound));
+    assert_eq!(e, FsError::Io(io::ErrorKind::NotFound));
+    for each in [
+        FsError::Link,
+        FsError::ForeignOwner,
+        FsError::NotADir,
+        FsError::NotRegular,
+        FsError::TooLarge,
+        FsError::Exists,
+        e,
+    ] {
+        assert_ne!(each.to_string(), "");
+    }
+}
+
+// --- ensure_private_dir ------------------------------------------------------------------------
+
+#[test]
+fn pos_dir_is_created_0700() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("a").join("b");
+    ensure_private_dir(&dir, &me()).unwrap();
+    assert!(dir.is_dir());
+    #[cfg(unix)]
+    {
+        assert_eq!(mode_of(&dir), 0o700);
+        assert_eq!(mode_of(&tmp.path().join("a")), 0o700);
+    }
+    // A second call finds it ready and changes nothing.
+    ensure_private_dir(&dir, &me()).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn pos_own_dir_with_loose_mode_is_tightened_to_0700() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("d");
+    make_dir_with_mode(&dir, 0o777);
+    assert_eq!(mode_of(&dir), 0o777);
+    ensure_private_dir(&dir, &me()).unwrap();
+    assert_eq!(mode_of(&dir), 0o700);
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_dir_is_a_symlink() {
+    let tmp = TempDir::new().unwrap();
+    let real = tmp.path().join("real");
+    make_dir_with_mode(&real, 0o755);
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert_eq!(ensure_private_dir(&link, &me()), Err(FsError::Link));
+    // Nothing was changed through the link.
+    assert_eq!(mode_of(&real), 0o755);
+    // A link that leads nowhere is refused the same way.
+    let dangling = tmp.path().join("dangling");
+    std::os::unix::fs::symlink(tmp.path().join("nowhere"), &dangling).unwrap();
+    assert_eq!(ensure_private_dir(&dangling, &me()), Err(FsError::Link));
+    assert!(!tmp.path().join("nowhere").exists());
+}
+
+#[test]
+fn neg_dir_of_another_owner() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path().join("d");
+    fs::create_dir(&d).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(
+        ensure_private_dir(&d, &not_me()),
+        Err(FsError::ForeignOwner)
+    );
+    // A folder that is not ours is never touched.
+    #[cfg(unix)]
+    assert_eq!(mode_of(&d), 0o755);
+}
+
+#[test]
+fn neg_regular_file_where_the_dir_should_be() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("f");
+    fs::write(&file, b"x").unwrap();
+    assert_eq!(ensure_private_dir(&file, &me()), Err(FsError::NotADir));
+    assert_eq!(fs::read(&file).unwrap(), b"x");
+    // A file in the middle of the path cannot be made a folder either.
+    let below = file.join("child");
+    assert!(matches!(
+        ensure_private_dir(&below, &me()),
+        Err(FsError::Io(_))
+    ));
+}
+
+// --- write_private_atomic ----------------------------------------------------------------------
+
+#[test]
+fn pos_atomic_write_is_0600_and_leaves_no_temp_file() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    write_private_atomic(dir, "host.json", b"one", &me()).unwrap();
+    assert_eq!(fs::read(dir.join("host.json")).unwrap(), b"one");
+    #[cfg(unix)]
+    assert_eq!(mode_of(&dir.join("host.json")), 0o600);
+    // A second write replaces the content as a whole.
+    write_private_atomic(dir, "host.json", b"second, longer", &me()).unwrap();
+    assert_eq!(fs::read(dir.join("host.json")).unwrap(), b"second, longer");
+    assert_eq!(names_in(dir), ["host.json"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn pos_atomic_write_over_a_loose_own_file_gives_0600() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("loose");
+    fs::write(&file, b"old").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    write_private_atomic(tmp.path(), "loose", b"new", &me()).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"new");
+    assert_eq!(mode_of(&file), 0o600);
+}
+
+#[test]
+fn neg_atomic_write_onto_a_directory() {
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir(tmp.path().join("d")).unwrap();
+    let got = write_private_atomic(tmp.path(), "d", b"x", &me());
+    assert_eq!(got, Err(FsError::NotRegular));
+    assert_eq!(names_in(tmp.path()), ["d"]);
+}
+
+#[test]
+fn neg_atomic_write_refuses_names_that_are_not_one_plain_component() {
+    let tmp = TempDir::new().unwrap();
+    let mut names = vec!["", ".", "..", "a/b", "/abs", "a/", "../x", "./x", "a\0b"];
+    if cfg!(windows) {
+        names.extend(["a\\b", "a:b", "C:x"]);
+    }
+    for name in names {
+        let got = write_private_atomic(tmp.path(), name, b"x", &me());
+        assert_eq!(
+            got,
+            Err(FsError::Io(io::ErrorKind::InvalidInput)),
+            "name {name:?}"
+        );
+    }
+    assert_eq!(names_in(tmp.path()), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_atomic_write_onto_a_symlink() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("real"), b"keep").unwrap();
+    std::os::unix::fs::symlink(tmp.path().join("real"), tmp.path().join("t")).unwrap();
+    let got = write_private_atomic(tmp.path(), "t", b"x", &me());
+    assert_eq!(got, Err(FsError::Link));
+    assert_eq!(fs::read(tmp.path().join("real")).unwrap(), b"keep");
+    assert_eq!(names_in(tmp.path()), ["real", "t"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_atomic_write_onto_a_file_with_two_links() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("a"), b"keep").unwrap();
+    fs::hard_link(tmp.path().join("a"), tmp.path().join("b")).unwrap();
+    let got = write_private_atomic(tmp.path(), "a", b"x", &me());
+    assert_eq!(got, Err(FsError::NotRegular));
+    assert_eq!(fs::read(tmp.path().join("b")).unwrap(), b"keep");
+    assert_eq!(names_in(tmp.path()), ["a", "b"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_existing_target_of_another_owner() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("f");
+    fs::write(&file, b"x").unwrap();
+    assert_eq!(super::sys::check_target(&file, &me()), Ok(()));
+    assert_eq!(
+        super::sys::check_target(&file, &not_me()),
+        Err(FsError::ForeignOwner)
+    );
+}
+
+#[test]
+fn neg_atomic_write_into_a_dir_of_another_owner() {
+    let tmp = TempDir::new().unwrap();
+    let got = write_private_atomic(tmp.path(), "f", b"x", &not_me());
+    assert_eq!(got, Err(FsError::ForeignOwner));
+    assert_eq!(names_in(tmp.path()), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_atomic_write_into_a_symlinked_dir() {
+    let tmp = TempDir::new().unwrap();
+    let real = tmp.path().join("real");
+    fs::create_dir(&real).unwrap();
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let got = write_private_atomic(&link, "f", b"x", &me());
+    assert_eq!(got, Err(FsError::Link));
+    assert_eq!(names_in(&real), Vec::<String>::new());
+}
+
+#[test]
+fn neg_atomic_write_into_a_missing_dir() {
+    let tmp = TempDir::new().unwrap();
+    let got = write_private_atomic(&tmp.path().join("nope"), "f", b"x", &me());
+    assert_eq!(got, Err(FsError::Io(io::ErrorKind::NotFound)));
+}
+
+// --- the temp file -----------------------------------------------------------------------------
+
+/// A suffix source that gives each value of `values` once, then fails the test.
+fn suffixes(values: &[u64]) -> impl FnMut() -> io::Result<u64> + use<> {
+    let mut rest: Vec<u64> = values.iter().rev().copied().collect();
+    move || Ok(rest.pop().unwrap())
+}
+
+#[test]
+fn pos_temp_file_is_named_dot_name_16_hex_tmp() {
+    let tmp = TempDir::new().unwrap();
+    let (path, _file) = create_temp_file(tmp.path(), "host.json", suffixes(&[0xab])).unwrap();
+    assert_eq!(path.file_name().unwrap(), ".host.json.00000000000000ab.tmp");
+    assert!(path.exists());
+}
+
+#[test]
+fn pos_temp_name_taken_once_is_tried_again() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join(".n.0000000000000007.tmp"), b"planted").unwrap();
+    let (path, _file) = create_temp_file(tmp.path(), "n", suffixes(&[7, 8])).unwrap();
+    assert_eq!(path.file_name().unwrap(), ".n.0000000000000008.tmp");
+    let planted = fs::read(tmp.path().join(".n.0000000000000007.tmp")).unwrap();
+    assert_eq!(planted, b"planted");
+}
+
+#[test]
+fn neg_temp_name_taken_every_time_gives_exists() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join(".n.0000000000000007.tmp"), b"planted").unwrap();
+    let got = create_temp_file(tmp.path(), "n", suffixes(&[7; 64]));
+    assert!(matches!(got, Err(FsError::Exists)));
+    assert_eq!(
+        fs::read(tmp.path().join(".n.0000000000000007.tmp")).unwrap(),
+        b"planted"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_temp_name_planted_as_a_symlink_is_not_followed() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("victim"), b"keep").unwrap();
+    std::os::unix::fs::symlink(
+        tmp.path().join("victim"),
+        tmp.path().join(".n.0000000000000007.tmp"),
+    )
+    .unwrap();
+    let got = create_temp_file(tmp.path(), "n", suffixes(&[7; 64]));
+    assert!(matches!(got, Err(FsError::Exists)));
+    assert_eq!(fs::read(tmp.path().join("victim")).unwrap(), b"keep");
+}
+
+#[test]
+fn neg_a_failing_suffix_source_is_an_io_error() {
+    let tmp = TempDir::new().unwrap();
+    let got = create_temp_file(tmp.path(), "n", || {
+        Err(io::Error::other("no random source"))
+    });
+    assert!(matches!(got, Err(FsError::Io(io::ErrorKind::Other))));
+    assert_eq!(names_in(tmp.path()), Vec::<String>::new());
+}
+
+#[test]
+fn pos_a_successful_temp_write_leaves_only_the_target() {
+    let tmp = TempDir::new().unwrap();
+    let dir = super::sys::open_private_dir(tmp.path(), &me()).unwrap();
+    write_via_temp(tmp.path(), "f", b"x", &dir, suffixes(&[0xab])).unwrap();
+    assert_eq!(fs::read(tmp.path().join("f")).unwrap(), b"x");
+    assert_eq!(names_in(tmp.path()), ["f"]);
+}
+
+#[test]
+fn neg_a_failed_write_removes_its_temp_file() {
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir(tmp.path().join("d")).unwrap();
+    let dir = super::sys::open_private_dir(tmp.path(), &me()).unwrap();
+    // The temp file is made and written, then the rename onto a folder fails.
+    let got = write_via_temp(tmp.path(), "d", b"x", &dir, suffixes(&[0xab]));
+    assert!(matches!(got, Err(FsError::Io(_))), "{got:?}");
+    assert_eq!(names_in(tmp.path()), ["d"]);
+}
+
+// --- read_private_bounded ----------------------------------------------------------------------
+
+fn read_via(path: &Path, max: u64) -> Result<Vec<u8>, FsError> {
+    read_private_bounded(path, max, &me())
+}
+
+#[test]
+fn pos_bounded_read() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("f");
+    fs::write(&file, b"abcd").unwrap();
+    assert_eq!(read_via(&file, 4).unwrap(), b"abcd");
+    assert_eq!(read_via(&file, 1 << 20).unwrap(), b"abcd");
+    assert_eq!(read_via(&file, u64::MAX).unwrap(), b"abcd");
+    let empty = tmp.path().join("empty");
+    fs::write(&empty, b"").unwrap();
+    assert_eq!(read_via(&empty, 0).unwrap(), b"");
+}
+
+#[test]
+fn neg_bounded_read_refuses_oversize() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("f");
+    fs::write(&file, b"abcde").unwrap();
+    assert_eq!(read_via(&file, 4), Err(FsError::TooLarge));
+    assert_eq!(read_via(&file, 0), Err(FsError::TooLarge));
+}
+
+#[test]
+fn neg_bounded_read_stops_a_source_that_grows_while_it_is_read() {
+    // The size said 3 and the content never ends: at most max + 1 bytes are taken.
+    assert_eq!(
+        read_bounded(io::repeat(b'x'), 3, 10),
+        Err(FsError::TooLarge)
+    );
+    // One byte over the bound is enough to refuse, whatever the size said.
+    assert_eq!(
+        read_bounded(&b"0123456789A"[..], 10, 10),
+        Err(FsError::TooLarge)
+    );
+    assert_eq!(
+        read_bounded(&b"0123456789"[..], 10, 10).unwrap(),
+        b"0123456789"
+    );
+    // A bound at the top of the range does not overflow.
+    assert_eq!(read_bounded(&b"ab"[..], 2, u64::MAX).unwrap(), b"ab");
+}
+
+#[test]
+fn neg_bounded_read_gives_up_on_a_failing_source() {
+    struct Broken;
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+    }
+    assert_eq!(
+        read_bounded(Broken, 0, 10),
+        Err(FsError::Io(io::ErrorKind::BrokenPipe))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_bounded_read_refuses_a_link() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("real"), b"secret").unwrap();
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(tmp.path().join("real"), &link).unwrap();
+    assert_eq!(read_via(&link, 100), Err(FsError::Link));
+    let dangling = tmp.path().join("dangling");
+    std::os::unix::fs::symlink(tmp.path().join("nowhere"), &dangling).unwrap();
+    assert_eq!(read_via(&dangling, 100), Err(FsError::Link));
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_bounded_read_refuses_a_fifo_without_blocking() {
+    let tmp = TempDir::new().unwrap();
+    let fifo = tmp.path().join("fifo");
+    make_fifo(&fifo);
+    let (tx, rx) = mpsc::channel();
+    // A read that blocks on the FIFO would never answer; the timeout turns that into a failure.
+    std::thread::spawn(move || {
+        let _ = tx.send(read_via(&fifo, 100));
+    });
+    let got = rx.recv_timeout(Duration::from_secs(10));
+    assert_eq!(got, Ok(Err(FsError::NotRegular)));
+}
+
+#[test]
+fn neg_bounded_read_refuses_a_directory() {
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir(tmp.path().join("d")).unwrap();
+    assert_eq!(
+        read_via(&tmp.path().join("d"), 100),
+        Err(FsError::NotRegular)
+    );
+}
+
+#[test]
+fn neg_bounded_read_of_a_file_of_another_owner() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("f");
+    fs::write(&file, b"x").unwrap();
+    assert_eq!(
+        read_private_bounded(&file, 100, &not_me()),
+        Err(FsError::ForeignOwner)
+    );
+}
+
+#[test]
+fn neg_bounded_read_of_a_missing_file() {
+    let tmp = TempDir::new().unwrap();
+    assert_eq!(
+        read_via(&tmp.path().join("nope"), 100),
+        Err(FsError::Io(io::ErrorKind::NotFound))
+    );
+}
+
+// --- file_identity -----------------------------------------------------------------------------
+
+#[test]
+fn pos_file_identity_is_stable_and_differs_per_file() {
+    let tmp = TempDir::new().unwrap();
+    let (a, b): (PathBuf, PathBuf) = (tmp.path().join("a"), tmp.path().join("b"));
+    fs::write(&a, b"1").unwrap();
+    fs::write(&b, b"1").unwrap();
+    let id = file_identity(&a).unwrap();
+    assert_eq!(id, file_identity(&a).unwrap());
+    assert_ne!(id, file_identity(&b).unwrap());
+    // A folder has an identity too.
+    assert_ne!(id, file_identity(tmp.path()).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn pos_file_identity_of_a_socket_file() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("s");
+    let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    assert_eq!(file_identity(&path).unwrap(), file_identity(&path).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_file_identity_of_a_link_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("real"), b"1").unwrap();
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(tmp.path().join("real"), &link).unwrap();
+    assert_eq!(file_identity(&link), Err(FsError::Link));
+}
+
+#[test]
+fn neg_file_identity_of_a_missing_path() {
+    let tmp = TempDir::new().unwrap();
+    assert_eq!(
+        file_identity(&tmp.path().join("nope")),
+        Err(FsError::Io(io::ErrorKind::NotFound))
+    );
+}
