@@ -1,0 +1,8 @@
+//! What every feature shares: the request pipeline and its generic stages, the op table, the
+//! channel server and the caller types. A shared part names no feature.
+
+pub(crate) mod caller;
+pub(crate) mod optable;
+pub(crate) mod pipeline;
+pub(crate) mod server;
+pub(crate) mod stages;

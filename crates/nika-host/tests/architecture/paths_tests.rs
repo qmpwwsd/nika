@@ -44,6 +44,13 @@ fn neg_child_module_declared_below_its_use_is_resolved() {
 }
 
 #[test]
+fn pos_features_mod_may_reexport_a_facade_item() {
+    // `host::Reply` is an item of the facade, not of one of its layers.
+    let v = check(&[(FEATURES_MOD, "pub mod host;\npub use host::Reply;\n")]).unwrap();
+    assert!(v.is_empty(), "{v:#?}");
+}
+
+#[test]
 fn pos_path_of_a_module_this_scope_does_not_declare_is_left_alone() {
     let texts = [
         // No `mod host;`: the name may be a crate.

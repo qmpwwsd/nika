@@ -103,7 +103,10 @@ version = "1.0.0-dev.1"
 name = "nika-host"
 version = "1.0.0-dev.1"
 dependencies = [
+ "nika-kernel",
  "nika-platform",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
