@@ -1,5 +1,6 @@
-# CI for nika: Node tests, the Rust desktop shell on macOS and Linux, and the Linux checks (scripts/linux-verify.sh and
-# the GUI smoke test scripts/gui-smoke.sh). Read-only token, no secrets, no release or publish steps.
+# CI for nika: Node tests, the Rust workspace (macOS, Linux, Windows) and desktop shell (macOS, Linux), the lint gates
+# (the cargo aliases in .cargo/config.toml and Biome), and the Linux checks (scripts/linux-verify.sh and the GUI smoke
+# test scripts/gui-smoke.sh). Read-only token, no secrets, no release or publish steps.
 # Push runs only on master; pull requests run once through the pull_request trigger.
 # Actions are pinned by full commit SHA (the comment names the tag); only official actions/* are used.
 name: ci
@@ -45,7 +46,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-22.04]
+        os: [macos-latest, ubuntu-22.04, windows-latest]
+    # The app/src-tauri steps are not run on Windows. The workspace steps set working-directory to the root.
     defaults:
       run:
         working-directory: app/src-tauri
@@ -68,29 +70,116 @@ jobs:
             libssl-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev
-      # rustup is already on the runners; no third-party Rust action.
+      # rustup is already on the runners; no third-party Rust action. With no argument it installs the toolchain that
+      # rust-toolchain.toml names.
       - name: Rust toolchain
+        shell: bash
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install
           rustc --version
+          rustc --version | grep -qF 'rustc 1.100.1 '
           cargo --version
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
+            target
             app/src-tauri/target
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/src-tauri/Cargo.lock') }}
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock') }}
           restore-keys: |
             cargo-${{ runner.os }}-${{ runner.arch }}-
       - name: Test
+        if: runner.os != 'Windows'
         run: cargo test --locked
       - name: Build
+        if: runner.os != 'Windows'
         run: cargo build --locked
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.22.2 --locked
       - name: Audit dependencies
+        if: runner.os != 'Windows'
+        run: cargo audit
+      - name: Workspace tests
+        working-directory: .
+        run: cargo gate-test
+      - name: Workspace audit
+        working-directory: .
+        run: cargo audit
+
+  # Lint gates for the workspace (not required checks).
+  lint-rust:
+    name: lint (rust, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-22.04, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Rust toolchain
+        shell: bash
         run: |
-          cargo install cargo-audit --version 0.22.2 --locked
-          cargo audit
+          rustup toolchain install
+          rustc --version
+          rustc --version | grep -qF 'rustc 1.100.1 '
+          cargo --version
+      - run: cargo gate-fmt
+      - run: cargo gate-clippy
+      - run: cargo gate-clippy-fakes
+      # No --all-targets: a dev-dependency would turn test-fakes on and hide the build without them.
+      - name: Clippy without test fakes
+        run: cargo clippy --workspace --locked -- -D warnings
+      - run: cargo gate-doc
+        env:
+          RUSTDOCFLAGS: -D warnings
+      # The diff against the empty tree checks every line of the new paths for whitespace errors.
+      - name: Whitespace
+        if: runner.os == 'Linux'
+        run: >-
+          git diff --check 4b825dc642cb6eb9a060e54bf8d69288fbee4904 HEAD --
+          crates ui Cargo.toml rust-toolchain.toml rustfmt.toml clippy.toml biome.json .editorconfig .gitattributes .cargo
+
+  # Biome over ui/ with the pinned standalone binary (no npm): a download with another SHA-256 fails the step.
+  lint-ui:
+    name: lint (ui, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-22.04, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Biome (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/biome" 'https://github.com/biomejs/biome/releases/download/@biomejs/biome@2.6.11/biome-darwin-arm64'
+          echo "d8242c51befc5685867cf6d103455e67a54a3de203f2287887806a95352f3f2b  $RUNNER_TEMP/biome" | shasum -a 256 -c -
+          chmod +x "$RUNNER_TEMP/biome"
+          "$RUNNER_TEMP/biome" ci --error-on-warnings ui/
+      - name: Biome (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/biome" 'https://github.com/biomejs/biome/releases/download/@biomejs/biome@2.6.11/biome-linux-x64'
+          echo "c94c3ec02725db5bbeef2904990238f0321e8ba7c6a9f98b94f294719b0d3173  $RUNNER_TEMP/biome" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/biome"
+          "$RUNNER_TEMP/biome" ci --error-on-warnings ui/
+      - name: Biome (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $biome = Join-Path $env:RUNNER_TEMP 'biome.exe'
+          curl.exe -fsSL -o $biome 'https://github.com/biomejs/biome/releases/download/@biomejs/biome@2.6.11/biome-win32-x64.exe'
+          if ($LASTEXITCODE -ne 0) { throw "biome download failed (curl exit $LASTEXITCODE)" }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $biome).Hash
+          if ($hash -ne 'e9d5bfdb7fbcad553b1b3633b2001c6bba7d0c231c59618aaca8e749d3b7eb07') { throw "biome SHA-256 mismatch: $hash" }
+          & $biome ci --error-on-warnings ui/
 
   # Linux proof for the Node side: tests, ps lstart, the serve --app handshake and tmux (private server), in a throwaway HOME.
   linux-verify:
@@ -140,10 +229,11 @@ jobs:
             xauth \
             dbus-x11
       - name: Rust toolchain
+        shell: bash
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install
           rustc --version
+          rustc --version | grep -qF 'rustc 1.100.1 '
           cargo --version
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
