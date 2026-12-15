@@ -1,11 +1,11 @@
-//! Tests of the host lock. Unix-only cases (links, modes, hard links) are marked; the Windows
-//! build runs the rest in CI.
+//! Tests of the host lock. Links run on both OSes; modes and hard links are Unix-only and are
+//! marked. The Windows build runs its share in CI.
 
 use std::fs;
 use std::io;
 
 use super::FileLock;
-use crate::private_fs::tests::{me, not_me};
+use crate::private_fs::tests::{link_to_file, me, not_me};
 use crate::private_fs::{FsError, file_identity};
 use crate::testing::TempDir;
 
@@ -72,14 +72,13 @@ fn pos_existing_own_lock_file_with_loose_mode_is_tightened() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn neg_lock_file_is_a_symlink() {
     let tmp = TempDir::new().unwrap();
     let real = tmp.path().join("real");
     fs::write(&real, b"").unwrap();
     let link = tmp.path().join("host.lock");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
+    link_to_file(&real, &link);
     assert!(matches!(
         FileLock::try_acquire(&link, &me()),
         Err(FsError::Link)
@@ -88,7 +87,7 @@ fn neg_lock_file_is_a_symlink() {
     assert!(FileLock::try_acquire(&real, &me()).unwrap().is_some());
     // A link that leads nowhere is refused too, and creates nothing.
     let dangling = tmp.path().join("dangling.lock");
-    std::os::unix::fs::symlink(tmp.path().join("nowhere"), &dangling).unwrap();
+    link_to_file(&tmp.path().join("nowhere"), &dangling);
     assert!(matches!(
         FileLock::try_acquire(&dangling, &me()),
         Err(FsError::Link)

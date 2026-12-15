@@ -1,5 +1,9 @@
-//! Tests of the private folder and file operations. Unix-only cases (links, modes, FIFOs, hard
-//! links) are marked; the Windows build runs the rest in CI.
+//! Tests of the private folder and file operations. Links run on both OSes. Modes, FIFOs, sockets
+//! and hard links are Unix-only and are marked; the DACL tests are Windows-only and read the
+//! folder's and the file's DACL back (`dacl`). The Windows build runs its share in CI.
+
+#[cfg(windows)]
+mod dacl;
 
 use std::fs;
 use std::io::{self, Read};
@@ -62,6 +66,74 @@ fn make_fifo(path: &Path) {
     assert!(status.success());
 }
 
+/// Fails the test because a link could not be made. Never a reason to skip: a test that skips
+/// its link would pass without checking anything.
+fn link_failed(link: &Path, error: &io::Error) -> ! {
+    panic!(
+        "cannot make a link at {link:?}: {error}. Windows needs the right to create symbolic \
+         links (an elevated shell or developer mode); CI runners have it."
+    );
+}
+
+/// Makes `link`, a link that leads to the file `target`, which need not exist.
+pub(crate) fn link_to_file(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(target, link);
+    made.unwrap_or_else(|e| link_failed(link, &e));
+}
+
+/// Makes `link`, a link that leads to the folder `target`, which need not exist.
+pub(crate) fn link_to_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(target, link);
+    made.unwrap_or_else(|e| link_failed(link, &e));
+}
+
+/// Makes a folder that is not private: mode 0755 on Unix, the DACL it inherits on Windows.
+fn make_loose_dir(path: &Path) {
+    #[cfg(unix)]
+    make_dir_with_mode(path, 0o755);
+    #[cfg(windows)]
+    fs::create_dir(path).unwrap();
+}
+
+/// The folder is still as [`make_loose_dir`] made it: nothing changed it.
+fn assert_still_loose(path: &Path) {
+    #[cfg(unix)]
+    assert_eq!(mode_of(path), 0o755);
+    #[cfg(windows)]
+    assert!(!dacl::dacl_of(path).unwrap().protected);
+}
+
+/// The SID of the current user.
+#[cfg(windows)]
+fn my_sid() -> String {
+    let Owner::Sid(sid) = me() else {
+        panic!("the current owner is not a SID");
+    };
+    sid
+}
+
+/// The folder's DACL is what a private folder has: protected, with one allow entry that gives the
+/// user everything and is inherited by the files and folders made in it.
+#[cfg(windows)]
+fn assert_user_only_dir(dir: &Path) {
+    let want = dacl::Dacl {
+        protected: true,
+        aces: vec![dacl::Ace {
+            allow: true,
+            sid: my_sid(),
+            mask: dacl::FULL_CONTROL,
+            flags: dacl::CONTAINER_INHERIT | dacl::OBJECT_INHERIT,
+        }],
+    };
+    assert_eq!(dacl::dacl_of(dir).unwrap(), want);
+}
+
 // --- FsError -----------------------------------------------------------------------------------
 
 #[test]
@@ -94,8 +166,47 @@ fn pos_dir_is_created_0700() {
         assert_eq!(mode_of(&dir), 0o700);
         assert_eq!(mode_of(&tmp.path().join("a")), 0o700);
     }
+    #[cfg(windows)]
+    assert_user_only_dir(&dir);
     // A second call finds it ready and changes nothing.
     ensure_private_dir(&dir, &me()).unwrap();
+    #[cfg(windows)]
+    assert_user_only_dir(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn pos_own_dir_with_an_inherited_dacl_is_made_user_only() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("d");
+    fs::create_dir(&dir).unwrap();
+    // A new folder takes its parent's entries and is not protected, so what follows is a change.
+    assert!(!dacl::dacl_of(&dir).unwrap().protected);
+    ensure_private_dir(&dir, &me()).unwrap();
+    assert_user_only_dir(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn pos_a_written_file_gets_only_the_inherited_user_entry() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("d");
+    ensure_private_dir(&dir, &me()).unwrap();
+    // The first write makes the file, the second replaces it: both must end with the same DACL.
+    for content in [&b"one"[..], &b"two"[..]] {
+        write_private_atomic(&dir, "host.json", content, &me()).unwrap();
+        let got = dacl::dacl_of(&dir.join("host.json")).unwrap();
+        assert!(!got.protected, "the file takes its entries from the folder");
+        assert_eq!(got.aces.len(), 1, "{got:?}");
+        let ace = &got.aces[0];
+        assert!(ace.allow, "{got:?}");
+        assert_eq!(ace.sid, my_sid());
+        assert_eq!(ace.mask, dacl::FULL_CONTROL);
+        assert_ne!(ace.flags & dacl::INHERITED, 0, "{got:?}");
+    }
+    assert_eq!(names_in(&dir), ["host.json"]);
+    // The folder keeps its own DACL through the writes.
+    assert_user_only_dir(&dir);
 }
 
 #[cfg(unix)]
@@ -109,20 +220,19 @@ fn pos_own_dir_with_loose_mode_is_tightened_to_0700() {
     assert_eq!(mode_of(&dir), 0o700);
 }
 
-#[cfg(unix)]
 #[test]
 fn neg_dir_is_a_symlink() {
     let tmp = TempDir::new().unwrap();
     let real = tmp.path().join("real");
-    make_dir_with_mode(&real, 0o755);
+    make_loose_dir(&real);
     let link = tmp.path().join("link");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
+    link_to_dir(&real, &link);
     assert_eq!(ensure_private_dir(&link, &me()), Err(FsError::Link));
     // Nothing was changed through the link.
-    assert_eq!(mode_of(&real), 0o755);
+    assert_still_loose(&real);
     // A link that leads nowhere is refused the same way.
     let dangling = tmp.path().join("dangling");
-    std::os::unix::fs::symlink(tmp.path().join("nowhere"), &dangling).unwrap();
+    link_to_dir(&tmp.path().join("nowhere"), &dangling);
     assert_eq!(ensure_private_dir(&dangling, &me()), Err(FsError::Link));
     assert!(!tmp.path().join("nowhere").exists());
 }
@@ -217,12 +327,11 @@ fn neg_atomic_write_refuses_names_that_are_not_one_plain_component() {
     assert_eq!(names_in(tmp.path()), Vec::<String>::new());
 }
 
-#[cfg(unix)]
 #[test]
 fn neg_atomic_write_onto_a_symlink() {
     let tmp = TempDir::new().unwrap();
     fs::write(tmp.path().join("real"), b"keep").unwrap();
-    std::os::unix::fs::symlink(tmp.path().join("real"), tmp.path().join("t")).unwrap();
+    link_to_file(&tmp.path().join("real"), &tmp.path().join("t"));
     let got = write_private_atomic(tmp.path(), "t", b"x", &me());
     assert_eq!(got, Err(FsError::Link));
     assert_eq!(fs::read(tmp.path().join("real")).unwrap(), b"keep");
@@ -262,14 +371,13 @@ fn neg_atomic_write_into_a_dir_of_another_owner() {
     assert_eq!(names_in(tmp.path()), Vec::<String>::new());
 }
 
-#[cfg(unix)]
 #[test]
 fn neg_atomic_write_into_a_symlinked_dir() {
     let tmp = TempDir::new().unwrap();
     let real = tmp.path().join("real");
     fs::create_dir(&real).unwrap();
     let link = tmp.path().join("link");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
+    link_to_dir(&real, &link);
     let got = write_private_atomic(&link, "f", b"x", &me());
     assert_eq!(got, Err(FsError::Link));
     assert_eq!(names_in(&real), Vec::<String>::new());
@@ -427,17 +535,21 @@ fn neg_bounded_read_gives_up_on_a_failing_source() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn neg_bounded_read_refuses_a_link() {
     let tmp = TempDir::new().unwrap();
     fs::write(tmp.path().join("real"), b"secret").unwrap();
     let link = tmp.path().join("link");
-    std::os::unix::fs::symlink(tmp.path().join("real"), &link).unwrap();
+    link_to_file(&tmp.path().join("real"), &link);
     assert_eq!(read_via(&link, 100), Err(FsError::Link));
     let dangling = tmp.path().join("dangling");
-    std::os::unix::fs::symlink(tmp.path().join("nowhere"), &dangling).unwrap();
+    link_to_file(&tmp.path().join("nowhere"), &dangling);
     assert_eq!(read_via(&dangling, 100), Err(FsError::Link));
+    // A link to a folder is a link, not a folder.
+    fs::create_dir(tmp.path().join("realdir")).unwrap();
+    let dir_link = tmp.path().join("dirlink");
+    link_to_dir(&tmp.path().join("realdir"), &dir_link);
+    assert_eq!(read_via(&dir_link, 100), Err(FsError::Link));
 }
 
 #[cfg(unix)]
@@ -509,14 +621,18 @@ fn pos_file_identity_of_a_socket_file() {
     assert_eq!(file_identity(&path).unwrap(), file_identity(&path).unwrap());
 }
 
-#[cfg(unix)]
 #[test]
 fn neg_file_identity_of_a_link_is_refused() {
     let tmp = TempDir::new().unwrap();
     fs::write(tmp.path().join("real"), b"1").unwrap();
     let link = tmp.path().join("link");
-    std::os::unix::fs::symlink(tmp.path().join("real"), &link).unwrap();
+    link_to_file(&tmp.path().join("real"), &link);
     assert_eq!(file_identity(&link), Err(FsError::Link));
+    // So is a link to a folder.
+    fs::create_dir(tmp.path().join("realdir")).unwrap();
+    let dir_link = tmp.path().join("dirlink");
+    link_to_dir(&tmp.path().join("realdir"), &dir_link);
+    assert_eq!(file_identity(&dir_link), Err(FsError::Link));
 }
 
 #[test]
