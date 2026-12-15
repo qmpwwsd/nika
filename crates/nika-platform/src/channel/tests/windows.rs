@@ -9,17 +9,12 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
-use std::ptr;
 
-use ::windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
-use ::windows::Win32::Security::Authorization::{
-    GetSecurityInfo, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SE_OBJECT_TYPE,
-};
+use ::windows::Win32::Foundation::HANDLE;
+use ::windows::Win32::Security::Authorization::SE_KERNEL_OBJECT;
 use ::windows::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
-    GetSecurityDescriptorControl, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, RevertToSelf,
-    SE_DACL_PROTECTED, SECURITY_IMPERSONATION_LEVEL, SecurityIdentification, TOKEN_QUERY,
-    TokenImpersonationLevel,
+    GetTokenInformation, RevertToSelf, SECURITY_IMPERSONATION_LEVEL, SecurityIdentification,
+    TOKEN_QUERY, TokenImpersonationLevel,
 };
 use ::windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED};
 use ::windows::Win32::System::Pipes::{
@@ -32,6 +27,7 @@ use super::{ChannelError, Conn, Endpoint, Listener, me};
 use crate::channel::windows as sys;
 use crate::channel::{bind_pipe_with_fallback, resolve_pipe_name};
 use crate::private_fs::ensure_private_dir;
+use crate::private_fs::tests::dacl::{Dacl, dacl_of, dacl_of_handle};
 use crate::private_fs::tests::link_to_file;
 use crate::rand::random_bytes;
 use crate::testing::TempDir;
@@ -58,6 +54,15 @@ fn handle_of(conn: &Conn) -> HANDLE {
     HANDLE(conn.0.handle.as_raw_handle())
 }
 
+/// What a DACL says about who may use the object: each entry as (allow, SID). The masks and the
+/// inheritance flags of an entry are the ACL builder's own business and are not looked at here.
+fn who(dacl: &Dacl) -> Vec<(bool, &str)> {
+    dacl.aces
+        .iter()
+        .map(|ace| (ace.allow, ace.sid.as_str()))
+        .collect()
+}
+
 /// A name is the base, a dash and 16 lowercase hex digits.
 fn is_suffixed(base: &str, name: &str) -> bool {
     name.strip_prefix(base)
@@ -81,9 +86,8 @@ fn pos_s19_squatted_pipe_name_gets_suffix_and_clients_find_it() {
     let Owner::Sid(sid) = me() else {
         unreachable!("a Windows owner is a SID")
     };
-    let file_handle = fs::OpenOptions::new().read(true).open(&file).unwrap();
-    let dacl = dacl_of(HANDLE(file_handle.as_raw_handle()), SE_FILE_OBJECT).unwrap();
-    assert_eq!(dacl.entries, [Entry { allow: true, sid }]);
+    let dacl = dacl_of(&file).unwrap();
+    assert_eq!(who(&dacl), [(true, sid.as_str())]);
     // A client resolves the name and reaches the listener that bound it, not the squatter.
     assert_eq!(resolve_pipe_name(&base, &run, &me()), name);
     let mut client = Conn::connect(&Endpoint::Pipe(resolve_pipe_name(&base, &run, &me()))).unwrap();
@@ -163,7 +167,7 @@ fn neg_a_taken_pipe_name_cannot_be_bound_again() {
 #[test]
 fn neg_a_name_that_is_not_a_pipe_name_is_refused() {
     for name in [
-        r"C:\Users\someone\file".to_owned(),
+        r"C:\Windows\file".to_owned(),
         r"\\.\pipe\".to_owned(),
         "nika".to_owned(),
         format!("{}\0", test_pipe_name()),
@@ -243,14 +247,14 @@ fn pos_pipe_dacl_is_user_only() {
     let listener = Listener::bind(&endpoint).unwrap();
     let _client = Conn::connect(&endpoint).unwrap();
     let accepted = listener.accept().unwrap();
-    let dacl = dacl_of(handle_of(&accepted.conn), SE_KERNEL_OBJECT).unwrap();
+    let dacl = dacl_of_handle(handle_of(&accepted.conn), SE_KERNEL_OBJECT).unwrap();
     let Owner::Sid(sid) = me() else {
         unreachable!("a Windows owner is a SID")
     };
     // One entry that allows the user, and nothing inherited from anywhere: the masks and the
     // inheritance flags of the entry are the ACL builder's own business.
     assert!(dacl.protected);
-    assert_eq!(dacl.entries, [Entry { allow: true, sid }]);
+    assert_eq!(who(&dacl), [(true, sid.as_str())]);
 }
 
 #[test]
@@ -310,111 +314,4 @@ fn thread_token_level() -> io::Result<SECURITY_IMPERSONATION_LEVEL> {
         )
     }?;
     Ok(level)
-}
-
-/// One entry of a DACL.
-#[derive(Debug, PartialEq, Eq)]
-struct Entry {
-    /// An allow entry (a deny entry is `false`).
-    allow: bool,
-    /// Who it is for, as `S-1-…`.
-    sid: String,
-}
-
-/// A DACL, read back.
-#[derive(Debug)]
-struct Dacl {
-    /// The DACL takes nothing from a parent (`SE_DACL_PROTECTED`).
-    protected: bool,
-    entries: Vec<Entry>,
-}
-
-/// The DACL of the object `handle` names, read back from the OS. The handle needs `READ_CONTROL`.
-#[allow(
-    unsafe_code,
-    reason = "the DACL is read through a Win32 call and the descriptor it allocates is freed here"
-)]
-fn dacl_of(handle: HANDLE, kind: SE_OBJECT_TYPE) -> io::Result<Dacl> {
-    let mut acl: *mut ACL = ptr::null_mut();
-    let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: `handle` is open for the call, and both out pointers are live.
-    unsafe {
-        GetSecurityInfo(
-            handle,
-            kind,
-            DACL_SECURITY_INFORMATION,
-            None,
-            None,
-            Some(&raw mut acl),
-            None,
-            Some(&raw mut descriptor),
-        )
-    }
-    .ok()?;
-    let dacl = read_dacl(acl, descriptor);
-    // SAFETY: the descriptor was allocated by the call above, the ACL points into it and has been
-    // copied out, and the descriptor is freed only here.
-    let _ = unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
-    dacl
-}
-
-/// The ACE type of an access-allowed entry, and of an access-denied entry (same layout).
-const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
-const ACCESS_DENIED_ACE_TYPE: u8 = 1;
-
-#[allow(
-    unsafe_code,
-    reason = "the ACL belongs to the descriptor GetSecurityInfo allocated and is read through raw pointers"
-)]
-fn read_dacl(acl: *mut ACL, descriptor: PSECURITY_DESCRIPTOR) -> io::Result<Dacl> {
-    if acl.is_null() {
-        return Err(io::Error::other(
-            "the object has no DACL, which gives everybody access",
-        ));
-    }
-    let mut control = 0_u16;
-    let mut revision = 0_u32;
-    // SAFETY: `descriptor` came from GetSecurityInfo and is not freed yet; both out pointers are
-    // live.
-    unsafe { GetSecurityDescriptorControl(descriptor, &raw mut control, &raw mut revision) }?;
-    // SAFETY: `acl` is not null and points into `descriptor`, which is not freed yet.
-    let count = u32::from(unsafe { (*acl).AceCount });
-    let mut entries = Vec::new();
-    for index in 0..count {
-        let mut ace: *mut c_void = ptr::null_mut();
-        // SAFETY: `index` is below the entry count of this ACL, and `ace` is a live out pointer.
-        unsafe { GetAce(acl, index, &raw mut ace) }?;
-        entries.push(read_entry(ace.cast_const())?);
-    }
-    Ok(Dacl {
-        protected: control & SE_DACL_PROTECTED.0 != 0,
-        entries,
-    })
-}
-
-#[allow(
-    unsafe_code,
-    reason = "an ACE is read through the pointer GetAce returned"
-)]
-fn read_entry(ace: *const c_void) -> io::Result<Entry> {
-    // SAFETY: GetAce returned `ace`, which points at an entry inside the descriptor; every entry
-    // starts with a header.
-    let header = unsafe { *ace.cast::<ACE_HEADER>() };
-    let allow = match header.AceType {
-        ACCESS_ALLOWED_ACE_TYPE => true,
-        ACCESS_DENIED_ACE_TYPE => false,
-        other => {
-            return Err(io::Error::other(format!(
-                "an ACE of type {other}, which the tests do not read"
-            )));
-        }
-    };
-    let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
-    // SAFETY: an allowed and a denied entry share one layout, the header, the mask and then the
-    // SID, which starts at `SidStart`; the entry is inside the descriptor, which is not freed yet.
-    let sid = unsafe { PSID((&raw const (*ace).SidStart).cast_mut().cast::<c_void>()) };
-    Ok(Entry {
-        allow,
-        sid: crate::user::win::sid_to_string(sid)?,
-    })
 }

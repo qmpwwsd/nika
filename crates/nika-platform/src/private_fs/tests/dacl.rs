@@ -11,7 +11,7 @@ use std::path::Path;
 use std::ptr;
 
 use ::windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
-use ::windows::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+use ::windows::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SE_OBJECT_TYPE};
 use ::windows::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
     GetSecurityDescriptorControl, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
@@ -62,23 +62,30 @@ pub(crate) struct Dacl {
 ///
 /// A missing DACL, which gives everybody access, is an error, and so is an entry of a type other
 /// than allow or deny: the tests would not know what to make of it.
-#[allow(
-    unsafe_code,
-    reason = "the DACL is read through a Win32 call and the descriptor it allocates is freed here"
-)]
 pub(crate) fn dacl_of(path: &Path) -> io::Result<Dacl> {
     let file = OpenOptions::new()
         .access_mode((FILE_READ_ATTRIBUTES | READ_CONTROL).0)
         .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
         .open(path)?;
+    dacl_of_handle(HANDLE(file.as_raw_handle()), SE_FILE_OBJECT)
+}
+
+/// The DACL of the object that the open `handle` names, which is of type `kind` (a file or a
+/// folder, `SE_FILE_OBJECT`; a pipe, `SE_KERNEL_OBJECT`). The handle needs `READ_CONTROL` and the
+/// caller keeps it open for the call. The same errors as [`dacl_of`].
+#[allow(
+    unsafe_code,
+    reason = "the DACL is read through a Win32 call and the descriptor it allocates is freed here"
+)]
+pub(crate) fn dacl_of_handle(handle: HANDLE, kind: SE_OBJECT_TYPE) -> io::Result<Dacl> {
     let mut acl: *mut ACL = ptr::null_mut();
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: the handle is borrowed from `file`, which stays open for the call and was opened
-    // with READ_CONTROL, and both out pointers are live.
+    // SAFETY: the caller keeps `handle` open for the call and it has READ_CONTROL, and both out
+    // pointers are live.
     unsafe {
         GetSecurityInfo(
-            HANDLE(file.as_raw_handle()),
-            SE_FILE_OBJECT,
+            handle,
+            kind,
             DACL_SECURITY_INFORMATION,
             None,
             None,

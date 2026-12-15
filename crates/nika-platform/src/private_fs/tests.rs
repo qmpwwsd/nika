@@ -3,7 +3,7 @@
 //! folder's and the file's DACL back (`dacl`). The Windows build runs its share in CI.
 
 #[cfg(windows)]
-mod dacl;
+pub(crate) mod dacl;
 
 use std::fs;
 use std::io::{self, Read};

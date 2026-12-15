@@ -26,10 +26,8 @@ use std::time::{Duration, Instant};
 use ::windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_DATA,
     ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_SEM_TIMEOUT,
-    GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
-    WIN32_ERROR,
+    GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
 };
-use ::windows::Win32::Security::Authorization::ConvertStringSidToSidW;
 use ::windows::Win32::Security::{
     ACL, InitializeSecurityDescriptor, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
     SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SetSecurityDescriptorControl,
@@ -53,7 +51,7 @@ use ::windows::Win32::System::Threading::{
 use ::windows::core::PCWSTR;
 
 use super::{Accepted, ChannelError, Conn as PublicConn, PeerCred, wait_millis};
-use crate::private_fs::user_only_acl;
+use crate::private_fs::{user_only_acl, with_sid};
 use crate::user::{Owner, win};
 
 /// Every pipe name starts with this, so a name can never reach a file.
@@ -521,25 +519,11 @@ fn create_instance(name: &[u16], sid: &str, first: bool) -> io::Result<OwnedHand
 /// Runs `f` with security attributes whose descriptor has a protected DACL with one entry: full
 /// access for the user `sid_text` (a SID in its string form). The SID, the ACL and the descriptor
 /// live until `f` returns.
-#[allow(
-    unsafe_code,
-    reason = "the user's SID is made from its string form and freed after use"
-)]
 fn with_user_only_security<T>(
     sid_text: &str,
     f: impl FnOnce(&SECURITY_ATTRIBUTES) -> io::Result<T>,
 ) -> io::Result<T> {
-    let wide: Vec<u16> = sid_text.encode_utf16().chain(iter::once(0)).collect();
-    let mut sid = PSID::default();
-    // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call, and `sid` is a
-    // live out pointer.
-    unsafe { ConvertStringSidToSidW(PCWSTR(wide.as_ptr()), &raw mut sid) }
-        .map_err(io::Error::from)?;
-    let result = with_security_of_sid(sid, f);
-    // SAFETY: the SID was allocated by the call above and is freed only here. A failed free
-    // leaks one small block, so the result is dropped.
-    let _ = unsafe { LocalFree(Some(HLOCAL(sid.0))) };
-    result
+    with_sid(sid_text, |sid| with_security_of_sid(sid, f))
 }
 
 /// The part of [`with_user_only_security`] that needs the SID.

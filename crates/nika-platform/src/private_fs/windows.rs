@@ -142,25 +142,31 @@ fn owner_sid_of(file: &File) -> io::Result<String> {
     sid
 }
 
-#[allow(
-    unsafe_code,
-    reason = "the user's SID is made from its string form and freed after the DACL is set"
-)]
 fn grant_user_only(dir: &File, owner: &Owner) -> Result<(), FsError> {
     let Owner::Sid(text) = owner else {
         return Err(FsError::ForeignOwner);
     };
+    Ok(with_sid(text, |sid| set_user_only_dacl(dir, sid))?)
+}
+
+/// Runs `f` with the SID that `text` names (a SID in its string form, `S-1-…`) and frees the SID
+/// when `f` returns, so the `PSID` must not be kept past `f`.
+#[allow(
+    unsafe_code,
+    reason = "a SID is made from its string form and freed after use"
+)]
+pub(crate) fn with_sid<T>(text: &str, f: impl FnOnce(PSID) -> io::Result<T>) -> io::Result<T> {
     let wide: Vec<u16> = text.encode_utf16().chain(iter::once(0)).collect();
     let mut sid = PSID::default();
     // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call, and `sid` is a
     // live out pointer.
     unsafe { ConvertStringSidToSidW(PCWSTR(wide.as_ptr()), &raw mut sid) }
         .map_err(io::Error::from)?;
-    let set = set_user_only_dacl(dir, sid);
+    let result = f(sid);
     // SAFETY: the SID was allocated by the call above and is freed only here. A failed free
     // leaks one small block, so the result is dropped.
     let _ = unsafe { LocalFree(Some(HLOCAL(sid.0))) };
-    Ok(set?)
+    result
 }
 
 /// Replaces the DACL of `dir` with one that gives `sid` all access, to the folder and to what is

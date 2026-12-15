@@ -23,10 +23,10 @@ use self::unix as sys;
 #[cfg(windows)]
 use self::windows as sys;
 
-/// The ACL with one entry, full access for a user, that a user-only object gets; the channel's
-/// pipe is made with it too.
+/// The ACL with one entry, full access for a user, that a user-only object gets, and the helper
+/// that makes a SID from its text for the time of a call; the channel's pipe is made with both.
 #[cfg(windows)]
-pub(crate) use self::windows::user_only_acl;
+pub(crate) use self::windows::{user_only_acl, with_sid};
 
 /// How often a temp file name is drawn again when it is taken.
 const TEMP_TRIES: u32 = 8;
