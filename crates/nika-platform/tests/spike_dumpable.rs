@@ -22,32 +22,61 @@ fn spike_child() {
     }
 }
 
+/// Measures every probe from both prober roles against one H. Each row is printed the moment it
+/// is known (`--nocapture` shows it live), so a later failure cannot take it back. A harness
+/// error (H does not start, a probe times out, a pipe closes) becomes a row ending in
+/// `harness error: <text>` and is counted; the loops go on.
 #[cfg(target_os = "linux")]
-#[test]
-fn spike_table_linux() {
-    let mut lines = vec![
-        "== spike_dumpable: what a non-dumpable host hides (Linux) ==".to_owned(),
-        format!("yama ptrace_scope: {}", yama_scope()),
-        format!("euid is 0: {}", if euid_is_root() { "yes" } else { "no" }),
-        "probe | from | H dumpable | ok or errno".to_owned(),
-    ];
-    let mut dumpable_exe = Vec::new();
-    for dumpable in [Dumpable::Yes, Dumpable::No] {
-        let mut holder = Holder::start(dumpable).unwrap();
-        for from in [Role::Sibling, Role::Descendant] {
-            for &probe in Probe::ALL {
-                let answer = holder.probe(from, probe).unwrap();
-                lines.push(holder.row(probe, from, &answer));
-                if dumpable == Dumpable::Yes && matches!(probe, Probe::Exe | Probe::Environ) {
-                    dumpable_exe.push((from, probe, answer));
+fn measure(
+    dumpable: Dumpable,
+    harness_errors: &mut u32,
+    controls: &mut Vec<(Role, Probe, Answer)>,
+) {
+    let mut holder = Holder::start(dumpable);
+    for from in [Role::Sibling, Role::Descendant] {
+        for &probe in Probe::ALL {
+            let measured = match &mut holder {
+                Ok(holder) => holder.probe(from, probe),
+                Err(why) => Err(format!("holder start failed: {why}")),
+            };
+            // H's own read-back when it started, else what was asked for.
+            let state = holder.as_ref().map_or(dumpable.state(), Holder::dumpable);
+            match measured {
+                Ok(answer) => {
+                    println!("{}", harness::row(probe, from, state, answer.text()));
+                    if dumpable == Dumpable::Yes && matches!(probe, Probe::Exe | Probe::Environ) {
+                        controls.push((from, probe, answer));
+                    }
+                }
+                Err(why) => {
+                    *harness_errors += 1;
+                    let result = format!("harness error: {why}");
+                    println!("{}", harness::row(probe, from, state, &result));
                 }
             }
         }
     }
-    println!("{}", lines.join("\n"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn spike_table_linux() {
+    println!("== spike_dumpable: what a non-dumpable host hides (Linux) ==");
+    println!("yama ptrace_scope: {}", yama_scope());
+    println!("euid is 0: {}", if euid_is_root() { "yes" } else { "no" });
+    println!("probe | from | H dumpable | ok or errno");
+    let mut harness_errors = 0;
+    let mut controls = Vec::new();
+    for dumpable in [Dumpable::Yes, Dumpable::No] {
+        measure(dumpable, &mut harness_errors, &mut controls);
+    }
+    assert_eq!(
+        harness_errors, 0,
+        "{harness_errors} rows are harness errors; the rows above show which"
+    );
     // Positive control: reads of a dumpable same-user process are not limited by Yama, so every
     // one of these must be `ok`. If not, the harness measures nothing (wrong pid, no /proc).
-    for (from, probe, answer) in dumpable_exe {
+    for (from, probe, answer) in controls {
         assert_eq!(
             answer,
             Answer::Ok,
@@ -58,17 +87,35 @@ fn spike_table_linux() {
     }
 }
 
-/// The S3 claim itself: if this fails, stop; the S3 plan is wrong.
+/// The S3 claim as the brief states it: `environ` and `pidfd_getfd` of a non-dumpable H are
+/// blocked from a descendant. If this fails, stop: the S3 plan is wrong.
+///
+/// Only the `Environ` assertion shows the non-dumpable effect, because its positive control
+/// below proves the same probe opens on a dumpable H. Under Yama >= 1, `pidfd_getfd` from a
+/// descendant is refused for a dumpable H too (a descendant is not an ancestor of H), so that
+/// assertion holds with or without `PR_SET_DUMPABLE`. The rows of `spike_table_linux` are the
+/// evidence for the pick.
+///
+/// As root (`CAP_SYS_PTRACE`) the claim does not hold; it is about a normal user, so the test
+/// prints a notice and returns.
 #[cfg(target_os = "linux")]
 #[test]
 fn spike_non_dumpable_blocks_descendant_reads() {
+    if euid_is_root() {
+        println!(
+            "spike_non_dumpable_blocks_descendant_reads: skipped, euid is 0 (root has \
+             CAP_SYS_PTRACE; the claim is about a normal user)"
+        );
+        return;
+    }
     let mut hidden = Holder::start(Dumpable::No).unwrap();
     for probe in [Probe::Environ, Probe::PidfdGetfd] {
         let answer = hidden.probe(Role::Descendant, probe).unwrap();
         // A permission errno, not ESRCH or ENOSYS: the probe must have reached the host.
         assert!(
             answer.is_permission_denied(),
-            "{} from a descendant of a non-dumpable H answered {}",
+            "{} should be blocked from a descendant of a non-dumpable H by a permission errno, \
+             but answered {}",
             probe.name(),
             answer.text()
         );
@@ -86,7 +133,15 @@ fn spike_non_dumpable_blocks_descendant_reads() {
 fn spike_proc_pidpath_reads_a_sibling() {
     let mut holder = Holder::start(Dumpable::Yes).unwrap();
     let answer = holder.probe(Role::Sibling, Probe::Pidpath).unwrap();
-    println!("{}", holder.row(Probe::Pidpath, Role::Sibling, &answer));
+    println!(
+        "{}",
+        harness::row(
+            Probe::Pidpath,
+            Role::Sibling,
+            holder.dumpable(),
+            answer.text()
+        )
+    );
     assert_eq!(answer, Answer::Ok);
 }
 
@@ -95,7 +150,15 @@ fn spike_proc_pidpath_reads_a_sibling() {
 fn spike_proc_pidpath_reads_a_descendant() {
     let mut holder = Holder::start(Dumpable::Yes).unwrap();
     let answer = holder.probe(Role::Descendant, Probe::Pidpath).unwrap();
-    println!("{}", holder.row(Probe::Pidpath, Role::Descendant, &answer));
+    println!(
+        "{}",
+        harness::row(
+            Probe::Pidpath,
+            Role::Descendant,
+            holder.dumpable(),
+            answer.text()
+        )
+    );
     assert_eq!(answer, Answer::Ok);
 }
 
@@ -186,7 +249,7 @@ mod harness {
         }
 
         /// What the holder reads back about itself once the setting took effect.
-        fn state(self) -> &'static str {
+        pub(crate) fn state(self) -> &'static str {
             match self {
                 Self::Yes => "yes",
                 Self::No => "no",
@@ -410,6 +473,9 @@ mod harness {
         fd: i32,
         /// The dumpable state H read back about itself (`yes`, `no`, or `n/a` off Linux).
         dumpable: String,
+        /// Set when a descendant probe failed in the harness: H's answer line may still arrive
+        /// later and would be taken for the answer to a later probe, so none is asked again.
+        descendant_broken: bool,
     }
 
     impl Holder {
@@ -437,7 +503,13 @@ mod harness {
                 pid,
                 fd,
                 dumpable: (*state).to_owned(),
+                descendant_broken: false,
             })
+        }
+
+        /// The dumpable state H read back about itself.
+        pub(crate) fn dumpable(&self) -> &str {
+            &self.dumpable
         }
 
         /// Runs `probe` from a prober that stands as `from` to H.
@@ -451,23 +523,30 @@ mod harness {
                     text
                 }
                 Role::Descendant => {
-                    self.proc.send(probe.id())?;
-                    self.proc.expect("RESULT")?
+                    if self.descendant_broken {
+                        return Err("the descendant channel of this H failed earlier".to_owned());
+                    }
+                    let asked = self
+                        .proc
+                        .send(probe.id())
+                        .and_then(|()| self.proc.expect("RESULT"));
+                    self.descendant_broken = asked.is_err();
+                    asked?
                 }
             };
             Ok(Answer::parse(&text))
         }
+    }
 
-        /// One table row: `probe | from | H dumpable | ok or errno`.
-        pub(crate) fn row(&self, probe: Probe, from: Role, answer: &Answer) -> String {
-            format!(
-                "{} | {} | {} | {}",
-                probe.name(),
-                from.name(),
-                self.dumpable,
-                answer.text()
-            )
-        }
+    /// One table row: `probe | from | H dumpable | result`.
+    pub(crate) fn row(probe: Probe, from: Role, dumpable: &str, result: &str) -> String {
+        format!(
+            "{} | {} | {} | {}",
+            probe.name(),
+            from.name(),
+            dumpable,
+            result
+        )
     }
 
     /// Runs the helper `role` (see `Proc::spawn`): `holder:<dumpable|nondumpable>` or
