@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Design variants and mock data are scanned too: they must use synthetic paths like `~/projects/demo`.
-const EXCLUDE_DIRS = new Set(['.git', 'node_modules', path.join('app', 'src-tauri', 'target')]);
+// `target` is the root Cargo build output only (matched by path from the repo root); crates/ and ui/ stay scanned.
+const EXCLUDE_DIRS = new Set(['.git', 'node_modules', 'target', path.join('app', 'src-tauri', 'target')]);
 const BINARY = /\.(png|jpe?g|gif|ico|icns|woff2?|pdf|zip|gz)$/i;
 
 /** A fixture UUID uses at most two distinct hex chars besides the version and variant nibbles. */
@@ -104,6 +105,23 @@ describe('repository hygiene', () => {
     ]);
     assert.equal(found[0].file, path.join('src', 'leak.md'));
     assert.equal(found[0].match, `${HOME}someone`);
+  });
+});
+
+describe('repository hygiene: the Rust tree', () => {
+  test('(+) build output under target/ is not scanned', () => {
+    const dir = path.join(tmp, 'target-root');
+    fs.mkdirSync(path.join(dir, 'target', 'debug'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'target', 'debug', 'x.d'), `${HOME}someone/x`);
+    assert.deepEqual(scan(dir), []);
+  });
+
+  test('(−) a home path in crates/<x>/tests/fixtures is reported', () => {
+    const dir = path.join(tmp, 'crates-root');
+    const fixtures = path.join(dir, 'crates', 'demo', 'tests', 'fixtures');
+    fs.mkdirSync(fixtures, { recursive: true });
+    fs.writeFileSync(path.join(fixtures, 'x.txt'), `${HOME}someone/x`);
+    assert.deepEqual(scan(dir).map((f) => f.label), ['home path']);
   });
 });
 

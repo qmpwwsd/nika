@@ -1,0 +1,7 @@
+//! Everything OS-specific: paths, safe reads and writes, PTY, local channel, processes and locks.
+//!
+//! The only crate that may use `unsafe`, and only in small OS modules, each with
+//! `#[allow(unsafe_code, reason = "…")]` and a `// SAFETY:` comment.
+
+#[cfg(any(test, feature = "test-fakes"))]
+pub mod testing;

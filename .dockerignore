@@ -3,5 +3,6 @@
 .playwright-mcp
 node_modules
 app/src-tauri/target
+/target
 *.log
 **/.DS_Store

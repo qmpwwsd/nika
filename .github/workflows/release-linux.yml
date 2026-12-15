@@ -54,10 +54,11 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev
       - name: Rust toolchain
+        shell: bash
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install
           rustc --version
+          rustc --version | grep -qF 'rustc 1.100.1 '
           cargo --version
       - name: Install tauri-cli
         run: cargo install tauri-cli --version 2.12.4 --locked
