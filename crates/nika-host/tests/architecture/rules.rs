@@ -189,7 +189,12 @@ fn under_any(path: &str, prefixes: &[&str]) -> bool {
     prefixes.iter().any(|prefix| under(path, prefix))
 }
 
-fn violation(file: &Path, line: usize, rule: &'static str, detail: impl Into<String>) -> Violation {
+pub(crate) fn violation(
+    file: &Path,
+    line: usize,
+    rule: &'static str,
+    detail: impl Into<String>,
+) -> Violation {
     Violation {
         file: file.to_path_buf(),
         line,

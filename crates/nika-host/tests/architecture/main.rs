@@ -12,6 +12,7 @@ use rules::Violation;
 
 mod rules;
 mod scan;
+mod supply_chain;
 
 /// The root of the real workspace.
 pub(crate) fn workspace_root() -> PathBuf {
