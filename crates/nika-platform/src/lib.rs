@@ -7,6 +7,7 @@ pub mod channel;
 pub mod lock;
 pub mod paths;
 pub mod private_fs;
+pub mod process;
 pub mod procinfo;
 pub mod rand;
 pub mod sha;

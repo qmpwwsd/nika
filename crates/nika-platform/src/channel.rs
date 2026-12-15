@@ -24,10 +24,17 @@ use crate::private_fs::{read_private_bounded, write_private_atomic};
 #[cfg(windows)]
 use crate::rand::random_bytes;
 
+mod check;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
+
+#[cfg(any(test, feature = "test-fakes"))]
+pub use self::check::FakeServerCheck;
+pub use self::check::{
+    ConnectError, ServerCheck, ServerCheckError, SiblingExeCheck, connect_checked, connect_or_start,
+};
 
 #[cfg(unix)]
 use self::unix as sys;
