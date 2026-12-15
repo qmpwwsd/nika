@@ -2,5 +2,6 @@
 gate-fmt = "fmt --all --check"
 gate-clippy = "clippy --workspace --all-targets --locked -- -D warnings"
 gate-clippy-fakes = "clippy --workspace --all-targets --all-features --locked -- -D warnings"
-gate-doc = "doc --workspace --no-deps --locked"
+gate-clippy-nofakes = "clippy --workspace --locked -- -D warnings"
+gate-doc = "doc --workspace --no-deps --locked --all-features"
 gate-test = "test --workspace --all-features --locked"

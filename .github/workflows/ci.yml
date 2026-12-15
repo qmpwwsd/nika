@@ -132,7 +132,7 @@ jobs:
       - run: cargo gate-clippy-fakes
       # No --all-targets: a dev-dependency would turn test-fakes on and hide the build without them.
       - name: Clippy without test fakes
-        run: cargo clippy --workspace --locked -- -D warnings
+        run: cargo gate-clippy-nofakes
       - run: cargo gate-doc
         env:
           RUSTDOCFLAGS: -D warnings

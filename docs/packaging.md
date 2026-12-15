@@ -141,11 +141,17 @@ starts its own private server.
 `.github/workflows/ci.yml` runs on push to `master`, on pull requests (a PR branch runs once, through the pull request
 trigger) and on manual dispatch, with a read-only token and no secrets:
 
-- `node`: `npm test` on macOS and Ubuntu (Node 22).
-- `rust` (macOS and Ubuntu 22.04): in `app/src-tauri`, `cargo test --locked`, `cargo build --locked`, then `cargo audit`
-  with `cargo-audit` 0.22.2 installed `--locked`.
-- `linux-verify` (Ubuntu, Node 22, tmux): `scripts/linux-verify.sh`.
-- `gui-smoke` (Ubuntu 22.04): `scripts/gui-smoke.sh`.
+- `node (macos-latest)` and `node (ubuntu-latest)`, both required to merge into `master`: `npm test` on Node 22.
+- `rust (macos-latest)` and `rust (ubuntu-22.04)`, required, and `rust (windows-latest)`, not required. Every leg installs
+  `cargo-audit` 0.22.2 `--locked`, then runs `cargo gate-test` and `cargo audit` on the workspace. Before the workspace
+  steps, the macOS and Ubuntu legs also run `cargo test --locked`, `cargo build --locked` and `cargo audit` in
+  `app/src-tauri`.
+- `lint (rust, …)` on `macos-latest`, `ubuntu-22.04` and `windows-latest`, not required: `cargo gate-fmt`,
+  `gate-clippy`, `gate-clippy-fakes`, `gate-clippy-nofakes` and `gate-doc` (with `RUSTDOCFLAGS="-D warnings"`). The
+  Ubuntu leg also runs `git diff --check` for whitespace errors in the workspace and UI files.
+- `lint (ui, …)` on the same three, not required: Biome 2.6.11 on `ui/`, a standalone binary with its SHA-256 checked.
+- `linux-verify` (Ubuntu, Node 22, tmux), required: `scripts/linux-verify.sh`.
+- `gui-smoke` (Ubuntu 22.04), required: `scripts/gui-smoke.sh`.
 
 CI does not build the bundles. It does not publish anything.
 
