@@ -21,6 +21,9 @@ version = "1.0.0-dev.1"
 [[package]]
 name = "nika-host"
 version = "1.0.0-dev.1"
+dependencies = [
+ "nika-platform",
+]
 
 [[package]]
 name = "nika-kernel"

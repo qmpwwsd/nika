@@ -11,3 +11,6 @@ workspace = true
 
 [features]
 test-fakes = []
+
+[dev-dependencies]
+nika-platform = { workspace = true, features = ["test-fakes"] }
