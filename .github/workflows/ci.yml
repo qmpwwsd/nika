@@ -99,6 +99,13 @@ jobs:
       - name: Audit dependencies
         if: runner.os != 'Windows'
         run: cargo audit
+      # E1.2 spike (ruling R3): prints what a non-dumpable process hides from same-user processes on the runner's
+      # kernel and Yama setting. It runs before the workspace tests so a failing test there cannot hide the table.
+      # `gate-test` runs it again; this step only keeps the table in the log.
+      - name: 'Spike: dumpable versus exe (Linux)'
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: cargo test -p nika-platform --test spike_dumpable --locked -- --nocapture
       - name: Workspace tests
         working-directory: .
         run: cargo gate-test

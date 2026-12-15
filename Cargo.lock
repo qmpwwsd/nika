@@ -7,6 +7,12 @@ name = "fake-claude"
 version = "1.0.0-dev.1"
 
 [[package]]
+name = "libc"
+version = "0.2.191"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
 name = "nika-app"
 version = "1.0.0-dev.1"
 
@@ -32,6 +38,9 @@ version = "1.0.0-dev.1"
 [[package]]
 name = "nika-platform"
 version = "1.0.0-dev.1"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "nika-screen"

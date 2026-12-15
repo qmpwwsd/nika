@@ -11,3 +11,7 @@ workspace = true
 
 [features]
 test-fakes = []
+
+# The spike test (tests/spike_dumpable.rs) calls prctl, pidfd_open, pidfd_getfd and proc_pidpath.
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true

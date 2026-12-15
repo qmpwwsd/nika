@@ -36,4 +36,5 @@ broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 
 [workspace.dependencies]
+libc = "=0.2.191"
 nika-platform = { path = "crates/nika-platform" }
