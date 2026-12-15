@@ -23,6 +23,11 @@ use self::unix as sys;
 #[cfg(windows)]
 use self::windows as sys;
 
+/// The ACL with one entry, full access for a user, that a user-only object gets; the channel's
+/// pipe is made with it too.
+#[cfg(windows)]
+pub(crate) use self::windows::user_only_acl;
+
 /// How often a temp file name is drawn again when it is taken.
 const TEMP_TRIES: u32 = 8;
 

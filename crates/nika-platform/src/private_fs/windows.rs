@@ -194,7 +194,7 @@ fn set_user_only_dacl(dir: &File, sid: PSID) -> io::Result<()> {
     unsafe_code,
     reason = "the ACL is initialised and filled in place with Win32 calls"
 )]
-fn user_only_acl(sid: PSID) -> io::Result<Vec<u32>> {
+pub(crate) fn user_only_acl(sid: PSID) -> io::Result<Vec<u32>> {
     // SAFETY: `sid` is a valid SID made by the caller.
     let sid_bytes = usize::try_from(unsafe { GetLengthSid(sid) })
         .map_err(|_| io::Error::other("SID too long"))?;

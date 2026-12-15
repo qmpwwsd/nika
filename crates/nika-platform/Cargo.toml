@@ -25,5 +25,8 @@ libc.workspace = true
 # private_fs/windows.rs and user.rs read owners and set the user-only DACL (Win32_Security,
 # Win32_Security_Authorization), replace files with write-through and read file ids
 # (Win32_Storage_FileSystem), and read the process token (Win32_System_Threading).
+# channel/windows.rs makes and joins the named pipe (Win32_System_Pipes), does its overlapped I/O
+# (Win32_System_IO), waits on events and reads a peer's process token (Win32_System_Threading) and
+# gives the pipe its user-only security attributes (Win32_Security).
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

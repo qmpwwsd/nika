@@ -56,7 +56,7 @@ pub(crate) mod win {
 
     /// Which SID of the token to read.
     #[derive(Clone, Copy)]
-    enum Which {
+    pub(crate) enum Which {
         /// The user the process runs as.
         User,
         /// The owner new objects get: the user, or the Administrators group for an elevated
@@ -94,7 +94,7 @@ pub(crate) mod win {
         unsafe_code,
         reason = "GetTokenInformation fills a caller-owned buffer that is then read through a cast"
     )]
-    fn sid_of_token(token: HANDLE, which: Which) -> io::Result<String> {
+    pub(crate) fn sid_of_token(token: HANDLE, which: Which) -> io::Result<String> {
         let class: TOKEN_INFORMATION_CLASS = match which {
             Which::User => TokenUser,
             Which::DefaultOwner => TokenOwner,

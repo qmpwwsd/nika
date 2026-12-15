@@ -1,0 +1,230 @@
+//! The Unix side of the channel: a socket in a folder only the user can enter (rule 10).
+//!
+//! The folder is the protection: it is 0700, so no other user can reach the socket whatever its
+//! mode is for the moment between `bind` and `chmod`. The mode is then set to 0600 as a second
+//! lock, and the umask is left alone because it belongs to the whole process.
+
+use std::fs;
+use std::io::{self, Read, Write};
+use std::mem::size_of;
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::time::Duration;
+
+use super::{Accepted, ChannelError, Conn as PublicConn, PeerCred};
+use crate::private_fs::{FileId, file_identity};
+use crate::user::Owner;
+
+/// The mode of the socket file.
+const SOCKET_MODE: u32 = 0o600;
+
+/// A listening socket and the identity of its file.
+#[derive(Debug)]
+pub(super) struct Listener {
+    inner: UnixListener,
+    identity: FileId,
+}
+
+impl Listener {
+    /// Removes a stale entry at `path`, binds a socket there and sets it to 0600.
+    pub(super) fn bind(path: &Path) -> Result<Self, ChannelError> {
+        clear_stale_entry(path)?;
+        let inner = UnixListener::bind(path)?;
+        // A failure from here on leaves the socket file where it is: nobody listens behind it any
+        // more, so it is a dead socket file, which the next bind replaces.
+        fs::set_permissions(path, fs::Permissions::from_mode(SOCKET_MODE))?;
+        let identity = file_identity(path)?;
+        Ok(Self { inner, identity })
+    }
+
+    pub(super) fn accept(&self) -> Result<Accepted, ChannelError> {
+        let stream = loop {
+            match self.inner.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e.into()),
+            }
+        };
+        let (pid, owner) = peer_of(&stream)?;
+        Ok(Accepted {
+            conn: PublicConn(Conn(stream)),
+            peer: PeerCred { pid, owner },
+        })
+    }
+
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "same signature as the Windows side, which has no file and gives None"
+    )]
+    pub(super) fn local_identity(&self) -> Option<FileId> {
+        Some(self.identity)
+    }
+}
+
+/// Removes what a socket, a regular file or a link at `path` leaves behind (the link itself, never
+/// what it leads to), and refuses anything else (a folder, a FIFO, a device) without removing it.
+/// A path that is not there is fine. The caller holds the host lock, so no live host owns it.
+fn clear_stale_entry(path: &Path) -> Result<(), ChannelError> {
+    let kind = match fs::symlink_metadata(path) {
+        Ok(meta) => meta.file_type(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    if !(kind.is_socket() || kind.is_file() || kind.is_symlink()) {
+        return Err(ChannelError::NotASocketPath);
+    }
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+        // Removed, or gone a moment ago.
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
+/// One end of a connection.
+#[derive(Debug)]
+pub(super) struct Conn(UnixStream);
+
+impl Conn {
+    pub(super) fn connect(path: &Path) -> Result<Self, ChannelError> {
+        match UnixStream::connect(path) {
+            Ok(stream) => Ok(Self(stream)),
+            // No socket file, or a socket file nobody listens behind.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                Err(ChannelError::NotRunning)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub(super) fn server_peer(&self) -> Result<(u32, Owner), ChannelError> {
+        peer_of(&self.0)
+    }
+
+    pub(super) fn try_clone(&self) -> io::Result<Self> {
+        self.0.try_clone().map(Self)
+    }
+
+    /// The timeout belongs to the socket, which a clone shares.
+    pub(super) fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.0.set_read_timeout(timeout)
+    }
+
+    pub(super) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf).map_err(timed_out)
+    }
+
+    pub(super) fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    pub(super) fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// A read that ran into the socket's timeout fails with `WouldBlock` on Unix; the channel says
+/// `TimedOut` on every OS.
+fn timed_out(e: io::Error) -> io::Error {
+    if e.kind() == io::ErrorKind::WouldBlock {
+        io::Error::from(io::ErrorKind::TimedOut)
+    } else {
+        e
+    }
+}
+
+/// The process id and the user of the process at the other end of `stream`.
+fn peer_of(stream: &UnixStream) -> Result<(u32, Owner), ChannelError> {
+    let (pid, uid) = peer_ids(stream.as_raw_fd()).map_err(|e| ChannelError::Peer(e.kind()))?;
+    // A pid that is not a positive number names no process (Linux gives 0 for a peer in another
+    // pid namespace).
+    let pid = u32::try_from(pid)
+        .ok()
+        .filter(|pid| *pid != 0)
+        .ok_or(ChannelError::Peer(io::ErrorKind::InvalidData))?;
+    Ok((pid, Owner::Uid(uid)))
+}
+
+/// The pid and the user id of the peer of the connected socket `fd`, from `SO_PEERCRED`.
+#[cfg(target_os = "linux")]
+#[allow(
+    unsafe_code,
+    reason = "SO_PEERCRED is read with getsockopt into a struct this function owns"
+)]
+fn peer_ids(fd: RawFd) -> io::Result<(i32, u32)> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = socket_len::<libc::ucred>()?;
+    // SAFETY: `cred` is writable for `len` bytes and `len` is a live in-out pointer, both for the
+    // length of the call; `fd` is a socket borrowed from a `UnixStream` that outlives the call.
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &raw mut len,
+        )
+    };
+    check(rc, len, size_of::<libc::ucred>())?;
+    Ok((cred.pid, cred.uid))
+}
+
+/// The pid and the user id of the peer of the connected socket `fd`, from `LOCAL_PEERPID` and
+/// `getpeereid`.
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "LOCAL_PEERPID and getpeereid fill integers this function owns"
+)]
+fn peer_ids(fd: RawFd) -> io::Result<(i32, u32)> {
+    let mut pid: libc::pid_t = 0;
+    let mut len = socket_len::<libc::pid_t>()?;
+    // SAFETY: `pid` is writable for `len` bytes and `len` is a live in-out pointer, both for the
+    // length of the call; `fd` is a socket borrowed from a `UnixStream` that outlives the call.
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&raw mut pid).cast(),
+            &raw mut len,
+        )
+    };
+    check(rc, len, size_of::<libc::pid_t>())?;
+    let mut uid: libc::uid_t = 0;
+    let mut gid: libc::gid_t = 0;
+    // SAFETY: both out pointers are live for the length of the call; `fd` is as above.
+    let rc = unsafe { libc::getpeereid(fd, &raw mut uid, &raw mut gid) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((pid, uid))
+}
+
+/// `size_of::<T>()` as the length type of the socket calls.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn socket_len<T>() -> io::Result<libc::socklen_t> {
+    libc::socklen_t::try_from(size_of::<T>()).map_err(|_| io::Error::other("struct too large"))
+}
+
+/// Turns the result of `getsockopt` into an error: its own, or a length other than `want`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn check(rc: libc::c_int, len: libc::socklen_t, want: usize) -> io::Result<()> {
+    if rc != 0 {
+        Err(io::Error::last_os_error())
+    } else if usize::try_from(len).ok() != Some(want) {
+        Err(io::Error::from(io::ErrorKind::InvalidData))
+    } else {
+        Ok(())
+    }
+}
