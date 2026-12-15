@@ -7,4 +7,5 @@ pub mod frame;
 pub mod ids;
 pub mod json_out;
 pub mod ops;
+pub mod proc;
 pub mod proto;

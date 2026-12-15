@@ -6,6 +6,7 @@
 pub mod lock;
 pub mod paths;
 pub mod private_fs;
+pub mod procinfo;
 pub mod rand;
 pub mod sha;
 #[cfg(any(test, feature = "test-fakes"))]
