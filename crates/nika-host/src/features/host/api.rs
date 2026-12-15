@@ -110,7 +110,7 @@ mod tests {
             version: "1.0.0-dev.1".to_owned(),
             pid: 4242,
         };
-        let service = Arc::new(HostService::new(info, Arc::new(Sessions::new())));
+        let service = Arc::new(HostService::new(info, Arc::new(Sessions::new()), PROTO));
         register(OpTable::new(), &service)
     }
 

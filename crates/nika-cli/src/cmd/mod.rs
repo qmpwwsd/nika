@@ -1,0 +1,5 @@
+//! The commands of `nika`, one module each.
+
+pub(crate) mod host;
+#[cfg(feature = "test-fakes")]
+pub(crate) mod host_fakes;

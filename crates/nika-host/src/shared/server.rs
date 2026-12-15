@@ -4,7 +4,8 @@
 //! The server drops a connection whose peer runs as another user before it reads a byte (spec
 //! 4.2). It never stops for one client: a failed accept, a client that goes away, a thread that
 //! cannot be started or a frame that is cut short each end that one connection only. It sets no
-//! read timeout; the connection limits of S7 come with E1.3.
+//! read timeout; the connection limits of S7 come with E1.3. It can tell a watcher of each
+//! connection that opens and closes, which is what the host's idle clock counts.
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -23,21 +24,41 @@ use crate::shared::pipeline::{ConnInfo, Pipeline, PipelineOutcome, RequestCtx};
 /// lasts (no descriptors left) does not make it spin.
 const ACCEPT_RETRY: Duration = Duration::from_millis(50);
 
+/// What a connection did to the number of open ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Connection {
+    /// One more is open.
+    Opened,
+    /// One less is open.
+    Closed,
+}
+
+/// Told of every connection that opens and closes.
+pub(crate) type ConnectionWatch = Arc<dyn Fn(Connection) + Send + Sync>;
+
 /// What a connection thread needs, shared by all of them.
 pub(crate) struct Server {
     owner: Owner,
     pipeline: Arc<Pipeline>,
     table: Arc<OpTable>,
+    watch: ConnectionWatch,
 }
 
 impl Server {
     /// A server for the user `owner` that answers with `table` through `pipeline`.
-    pub(crate) const fn new(owner: Owner, pipeline: Arc<Pipeline>, table: Arc<OpTable>) -> Self {
+    pub(crate) fn new(owner: Owner, pipeline: Arc<Pipeline>, table: Arc<OpTable>) -> Self {
         Self {
             owner,
             pipeline,
             table,
+            watch: Arc::new(|_| {}),
         }
+    }
+
+    /// Tells `watch` of every connection from now on.
+    pub(crate) fn watched(mut self, watch: ConnectionWatch) -> Self {
+        self.watch = watch;
+        self
     }
 
     /// The names of the pipeline's stages, in order.
@@ -66,10 +87,31 @@ impl Server {
     fn spawn(&self, conn: Conn, peer_pid: u32) {
         let pipeline = Arc::clone(&self.pipeline);
         let table = Arc::clone(&self.table);
+        let open = Open::new(Arc::clone(&self.watch));
         let started = thread::Builder::new()
             .name("nika-host-conn".to_owned())
-            .spawn(move || connection(conn, peer_pid, &pipeline, &table));
+            .spawn(move || {
+                connection(conn, peer_pid, &pipeline, &table);
+                drop(open);
+            });
         drop(started);
+    }
+}
+
+/// One open connection, counted as long as it lives: a thread that does not start, or that
+/// panics, counts it out too.
+struct Open(ConnectionWatch);
+
+impl Open {
+    fn new(watch: ConnectionWatch) -> Self {
+        watch(Connection::Opened);
+        Self(watch)
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        (self.0)(Connection::Closed);
     }
 }
 

@@ -11,6 +11,7 @@ use nika_platform::testing::TempDir;
 use rules::Violation;
 
 mod edges_tests;
+mod fakes_tests;
 mod manifest;
 mod paths_tests;
 mod purity_tests;

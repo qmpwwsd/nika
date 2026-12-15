@@ -2,7 +2,7 @@
 
 use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
 use nika_kernel::proto::{
-    AgentRow, CallerKind, CallerView, HelloReply, HostInfo, PROTO, StatusData,
+    AgentRow, CallerKind, CallerView, HelloReply, HostInfo, Proto, StatusData,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -28,9 +28,9 @@ impl ShutdownArgs {
 
 /// The reply to `hello`: the protocol the host speaks, the host and the caller it took the client
 /// for. The project and the name of an agent caller come with E1.3 and E1.4.
-pub(crate) fn hello_reply(host: &HostInfo, caller: CallerKind) -> HelloReply {
+pub(crate) fn hello_reply(host: &HostInfo, proto: Proto, caller: CallerKind) -> HelloReply {
     HelloReply {
-        proto: PROTO,
+        proto,
         host: host.clone(),
         caller: CallerView {
             kind: caller,
@@ -67,7 +67,7 @@ pub(crate) fn shutdown_reply(live_agents: u32, args: ShutdownArgs) -> Result<Val
 #[cfg(test)]
 mod tests {
     use nika_kernel::ids::{AgentId, AgentName, ModelId, ProjectKey};
-    use nika_kernel::proto::{AgentStatus, Proto};
+    use nika_kernel::proto::{AgentStatus, PROTO};
     use serde_json::{json, to_value};
 
     use super::*;
@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn pos_hello_reply_names_the_protocol_the_host_and_the_caller() {
-        let reply = hello_reply(&host(), CallerKind::User);
+        let reply = hello_reply(&host(), PROTO, CallerKind::User);
         assert_eq!(reply.proto, Proto(1, 0));
         assert_eq!(reply.host, host());
         assert_eq!(
@@ -107,8 +107,14 @@ mod tests {
     }
 
     #[test]
+    fn pos_hello_reply_announces_the_protocol_it_is_given() {
+        let reply = hello_reply(&host(), Proto(2, 0), CallerKind::User);
+        assert_eq!(reply.proto, Proto(2, 0));
+    }
+
+    #[test]
     fn neg_hello_reply_tells_an_agent_what_it_is_not_the_user() {
-        let reply = hello_reply(&host(), CallerKind::OutsideAgent);
+        let reply = hello_reply(&host(), PROTO, CallerKind::OutsideAgent);
         assert_eq!(reply.caller.kind, CallerKind::OutsideAgent);
         assert_eq!(reply.caller.project, None);
         assert_eq!(reply.caller.name, None);

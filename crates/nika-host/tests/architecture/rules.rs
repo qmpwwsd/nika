@@ -47,6 +47,12 @@ pub(crate) const STD_NET_ALLOWED: [&str; 2] = [
 /// The layer folders of a feature.
 const LAYERS: [&str; 4] = ["domain", "app", "infra", "api"];
 
+/// The text that names the test hook of `nika _host`.
+const TEST_HOOK: &str = "test-config";
+
+/// The attribute that keeps a module out of a release build.
+const FAKES_GATE: &str = r#"#[cfg(feature = "test-fakes")]"#;
+
 /// The internal crates each crate may depend on (E1 overview, "Crates and their internal edges").
 const EDGES: [(&str, &[&str]); 8] = [
     ("nika-kernel", &[]),
@@ -112,6 +118,7 @@ pub(crate) fn check_workspace(root: &Path) -> Vec<Violation> {
         forbid_unsafe(&sources, &crates),
         crate_edges(root, &crates),
         lf_only(root),
+        test_fakes_only(root, &sources),
     ]
     .into_iter()
     .flatten()
@@ -454,6 +461,67 @@ fn crate_edges(root: &Path, crates: &[String]) -> Vec<Violation> {
         }
     }
     out
+}
+
+/// The text of the test hook, comments included, only below a module declared behind
+/// [`FAKES_GATE`]: a release build then holds no trace of the hook.
+fn test_fakes_only(root: &Path, sources: &[Source]) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for source in sources.iter().filter(|s| !is_gated(root, sources, s)) {
+        let text = fs::read_to_string(root.join(&source.file)).unwrap_or_default();
+        let named = text.lines().enumerate();
+        for (n, _) in named.filter(|(_, line)| line.contains(TEST_HOOK)) {
+            let detail = "the test hook outside a `test-fakes` module";
+            out.push(violation(&source.file, n + 1, "test-fakes-only", detail));
+        }
+    }
+    out
+}
+
+/// Whether the source is a module, or lies below one, that every declaration gates. A crate root
+/// is never gated.
+fn is_gated(root: &Path, sources: &[Source], source: &Source) -> bool {
+    let path = module(&source.parts);
+    (1..path.len()).any(|depth| {
+        let gates: Vec<bool> = sources
+            .iter()
+            .filter(|s| s.krate == source.krate && module(&s.parts) == path[..depth])
+            .flat_map(|s| declarations(root, s, path[depth]))
+            .collect();
+        !gates.is_empty() && gates.iter().all(|gated| *gated)
+    })
+}
+
+/// One entry for each `mod name;` of `parent`: whether [`FAKES_GATE`] stands on it.
+fn declarations(root: &Path, parent: &Source, name: &str) -> Vec<bool> {
+    let text = fs::read_to_string(root.join(&parent.file)).unwrap_or_default();
+    let raw: Vec<&str> = text.lines().map(str::trim).collect();
+    let code: Vec<&str> = parent.code.lines().map(str::trim).collect();
+    let is_attribute = |i: usize| code[i].is_empty() || code[i].starts_with("#[");
+    (0..code.len())
+        .filter(|&i| declares(code[i], name))
+        .map(|i| {
+            let above = (0..i).rev().take_while(|&j| is_attribute(j));
+            std::iter::once(i)
+                .chain(above)
+                .any(|j| raw.get(j).is_some_and(|line| line.starts_with(FAKES_GATE)))
+        })
+        .collect()
+}
+
+/// `line` declares the module `name` of another file.
+fn declares(line: &str, name: &str) -> bool {
+    let Some(before) = line.strip_suffix(&format!("mod {name};")) else {
+        return false;
+    };
+    let before = before.trim_end();
+    let visibility = ["pub(crate)", "pub(super)", "pub"];
+    let before = visibility
+        .iter()
+        .find_map(|word| before.strip_suffix(word))
+        .unwrap_or(before)
+        .trim_end();
+    before.is_empty() || before.ends_with(']')
 }
 
 /// Every text file under `crates/` and `ui/`; a file with a NUL or bad UTF-8 is binary.

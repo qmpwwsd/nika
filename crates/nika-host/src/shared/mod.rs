@@ -2,6 +2,8 @@
 //! channel server and the caller types. A shared part names no feature.
 
 pub(crate) mod caller;
+pub(crate) mod idle;
+pub(crate) mod instance;
 pub(crate) mod optable;
 pub(crate) mod pipeline;
 pub(crate) mod server;

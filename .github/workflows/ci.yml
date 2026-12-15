@@ -111,6 +111,19 @@ jobs:
       - name: Workspace tests
         working-directory: .
         run: cargo gate-test
+      - name: A release build refuses --test-config
+        shell: bash
+        working-directory: .
+        run: |
+          cargo build -p nika-cli --locked
+          bin=target/debug/nika
+          if [ "$RUNNER_OS" = "Windows" ]; then bin="$bin.exe"; fi
+          code=0
+          "$bin" _host --test-config '{}' || code=$?
+          if [ "$code" -ne 2 ]; then
+            echo "expected exit code 2, got $code"
+            exit 1
+          fi
       - name: Workspace audit
         working-directory: .
         run: cargo audit

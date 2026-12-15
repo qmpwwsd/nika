@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use nika_kernel::error::ErrorBody;
-use nika_kernel::proto::{HelloReply, HostInfo, StatusData};
+use nika_kernel::proto::{HelloReply, HostInfo, Proto, StatusData};
 use serde_json::Value;
 
 use crate::features::host::domain::{self, ShutdownArgs};
@@ -13,17 +13,22 @@ use crate::features::sessions::{Caller, Sessions};
 pub(crate) struct HostService {
     info: HostInfo,
     sessions: Arc<Sessions>,
+    proto: Proto,
 }
 
 impl HostService {
-    /// A service for a host described by `info` that knows `sessions`.
-    pub(crate) const fn new(info: HostInfo, sessions: Arc<Sessions>) -> Self {
-        Self { info, sessions }
+    /// A service for a host described by `info` that knows `sessions` and announces `proto`.
+    pub(crate) const fn new(info: HostInfo, sessions: Arc<Sessions>, proto: Proto) -> Self {
+        Self {
+            info,
+            sessions,
+            proto,
+        }
     }
 
     /// The reply to the `hello` of `caller`.
     pub(crate) fn hello(&self, caller: &Caller) -> HelloReply {
-        domain::hello_reply(&self.info, caller.kind())
+        domain::hello_reply(&self.info, self.proto, caller.kind())
     }
 
     /// The agents `caller` may see.
@@ -39,7 +44,7 @@ impl HostService {
 
 #[cfg(test)]
 mod tests {
-    use nika_kernel::proto::CallerKind;
+    use nika_kernel::proto::{CallerKind, PROTO};
     use serde_json::json;
 
     use super::*;
@@ -49,7 +54,7 @@ mod tests {
             version: "1.0.0-dev.1".to_owned(),
             pid: 4242,
         };
-        HostService::new(info, Arc::new(Sessions::new()))
+        HostService::new(info, Arc::new(Sessions::new()), PROTO)
     }
 
     #[test]

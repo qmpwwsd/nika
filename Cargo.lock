@@ -98,6 +98,13 @@ version = "1.0.0-dev.1"
 [[package]]
 name = "nika-cli"
 version = "1.0.0-dev.1"
+dependencies = [
+ "nika-host",
+ "nika-kernel",
+ "nika-platform",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "nika-host"
