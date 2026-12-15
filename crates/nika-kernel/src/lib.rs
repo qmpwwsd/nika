@@ -2,5 +2,8 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
+pub mod frame;
 pub mod ids;
+pub mod json_out;
 pub mod ops;
+pub mod proto;
