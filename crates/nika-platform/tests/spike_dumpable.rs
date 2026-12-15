@@ -27,6 +27,10 @@ fn spike_child() {
 /// error (H does not start, a probe times out, a pipe closes) becomes a row ending in
 /// `harness error: <text>` and is counted; the loops go on.
 #[cfg(target_os = "linux")]
+#[allow(
+    clippy::print_stdout,
+    reason = "the spike's table rows are its output, printed live"
+)]
 fn measure(
     dumpable: Dumpable,
     harness_errors: &mut u32,
