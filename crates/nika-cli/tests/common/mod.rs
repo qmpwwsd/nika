@@ -20,6 +20,7 @@ use nika_platform::channel::{Conn, Endpoint};
 use nika_platform::paths::Paths;
 #[cfg(unix)]
 use nika_platform::paths::{SocketFallback, unix_socket_path};
+use nika_platform::process::HOST_ENV_KEEP;
 use nika_platform::testing::TempDir;
 use serde_json::{Value, from_slice};
 
@@ -153,23 +154,25 @@ impl Sandbox {
         }
     }
 
-    /// Ruling E, before a host starts: a `nika` of this environment keeps its state, and on Unix
-    /// its socket, inside the test's folder.
+    /// Ruling E, before a host starts: a host that a `nika` of this environment starts keeps its
+    /// state, and on Unix its socket, inside the test's folder. Gives that host's folders.
     #[allow(
         dead_code,
         reason = "only the tests that let `nika` start a host need it"
     )]
-    pub(crate) fn assert_socket_inside(&self) -> TestResult {
+    pub(crate) fn assert_socket_inside(&self) -> TestResult<Paths> {
+        // A started host gets only the variables `nika` keeps for it, so look at those.
         let command = self.nika(&[]);
         let env: HashMap<OsString, OsString> = command
             .get_envs()
+            .filter(|(name, _)| HOST_ENV_KEEP.iter().any(|kept| OsStr::new(kept) == *name))
             .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
             .collect();
         let paths = Paths::resolve(&|name| env.get(OsStr::new(name)).cloned())?;
         assert!(paths.state.starts_with(self.root()));
         #[cfg(unix)]
         assert!(unix_socket_path(&paths, &SocketFallback::detect())?.starts_with(self.root()));
-        Ok(())
+        Ok(paths)
     }
 }
 

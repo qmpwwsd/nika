@@ -17,8 +17,11 @@ use std::time::Duration;
 
 #[cfg(windows)]
 use nika_platform::channel::{Endpoint, Listener};
+use nika_platform::paths::Paths;
 #[cfg(windows)]
 use nika_platform::paths::pipe_base_name;
+#[cfg(unix)]
+use nika_platform::paths::{SocketFallback, unix_socket_path};
 
 use common::{DEADLINE, Sandbox, TestResult, wait_until};
 
@@ -64,13 +67,13 @@ fn run(sandbox: &Sandbox, args: &[&str]) -> TestResult<Ran> {
     })
 }
 
-/// Listens where the host of `sandbox` would, as a program that is not nika, and tells what the
-/// one client that connects says before it closes.
+/// Listens where the host of the folders `host` would, as a program that is not nika, and tells
+/// what the one client that connects says before it closes.
 #[cfg(unix)]
-fn fake_listener(sandbox: &Sandbox) -> TestResult<Receiver<io::Result<Vec<u8>>>> {
+fn fake_listener(host: &Paths) -> TestResult<Receiver<io::Result<Vec<u8>>>> {
     use std::os::unix::net::UnixListener;
 
-    let listener = UnixListener::bind(sandbox.run_dir().join("host.sock"))?;
+    let listener = UnixListener::bind(unix_socket_path(host, &SocketFallback::detect())?)?;
     let (heard, told) = mpsc::channel();
     thread::spawn(move || {
         let said = listener.accept().and_then(|(mut conn, _)| {
@@ -82,12 +85,12 @@ fn fake_listener(sandbox: &Sandbox) -> TestResult<Receiver<io::Result<Vec<u8>>>>
     Ok(told)
 }
 
-/// Listens where the host of `sandbox` would, as a program that is not nika, and tells what the
-/// one client that connects says before it closes.
+/// Listens where the host of the folders `host` would, as a program that is not nika, and tells
+/// what the one client that connects says before it closes.
 #[cfg(windows)]
-fn fake_listener(sandbox: &Sandbox) -> TestResult<Receiver<io::Result<Vec<u8>>>> {
+fn fake_listener(host: &Paths) -> TestResult<Receiver<io::Result<Vec<u8>>>> {
     // The name a test build of `nika` uses for this state folder.
-    let name = pipe_base_name(&format!("test:{}", sandbox.state_dir().display()));
+    let name = pipe_base_name(&format!("test:{}", host.state.display()));
     let listener = Listener::bind(&Endpoint::Pipe(name))?;
     let (heard, told) = mpsc::channel();
     thread::spawn(move || {
@@ -225,9 +228,9 @@ fn pos_status_json_lists_agents() -> TestResult {
 #[test]
 fn neg_status_refuses_a_fake_listener_and_starts_nothing() -> TestResult {
     let sandbox = Sandbox::new()?;
-    sandbox.assert_socket_inside()?;
+    let host = sandbox.assert_socket_inside()?;
     fs::create_dir_all(sandbox.run_dir())?;
-    let heard = fake_listener(&sandbox)?;
+    let heard = fake_listener(&host)?;
     let ran = run(&sandbox, &["status"])?;
     assert_eq!(ran.code, Some(1), "stderr: {}", ran.stderr);
     assert_eq!(ran.stdout, "");
