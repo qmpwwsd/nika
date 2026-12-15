@@ -35,6 +35,8 @@ jobs:
           node-version: 22
       # Zero npm dependencies: no install step. The tests use a fake tmux, so none is installed here.
       - run: npm test
+        env:
+          NIKA_DFS_FULL: '1'
 
   rust:
     name: rust (${{ matrix.os }})

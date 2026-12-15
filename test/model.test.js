@@ -6,6 +6,7 @@ import path from 'node:path';
 import { makeFixture, cleanup, fakeExec, SID, NOW, PROC_START, jsonl } from './helpers.js';
 import { parseStarttime } from '../src/collect/registry.js';
 import { collect, findSession, findSessions, modelLabel, shellQuote, bridgeUrl } from '../src/model.js';
+import * as model from '../src/model.js';
 import { parseSince } from '../src/config.js';
 import { keyFor } from '../src/store.js';
 
@@ -964,6 +965,42 @@ describe('findSessions (several ended sessions by id, one index walk, no ps and 
   });
 });
 
+describe('findSessionsLive (0.6.0, RES: several sessions by id in one collect, with the registry and tmux)', () => {
+  const NOBODY = '99999999-9999-4999-8999-999999999999';
+  const calls = [];
+  const spy = (...args) => { calls.push(args); return fakeExec()(...args); };
+  const ofIds = (ids, over = {}) => { calls.length = 0; return model.findSessionsLive(ids, { config: fx.config, exec: spy, now: NOW, ...over }); };
+
+  test('(+) many ids, one collect: ended and live ones come back with their project group; the live one with its pane', async () => {
+    await ofIds([SID.old]);
+    const one = calls.length;
+    assert.ok(one > 0, 'it reads ps and tmux, unlike findSessions');
+    const hits = await ofIds([SID.old, SID.ended, SID.idle, NOBODY]);
+    assert.equal(calls.length, one, 'the same subprocesses for four ids as for one');
+    assert.deepEqual([...hits.keys()].sort(), [SID.old, SID.ended, SID.idle].sort(), 'an id with no session is left out');
+    assert.deepEqual([hits.get(SID.idle).agent.live, hits.get(SID.idle).agent.state, hits.get(SID.idle).agent.pane.id], [true, 'idle', '%6']);
+    assert.deepEqual([hits.get(SID.old).agent.live, hits.get(SID.old).agent.name], [false, 'Ancient']);
+    assert.equal(hits.get(SID.old).group.key, keyFor(fx.repo));
+    assert.ok(hits.get(SID.old).group.agents.includes(hits.get(SID.old).agent));
+  });
+
+  test('(+) no ids means nothing is read', async () => {
+    const config = { ...fx.config, claudeDir: path.join(fx.root, 'no-such-claude-dir') };
+    assert.equal((await ofIds([], { config })).size, 0);
+    assert.deepEqual(calls, []);
+  });
+
+  test('(-) an id that is not a session id is only a lookup key: it is left out, never opened as a path', async () => {
+    const hits = await ofIds(['../../etc/passwd', '', SID.old]);
+    assert.deepEqual([...hits.keys()], [SID.old]);
+  });
+
+  test('(-) when an id is missing and the transcript index cannot be read, it throws EINDEX instead of leaving it out', async () => {
+    const config = { ...fx.config, claudeDir: path.join(fx.root, 'no-such-claude-dir') };
+    await assert.rejects(ofIds([SID.old, NOBODY], { config }), { code: 'EINDEX' });
+  });
+});
+
 // 0.5, W12: after /compact the continued conversation runs as a background job in a child claude (kind "bg", a jobId, no tmux); the claude in the
 // pane stays as the host (its old session id, parkedJobId = the child's jobId). One row, with the child's id and state and the host's pane.
 describe('collect: a background session and the pane that shows it (0.5, W12)', () => {
@@ -1019,6 +1056,14 @@ describe('collect: a background session and the pane that shows it (0.5, W12)', 
     assert.equal(a.name, 'acme-api');
     assert.equal(a.context, null, 'the child has no transcript here');
     assert.ok(rows.filter((x) => x.id !== CHILD).every((x) => x.hostId === null), 'every other row is unlinked: hostId null');
+  });
+
+  test('(+) findSessionsLive (0.6.0, RES): the host\'s id finds the row that continues it, live, as the child\'s id does', async () => {
+    const { exec } = await scene();
+    const hits = await model.findSessionsLive([HOST, CHILD], { config: fxw.config, exec, now: NOW });
+    assert.deepEqual([...hits.keys()].sort(), [HOST, CHILD].sort());
+    assert.deepEqual([hits.get(HOST).agent.id, hits.get(HOST).agent.hostId, hits.get(HOST).agent.live], [CHILD, HOST, true]);
+    assert.equal(hits.get(HOST).agent, hits.get(CHILD).agent);
   });
 
   test('(+) the host has no row even when `include` names it or its transcript is recent; counts see one session', async () => {

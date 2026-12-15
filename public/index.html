@@ -9,9 +9,11 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/tokens.css">
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/side.css">
+<link rel="stylesheet" href="/side-rail.css" media="(max-width: 900px)" id="side-rail">
 <script type="module" src="/app.js"></script>
 </head>
-<body data-tier="browser">
+<body>
 <a class="skip" href="#main">Skip to content</a>
 <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
   <symbol id="i-logo" viewBox="0 0 24 24"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.6 10.6 15.4 7.4M8.6 13.4l6.8 3.2"/></symbol>
@@ -38,6 +40,8 @@
   <symbol id="i-check" viewBox="0 0 16 16"><path d="m3 8.5 3 3 7-7"/></symbol>
   <symbol id="i-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
   <symbol id="i-panel" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M10 2.5v11"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 16 16"><path d="m5 6.5 3-3 3 3M5 9.5l3 3 3-3"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 16 16"><path d="M13.6 2.9 11.4 5.1l-1.9-.6-.6-1.9 2.2-2.2a3.6 3.6 0 0 0-4.6 4.6L1.9 9.6a1.6 1.6 0 0 0 2.3 2.3L8.8 7.3a3.6 3.6 0 0 0 4.8-4.4z"/></symbol>
   <symbol id="i-m-manual" viewBox="0 0 16 16"><path d="M4.5 9V5.5M7 8V3M9.5 8V3.5M12 9V5.5M4.5 9v1.5a4 4 0 0 0 4 4h.5a3 3 0 0 0 3-3V9M4.5 11 2.9 9.4"/></symbol>
   <symbol id="i-m-edits" viewBox="0 0 16 16"><path d="M10.5 2.8l2.7 2.7L6 12.7l-3.3.6.6-3.3zM9 4.3l2.7 2.7"/></symbol>
   <symbol id="i-m-plan" viewBox="0 0 16 16"><path d="M1.8 4.2 5.6 2.6l4.8 1.6 3.8-1.6v9.2l-3.8 1.6-4.8-1.6-3.8 1.6zM5.6 2.6v9.2M10.4 4.2v9.2"/></symbol>
@@ -48,18 +52,22 @@
   <symbol id="i-compact-off" viewBox="0 0 16 16"><path d="M6 2.5V6H2.5M10 2.5V6h3.5M6 13.5V10H2.5M10 13.5V10h3.5M2.2 2.2l11.6 11.6"/></symbol>
   <symbol id="i-eye-off" viewBox="0 0 16 16"><path d="M1.5 8C3 5 5.3 3.5 8 3.5S13 5 14.5 8C13 11 10.7 12.5 8 12.5S3 11 1.5 8zM2.2 2.2l11.6 11.6"/><circle cx="8" cy="8" r="2"/></symbol>
   <symbol id="i-m-unknown" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M6.2 6.3a1.9 1.9 0 1 1 2.7 1.7c-.6.3-.9.7-.9 1.3v.3M8 11.5v.2"/></symbol>
+  <symbol id="i-side-full" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M6 2.5v11M11 6l-2 2 2 2"/></symbol>
+  <symbol id="i-side-rail" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4 2.5v11M8.5 6l2 2-2 2"/></symbol>
 </svg>
 
 <div class="app">
-  <nav class="side" aria-label="Main" data-app-only>
-    <div class="brand"><svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg><b>nika</b><span id="brand-ver"></span></div>
+  <nav class="side" id="side" aria-label="Main" data-app-only>
+    <div class="brand"><svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg><b>nika</b><span id="brand-ver"></span>
+      <button type="button" class="btn ghost side-tg" id="side-tg" aria-controls="side" aria-expanded="true" aria-label="Sidebar"
+      aria-keyshortcuts="Control+Backslash" title="Sidebar: Full. Collapse it (Ctrl+\)"><svg class="ic tg-full" aria-hidden="true"><use href="#i-side-full"/></svg><svg class="ic tg-rail" aria-hidden="true"><use href="#i-side-rail"/></svg></button></div>
     <div class="nav">
       <a href="#dashboard" data-nav="dashboard" title="Dashboard"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><span class="label">Dashboard</span><kbd data-mod="1"></kbd></a>
       <a href="#settings" data-nav="settings" title="Settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg><span class="label">Settings</span><kbd data-mod=","></kbd></a>
     </div>
     <div class="side-h"><h2 id="side-p">Projects</h2><button type="button" class="btn icon ghost" id="side-add" aria-label="Add project" title="Add project"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
     <div class="side-hint" id="side-hint" hidden><p>No projects yet.</p><p>Add a repo with + to start agents and apply rules here.</p></div>
-    <ul class="side-projects" id="side-projects" aria-labelledby="side-p"></ul>
+    <ul class="side-projects" id="side-projects" aria-labelledby="side-p" aria-busy="true"></ul>
     <div class="side-det" id="side-det" hidden>
       <h3 class="side-sub" id="side-d">Detected</h3>
       <ul class="side-projects" id="side-detected" aria-labelledby="side-d"></ul>
@@ -83,7 +91,10 @@
         <label class="inline-field"><span>Window</span>
           <select id="dash-since"><option value="24h">24 hours</option><option value="7d">7 days</option><option value="30d">30 days</option><option value="all">All</option></select>
         </label>
-        <label class="check center"><input type="checkbox" id="dash-ended"> Show ended</label>
+        <span class="bar-end">
+          <label class="check center"><input type="checkbox" id="dash-ended"> Show ended</label>
+          <span class="rm-host" id="dash-removed" data-app-only></span>
+        </span>
         <button type="button" class="btn icon ghost" data-kbd-open data-browser-only aria-label="Keyboard shortcuts" aria-keyshortcuts="Control+Slash" title="Keyboard shortcuts (Ctrl+/)"><svg class="ic" aria-hidden="true"><use href="#i-kbd"/></svg></button>
       </header>
       <div class="scroll" id="dash-body" aria-busy="true">
@@ -97,13 +108,14 @@
 
     <section class="screen" data-screen="project" aria-labelledby="proj-h" hidden data-app-only>
       <header class="bar">
-        <a class="back" href="#dashboard"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg><span>Dashboard</span></a>
+        <a class="back" href="#dashboard" data-nav-up><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg><span>Dashboard</span></a>
         <h1 id="proj-h" tabindex="-1"></h1>
         <span id="proj-rules"></span>
         <span class="sp"></span>
         <span class="bar-end">
           <span id="proj-settings"></span>
           <label class="check center" id="proj-ended-wrap"><input type="checkbox" id="proj-ended"> Show ended</label>
+          <span class="rm-host" id="proj-removed" data-app-only></span>
         </span>
         <span class="bar-actions" id="proj-actions"></span>
       </header>
@@ -116,14 +128,21 @@
     </section>
 
     <section class="screen" data-screen="settings" aria-labelledby="set-h" hidden data-app-only>
-      <header class="bar"><h1 id="set-h" tabindex="-1">Settings</h1><p class="sub">Defaults for every project, saved to <code>config.json</code> in nika's config folder. Plugins are chosen on each project's page.</p></header>
-      <div class="scroll">
-        <form id="set-form" novalidate>
-          <div class="set-grid">
-            <nav class="set-index" aria-label="Settings sections">
-              <a href="#settings" data-jump="s-appearance">Appearance</a><a href="#settings" data-jump="s-models">Models</a><a href="#settings" data-jump="s-compact">Auto-compact</a><a href="#settings" data-jump="s-rc">Remote Control</a><a href="#settings" data-jump="s-perm">Permission mode</a><a href="#settings" data-jump="s-panes">Panes and limits</a><a href="#settings" data-jump="s-fit">Session window</a><a href="#settings" data-jump="s-attach">Attachments</a><a href="#settings" data-jump="s-tpl">Rules template</a>
-            </nav>
-            <div>
+      <header class="bar"><h1 id="set-h" tabindex="-1">Settings</h1><p class="sub">Defaults for every project, saved to <code>config.json</code> in nika's config folder. Each project can change its plugins and skills on its page.</p></header>
+      <div class="scroll" id="set-scroll">
+        <div class="set-grid">
+          <nav class="set-index" aria-label="Settings sections">
+            <ul><li><a href="#settings/appearance" data-sec="appearance"><span>Appearance</span></a></li></ul>
+            <p class="set-grp" id="sg-agents">Agents</p>
+            <ul aria-labelledby="sg-agents"><li><a href="#settings/models" data-sec="models"><span>Models</span></a></li><li><a href="#settings/compact" data-sec="compact"><span>Auto-compact</span></a></li><li><a href="#settings/rc" data-sec="rc"><span>Remote Control</span></a></li><li><a href="#settings/perm" data-sec="perm"><span>Permission mode</span></a></li><li><a href="#settings/panes" data-sec="panes"><span>Panes and limits</span></a></li></ul>
+            <p class="set-grp" id="sg-sessions">Sessions</p>
+            <ul aria-labelledby="sg-sessions"><li><a href="#settings/fit" data-sec="fit"><span>Session window</span></a></li><li><a href="#settings/attach" data-sec="attach"><span>Attachments</span></a></li></ul>
+            <p class="set-grp" id="sg-projects">Projects</p>
+            <ul aria-labelledby="sg-projects"><li><a href="#settings/tpl" data-sec="tpl"><span>Rules template</span></a></li><li><a href="#settings/plugins" data-sec="plugins"><span>Plugins</span></a></li><li><a href="#settings/skills" data-sec="skills"><span>Skills</span></a></li></ul>
+          </nav>
+          <div>
+            <div class="set-secmenu" id="set-secmenu"></div>
+            <form id="set-form" novalidate>
               <div class="alert err-sum" data-kind="danger" role="alert" id="set-sum" hidden tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg><p id="set-sum-text"></p></div>
 
               <section class="set-sec" id="s-appearance" aria-labelledby="s-appearance-h">
@@ -226,21 +245,37 @@
                 <h2 id="s-tpl-h">Rules template</h2>
                 <div class="field wide"><label for="set-tpl">Template for rules/orchestration.md</label><select id="set-tpl" aria-describedby="set-tpl-help"></select><p class="help" id="set-tpl-help">Local templates are Markdown files in the <code>templates</code> folder next to config.json. Projects whose rules came from another template show “Rules outdated”.</p></div>
               </section>
-            </div>
+            </form>
+            <section class="set-sec" id="s-plugins" aria-labelledby="s-plugins-h">
+              <h2 id="s-plugins-h">Plugins</h2>
+              <p>Defaults for every project. Each pick is saved at once and reaches a project when you apply rules there.</p>
+              <div id="ps-set-plugins"></div>
+            </section>
+            <section class="set-sec" id="s-skills" aria-labelledby="s-skills-h">
+              <h2 id="s-skills-h">Skills</h2>
+              <p>Defaults for every project. Each pick is saved at once and reaches a project when you apply rules there.</p>
+              <div id="ps-set-skills"></div>
+            </section>
           </div>
-          <div class="savebar" id="set-bar" hidden><span>Unsaved changes</span><span class="sp"></span><button type="button" class="btn" id="set-discard">Discard</button><button type="submit" class="btn primary" id="set-save">Save changes</button></div>
-        </form>
+        </div>
       </div>
+      <footer class="savebar" id="set-bar" hidden><span class="where" id="set-where"></span><span class="sp"></span><button type="button" class="btn" id="set-discard">Discard</button><button type="submit" form="set-form" class="btn primary" id="set-save">Save changes</button></footer>
     </section>
   </main>
 </div>
 
-<dialog id="dlg-setup" class="sheet" aria-labelledby="su-h" aria-describedby="su-d" data-app-only>
+<dialog id="dlg-ps-item" class="dlg-ps-item" aria-labelledby="psi-h" aria-describedby="psi-d" data-own-focus data-app-only data-outside="ask">
+  <div class="dlg-head"><div><h2 id="psi-h" tabindex="-1"></h2><p id="psi-d"></p></div><button type="button" class="btn icon ghost" data-close id="psi-x" aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div id="psi-body" class="dlg-body psi-body"></div>
+  <div class="dlg-ask" role="group" aria-labelledby="psi-ask-q" hidden><p id="psi-ask-q"><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg>Discard the changes you made here?</p><span class="dlg-ask-acts"><button type="button" class="btn" data-ask="keep">Keep editing</button><button type="button" class="btn danger" data-ask="discard">Discard</button></span></div>
+</dialog>
+
+<dialog id="dlg-setup" class="sheet" aria-labelledby="su-h" aria-describedby="su-d" data-app-only data-outside="close">
   <div class="dlg-head"><div><h2 id="su-h" tabindex="-1">Settings</h2><p id="su-d"></p></div><button type="button" class="btn icon ghost" data-close aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div class="dlg-body" id="su-body"></div>
 </dialog>
 
-<dialog id="dlg-spawn" class="sheet" aria-labelledby="sp-h" aria-describedby="sp-d" data-app-only>
+<dialog id="dlg-spawn" class="sheet" aria-labelledby="sp-h" aria-describedby="sp-d" data-app-only data-outside="ask">
   <form id="spawn-form" class="dlg-form" novalidate>
     <div class="dlg-head"><div><h2 id="sp-h" tabindex="-1">Spawn agent</h2><p id="sp-d"></p></div><button type="button" class="btn icon ghost" data-close aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="dlg-body">
@@ -260,29 +295,30 @@
         <fieldset><legend>Pane</legend><div id="sp-place"></div></fieldset>
       </div>
     </div>
+    <div class="dlg-ask" role="group" aria-labelledby="sp-ask-q" hidden><p id="sp-ask-q"><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg>Discard the changes you made here?</p><span class="dlg-ask-acts"><button type="button" class="btn" data-ask="keep">Keep editing</button><button type="button" class="btn danger" data-ask="discard">Discard</button></span></div>
     <div class="dlg-foot"><span class="help" id="sp-note"></span><span class="sp"></span><button type="button" class="btn lg" data-close id="sp-cancel">Cancel</button><button type="submit" class="btn primary lg" id="sp-go">Spawn agent</button></div>
   </form>
 </dialog>
 
-<dialog id="dlg-rules" class="dlg-rules" aria-labelledby="ru-h" aria-describedby="ru-d" data-app-only>
+<dialog id="dlg-rules" class="dlg-rules" aria-labelledby="ru-h" aria-describedby="ru-d" data-app-only data-outside="close">
   <div class="dlg-head"><div><h2 id="ru-h" tabindex="-1">Apply rules</h2><p id="ru-d">Review each change. nika writes only after you confirm and keeps a backup outside the repository. It never runs git.</p></div><button type="button" class="btn icon ghost" data-close id="ru-x" aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div class="dlg-main" id="ru-main"></div>
   <div class="dlg-foot" id="ru-foot"></div>
 </dialog>
 
-<dialog id="dlg-plugins" class="dlg-plugins" aria-labelledby="pl-h" aria-describedby="pl-d" data-app-only>
-  <div class="dlg-head"><div><h2 id="pl-h" tabindex="-1"></h2><p id="pl-d">Ticked plugins are turned on in <code>.claude/settings.local.json</code> the next time you apply rules.</p></div><button type="button" class="btn icon ghost" data-close id="pl-x" data-fk="pl-x" aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-  <div class="pl-main">
-    <div class="alert" data-kind="danger" role="alert" id="pl-alert" tabindex="-1" hidden><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg><p id="pl-alert-text"></p></div>
-    <label class="search" id="pl-search"><span class="sr-only">Filter plugins</span><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="pl-filter" data-fk="pl-filter" placeholder="Filter plugins" autocomplete="off" spellcheck="false"></label>
-    <p class="help" id="pl-count"></p>
-    <fieldset class="plug-box" id="pl-box"><legend class="sr-only">Installed plugins</legend><div class="plug-list" id="pl-list"></div></fieldset>
-    <p class="help" id="pl-help">Ticked plugins are turned on and other plugins that are on in that file are removed when you apply rules. Leave all unticked to leave the file's plugins as they are.</p>
+<dialog id="dlg-plugins" class="dlg-plugins" aria-labelledby="pl-h" aria-describedby="pl-d" data-app-only data-outside="close">
+  <div class="dlg-head"><div><h2 id="pl-h" tabindex="-1"></h2><p id="pl-d">Each pick is saved at once. Apply rules writes them into <code>.claude/settings.local.json</code>.</p><p class="muted">Defaults for every project are in <a href="#settings/plugins" id="pl-set">Settings &rsaquo; Plugins</a>.</p></div><button type="button" class="btn icon ghost" data-close id="pl-x" data-fk="pl-x" aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div class="ps-tabs" role="tablist" aria-label="Plugins and skills">
+    <button type="button" class="btn ghost" role="tab" id="pl-tab-plugins" data-fk="pl-tab-plugins" aria-controls="pl-panel-plugins" aria-selected="true" tabindex="0"><span>Plugins</span> <span class="ps-tabn" id="pl-n-plugins"></span></button>
+    <button type="button" class="btn ghost" role="tab" id="pl-tab-skills" data-fk="pl-tab-skills" aria-controls="pl-panel-skills" aria-selected="false" tabindex="-1"><span>Skills</span> <span class="ps-tabn" id="pl-n-skills"></span></button>
   </div>
-  <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn lg" data-close id="pl-cancel" data-fk="pl-cancel">Cancel</button><button type="button" class="btn primary lg" id="pl-retry" data-fk="pl-retry" hidden disabled>Retry</button><button type="button" class="btn primary lg" id="pl-save" data-fk="pl-save">Save plugins</button></div>
+  <div class="dlg-body">
+    <div role="tabpanel" id="pl-panel-plugins" aria-labelledby="pl-tab-plugins"><div id="pl-plugins"></div></div>
+    <div role="tabpanel" id="pl-panel-skills" aria-labelledby="pl-tab-skills" hidden><div id="pl-skills"></div></div>
+  </div>
 </dialog>
 
-<dialog id="dlg-models" class="dlg-models" aria-labelledby="md-h" aria-describedby="md-d" data-app-only>
+<dialog id="dlg-models" class="dlg-models" aria-labelledby="md-h" aria-describedby="md-d" data-app-only data-outside="ask">
   <div class="dlg-head"><div><h2 id="md-h" tabindex="-1"></h2><p id="md-d">Used when nika starts this project's orchestrator or spawns its agents. Running sessions keep their model.</p></div><button type="button" class="btn icon ghost" data-close id="md-x" data-fk="md-x" aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div class="dlg-body">
     <div class="alert" data-kind="danger" role="alert" id="md-alert" tabindex="-1" hidden><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg><p id="md-alert-text"></p></div>
@@ -296,21 +332,22 @@
       <p class="help">Defaults are in Settings.</p>
     </div>
   </div>
+  <div class="dlg-ask" role="group" aria-labelledby="md-ask-q" hidden><p id="md-ask-q"><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg>Discard the changes you made here?</p><span class="dlg-ask-acts"><button type="button" class="btn" data-ask="keep">Keep editing</button><button type="button" class="btn danger" data-ask="discard">Discard</button></span></div>
   <div class="dlg-foot"><span class="help" id="md-dirty"></span><span class="sp"></span><button type="button" class="btn lg" data-close id="md-cancel" data-fk="md-cancel">Cancel</button><button type="button" class="btn primary lg" id="md-retry" data-fk="md-retry" hidden disabled>Retry</button><button type="button" class="btn primary lg" id="md-save" data-fk="md-save" disabled>Save models</button></div>
 </dialog>
 
-<dialog id="dlg-confirm" class="dlg-confirm" aria-labelledby="cf-h" aria-describedby="cf-d" data-app-only>
+<dialog id="dlg-confirm" class="dlg-confirm" aria-labelledby="cf-h" aria-describedby="cf-d" data-app-only data-outside="close">
   <div class="dlg-head"><div><h2 id="cf-h" tabindex="-1"></h2><p id="cf-d"></p></div></div>
   <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn lg" data-close id="cf-cancel">Cancel</button><button type="button" class="btn danger lg" id="cf-ok"></button></div>
 </dialog>
 
-<dialog id="dlg-removed" class="dlg-removed" aria-labelledby="rm-h" aria-describedby="rm-d" data-app-only>
+<dialog id="dlg-removed" class="dlg-removed" aria-labelledby="rm-h" aria-describedby="rm-d" data-app-only data-outside="close">
   <div class="dlg-head"><div><h2 id="rm-h" tabindex="-1">Removed from the list</h2><p id="rm-d">Removed items are only hidden from nika's lists. Nothing was deleted, and sessions that still run keep running.</p></div><button type="button" class="btn icon ghost" data-close id="rm-x" data-fk="rm-x" aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div class="dlg-body" id="rm-body" aria-busy="false"></div>
   <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn lg" data-close id="rm-close" data-fk="rm-close">Close</button></div>
 </dialog>
 
-<dialog id="end-dlg" class="dlg-confirm" aria-labelledby="end-h" aria-describedby="end-d" data-app-only>
+<dialog id="end-dlg" class="dlg-confirm" aria-labelledby="end-h" aria-describedby="end-d" data-app-only data-outside="close">
   <div class="dlg-head"><h2 id="end-h" tabindex="-1">End session?</h2></div>
   <div class="dlg-body">
     <div class="alert" id="end-alert" data-kind="danger" role="alert" tabindex="-1" hidden><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg><p id="end-alert-text"></p></div>
@@ -321,13 +358,13 @@
   <div class="dlg-foot"><span class="sp"></span><button type="button" class="btn" id="end-cancel" autofocus>Cancel</button><button type="button" class="btn danger fill" id="end-go">End session</button></div>
 </dialog>
 
-<dialog id="kbd-dlg" class="dlg-kbd" data-own-focus aria-labelledby="kbd-h" aria-describedby="kbd-sub">
+<dialog id="kbd-dlg" class="dlg-kbd" data-own-focus aria-labelledby="kbd-h" aria-describedby="kbd-sub" data-outside="close">
   <div class="dlg-head"><div><h2 id="kbd-h" tabindex="-1">Keyboard shortcuts</h2><p id="kbd-sub"></p></div></div>
   <div class="dlg-body" id="kbd-body"></div>
   <div class="dlg-foot" id="kbd-foot"></div>
 </dialog>
 
-<dialog id="dlg-report" class="dlg-report" aria-labelledby="report-title">
+<dialog id="dlg-report" class="dlg-report" aria-labelledby="report-title" data-outside="close">
   <div class="dlg-head"><div><h2 id="report-title" tabindex="-1">Report</h2></div><button type="button" class="btn icon ghost" data-close aria-label="Close" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <pre id="report-body" class="report-body" tabindex="0"></pre>
 </dialog>

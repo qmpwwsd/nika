@@ -190,6 +190,131 @@ export function applyMirror(container, model, cursor) {
   return touched;
 }
 
+// ---- copying the mirror (0.6.0, REQ7) ------------------------------------------------------------------------------
+//
+// A copy takes what the selection holds of the drawn rows, nothing else: the spaces that only fill a row are dropped,
+// indentation and blank rows stay, and a row that Claude wrapped is joined to the one above only when that is sure.
+// The rows carry no wrap flag (Claude wraps its own text), so the join is a rule on the text. Unsure means: not joined.
+
+// Claude's dialogs wrap at one column under the pane's width (measured, src/dialog.js). The transcript's width was not
+// measured: a smaller one only leaves wrapped rows unjoined.
+const COPY_WRAP_MARGIN = 1;
+// a row that starts one of these starts something new: a list item, a heading, a fence, a quote, a table or a drawn line, one of Claude's marks
+const NEW_BLOCK = /^(?:[-*+\u2022](?: |$)|\d{1,3}[.)](?: |$)|[A-Za-z][.)](?: |$)|#{1,6}(?: |$)|```|~~~|[>|\u2500-\u259f\u2722\u2733-\u273d\u23fa\u23bf\u276f\u25cf\u25cb\u25fb\u25fc\u2610-\u2612\u2713-\u2718\u00b7])/;
+const TOOL_ROW = /^(?:\u23bf|\u23fa [^ (]+(?: [^ (]+)?\()/; // a tool's output or its call line: what follows is never prose
+const TABLE_ROW = /[|\u2500-\u259f]/;
+const CODE_END = /[{};([\\]$/;
+
+const cells = (s) => [...s].reduce((n, ch) => n + cellWidth(ch.codePointAt(0)), 0);
+const indentOf = (row) => row.length - row.replace(/^ +/, '').length;
+
+/** True when rows[i] is the rest of the line that starts at rows[head] and runs through rows[i - 1], in a pane `cols` wide. */
+function continues(rows, i, head, cols) {
+  if (!(cols > 0)) return false;
+  const prev = rows[i - 1].trimEnd();
+  const cur = rows[i].trimEnd();
+  const body = cur.trimStart();
+  const start = rows[head].trimStart();
+  if (prev === '' || body === '' || NEW_BLOCK.test(body) || TOOL_ROW.test(start)) return false;
+  const indent = indentOf(cur);
+  if (indent <= indentOf(rows[head]) || (i - 1 > head && indent !== indentOf(prev))) return false; // a hanging indent, the same on every row
+  if (TABLE_ROW.test(prev) || CODE_END.test(prev)) return false;
+  const width = cols - COPY_WRAP_MARGIN;
+  const first = cells(body.split(' ')[0]);
+  if (cells(prev) + 1 + first <= width) return false; // the next word would have fitted: a line break of the text itself
+  return cells(prev.slice(prev.lastIndexOf(' ') + 1)) + first <= width - indent; // two halves of one long word are not two words
+}
+
+/**
+ * The text of a selection over `rows` (each row's whole text) from `start` to `end`, both { row, col } with col in UTF-16
+ * units. `cols`: the width of the pane the rows were drawn from (0 or unknown: nothing is joined).
+ */
+export function copyText(rows, start, end, cols) {
+  let out = '';
+  let head = 0;
+  for (let i = 0; i <= end.row && i < rows.length; i += 1) {
+    const joins = i > 0 && continues(rows, i, head, cols);
+    if (!joins) head = i;
+    if (i < start.row) continue;
+    const row = rows[i];
+    const to = i === end.row ? Math.min(end.col, row.length) : row.length;
+    let part = row.slice(i === start.row ? Math.min(start.col, row.length) : 0, to);
+    if (/^ *$/.test(row.slice(to))) part = part.replace(/ +$/, ''); // the part reaches the row's end: its pad goes
+    if (i === start.row) out = part;
+    else if (!joins) out += `\n${part}`;
+    else {
+      part = part.replace(/^ +/, '');
+      if (part !== '') out += out === '' || out.endsWith('\n') ? part : ` ${part}`;
+    }
+  }
+  return out;
+}
+
+/** How many characters of `root`'s text come before the boundary point (node, offset), or null when the point is not inside it. */
+function textBefore(root, node, offset) {
+  let n = 0;
+  const walk = (at) => {
+    if (at === node) {
+      n += at.nodeType === 3 ? offset : [...at.childNodes].slice(0, offset).reduce((sum, kid) => sum + kid.textContent.length, 0);
+      return true;
+    }
+    if (at.nodeType === 3) {
+      n += at.textContent.length;
+      return false;
+    }
+    return [...at.childNodes].some(walk);
+  };
+  return walk(root) ? n : null;
+}
+
+/** The clean text of what `selection` holds of the rows in `box` (applyMirror's container), or null when it holds nothing of them. */
+export function selectedText(selection, box, cols) {
+  if (!selection || !selection.rangeCount || selection.isCollapsed) return null;
+  const range = selection.getRangeAt(0);
+  const els = [...box.children];
+  const first = els.findIndex((el) => range.intersectsNode(el));
+  if (first < 0) return null;
+  const last = els.findLastIndex((el) => range.intersectsNode(el));
+  const from = textBefore(els[first], range.startContainer, range.startOffset) ?? 0; // a start before the rows: from the first one
+  const to = textBefore(els[last], range.endContainer, range.endOffset) ?? Infinity; // an end past the rows: to the end of the last one
+  return copyText(els.slice(0, last + 1).map((el) => el.textContent), { row: first, col: from }, { row: last, col: to }, cols);
+}
+
+/**
+ * Says when the rows must not be redrawn: while the mouse is down in `box` and while a selection lives in it. Rows are rebuilt
+ * in place and are positional, so a redraw would cut or move what the user selected. `changed` runs on every change.
+ */
+export function createMirrorHold({ doc, win, box, changed }) {
+  let drag = false;
+  const picked = () => {
+    const s = doc.getSelection();
+    return !!s && s.rangeCount > 0 && !s.isCollapsed && (box.contains(s.anchorNode) || box.contains(s.focusNode));
+  };
+  const drop = () => {
+    if (!drag) return;
+    drag = false;
+    changed();
+  };
+  box.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    drag = true;
+    changed();
+  });
+  doc.addEventListener('mouseup', drop);
+  win.addEventListener('blur', drop); // a mouse released outside the window may send no mouseup
+  doc.addEventListener('dragend', drop); // nor does a drag of the selected text
+  doc.addEventListener('selectionchange', () => changed());
+  return {
+    held: () => drag || picked(),
+    picked,
+    release() {
+      drag = false;
+      doc.getSelection()?.removeAllRanges();
+      changed();
+    },
+  };
+}
+
 // ---- input encoding ---------------------------------------------------------------------------------------------
 
 export const utf8Bytes = (s) => new TextEncoder().encode(s).length; // draft-sync.js measures the kept text with it (0.5.4, LT)
@@ -241,6 +366,7 @@ const NAMED = {
   Enter: 'Enter', Escape: 'Escape', Tab: 'Tab', Backspace: 'BSpace', Delete: 'DC', ArrowUp: 'Up', ArrowDown: 'Down',
   ArrowLeft: 'Left', ArrowRight: 'Right', Home: 'Home', End: 'End', PageUp: 'PPage', PageDown: 'NPage',
 };
+const LONE_MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock']); // the `key` of a keydown for a modifier alone (0.6.0, FU-2, C1); an exact match
 const CTRL = { c: 'C-c', u: 'C-u', k: 'C-k', a: 'C-a', e: 'C-e', l: 'C-l', r: 'C-r', w: 'C-w' };
 
 /** Human label of a key name for the echo line. */
@@ -262,7 +388,8 @@ export function arrowEcho(keys, pane) {
 }
 
 /**
- * Passthrough: a keyboard event -> what to do. { kind: 'leave' } for Ctrl+], 'ignore' for meta shortcuts, IME composition and
+ * Passthrough: a keyboard event -> what to do. { kind: 'leave' } for Ctrl+], 'ignore' for a lone modifier key (Shift, Control, Alt,
+ * AltGraph, Meta, CapsLock; 0.6.0), meta shortcuts, IME composition and
  * the keys the browser or the window keeps (the app and the OS keep them; the event goes on, nothing is sent), 'copy' for
  * Ctrl+Shift+C, 'key' with an allow-list name, 'text' with one printable character, or 'skip' with the reason for keys that are not
  * on the allow-list. Ignored besides Meta (F2): Ctrl+Q and the zoom keys off macOS (the window handler on the document runs them),
@@ -272,6 +399,7 @@ export function arrowEcho(keys, pane) {
  */
 export function keyForEvent(e, { mac = false } = {}) {
   if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === ']') return { kind: 'leave' };
+  if (LONE_MODIFIERS.has(e.key)) return { kind: 'ignore' }; // 0.6.0 (FU-2, C1): a modifier going down by itself is the start of a chord, not a key: nothing is sent and no "Not sent" line shows
   if (e.metaKey || e.isComposing || e.key === 'Process' || e.key === 'Dead' || windowAction(e, { mac, passthrough: true })) return { kind: 'ignore' };
   const label = `${e.ctrlKey ? 'Ctrl-' : ''}${e.altKey ? 'Alt-' : ''}${e.shiftKey && e.key.length > 1 ? 'Shift-' : ''}${e.key}`;
   if (e.altKey) return { kind: 'skip', reason: `Not sent: ${label} is not on the allow-list` };

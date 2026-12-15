@@ -16,11 +16,21 @@ export const CROP_TEXT = Object.freeze({
   question: "Claude's question \u00b7 answer it in the form below",
   review: 'Your answers \u00b7 submit them in the form below',
   plan: 'Plan approval \u00b7 the plan is above, answer in the form below',
+  model: 'Switch model? \u00b7 answer it in the form below', // R8 (0.6.0): the plan dialog's variant that confirms a model switch
   prompt: 'Permission prompt \u00b7 answer it in the panel below',
   survey: 'Feedback question \u00b7 answer it in the panel below',
 });
 
-const FORM_KINDS = new Set(['question', 'review', 'plan']);
+const FORM_KINDS = new Set(['question', 'review', 'plan', 'model']);
+
+/**
+ * R8 (0.6.0): the dialog kind a panel kind reads from the capture. The Switch-model confirmation is a plan dialog (`at: 'plan'`) that carries a `title`, so its panel
+ * kind is `model` (its own strip words, never "Plan approval"); every other kind reads the dialog whose `at` is its own name.
+ */
+const dialogAt = (kind) => (kind === 'model' ? 'plan' : kind);
+
+/** R8: a plan dialog with a title (a non-empty text) is the Switch-model variant; anything else is a plain plan. */
+const isModel = (d) => d?.at === 'plan' && typeof d.title === 'string' && d.title !== '';
 
 /**
  * R1 (0.5.2, design 051c section 1): the crops whose panel holds everything the user needs (the question, the review, the feedback survey). Their crop may
@@ -61,7 +71,8 @@ export function layoutOf(v) {
  * drawn (the *Shown and formLive flags) and the cleaned values it drew from. Checked in this order, and a flag counts only when it is `true`:
  *   1. the permission-prompt panel                      -> { kind: 'prompt', bypass }, bypass when any option is marked bypass (cleanPrompt marks
  *      every option when the window mentions it); a prompt with no options list is taken as bypass, never as safe;
- *   2. the dialog form, live (not terminal mode), with a ready dialog of kind question, review or plan -> { kind, bypass: dialog.bypass === true };
+ *   2. the dialog form, live (not terminal mode), with a ready dialog of kind question, review or plan -> { kind, bypass: dialog.bypass === true }
+ *      (R8: a plan dialog with a title, the Switch-model confirmation, is kind 'model');
  *   3. the survey panel with a ready (answerable) survey -> { kind: 'survey', bypass: false }.
  * Everything else (an unreadable dialog, the form still reading, a terminal-only survey, a hidden panel) is null: nika's panel cannot answer there.
  */
@@ -71,7 +82,7 @@ export function panelOf(v) {
     return { kind: 'prompt', bypass: !Array.isArray(options) || options.some((o) => o?.bypass === true) };
   }
   if (v?.formShown === true && v.formLive === true && v.dialog?.state === 'ready' && FORM_KINDS.has(v.dialog.at)) {
-    return { kind: v.dialog.at, bypass: v.dialog.bypass === true };
+    return { kind: isModel(v.dialog) ? 'model' : v.dialog.at, bypass: v.dialog.bypass === true };
   }
   if (v?.surveyShown === true && v.survey?.state === 'ready') return { kind: 'survey', bypass: false };
   return null;
@@ -105,7 +116,7 @@ export function cropOf(body, panel, { passOn = false, dialogSig = null } = {}) {
     if (body?.prompt?.bypass !== true && !promptCut(body?.prompt)) source = body?.prompt;
   } else if (FORM_KINDS.has(kind)) {
     const d = body?.dialog;
-    if (d?.state === 'ready' && d.at === kind && d.bypass !== true && typeof d.sig === 'string' && d.sig !== '' && d.sig === dialogSig) source = d;
+    if (d?.state === 'ready' && d.at === dialogAt(kind) && isModel(d) === (kind === 'model') && d.bypass !== true && typeof d.sig === 'string' && d.sig !== '' && d.sig === dialogSig) source = d;
   } else if (kind === 'survey') {
     if (body?.survey?.state === 'ready') source = body.survey;
   }

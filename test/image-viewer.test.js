@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { El, focus, installDom } from './fake-dom.js';
 import { IMAGE_MIME, B64_MAX, MAX_THUMBS, MAX_THUMB_BYTES, dataUrlOf, sizeLabel, imageLine, createImageViewer } from '../public/image-viewer.js';
+import { wireOutsideClose } from '../public/dom.js';
 
 const SRC = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'image-viewer.js'), 'utf8');
 
@@ -43,9 +44,22 @@ function makePage() {
   dlg.shows = 0;
   const show = dlg.showModal.bind(dlg);
   dlg.showModal = () => { dlg.shows += 1; show(); };
+  // 0.6.0 (DLG): the backdrop click is the page's own wiring (session.js wireOutsideDialogs, session.html data-outside="close"), the real helper here
+  dlg.setAttribute('data-outside', 'close');
+  dlg.getBoundingClientRect = () => ({ left: 100, top: 100, right: 500, bottom: 400 });
+  dlg.dispatchEvent = (ev) => !dlg.fire(ev.type, { cancelable: ev.cancelable }).defaultPrevented;
+  dlg.querySelector = () => null; // no menu in this dialog
+  dlg.contains = (n) => { for (let x = n; x; x = x.parent) if (x === dlg) return true; return false; };
+  wireOutsideClose(dlg);
   return { els, dlg, h2, meta, x, stage, full, state, warn, stateT, retry, close };
 }
 const flush = () => new Promise((r) => setImmediate(r));
+const OUTSIDE = { button: 0, clientX: 20, clientY: 20 }; // 0.6.0 (DLG): a point on the backdrop, outside the fake box (100,100 to 500,400)
+/** A primary click that goes down and up on the backdrop, as the browser delivers it: pointerdown, then click, both on the dialog itself. */
+const backdropClick = () => {
+  P.dlg.fire('pointerdown', { target: P.dlg, ...OUTSIDE });
+  P.dlg.fire('click', { target: P.dlg, ...OUTSIDE });
+};
 const answer = (status, body) => () => Promise.resolve({ status, body });
 const opener = (connected = true) => { const b = new El('button'); b.isConnected = connected; return b; };
 /** The status line with nothing to say (RV M5): still rendered and never hidden; only its text is empty, and the icon and Retry are off. */
@@ -267,7 +281,7 @@ describe('createImageViewer: closing and focus', () => {
     const ways = {
       'Close button': () => P.close.click(),
       'X button': () => P.x.click(),
-      backdrop: () => P.dlg.fire('click', { target: P.dlg }),
+      backdrop: () => backdropClick(),
       'Esc (the browser closes the dialog)': () => P.dlg.close(),
     };
     for (const [name, go] of Object.entries(ways)) {
@@ -295,6 +309,26 @@ describe('createImageViewer: closing and focus', () => {
     P.dlg.fire('click', { target: P.full });
     P.dlg.fire('click', { target: P.h2 });
     assert.equal(V.isOpen(), true);
+  });
+
+  test('(−) 0.6.0 (DLG): a press that starts on the image and is released on the backdrop (a drag), a click inside the box and another button do not close it', async () => {
+    await V.open({ name: 'Image', src: PNG_URL, opener: opener() });
+    P.dlg.fire('pointerdown', { target: P.full, button: 0, clientX: 300, clientY: 250 });
+    P.dlg.fire('click', { target: P.dlg, ...OUTSIDE });
+    assert.equal(V.isOpen(), true, 'the press started on the image');
+    P.dlg.fire('pointerdown', { target: P.dlg, button: 0, clientX: 300, clientY: 250 });
+    P.dlg.fire('click', { target: P.dlg, button: 0, clientX: 300, clientY: 250 });
+    assert.equal(V.isOpen(), true, 'a click on the dialog\'s own box');
+    P.dlg.fire('pointerdown', { target: P.dlg, ...OUTSIDE, button: 2 });
+    P.dlg.fire('click', { target: P.dlg, ...OUTSIDE, button: 2 });
+    assert.equal(V.isOpen(), true, 'the secondary button');
+  });
+
+  test('(\u2212) 0.6.0 (DLG): the viewer itself no longer closes on a bare click event on the dialog (the page\'s wiring does it, with the press and the box checks)', async () => {
+    await V.open({ name: 'Image', src: PNG_URL, opener: opener() });
+    P.dlg.fire('click', { target: P.dlg });
+    assert.equal(V.isOpen(), true, 'no press, no close');
+    assert.doesNotMatch(SRC, /addEventListener\('click', \(e\) => \{\s*if \(e\.target === dialog\)/);
   });
 
   test('(−) an opener that left the page sends focus to the message box instead', async () => {

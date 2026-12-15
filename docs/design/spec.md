@@ -98,7 +98,7 @@ Rules for every direction:
 
 - Shell: left sidebar 232 px (brand, Dashboard, Settings, project list with attention counts, environment footer); collapses to a 60 px icon rail at window width ≤ 900 px. Built amendment 2026-11-09 (0.3.1): with no projects the list shows "No projects yet." and "Add a repo with + to start agents and apply rules here."; below it a "Detected" sub-heading lists up to 8 unregistered repositories with live agents (needs-you count, then live count, then name), each row linking to its group heading on the dashboard plus a small "Add project" button (`aria-label` "Add <name> as a project") that opens the same folder picker; the list is hidden when empty. Built amendment 2026-11-13 (0.4, F1b): past 8 rows the list ends with one ghost button "N more" (`aria-label` "Show N more detected repositories", `data-fk="det-more"`; the 60 px rail uses `--fs-small` and no side padding); it shows the rest in the same order, then leaves, and focus goes to the first row that was behind it. The state is `state.expanded` id `detected`, so it survives redraws.
 - Dashboard: "Waiting on you" queue on top, then one group per project of dense 40 px rows (status · name · model · prompt + branch · last activity · pane · ⋯).
-- Project view: agents on the left (a "Show ended" checkbox in the header bar, §1.2), three cards on the right (Rules, Project setup, New agents: mode, pane and limit, each the project's own or Settings'; §3.17). **(built amendment 2026-11-09 (0.3.4))** The Plugins card became **Project setup**; its button opens the Choose plugins dialog (§3.15) instead of leaving for Settings.
+- Project view: agents on the left (a "Show ended" checkbox in the header bar, §1.2, and "Show N removed" after it while something is removed, section 9.24), three cards on the right (Rules, Project setup, New agents: mode, pane and limit, each the project's own or Settings'; §3.17). **(built amendment 2026-11-09 (0.3.4))** The Plugins card became **Project setup**; its button opens the Choose plugins dialog (§3.15) instead of leaving for Settings.
 - Spawn: right side sheet (480 px). Rules: large modal with file list + diff + notes.
 - Session: split view, transcript (38 %, min 300 px) | live terminal, composer under the terminal.
 - Strengths: highest density, everything one click away, scales to 50+ agents, closest to 0.1's mental model (groups by repo), keyboard-friendly, least novel.
@@ -635,6 +635,8 @@ Grid per line: old no (3.5em) · new no (3.5em) · marker (1.5em) · text. Mono 
 |---|---|
 | live | rows rendered from capture; cursor block; header "● Live · 92 × 30" |
 | paused | user scrolled up > 8 px from bottom: header dot turns to an amber square + "Paused"; "Jump to live ↓" button bottom-right; new captures are applied but scroll position is kept |
+| held (0.6.0, REQ7) | while the mouse is down on the mirror's rows, or a selection lives in them, the rows are not redrawn (captures keep coming and the newest is kept); the corner note says "Held while you select" (`i-copy`, section 9.15), the change is announced once (section 9.15) and "Jump to live" shows; it ends when the selection collapses, on Escape (that press only ends the hold, section 4.3) or on Jump to live, and the newest capture is drawn then |
+| copy (0.6.0, REQ7) | copying a selection that starts in the mirror (the browser's copy, or Ctrl+Shift+C) puts plain text only on the clipboard: only the selected rows (never nika's strip), without the pad spaces at the end of rows, with indentation and blank rows kept; a row that is plainly the wrapped rest of the row above (a deeper hanging indent, no list marker, the next word would not have fitted) is joined to it, and when unsure the line break stays |
 | passthrough | 2 px `--accent` inset outline + accent banner "Typing goes to pane %12. Ctrl+] to stop." |
 | input box mirrored (0.5) | with a readable draft and Type into pane off, the rows from Claude's input box down are not drawn (Claude's prompt suggestion is a row of that box, so it is cut with it and the message box shows it as its placeholder); a one-row strip "Input box · mirrored in the message box below" ends the mirror (§9.12) |
 | unfocused | cursor becomes a hollow outline |
@@ -768,6 +770,31 @@ scrolls); a help line; footer Cancel · **Save plugins**.
   with no request. `[]` means "leave `enabledPlugins` alone". Cancel, Esc and × discard silently.
 - Keys: Tab order × → alert → filter → boxes (Space) → Clear filter → Cancel → Save. Esc in a filter with text clears it, else
   closes. Mod+Enter saves. Focus returns to **Choose plugins…**.
+
+**(0.6.0, PSUX) Plugins and skills lists.** In Settings and in the project's Plugins and skills dialog each list is one native
+`<table>`: Plugin or Skill, Marketplace or Source, State and a Configure column (a wrench button, name
+"Configure <name>", opens the details dialog). The first three headers are sort buttons: `aria-sort` sits on the sorted `th`
+only, the caption follows the sort, and there is no Description sort. Plugin skills stay in collapsed groups after the other rows
+and sort among themselves. A pick in a State sort or under a State filter leaves its row in place until **Update list**. Pages
+hold 10 rows (25, 50 or 100 on request); a filter change, a sort, Clear and Update list return to page 1, a size change keeps the
+first visible entry, and a group is never split. The filter bar and the header row stick. Widths are those of the list's own
+container, in rem: below 32.5 rem the bar wraps to two rows and the header row stops sticking; below 32.5 rem in Settings and
+below 40 rem in the dialog the Marketplace or Source column folds into the name cell and a Sort menu joins the bar (the header
+buttons stay); the bar itself stops sticking below 25 rem in Settings and below 32.5 rem in the dialog. Page size, sort and
+filters live in memory only. The dialog has a Plugins tab and a Skills tab (each with its count) and one X.
+
+**(0.6.0, PSUX, 2b) State switcher, legend and details.** The State cell is a switcher, one radio group of native radios named
+"State of <name>" (one tab stop; the arrow keys pick). Plugins: Not set, On, Off (a project: Use Settings, On, Off); skills add
+Name only and Slash only. Each segment shows the state's icon and word and carries its explanation as its `title`; the picked one
+has the state chip's look, a heavier weight and an edge in its own colour (Off: dashed). At a project Use Settings shows what
+Settings gives after an arrow while it is picked. Every pick saves at once, in the list and in the details dialog: a click sends
+now, an arrow waits 400 ms (or until focus leaves the group), one request runs per item, the last pick wins and a refusal puts
+the old value back. Above each list a legend, "What each state does" (open at first), gives every value's chip and sentence. In
+the list the group stacks (below 22.5 rem for Settings plugins, 25 rem for Settings skills, 30 rem and 34 rem at a project) or
+wraps two lines (skills, below 39 rem in Settings and 54 rem in the dialog); no label or icon is ever cut. The details dialog has
+a sans title that wraps, one facts line, the description (cut at 4 lines with Show more), a bordered state block that holds the
+switcher and the picked value's sentence, then what the plugin adds, flags for a skill that are not the default, and SKILL.md in a
+closed disclosure (Review changes, then Save). It has one X and no footer; there is no Save for a state.
 
 **(0.4) Models block and Choose models dialog.** Under the Plugins block the card has a **Models** block (same `h3` shape, with
 "<n> set here" when n > 0): a `dl.kv` (`data-fk="setup-models"`) listing only the roles this project sets, in the order
@@ -1018,12 +1045,12 @@ Ids and classes: `sess-ctx`, `.c-ctx`, `.ctx`, `.ctx-l`, `.ctx-t`, `.ctx-v`, `.c
 On a window 1030 px wide or narrower (§6) the project page shows only the agents. Its three cards, **Rules**, **Project setup** and **New agents**,
 move into a drawer that the **Settings** button opens (owner decision 2026-11-13; renamed and moved to the title row, owner decision 2026-11-14). Above 1030 px nothing changes: agents plus the 320 px column, and no button.
 
-- **Button.** In the title row, at the far right, right before "Show ended": `< Dashboard  <project>  <rules chip>  [gear Settings]  [ ] Show ended`. It leaves the actions row
+- **Button.** In the title row's right-hand group, right before "Show ended": `< Dashboard  <project>  <rules chip>  [gear Settings]  [ ] Show ended  [eye-off Show N removed]` (the last one only while something is removed, section 9.24). It leaves the actions row
   (Start orchestrator, Spawn agent, Spawn sub-orchestrator, ⋯). The gear icon (`#i-gear`) and the word "Settings" (`button.btn.setup-open`, `aria-haspopup="dialog"`,
   `aria-controls="dlg-setup"`, `data-fk="setup:<project key>"`); the ids and the key keep the old "setup" name. The word is plain text, not a `.lbl` span, so no breakpoint hides it:
   the visible word is the accessible name (WCAG 2.5.3) and the button needs no `aria-label` or `title`. It is hidden by CSS above 1030 px and never disabled. It is rendered into
-  `#proj-settings`, an empty host (`display: contents`) inside `.bar-end`, the flex group that holds the host and the Show ended box, so the two wrap together: when the row is
-  too narrow the group moves under the title as one unit. The "Rules current/outdated" chip stays next to the project name, so a rules warning shows with the drawer closed.
+  `#proj-settings`, an empty host (`display: contents`) inside `.bar-end`, the flex group that holds the host, the Show ended box and (0.6.0, RMV) the Show removed button's host
+  (section 9.24), so they wrap together: when the row is too narrow the group moves under the title as one unit. The "Rules current/outdated" chip stays next to the project name, so a rules warning shows with the drawer closed.
 - **Drawer.** `<dialog id="dlg-setup" class="sheet">`, the Spawn sheet's look, keys and animation (§3.6): `showModal()`, the scrim, Esc, the × button and a
   click on the scrim close it. A press that starts inside the drawer and ends on the scrim (dragging a selection out) does not. Header: "Settings" (the drawer's title is the heading `h2`) with the project name
   as a muted line (it tells this drawer from the app's Settings page); the body scrolls and the header stays; it opens at the top. Focus moves to the heading on open and back to the Settings button on close
@@ -1197,7 +1224,7 @@ empty (owner decision 2026-11-09). One pure function holds the rules: `composerK
 | Enter | send text + Enter (empty box: Enter alone); a held Enter sends once; not while a prompt is open (§9.5). **(0.5, W13)** Also while Claude works: Claude queues the message (§9.12) | Enter |
 | Shift+Enter | new line | Enter (no distinction in a terminal) |
 | Esc | closes the model popover, then the palette; else sends Escape (a held Esc sends once) | Escape |
-| Ctrl+C | with a selection: the browser's (copy on Linux); while Claude works: Stop (`/stop` route, §9.4); otherwise nothing is sent and the problem line says why for 3 s | C-c |
+| Ctrl+C | with a selection: the browser's (copy on Linux; of a mirror selection the clean text of section 3.9, 0.6.0); while Claude works: Stop (`/stop` route, §9.4); otherwise nothing is sent and the problem line says why for 3 s | C-c |
 | Shift+Tab | sends BTab: Claude's next permission mode (a held key sends once); nothing is sent before the window has read the pane once, or while it is gone or tmux fails (the pane's reason shows for 3 s, such as "Connecting to the pane…"), while a prompt is open (§9.5), or while a mode switch runs ("Wait for the mode switch to finish.") | BTab |
 | Tab | moves focus forward (palette option active: inserts it). **(0.5)** In an empty box that shows Claude's suggestion as its placeholder, a bare Tab accepts it instead (§9.12; a held key accepts once). Once it is accepted the box holds text, so Tab moves focus again: the box is not a keyboard trap (WCAG 2.1.2). Ctrl+Shift+Tab always moves back | Tab |
 | Ctrl+Shift+Tab | moves focus back, to the Shell toggle | not sent (not on the allow-list) |
@@ -1205,7 +1232,7 @@ empty (owner decision 2026-11-09). One pure function holds the rules: `composerK
 | Home End PgUp PgDn ⌫ Del | edit the box. **(0.5, W3)** The terminal mirror, focused with Type into pane off, scrolls Claude's view with PgUp, PgDn, Home and End instead (below, §9.15) | sent as KEY_NAME |
 | Ctrl+U/K/A/E/L/R | box editing | sent as C-u … C-r |
 | Ctrl+W | Linux: closes the window (§4.1); macOS: left to the browser | sent as C-w (Close is not a window key here) |
-| Ctrl+Shift+C | **(0.4.0)** left to the text field (no engine copies with it there), never Stop; Ctrl+C is Stop only with nothing selected | **(built amendment 2026-11-13 (0.4.0, F2))** copies the text selected in the mirror to the clipboard; sends nothing. "Select text in the terminal first, …" (3 s) when nothing in the mirror is selected |
+| Ctrl+Shift+C | **(0.4.0)** left to the text field (no engine copies with it there), never Stop; Ctrl+C is Stop only with nothing selected | **(built amendment 2026-11-13 (0.4.0, F2))** copies the text selected in the mirror to the clipboard (since 0.6.0 as clean text, section 3.9); sends nothing. "Select text in the terminal first, …" (3 s) when nothing in the mirror is selected |
 | Ctrl+Q, Ctrl+=, Ctrl++, Ctrl+-, Ctrl+0 (Linux) | window keys (§4.1) | window keys (§4.1), not sent to the pane and no "Not sent" message |
 | Ctrl+] | enter passthrough | **leave** passthrough (the only key nika keeps) |
 | ⌘ shortcuts (macOS) | app shortcuts | still app shortcuts (not sent) |
@@ -1228,6 +1255,8 @@ Leaving passthrough: Ctrl+], the banner's "Stop" button, clicking outside the mi
 
 Esc closes the **nearest nika layer**; only when nothing is open does it reach the pane.
 
+**(0.6.0, REQ7)** Before all of the steps below: while a selection is held in the live terminal, Esc only ends that hold. That press and its repeats reach nothing else: not the pane, and not an open menu or dialog, which the next press closes.
+
 1. Open row menu → close it, focus its button.
 2. Open dialog (rules, spawn, palette, confirm) → cancel it, focus the opener. Not while a write is in flight.
 3. B drawer with focus inside → close drawer, focus its toggle.
@@ -1237,6 +1266,8 @@ Esc closes the **nearest nika layer**; only when nothing is open does it reach t
 ### 4.4 Dialogs
 
 Native `<dialog>.showModal()`: background is inert, Tab cycles inside, Esc fires `cancel` (the Settings drawer lets Esc close an open menu inside it first, §3.20). Initial focus: the element with `autofocus` (first field in spawn, Done on success), else the dialog's `h2` (`tabindex="-1"`). On close, focus returns to the opener; if the opener is gone (row re-rendered), to the screen's `h1`.
+
+**Click outside (0.6.0, DLG).** A primary click that goes down and up on the backdrop (the dialog element itself, outside its box; the 1 px border counts as inside) closes the dialog as Esc would: the `cancel` path runs first, so a busy dialog, the End dialog while it ends and an open menu keep their vetoes, then `close`, so focus returns to the opener. It does nothing while a write is in flight (`data-busy`), when the press began inside the dialog (a text selection dragged out), or when a menu inside the dialog was open at the press (that click only closes the menu); a stacked dialog (rules, plugins or models over the Settings drawer) is the only one reached. Three dialogs hold typing that a close would throw away: Spawn (a brief, or a changed name), Choose models (a changed model) and the SKILL.md editor in the plugin / skill details. While one holds such text, the outside click shows an ask bar right above the footer instead of closing ("Discard the changes you made here?", **Keep editing** with the focus, and **Discard**, a danger button). Keep editing hides the bar and puts the focus back on the control it left; Discard closes as above; Esc while the bar shows is Keep editing (the next Esc closes); moving focus to a control of the dialog outside the bar hides it; a second outside click leaves the bar and moves the focus to Keep editing. Each of the 16 dialogs (11 on the dashboard page, 5 on the session page) carries `data-outside="close"` or `"ask"`; `wireOutsideClose` and `setDirtyCheck` in `public/dom.js` do the work, wired by `initDialogs` (dashboard) and `wireOutsideDialogs` (session window), and an ask dialog with no registered check stays open.
 
 ### 4.5 Skip links and landmarks
 
@@ -1909,7 +1940,7 @@ Keyboard: a Tab stop before the textarea; Enter or Space toggles and leaves focu
 
 ### 9.7 Command palette
 
-A list that opens above the message box (absolute, anchored to the box's left and right edges, opens upward, `--elev-2`, `--line-strong` edge, `--r-md`, max-height 360 px, scrolls).
+A list that opens above the message box (absolute, anchored to the box's left and right edges, opens upward, `--elev-2`, `--line-strong` edge, `--r-md`, max-height 360 px, scrolls). Its height is the smaller of 360 px and the room above the box (the box's top less the heading and note rows, a 6 px gap and a 12 px margin, never under 96 px; `--pal-room`), so the heading stays on screen unless that 96 px floor applies. The room is recomputed on each keystroke, on a resize of the session column and when the live box changes height.
 
 Opens when the message box starts with `/` and the text after it has no whitespace (`paletteQuery`), or from the **Commands** button (`i-cmd` ghost icon button inside the box, before Send; `aria-label="Commands (/)"`; with an empty box it inserts `/` and opens; with text in the box it is aria-disabled, `title` "Empty the message box to pick a command"). **Never while Shell is on**: a `/` there is shell text, and the Commands button is aria-disabled with `title` "Turn Shell off to pick a command".
 
@@ -2053,6 +2084,7 @@ words of the panel's kind); the input-box cut above is unchanged and stays what 
 | cursor | `i-window` | `--fit-other` on `--fit-other-soft` | **Cursor:** Claude is working and the cursor in its input is not at the end. Move it to the end in the terminal, or wait: your text goes in when Claude waits. | the last write was refused with 409 `cursor-not-at-end`: Claude is not idle, its cursor is on an earlier row of its box, and only `Escape` could clear that (it would interrupt the turn); tried again every 3 s. Like the hold note it survives a `busy-switching` or 429 answer (0.5, final review) |
 | queued | `i-send` | `--busy` on `--busy-soft` | **Queued:** Claude takes your message at its next step. | both boxes are empty and in sync and Claude's box shows its queued-messages placeholder (`draft.queued`, `api-app.md`): Claude holds a message nika sent while it works. Never together with the suggest note (Claude's queued placeholder is no suggestion) |
 | suggest | `i-kbd` | `--accent` on `--accent-soft` | **Suggestion:** Tab or → accepts what Claude suggests. | the message box and Claude's input box are in sync, both empty, and Claude's box shows a prompt suggestion (below) |
+| partial | `i-warn` | `--m-dontask` on `--m-dontask-soft` | **Not copied:** nika stopped part-way. Clear Claude's input in the terminal, then Send. When Claude's input is empty: **Not copied:** Claude's input is empty now. Send puts your text in. For a kept paste (reason `pasted`): **Not copied:** Claude's input has other text. Clear it in the terminal and nika copies yours. | (0.6.0, REQ7) a write stopped after nika had sent keys, so Claude's input may hold a part of the text. The message box keeps the user's text, nothing is typed over the part and the screen's text is never pulled over the box; emptying the box still clears Claude's input. It goes when Claude's input reads like the box, or after a Send; the over note wins over it. The same state keeps a pasted or dropped text whose push Claude's input refused (a 409 with a draft and no `typed`; owner answer 2026-12-06): it also goes when a capture that counts reads Claude's input empty, and the sync then types the text; an emptied message box does not push `""` there, and after the 1.5 s quiet it takes Claude's text from the first capture that counts, which ends the state (a part-way stop still pushes it). A capture counts only when its request left after the refusal's answer and at least 150 ms later (the server keeps a screen for 100 ms). Typed text is not kept this way: the terminal wins |
 
 The reasons: `pasted` "a pasted block nika can't read back"; `tall` "a draft longer than 14 rows"; `trailing` "text that ends in
 spaces"; `history` "a prompt-history entry"; `layout` "text nika can't read back exactly" (a row shape nika does not know, or a wrap that could be read two ways: a word cut at the box width looks the same as two long words with a space between them, and nika does not guess). While paused the message box stays
@@ -2102,7 +2134,7 @@ pane's width, no control character but newline and tab; `public/draft-sync.js` `
 | no answer | "nika did not answer." |
 | anything else | "nika couldn't accept the suggestion." |
 
-A refusal that carries a `draft` is adopted like any other 409 of the sync (the terminal wins); the suggestion then follows the screen.
+A refusal that carries a `draft` is adopted like a 409 of the sync that sent no key (the terminal wins); the suggestion then follows the screen.
 
 **Send** (after the permission-prompt gate of §9.5; the text is the message box's, Shell adds its `!`). Claude working does not gate Send:
 Claude queues the message. Every Send ends in one `Enter` through `POST /api/app/pane/:id/submit` (W13), never the keys route: the server
@@ -2116,6 +2148,9 @@ last saw or just wrote), only while Claude's input still reads that. What "Enter
 | text that fits | readable, different | copies the text into Claude's input first (`PUT …/draft`), then `Enter` against the `sig` of that write; a copy that fails sends no `Enter` and shows its line, and the text stays |
 | text that does not fit | readable and empty (prompt mode) | as before 0.5: one paste, then `Enter` |
 | text that does not fit | readable with other text | refused: "Claude's input already holds text; it would be sent together with yours. Clear it in the terminal or shorten your message." |
+| any | (0.6.0, REQ7) after a write that stopped part-way: other text, no readable box, or no screen that counts since the stop yet (one whose request left at least 150 ms after the answer) | refused: "nika stopped part-way in Claude's input. Clear it in the terminal, then send again. Nothing was sent. Your text is kept." (an empty message box: the same without the last sentence) |
+| any | (0.6.0, REQ7) after a push of a pasted text that Claude's input refused: other text, no readable box, or no screen that counts since the refusal yet | refused: "Claude's input has other text. Clear it in the terminal, then send again. Nothing was sent. Your text is kept." (an empty message box: the same without the last sentence) |
+| text | (0.6.0, REQ7) after such a write, in a screen asked for after the stop: readable and empty again (prompt mode) | one paste, then `Enter`; the sync never types that text again |
 | text | unreadable | refused: "Claude's input holds <reason>. Send or clear it in the terminal." |
 | text | no plain box, footer known | as before 0.5 (the paste or Shell path through the keys route, which types the text), then the guarded `Enter` with no `base` |
 | text, Shell text, or an empty box | no plain box and the footer unknown (a menu, Claude's agent list, the shells pill) **(0.5, F1)** | refused before any key: "nika can't read Claude's input box right now (a menu may be open). Nothing was sent. Your text is kept." (for an empty box the line ends at "Nothing was sent.") The legacy road would type the text before the submit route could refuse, and a typed key there leaves the pill or runs as a message (`claude-tui.md` §1). Shell on with an empty box still does nothing (§9.6) |
@@ -2745,6 +2780,7 @@ view or not read yet, nothing at all.
 | scrolled up (Paused) | at the bottom | `i-pause`, "Paused while you scroll", `--idle` on `--idle-soft` | shown: native bottom |
 | at the bottom | scrolled up | `i-up`, "Scrolled up in Claude's view", `--accent` on `--accent-soft` | shown: native bottom, then `{ to: 'bottom' }` |
 | scrolled up | scrolled up | the "Scrolled up" note (it says more) | shown: both |
+| a selection in the rows (0.6.0, REQ7) | any | `i-copy` (its own icon: Paused uses `i-pause`, Scrolled up `i-up`), "Held while you select", `--m-plan` on `--m-plan-soft`; it wins over the notes above | shown: ends the selection, then as above |
 
 Claude's view counts as scrolled when the capture's `scrolled` is true (Claude's own pill is on screen); after a request the route's
 answer sets it at once. Jump to live returns the mirror to the bottom and column 0, sends `{ to: 'bottom' }` when Claude is scrolled, and
@@ -2753,7 +2789,10 @@ column without moving focus. The header stays "Live · C × R" when only Claude 
 the mirror is still the live screen. Claude's pill row stays in the mirror (an honest copy of the screen). Contrast: both note pairs are in §5.1.
 
 **Announcements** (polite, only on a change of `scrolled`): "Scrolled up in Claude's view. Jump to live returns to the bottom." and "Back
-at the live bottom."
+at the live bottom." A selection held in the rows (0.6.0, REQ7) is announced the same way, once per change and never per
+`selectionchange`: "Held while you select. Escape or Jump to live returns to the live view." when a selection starts to hold the rows and
+"Back at the live view." when it ends. A press that selects nothing says nothing. Also: the sprite of `session.html` carries `i-copy`, an
+exact copy of the one in `index.html`.
 
 **When it does not go.** A refusal drops the queue (never keys behind a refusal) and shows one fixed line, at most once per 3 s, in the
 problem slot (warning, 3 s). The server's words never show:
@@ -3198,12 +3237,16 @@ terminal column `#sess-term` carries `data-lay`, set and removed in the same tas
 | `panel` | any other shown panel or note: the prompt buttons, the plan form, a form with no crop (bypass, Type into pane, unreadable, Reading), a survey panel without a crop, the attention note | hugs the mirror's rows, 120 px at least | takes the rest; the form keeps its cap (the mirror matters here) |
 
 "A panel or note" is the FX2 list: `#prompt-btns`, `#dialog-form`, `#survey-panel`, `#attn-note`. Who gives way, in order: (1) when both fit, the terminal box is as tall as its rows and
-the panel sits right under the strip, and the space left over sits **between the panel and the message box**, which stays at the bottom where it always is (owner decision Q1,
-2026-11-17: the form's card is not stretched); (2) when the panel is too tall (a long review, many options) the terminal box shrinks first, down to its floor (the strip in `crop`, 120 px
+the panel sits right under the strip, the message box right under the panel, and the space left over sits **under the message box** (0.6.0, R11, owner request 11, "Move up": the card
+and the message box move up with the rows, and move down again as rows arrive; when the content is taller than the window (2) and (3) below still apply; before 0.6.0 the left-over sat between the
+panel and the message box, which stayed at the bottom; the form's card is still not stretched, owner decision Q1, 2026-11-17); (2) when the panel is too tall (a long review, many options) the terminal box shrinks first, down to its floor (the strip in `crop`, 120 px
 in `panel`), pinned to the bottom, and then the panel scrolls inside itself (the review keeps Submit visible, §9.16); (3) when the mirror is too tall (no crop, Type into pane, the
 F16 grow) the box gets what the panel leaves and scrolls, pinned to the bottom, which is the layout before 0.5.2. The composer has no `overflow` of its own, so the slash palette
 (`.pal`, absolute inside `.inbox`) still opens upward over the panel. When the panel closes `data-lay` goes at once and the layout is the old one again; the box gets taller by a
 height change alone, which is no commit, and the pane's rows already fit the full box (§9.13, "The box without the panel"), so they fill it with no change of size.
+With no panel up and nika not filling the panel (a capture drawn, the pane ok, and the fit `off`, `blocked`, `other`, `app` or `terminal`, never `fitted`, `zoomed` or no answer yet) the terminal column carries a
+second attribute, `data-hug` (0.6.0, R11, "Move up"; it is not `data-lay`, so nothing that reads the panel layout sees it): the terminal box hugs the rows Claude drew, with the same 120 px floor, and the card and
+the message box sit right under them; `fitProbe` lifts `data-hug` for the one read of the box and puts it back in the same task (no paint between), so every commit measures the box the fit that fills the panel would have, and the rows the pane is asked for and the text scale stay what they were.
 
 The Node tests prove the attribute, the guard and the sizes; only the live check LC23 (items 1, 3, 5 to 7 and 10) proves the look in the app.
 
@@ -3396,10 +3439,13 @@ state folder; the browser tier reads it (so its lists match) and never writes it
 The Undo toast stays 10 s (WCAG 2.2.1: Show removed is the second way back). One request per row or folder at a time: a second click while one is out sends nothing. After a successful Remove the list refreshes
 and the focus goes to the folder's heading while that folder still shows, else to the heading of the screen (the dashboard or the project page).
 
-**The count line** (`p.rm-line`, under the lists): `i-eye-off` in `--rm`, then text, then the **Show** button (`aria-label` "Show N removed"), hidden when N is below 1. The dashboard reads "N removed from the list", a
-project page "N removed from this project's list"; the browser tier reads "N removed from the list in the nika app" with no icon and no button (it cannot show or undo).
+**The Show removed button** (built amendment, 0.6.0, RMV; app tier; `button.btn.rm-show`, `data-fk="rm-show"`): `i-eye-off` in `--rm`, then "Show N removed" (the words are its name: no `aria-label`, no `title`), in the
+top bar right after the "Show ended" box, on the dashboard (`#dash-removed`) and on a project page (`#proj-removed`, with that project's own N). Each host is `data-app-only` and `display: contents` inside `.bar-end`, so the
+button wraps together with "Show ended". Hidden when N is below 1 and on "Project not found". The app tier draws no line under the lists.
 
-**The Show removed dialog** (`dialog#dlg-removed`, width `min(560px, 100vw - 32px)`, opened by **Show**): heading `#rm-h` "Removed from the list" (`tabindex="-1"`) and, always under it, `#rm-d`:
+**The browser tier's line** (`p.rm-line`, under the dashboard list): "N removed from the list in the nika app", with no icon and no button (it cannot show or undo), hidden when N is below 1.
+
+**The Show removed dialog** (`dialog#dlg-removed`, width `min(560px, 100vw - 32px)`, opened by **Show N removed**): heading `#rm-h` "Removed from the list" (`tabindex="-1"`) and, always under it, `#rm-d`:
 "Removed items are only hidden from nika's lists. Nothing was deleted, and sessions that still run keep running." Then two sections, **Folders** first and **Sessions**, each newest first (an `h3` in `--rm`
 and a list with the section's name), at most 100 rows each and then "and N more (oldest)". A row (`li.rm-item`, `--rm-soft` fill, `--rm-line` edge) holds the name (one line, ellipsis, the full name in `title`),
 for a folder its path (muted, monospace, wrapping) and for a session its project label, "Removed 3 min ago" ("just now", "2 h ago", "4 d ago"; it keeps ticking after the page refreshes), and **Show again**
@@ -3415,9 +3461,9 @@ a session without a name shows the first 8 characters of its id.
 | Show again done | the toast "Back in the list."; the dialog reads the list again and redraws (a row nika dropped meanwhile goes too); the focus goes to the next row's **Show again** that is still listed, else to `#rm-h` |
 | Show again failed | the toast "Couldn't show it again. Nothing changed." (error); the row stays |
 
-An Undo that happens while the dialog is open reads the list again too. The focus starts on the heading `#rm-h` when it opens; Esc, the ✕ (`aria-label` "Close") and the footer **Close** close it, and the focus returns to **Show**.
+An Undo that happens while the dialog is open reads the list again too. The focus starts on the heading `#rm-h` when it opens; Esc, the ✕ (`aria-label` "Close") and the footer **Close** close it, and the focus returns to **Show N removed**. When the last removed item is shown again, the button goes at the next redraw; if it had focus, focus moves to the Show ended box of the same bar (`#dash-ended` on the dashboard, `#proj-ended` on a project page).
 
-**What brings a removed item back.** Undo and Show again, at once. A removed folder also reappears with only its new rows when a session starts in it; its old rows stay removed (the count line still counts them), except a
+**What brings a removed item back.** Undo and Show again, at once. A removed folder also reappears with only its new rows when a session starts in it; its old rows stay removed (N still counts them), except a
 removed session that runs in a tmux pane nika sees, which shows while it runs there. A folder that is added as a nika project shows again. Entries expire after 90 days, and nika keeps at most 500. A folder
 of any age can be removed (nika finds its sessions even when the 7-day list does not hold them).
 

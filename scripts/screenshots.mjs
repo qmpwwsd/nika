@@ -556,8 +556,7 @@ function screens(world) {
       prep: click('[data-fk="rules-open"]'), after: `document.querySelectorAll('#ru-main .files button').length === 4`,
     },
     settings: {
-      url: '/#settings', ready: `document.querySelectorAll('#set-model-builder option').length > 4 && document.querySelector('#set-max').value === '5'`,
-      prep: "document.getElementById('s-models').scrollIntoView()",
+      url: '/#settings/models', ready: `document.querySelectorAll('#set-model-builder option').length > 4 && document.querySelector('#set-max').value === '5'`,
     },
     spawn: {
       url: `/#project/${acme.key}`, ready: projectReady(acme.key),

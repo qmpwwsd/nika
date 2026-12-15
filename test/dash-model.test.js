@@ -11,7 +11,7 @@ import { load, loadFlag } from '../public/ui.js';
 import {
   DETECTED_MAX, skippedText, endedPlan, noMatchText, resetEndedState, sidebarModel, orchState, roleTag, savedPick, otherRunning, ROLE_TAGS,
   statusOf, STATUS_ORDER, parentOf, treeRows, hasTree, spawnLimits, SUBAGENT_ID, SUB_STATES, subagentView, subagentHref,
-  KINDS, KIND_TEXT, ROLE_KIND, kindFromModel, agentLabelView, subLabelView,
+  KINDS, KIND_TEXT, ROLE_KIND, kindFromModel, agentLabelView, subLabelView, joinGroups, groupCounts,
 } from '../public/dash-model.js';
 import * as ids from '../src/ids.js';
 
@@ -29,6 +29,9 @@ const APP = code(read('app.js'));
 const PROJECT = code(read('project.js'));
 const HTML = read('index.html');
 const CSS = read('app.css').replace(/\/\*[\s\S]*?\*\//g, '');
+const SIDE = read('side.js'); // 0.6.0 (NAV): the sidebar module
+const SIDE_CSS = read('side.css').replace(/\/\*[\s\S]*?\*\//g, '');
+const RAIL_CSS = read('side-rail.css').replace(/\/\*[\s\S]*?\*\//g, '');
 
 // ---- a tiny node tree for the page code that runs in a vm -----------------------------------------------------------------------
 
@@ -234,6 +237,70 @@ describe('sidebarModel (the sidebar\'s Projects list and its Detected repositori
 });
 
 // ---- the note for skipped session files (F1b) -------------------------------------------------------------------------------------
+
+describe('joinGroups and groupCounts (0.6.0 (NAV): the dashboard\'s groups, moved from app.js so the session page joins them too)', () => {
+  const agent = (live, state, attention = null) => ({ live, state, attention });
+  const P1 = { key: 'aaaa1111aaaa1111', name: 'web-shop', dir: '/work/web-shop' };
+  const P2 = { key: 'bbbb2222bbbb2222', name: 'fix-login', dir: '/work/fix-login' };
+
+  test('(+) groupCounts: one count per status, and live is every agent that has not ended', () => {
+    assert.deepEqual(groupCounts([agent(true, 'busy'), agent(true, 'idle'), agent(true, 'idle', 'permission'), agent(false, 'idle'), agent(true, 'waiting')]), { attn: 2, idle: 1, busy: 1, ended: 1, live: 4 });
+  });
+
+  test('(-) groupCounts: no agents, all zero', () => {
+    assert.deepEqual(groupCounts([]), { attn: 0, idle: 0, busy: 0, ended: 0, live: 0 });
+  });
+
+  test('(+) a project is joined to its group by key or by folder; a project with no group still gets one; counts are filled', () => {
+    const out = joinGroups([P1, P2], [
+      { key: P1.key, label: 'ignored', root: '/elsewhere', lastActivity: 5, agents: [agent(true, 'busy')] },
+      { key: 'cccc3333cccc3333', label: 'by-dir', root: P2.dir, lastActivity: 4, agents: [] },
+      { key: 'dddd4444dddd4444', label: 'orbit-app', root: '/other/orbit-app', lastActivity: 9, agents: [agent(true, 'idle', 'permission')], hidden: 2 },
+    ]);
+    const by = Object.fromEntries(out.map((g) => [g.key, g]));
+    assert.equal(by[P1.key].project, P1);
+    assert.equal(by[P1.key].label, 'web-shop', 'the project name wins over the snapshot label');
+    assert.equal(by[P1.key].root, P1.dir);
+    assert.equal(by[P2.key].project, P2, 'matched by folder; the key is the project\'s');
+    assert.equal(by.dddd4444dddd4444.project, null);
+    assert.equal(by.dddd4444dddd4444.hidden, 2);
+    assert.deepEqual(by.dddd4444dddd4444.counts, { attn: 1, idle: 0, busy: 0, ended: 0, live: 1 });
+    assert.deepEqual(out.map((g) => g.key), ['dddd4444dddd4444', P1.key, P2.key], 'needs you first, then live, then the most recent');
+    const lone = joinGroups([P1], []);
+    assert.deepEqual(lone.map((g) => [g.key, g.label, g.root, g.last, g.hidden, g.agents.length]), [[P1.key, 'web-shop', P1.dir, 0, 0, 0]]);
+  });
+
+  test('(-) no projects (the browser tier, or a list not loaded): the snapshot groups alone, none of them a project; a keyless group gets g<i>', () => {
+    const out = joinGroups([], [{ label: 'nokey', root: '/r', agents: [] }, { key: 'eeee5555eeee5555', label: 'b', root: '/b', lastActivity: 2, agents: [] }]);
+    assert.deepEqual(out.map((g) => [g.key, g.project]), [['eeee5555eeee5555', null], ['g0', null]]);
+    assert.deepEqual(joinGroups([], []), []);
+  });
+
+  test('(-) a snapshot group whose agents are missing, null or not a list joins with no agents and counts of 0, and nothing throws', () => {
+    const ZERO = { attn: 0, idle: 0, busy: 0, ended: 0, live: 0 };
+    for (const [what, g] of [['missing', { key: 'ffff6666ffff6666', label: 'odd' }], ['null', { key: 'ffff6666ffff6666', label: 'odd', agents: null }], ['a string', { key: 'ffff6666ffff6666', label: 'odd', agents: 'x' }], ['a number', { key: 'ffff6666ffff6666', label: 'odd', agents: 5 }], ['an object', { key: 'ffff6666ffff6666', label: 'odd', agents: { length: 1, 0: agent(true, 'busy') } }]]) {
+      let out;
+      assert.doesNotThrow(() => { out = joinGroups([P1], [g]); }, what);
+      const odd = out.find((x) => x.key === 'ffff6666ffff6666');
+      assert.deepEqual(odd.agents, [], what);
+      assert.deepEqual(odd.counts, ZERO, what);
+      assert.deepEqual(out.find((x) => x.key === P1.key).counts, ZERO, `${what}: the project without a group still gets one`);
+    }
+  });
+
+  test('(+) a valid group is unchanged: its own agents list, counted as before', () => {
+    const agents = [agent(true, 'busy'), agent(false, 'idle')];
+    const [g] = joinGroups([], [{ key: 'ffff6666ffff6666', label: 'ok', agents }]);
+    assert.equal(g.agents, agents, 'the same list, not a copy');
+    assert.deepEqual(g.counts, { attn: 0, idle: 0, busy: 1, ended: 1, live: 1 });
+  });
+
+  test('(+) app.js builds its groups through joinGroups and counts through groupCounts, with no copy of either left', () => {
+    assert.match(APP, /import \{[^}]*\bgroupCounts as countsOf\b[^}]*\bjoinGroups\b[^}]*\} from '\.\/dash-model\.js'|import \{[^}]*\bjoinGroups\b[^}]*\bgroupCounts as countsOf\b[^}]*\} from '\.\/dash-model\.js'/);
+    assert.match(fn(APP, 'export function buildGroups('), /return joinGroups\(isApp \? state\.projects \?\? \[\] : \[\], state\.data\?\.groups \?\? \[\]\);/);
+    assert.doesNotMatch(APP, /function countsOf\(/);
+  });
+});
 
 describe('skippedText (the dashboard note; the same words as `nika status`)', () => {
   test('(+) a count of 2 or more: the exact line', () => {
@@ -469,7 +536,7 @@ describe('dashboard wiring', () => {
   test('(+) the project header has its "Show ended" checkbox in the dashboard\'s style, in the app-only screen, next to the actions', () => {
     const screen = /<section class="screen" data-screen="project"[^>]*data-app-only>[\s\S]*?<\/section>\s*<section class="screen" data-screen="settings"/.exec(HTML);
     assert.ok(screen, 'the project screen is app-only');
-    assert.match(screen[0], /<label class="check center" id="proj-ended-wrap"><input type="checkbox" id="proj-ended"> Show ended<\/label>\s*<\/span>\s*<span class="bar-actions" id="proj-actions">/); // in the .bar-end group with the Settings host (0.4.0), right before the actions
+    assert.match(screen[0], /<label class="check center" id="proj-ended-wrap"><input type="checkbox" id="proj-ended"> Show ended<\/label>\s*<span class="rm-host" id="proj-removed" data-app-only><\/span>\s*<\/span>\s*<span class="bar-actions" id="proj-actions">/); // in the .bar-end group with the Settings host (0.4.0) and, since 0.6.0, the Show removed host, right before the actions
     assert.match(HTML, /<label class="check center"><input type="checkbox" id="dash-ended"> Show ended<\/label>/, 'the dashboard\'s is the model');
   });
 
@@ -715,132 +782,92 @@ describe('sidebar wiring', () => {
     assert.ok(HTML.indexOf('id="side-projects"') < HTML.indexOf('id="side-det"') && HTML.indexOf('id="side-det"') < HTML.indexOf('class="side-foot"'));
   });
 
-  test('(+) renderSide draws from sidebarModel; the hint shows when there are no projects and Detected only when it has rows', () => {
-    assert.match(PROJECT, /import \{[^}]*\bsidebarModel\b[^}]*\} from '\.\/dash-model\.js'/);
+  // 0.6.0 (NAV): the sidebar is drawn by public/side.js on both pages. The Detected rig, the environment dots and the rail titles run
+  // on side.js in test/side.test.js with the same assertions; the source checks below moved from project.js to side.js.
+  test('(+) project.js hands side.render the project list, the groups, me and the current project; side.js draws from sidebarModel and sets the three flags', () => {
     const side = fn(PROJECT, 'function renderSide(');
-    assert.match(side, /sidebarModel\(\{ projects: state\.projects, groups: buildGroups\(\), showAll: /);
+    assert.match(side, /side\?\.render\(\{ projects: state\.projects, groups: buildGroups\(\), me: state\.me, current: state\.route\.name === 'project' \? state\.route\.key : '' \}\)/);
     assert.doesNotMatch(side, /state\.projects \?\?/, 'a project list that has not loaded (null) is not turned into an empty one');
-    assert.match(side, /\$\('#side-projects'\)\.hidden = empty;/);
-    assert.match(side, /\$\('#side-hint'\)\.hidden = !empty;/);
-    assert.match(side, /\$\('#side-det'\)\.hidden = !detected\.length;/);
-    assert.match(side, /JSON\.stringify\(\[rows, detected, detectedMore, cur, env\]\)/, 'a change in Detected or in the "more" count redraws the sidebar');
-    assert.match(side, /sidebarModel\(\{[^}]*showAll: state\.expanded\.has\('detected'\)/, 'the button\'s state lives in state.expanded like the other "show more" buttons');
+    assert.match(SIDE, /import \{[^}]*\bsidebarModel\b[^}]*\} from '\.\/dash-model\.js'/);
+    const render = fn(SIDE, '  function render(');
+    assert.match(render, /sidebarModel\(\{ projects, groups, showAll \}\)/);
+    assert.doesNotMatch(render, /projects \?\?/, 'side.js does not turn null into [] either');
+    assert.match(render, /\$\('side-projects'\)\.hidden = empty;/);
+    assert.match(render, /\$\('side-hint'\)\.hidden = !empty;/);
+    assert.match(render, /\$\('side-det'\)\.hidden = !detected\.length;/);
+    assert.match(render, /JSON\.stringify\(\[rows, detected, detectedMore, current, env\]\)/, 'a change in Detected or in the "more" count redraws the sidebar');
+    assert.doesNotMatch(SIDE, /state\.expanded/, 'the "N more" state is side.js\'s own showAll');
   });
 
-  describe('the Detected list shows 8 rows, then an "N more" button (F1b)', () => {
-    const rig = (n, { expanded = [], me = null } = {}) => {
-      const groups = Array.from({ length: n }, (_, i) => ({ key: `d${String(i).padStart(2, '0')}`, label: `repo-${String(i).padStart(2, '0')}`, root: `/r/${i}`, project: null, counts: { attn: 0, idle: 0, busy: 0, ended: 0, live: n - i } }));
-      const hosts = {};
-      const host = (sel) => (hosts[sel] ??= { sel, nodes: [], hidden: false, textContent: '' });
-      const focused = [];
-      const ctx = {
-        state: { projects: [], route: { name: 'dashboard' }, me, expanded: new Set(expanded) },
-        DETECTED_MAX, sidebarModel, buildGroups: () => groups, showGroup() {}, addProject() {}, icon: (name) => makeNode('svg', { 'data-i': name }, []),
-        h: (tag, attrs, ...kids) => makeNode(tag, attrs, kids),
-        $: (sel) => (sel.startsWith('#side-detected li:nth-child(') ? { focus: () => focused.push(sel) } : host(sel)),
-        swap: (el, nodes) => { el.nodes = nodes.flat().filter(Boolean); },
-      };
-      const src = [/let sideSig = '';/.exec(PROJECT)[0], fn(PROJECT, 'function sideLink('), fn(PROJECT, 'function renderSide(')].join('\n');
-      const { renderSide } = vm.runInNewContext(`${src}\n({ renderSide })`, ctx);
-      renderSide();
-      return { renderSide, ctx, host, focused };
-    };
-    const lis = (r) => r.host('#side-detected').nodes;
-    const moreBtn = (r) => lis(r).flatMap(walk).find((x) => x.tag === 'button' && x.attrs['data-fk'] === 'det-more');
-
-    test('(+) 11 detected repositories: 8 rows with their Add buttons, then one button that counts the other 3', () => {
-      const r = rig(11);
-      assert.equal(lis(r).filter((li) => li.attrs.class === 'has-act').length, 8);
-      assert.equal(lis(r).length, 9);
-      assert.equal(lis(r)[8].attrs.class, 'side-more');
-      assert.equal(textOf(moreBtn(r)), '3 more');
-      assert.equal(moreBtn(r).attrs['aria-label'], 'Show 3 more detected repositories');
-      assert.equal(r.host('#side-det').hidden, false);
-    });
-
-    test('(+) the environment dots: the words are hidden on the rail (900 px and below), so each dot has its words as a title (0.4.0)', () => {
-      const dots = (me) => rig(0, { me }).host('#env').nodes;
-      const [tmux, claude, ver] = dots({ tmux: true, claude: false, version: '0.4.0' });
-      assert.deepEqual([textOf(tmux), tmux.attrs.title, tmux.attrs.class], ['tmux ready', 'tmux ready', 'env-ok']);
-      assert.deepEqual([textOf(claude), claude.attrs.title, claude.attrs.class], ['claude missing', 'claude missing', 'env-bad']);
-      assert.equal(ver.attrs.title, undefined, 'the version line is text with no dot: no title');
-      const [t2, c2] = dots({ tmux: false, claude: true, version: '0.4.0' });
-      assert.deepEqual([t2.attrs.title, c2.attrs.title], ['tmux missing', 'claude ready']);
-      assert.equal(dots(null).length, 0, '(−) no answer from the server yet: no dots, no titles');
-    });
-
-    test('(+) one hidden repository: the label says "repository", in the singular', () => {
-      const r = rig(9);
-      assert.equal(textOf(moreBtn(r)), '1 more');
-      assert.equal(moreBtn(r).attrs['aria-label'], 'Show 1 more detected repository');
-    });
-
-    test('(+) pressing it shows the rest, drops the button and puts focus on the first row that was behind it', () => {
-      const r = rig(11);
-      moreBtn(r).attrs.onclick();
-      assert.ok(r.ctx.state.expanded.has('detected'));
-      assert.equal(lis(r).filter((li) => li.attrs.class === 'has-act').length, 11);
-      assert.equal(moreBtn(r), undefined);
-      assert.deepEqual(r.focused, ['#side-detected li:nth-child(9) a']);
-    });
-
-    test('(+) already expanded (state kept across redraws): all rows, no button', () => {
-      const r = rig(11, { expanded: ['detected'] });
-      assert.equal(lis(r).length, 11);
-      assert.equal(moreBtn(r), undefined);
-    });
-
-    test('(−) 8 or fewer detected repositories: no button', () => {
-      const r = rig(8);
-      assert.equal(lis(r).length, 8);
-      assert.equal(moreBtn(r), undefined);
-    });
-  });
-
-  test('(+) a Detected row: the repo name and counts as text, a link to the dashboard, and an Add button that calls addProject()', () => {
-    const side = fn(PROJECT, 'function renderSide(');
-    const rows = side.slice(side.indexOf("swap($('#side-detected')"));
-    assert.match(rows, /href: '#dashboard'/);
-    assert.match(rows, /showGroup\(r\.key\)/);
+  test('(+) a Detected row: the repo name and counts as text, a link to the dashboard, and an Add button that calls onAdd()', () => {
+    const render = fn(SIDE, '  function render(');
+    const rows = render.slice(render.indexOf("swap($('side-detected')"));
+    assert.match(rows, /href: detectedHref/);
+    assert.match(rows, /onclick: onDetected \? \(e\) => onDetected\(r, e\) : null/);
+    assert.match(PROJECT, /onDetected: \(r, e\) => \{ e\.preventDefault\(\); showGroup\(r\.key\); \}/, 'index.html still shows the group on the dashboard');
     assert.match(rows, /'aria-label': `Add \$\{r\.name\} as a project`/);
-    assert.match(rows, /onclick: \(\) => addProject\(\)/);
+    assert.match(rows, /onclick: \(\) => onAdd\(\)/);
     assert.match(rows, /icon\('plus'\)/);
     assert.match(rows, /'data-fk': `det:\$\{r\.key\}`/);
     assert.match(rows, /'data-fk': `detadd:\$\{r\.key\}`/);
-    assert.match(fn(PROJECT, 'function sideLink('), /text: r\.name/);
+    assert.match(fn(SIDE, 'export function sideLink('), /text: r\.name/);
   });
 
-  test('(−) the Add button asks for no path: addProject takes no argument and still opens the folder picker', () => {
-    const rows = fn(PROJECT, 'function renderSide(');
-    assert.doesNotMatch(rows, /addProject\([^)]/);
+  test('(\u2212) project.js no longer wires #side-add itself: side.js calls onAdd for it (design 2.8, 7.7)', () => {
+    assert.doesNotMatch(code(PROJECT), /side-add/);
+    assert.match(code(SIDE), /\$\('side-add'\)\?\.addEventListener\('click', \(\) => onAdd\(\)\);/);
+  });
+
+  test('(+) project.js loadSettings hands the stored ui.sidebar to the sidebar; (\u2212) a failed read or no sidebar yet hands nothing and does not throw', async () => {
+    const run = async (answer, side) => {
+      const ctx = { appFetch: async () => answer, state: {}, applyTheme() {}, side };
+      const loadSettings = vm.runInNewContext(`${fn(PROJECT, 'async function loadSettings(').replace(/^export /, '')}\nloadSettings`, ctx);
+      return loadSettings();
+    };
+    const sets = [];
+    const side = { set: (v) => sets.push(v) };
+    await run({ status: 200, body: { ui: { theme: 'dark', sidebar: 'rail' } } }, side);
+    await run({ status: 200, body: { ui: { sidebar: 'wide' } } }, side); // passed on as it is: side.js ignores it
+    await run({ status: 200, body: {} }, side);
+    assert.deepEqual(sets, ['rail', 'wide', undefined]);
+    await run({ status: 500, body: null }, side);
+    await run({ status: 0, body: null }, side);
+    assert.equal(sets.length, 3, 'a failed read hands nothing');
+    await assert.doesNotReject(run({ status: 200, body: { ui: { sidebar: 'rail' } } }, null));
+  });
+
+  test('(\u2212) the Add button asks for no path: onAdd takes no argument, and addProject still opens the folder picker', () => {
+    assert.doesNotMatch(code(SIDE), /onAdd\([^)]/);
+    assert.match(PROJECT, /onAdd: addProject,/);
     assert.match(fn(PROJECT, 'async function addProject('), /\/api\/app\/projects\/pick/);
     assert.doesNotMatch(fn(PROJECT, 'async function addProject('), /g\.root|\.dir/);
   });
 
   test('(−) the sidebar shows counts the way project rows do: attention badge keeps its style and text, live count its own text', () => {
-    const link = fn(PROJECT, 'function sideLink(');
+    const link = fn(SIDE, 'export function sideLink(');
     assert.match(link, /'data-s': 'attn'/);
     assert.match(link, /', needs you: '/);
     assert.match(link, /', live agents: '/);
+    assert.doesNotMatch(PROJECT, /function sideLink\(/, 'one copy, in side.js');
   });
 
-  test('(−) no HTML-parsing sink and no inline style in the new module or the sidebar code', () => {
-    for (const src of [code(read('dash-model.js')), fn(PROJECT, 'function renderSide('), fn(PROJECT, 'function sideLink('), fn(PROJECT, 'function showGroup(')]) {
+  test('(\u2212) no HTML-parsing sink and no inline style in the model module, side.js or showGroup', () => {
+    for (const src of [code(read('dash-model.js')), code(SIDE), fn(PROJECT, 'function showGroup(')]) {
       assert.doesNotMatch(src, new RegExp(['inner', 'HTML'].join(''), 'i'));
       assert.doesNotMatch(src, /style\s*[:=]|setAttribute\(\s*'style'/);
     }
     assert.doesNotMatch(code(read('dash-model.js')), /\bdocument\b|\bwindow\b|\bfetch\b|\/api\//, 'the model module is pure');
   });
 
-  test('(+) app.css styles the hint, the sub-heading and the row with its Add button, with tokens only; the narrow rail keeps one "+"', () => {
-    for (const sel of ['.side-hint', '.side-sub', '.side-det', '.side-projects li.has-act']) assert.ok(CSS.includes(sel), sel);
-    const rule = (sel) => new RegExp(`${sel.replace(/[.[\]]/g, '\\$&')} \\{([^}]*)\\}`).exec(CSS)?.[1] ?? '';
+  test('(+) side.css styles the hint, the sub-heading and the row with its Add button, with tokens only; side-rail.css keeps one "+"', () => {
+    for (const sel of ['.side-hint', '.side-sub', '.side-det', '.side-projects li.has-act']) assert.ok(SIDE_CSS.includes(sel), sel);
+    const rule = (sel) => new RegExp(`${sel.replace(/[.[\]]/g, '\\$&')} \\{([^}]*)\\}`).exec(SIDE_CSS)?.[1] ?? '';
     for (const sel of ['.side-hint', '.side-sub', '.side-det', '.side-projects li.has-act']) {
       assert.doesNotMatch(rule(sel), /#[0-9a-f]{3,8}\b|rgb\(/i, `${sel} uses tokens, not colours`);
     }
     assert.match(rule('.side-sub'), /color: var\(--text-muted\)/);
     assert.match(rule('.side-hint'), /color: var\(--text-muted\)/);
-    const rail = CSS.slice(CSS.indexOf('@media (max-width: 900px)'));
+    const rail = RAIL_CSS;
     assert.match(rail, /\.side \.side-sub/, 'the sub-heading goes screen-reader-only in the rail, like the other headings');
     // the rail stacked a "+" under every Detected avatar, which read as unrelated buttons: it drops the per-row "+" and
     // keeps the header "+" (#side-add), which calls the same addProject() folder picker, so the action stays reachable
@@ -849,13 +876,13 @@ describe('sidebar wiring', () => {
     assert.doesNotMatch(rail, /\.side-projects li\.has-act a[^{]*\{[^}]*display:\s*none/, 'the Detected row link stays in the rail');
   });
 
-  test('(+) app.css (F1b): the skipped-files note is small muted text, and the "N more" row stays inside the narrow rail; tokens only', () => {
-    const rule = (sel) => new RegExp(`${sel.replace(/[.[\]]/g, '\\$&')} \\{([^}]*)\\}`).exec(CSS)?.[1] ?? '';
-    assert.match(rule('.skip-note'), /color: var\(--text-muted\)/);
-    assert.match(rule('.skip-note'), /font-size: var\(--fs-small\)/);
-    assert.ok(rule('.side-more .btn'), '.side-more .btn is styled');
-    for (const sel of ['.skip-note', '.side-more .btn']) assert.doesNotMatch(rule(sel), /#[0-9a-f]{3,8}\b|rgb\(/i, `${sel} uses tokens, not colours`);
-    assert.match(CSS.slice(CSS.indexOf('@media (max-width: 900px)')), /\.side-more \.btn \{[^}]*\}/, 'the rail has its own size for the button');
+  test('(+) app.css (F1b): the skipped-files note is small muted text; side.css styles the "N more" button and side-rail.css sizes it for the rail; tokens only', () => {
+    const rule = (css, sel) => new RegExp(`${sel.replace(/[.[\]]/g, '\\$&')} \\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+    assert.match(rule(CSS, '.skip-note'), /color: var\(--text-muted\)/);
+    assert.match(rule(CSS, '.skip-note'), /font-size: var\(--fs-small\)/);
+    assert.ok(rule(SIDE_CSS, '.side-more .btn'), '.side-more .btn is styled');
+    for (const [css, sel] of [[CSS, '.skip-note'], [SIDE_CSS, '.side-more .btn']]) assert.doesNotMatch(rule(css, sel), /#[0-9a-f]{3,8}\b|rgb\(/i, `${sel} uses tokens, not colours`);
+    assert.match(RAIL_CSS, /\.side-more \.btn \{[^}]*\}/, 'the rail has its own size for the button');
   });
 });
 
@@ -864,16 +891,32 @@ describe('sidebar wiring', () => {
 describe('showGroup (a Detected row goes to the dashboard and puts focus on that repo\'s heading)', () => {
   const rig = (route) => {
     const events = [];
+    const goes = [];
     let onHash = null;
     const ctx = {
+      go: (href) => { goes.push(href); ctx.location.hash = href; }, // 0.6.0 (NAV) harness: go() hands off, then moves the hash
       state: { route: { name: route } },
       document: { getElementById: (id) => (id === 'g-d1' ? { focus: () => events.push('focus:g-d1') } : null) },
       window: { addEventListener: (type, f, opts) => { events.push(`listen:${type}:${opts?.once === true}`); onHash = f; } },
       location: { hash: '#settings' },
     };
     const { showGroup } = vm.runInNewContext(`${fn(PROJECT, 'function showGroup(')}\n({ showGroup })`, ctx);
-    return { showGroup, events, ctx, fire: () => onHash?.() };
+    return { showGroup, events, ctx, goes, fire: () => onHash?.() };
   };
+
+  test('(+) 0.6.0 (NAV): from another screen the move goes through go(\'#dashboard\'), so the dashboard\'s entry gets a Back stamp', () => {
+    const r = rig('settings');
+    r.showGroup('d1');
+    assert.deepEqual(r.goes, ['#dashboard']);
+    assert.deepEqual(r.events, ['listen:hashchange:true'], 'the focus listener is still added first');
+    assert.doesNotMatch(fn(PROJECT, 'function showGroup('), /location\.hash/);
+  });
+
+  test('(-) 0.6.0 (NAV): already on the dashboard, showGroup navigates nowhere', () => {
+    const r = rig('dashboard');
+    r.showGroup('d1');
+    assert.deepEqual(r.goes, []);
+  });
 
   test('(+) already on the dashboard: focus the group heading now, change nothing else', () => {
     const { showGroup, events } = rig('dashboard');

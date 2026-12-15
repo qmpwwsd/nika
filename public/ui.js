@@ -1,6 +1,6 @@
 // Shared state and widgets for the main page (dashboard, project view, settings). Every data string reaches the
 // page through h() / textContent. Nothing here talks to the server; api.js does.
-import { h, icon, placeMenuX, clearMenuPlacement, ago, agoWords } from './dom.js';
+import { h, icon, placeMenuX, clearMenuPlacement, ago, agoWords, wireOutsideClose } from './dom.js';
 import { STATUS_ORDER } from './dash-model.js';
 import { isMac } from './shortcuts.js';
 
@@ -30,7 +30,6 @@ export const state = {
   projects: null, // app tier: /api/app/projects
   settings: null, // app tier: /api/app/settings
   models: null, // app tier: /api/app/models (the catalog array), null until loaded
-  plugins: null, // app tier: installed plugin names (/api/app/plugins), null until loaded; the project card flags saved ones that are gone
   modes: { map: {}, misses: 0 }, // app tier: latest /api/app/modes answer by pane id (public/modes.js modesAfter)
   compacted: {}, // app tier (0.5.4 AC): the notes of a typed /compact by pane id, from the same answer (public/modes.js parseCompacted); kept and cleared with modes
   appError: null, // app tier: the private server refused us (403)
@@ -219,11 +218,14 @@ function restoreFocus(dlg) {
  * `dlg.dataset.busy` set: a write is in flight, so Esc and the close buttons do nothing.
  * `data-own-focus` in the markup: the dialog's own code puts focus back (shortcuts.js openShortcuts), so restoreFocus skips it and
  * focus has one owner instead of two that work only by listener order.
+ * 0.6.0 (DLG): `data-outside` in the markup (`close` or `ask`) wires the click outside the dialog (dom.js wireOutsideClose), after the
+ * busy check above, so that click is vetoed exactly as Esc is.
  */
 export function initDialogs() {
   for (const dlg of $$('dialog')) {
     dlg.addEventListener('cancel', (e) => { if (dlg.dataset.busy) e.preventDefault(); });
     if (!dlg.hasAttribute('data-own-focus')) dlg.addEventListener('close', () => restoreFocus(dlg));
+    if (dlg.hasAttribute('data-outside')) wireOutsideClose(dlg);
   }
   document.addEventListener('click', (e) => {
     const c = e.target.closest('[data-close]');
@@ -242,7 +244,8 @@ let menuSeq = 0;
  * `trigger` (optional): the button's content in place of the "⋯" icon, for a menu that shows the current value. `current`
  * (optional, per item): once any item has it, every item gets a slot for a check icon and the flagged one is marked
  * `aria-current="true"` with the check. `content` (optional, per item, with `current`): nodes shown in place of `text`, for an
- * item that shows a chip; its text content should read as `text` does.
+ * item that shows a chip; its text content should read as `text` does. 0.6.0 (PSUX): an item `{ heading }` is a group's label, a
+ * plain list item with those words and no control.
  */
 export function menuEl(label, items, fk, trigger) {
   const id = `menu-${++menuSeq}`;
@@ -250,12 +253,12 @@ export function menuEl(label, items, fk, trigger) {
   return h('div', { class: 'menu-wrap' },
     h('button', { type: 'button', class: trigger ? 'btn ghost menu-val' : 'btn icon ghost', 'data-menu-btn': true, 'data-fk': fk, 'aria-expanded': 'false', 'aria-controls': id, 'aria-label': label, title: label },
       trigger ?? h('span', { 'aria-hidden': 'true', text: '⋯' })),
-    h('ul', { class: trigger ? 'menu menu-vals' : 'menu', id, hidden: true }, items.map((it) => h('li', { class: it.group ? 'grp' : null }, it.href
+    h('ul', { class: trigger ? 'menu menu-vals' : 'menu', id, hidden: true }, items.map((it) => (it.heading !== undefined ? h('li', { class: 'menu-head', text: it.heading }) : h('li', { class: it.group ? 'grp' : null }, it.href
       ? h('a', { href: it.href, target: '_blank', rel: 'noopener noreferrer', 'data-fk': it.fk, text: it.text })
       : h('button', {
         type: 'button', 'data-fk': it.fk, 'aria-disabled': it.reason ? 'true' : null, 'aria-current': it.current ? 'true' : null, title: it.reason || it.title || null, text: marks ? null : it.text,
         onclick: it.reason ? () => toast(it.reason, { kind: 'error' }) : it.run,
-      }, marks ? [h('span', { class: 'menu-chk', 'aria-hidden': 'true' }, it.current ? icon('check') : null), it.content ?? it.text] : null)))));
+      }, marks ? [h('span', { class: 'menu-chk', 'aria-hidden': 'true' }, it.current ? icon('check') : null), it.content ?? it.text] : null))))));
 }
 
 export const menuIsOpen = () => Boolean($('.menu:not([hidden])'));

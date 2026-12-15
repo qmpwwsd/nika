@@ -13,7 +13,8 @@ import { h, icon, roleTagEl, ctxEl, labelEl } from '../public/dom.js';
 import { menuEl, sessionHref } from '../public/ui.js';
 import { orchState, roleTag, savedPick, otherRunning, parentOf, spawnLimits, effectiveAgents, agentLabelView } from '../public/dash-model.js';
 import { parseModes, modesAfter, settingModeEl, MODE_META } from '../public/modes.js';
-import { pluginView, pluginSave, sortIds, countText, filterNote } from '../public/plugin-view.js';
+import { sortIds, countText, filterNote } from '../public/plugin-view.js';
+import { summaryText } from '../public/ps-view.js';
 import { ROLES, ROLE_LABEL, modelLabel, fillRoleOverride, effectiveRoleModels } from '../public/models-ui.js';
 import { makeFixture, cleanup, NOW, fakeExec } from './helpers.js';
 import { collect } from '../src/model.js';
@@ -276,6 +277,7 @@ function flowRig({ project = {}, agents = [], answers = {}, me = { tmux: true, c
   const calls = [];
   const toastLog = [];
   const navs = [];
+  const goes = []; // 0.6.0 (NAV): the navigations that went through go() (they are in navs too)
   const renders = [];
   const nodes = new Map();
   const node = (sel) => {
@@ -296,8 +298,9 @@ function flowRig({ project = {}, agents = [], answers = {}, me = { tmux: true, c
   };
   const ctx = {
     h, icon, $: node, state, hooks: {}, appFetch, menuEl, sessionHref, roleTag, orchState, savedPick, otherRunning, spawnLimits, effectiveAgents, parseModes, modesAfter, settingModeEl, MODE_META,
-    pluginView, pluginSave, sortIds, countText, filterNote, ROLES, ROLE_LABEL, modelLabel, fillRoleOverride, effectiveRoleModels,
+    sortIds, countText, filterNote, summaryText, ROLES, ROLE_LABEL, modelLabel, fillRoleOverride, effectiveRoleModels,
     location: { set href(v) { navs.push(v); }, get href() { return ''; }, hash: '' },
+    go: (href) => { goes.push(href); navs.push(href); }, // 0.6.0 (NAV) harness
     document: { title: '' },
     toast: (msg, o) => {
       const t = { msg, kind: o?.kind ?? 'info', ms: o?.ms, spin: Boolean(o?.spin), action: o?.action, removed: false, remove() { this.removed = true; } };
@@ -305,12 +308,12 @@ function flowRig({ project = {}, agents = [], answers = {}, me = { tmux: true, c
       return t;
     },
     announce: () => {}, errText: (r) => r?.body?.message ?? `The server answered ${r?.status}.`, copyText: () => {}, setBusy: () => {}, openDialog: () => {},
-    render: (force) => renders.push(force), buildGroups: () => [g], agentNodes: () => [new El('ul')], swap: (host, list) => host.replaceChildren(...list.filter(Boolean)), interacting: () => false, // filter(Boolean) like the real swap: renderProject now ends its agents list with the removed line, null without a count (0.5.4)
+    render: (force) => renders.push(force), buildGroups: () => [g], agentNodes: () => [new El('ul')], swap: (host, list) => host.replaceChildren(...list.filter(Boolean)), interacting: () => false, // filter(Boolean) like the real swap, which drops null nodes (0.5.4; since 0.6.0 the removed line is no longer in the agents list)
     rulesEl: () => new El('span'), setTimeout, clearTimeout, AbortController, TextEncoder, window: { addEventListener: () => {} },
-    removedLineEl: () => null, removeGroup: () => {}, refresh: () => {}, // 0.5.4 RM: project.js uses these from removed.js and app.js
+    removedButtonEl: () => null, removeGroup: () => {}, refresh: () => {}, // 0.5.4 RM, 0.6.0 RMV: project.js uses these from removed.js and app.js
   };
   const api = vm.runInNewContext(`${PROJECT_SRC}\n({ groupActions, rowItems, startOrchestrator, setPick, forgetPick, renderProject })`, ctx);
-  return { api, ctx, g, proj, state, calls, toastLog, navs, renders, node, settle,
+  return { api, ctx, g, proj, state, calls, toastLog, navs, goes, renders, node, settle,
     texts: () => toastLog.map((t) => t.msg),
     last: () => toastLog.at(-1),
     writes: () => calls.filter((c) => c.method !== 'GET' || !c.url.startsWith('/api/app/')).filter((c) => !['/api/app/projects', '/api/app/me', '/api/app/modes'].includes(c.url)) };
@@ -415,6 +418,15 @@ describe('start and resume from the header', () => {
     assert.deepEqual(r.writes(), [{ method: 'POST', url: '/api/app/orchestrator/start', json: { project: KEY } }]);
     assert.equal(r.last().removed, true);
     assert.deepEqual(r.navs, [`session.html?session=${ID}&pane=%253&project=${KEY}`]);
+  });
+
+  test('(+) 0.6.0 (NAV): Start and Resume open the session window through go(), so its Back returns to the project page', async () => {
+    for (const opts of [undefined, { resume: { name: 'planner' } }]) {
+      const r = flowRig({ answers: { [START]: ok } });
+      await r.api.startOrchestrator(r.proj, opts);
+      assert.deepEqual(r.goes, [`session.html?session=${ID}&pane=%253&project=${KEY}`]);
+      assert.deepEqual(r.navs, r.goes, 'no plain location.href besides');
+    }
   });
 
   test('(+) Resume posts the same request, with its own spinner toast naming the session and the project', async () => {
@@ -678,6 +690,7 @@ describe('Set as orchestrator (PUT) and its toasts (design 1.5)', () => {
     assert.equal(t.action.label, 'Open');
     t.action.run();
     assert.deepEqual(r.navs, [`session.html?session=${ID}&pane=%254&project=${KEY}`]);
+    assert.deepEqual(r.goes, [], '0.6.0 (NAV): a toast action stays a plain navigation (no hand-off)');
     assert.deepEqual(r.renders, [true]);
     assert.ok(r.calls.some((c) => c.url === '/api/app/projects'), 'the project list is read again');
   });
@@ -1148,7 +1161,7 @@ describe('O1 styles, icon and wiring', () => {
 
   test('(−) app.css no longer defines .tag itself (one definition), and its narrow-rows rule swaps the long word for the short one inside the 860 px container block', () => {
     assert.doesNotMatch(APPCSS, /^\.tag(\.muted)? \{/m);
-    const block = /@container rows \(max-width: 860px\) \{([\s\S]*?)\n\}/.exec(APPCSS)?.[1] ?? '';
+    const block = /@container rows \(max-width: 53\.75rem\) \{([\s\S]*?)\n\}/.exec(APPCSS)?.[1] ?? '';
     assert.match(block, /\.row \.tag \.tag-l \{[^}]*position: absolute;[^}]*clip: rect\(0 0 0 0\)[^}]*\}/, 'clipped, still read by screen readers');
     assert.match(block, /\.row \.tag \.tag-s \{ display: inline; \}/);
   });

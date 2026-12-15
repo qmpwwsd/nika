@@ -1,6 +1,6 @@
 // /api/app/*: the privileged guard and every route, with injected fake modules, a real server on 127.0.0.1:0 and the real
 // store in temp dirs. Synthetic data only.
-import { test, describe, before, after } from 'node:test';
+import { test, describe, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -12,13 +12,14 @@ import { createServer } from '../src/server.js';
 import { createSessionControl } from '../src/session-control.js';
 import { createAppApi } from '../src/api-app.js';
 import { readHistory, readSubagentHistory } from '../src/collect/history.js';
-import { loadConfig, addProject, removeProject, getOrchestrator, setOrchestrator } from '../src/store.js';
+import { loadConfig, saveConfig, addProject, removeProject, getOrchestrator, setOrchestrator, setItemState } from '../src/store.js';
+import { preview as realPreview, apply as realApply } from '../src/rules.js';
 import { createAttachments, MAX_BYTES } from '../src/attachments.js';
 import { collect, findSession, findSessions } from '../src/model.js';
 import { listCommands as realListCommands } from '../src/collect/commands.js';
 import { startOrchestrator } from '../src/orchestrate.js';
 import { spawnAgent } from '../src/spawn.js';
-import { configDir, stateDir, reportsDir } from '../src/paths.js';
+import { configDir, stateDir, reportsDir, backupsDir, projectStateDir } from '../src/paths.js';
 import { lastNonBlank, modeFromRows, promptFromRows, surveyShown, PROMPT_ROWS } from '../src/mode.js';
 import { MODEL_CATALOG } from '../src/models.js';
 import { makeWorld, fakeTmux, TMUX, CLAUDE } from './tmux-fake.js';
@@ -87,6 +88,15 @@ function makeDeps(over = {}) {
   deps.state = state;
   return deps;
 }
+
+// 0.6.0 (PS, P2a): a fake Claude dir where alpha@market and beta@market are installed for the user: the item routes save a state
+// only for an installed plugin, and `applied` (GET /commands) is the effective On and installed list
+const MARKET_CLAUDE = fs.mkdtempSync(path.join(os.tmpdir(), 'nika-api-market-'));
+fs.mkdirSync(path.join(MARKET_CLAUDE, 'plugins'));
+fs.writeFileSync(path.join(MARKET_CLAUDE, 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: { 'alpha@market': [{ scope: 'user', version: '1.0.0' }], 'beta@market': [{ scope: 'user', version: '1.0.0' }] } }));
+after(() => fs.rmSync(MARKET_CLAUDE, { recursive: true, force: true }));
+/** 0.6.0 (PS, P2a): sets one plugin's state for the project `key` (null: in Settings) through the item route. */
+const setPlugin = (a, name, state, key = w.project.key) => a.call('PUT', key ? `/api/app/projects/${key}/item` : '/api/app/settings/item', { json: { kind: 'plugin', name, state } });
 
 const servers = [];
 /** Real server with the app handler; returns helpers bound to its port. */
@@ -498,71 +508,74 @@ describe('project config (GET|PUT /api/app/projects/:key/config)', () => {
   let extra;
   const url = (key = w.project.key) => `/api/app/projects/${key}/config`;
   before(async () => {
-    a = await boot();
+    a = await boot({ ctxOver: { claudeDir: MARKET_CLAUDE } }); // 0.6.0: the item route saves states only for installed plugins
     extra = fs.mkdtempSync(path.join(os.tmpdir(), 'nika-api-pcfg-'));
   });
   after(() => fs.rmSync(extra, { recursive: true, force: true }));
   const put = (json, key) => a.call('PUT', url(key), { json });
   const NONE = { orchestrator: null, reasoner: null, builder: null, scout: null };
-  const only = (plugins, models = NONE, items = {}) => ({ plugins, models, permissionMode: null, panePlacement: null, maxAgents: null, ...items });
+  // 0.6.0 (PS, P2a): plugins and skills are maps; GET also answers the effective states (no Settings defaults here: the project's own)
+  const only = (plugins, models = NONE, items = {}) => ({ plugins, skills: {}, models, permissionMode: null, panePlacement: null, maxAgents: null, ...items });
+  const read = (plugins, models, items) => ({ ...only(plugins, models, items), effective: { plugins: Object.fromEntries(Object.entries(plugins).map(([id, state]) => [id, { state, from: 'project' }])), skills: {} } });
+  const noClaude = () => path.join(extra, 'no-claude'); // a Claude dir with nothing installed
 
-  test('(+) GET answers { plugins: [], models: all null } for a project without a list or models', async () => {
+  test('(+) GET answers { plugins: {}, skills: {}, models: all null, effective } for a project without states or models (0.6.0: maps)', async () => {
     const r = await a.call('GET', url());
     assert.equal(r.status, 200);
-    assert.deepEqual(r.body, only([]));
+    assert.deepEqual(r.body, read({}));
     assert.match(r.headers['cache-control'] ?? '', /no-store/);
   });
 
-  test('(+) PUT saves installed plugins and answers 200 { plugins }; GET and the settings read them back', async () => {
-    const r = await put({ plugins: ['beta@market', 'alpha@market'] });
+  test('(+) plugins are saved item by item (0.6.0): the item route answers 200; GET /config and the settings read them back as a map', async () => {
+    assert.equal((await setPlugin(a, 'beta@market', 'on')).status, 200);
+    const r = await setPlugin(a, 'alpha@market', 'on');
     assert.equal(r.status, 200);
-    assert.deepEqual(r.body, only(['beta@market', 'alpha@market']));
-    assert.deepEqual((await a.call('GET', url())).body, only(['beta@market', 'alpha@market']));
-    assert.deepEqual((await loadConfig(w.env)).config.perProject[w.project.key], { plugins: ['beta@market', 'alpha@market'] });
-    assert.deepEqual((await a.call('GET', '/api/app/settings')).body.perProject[w.project.key], { plugins: ['beta@market', 'alpha@market'] });
+    assert.deepEqual([r.body.plugins, r.body.skills], [{ 'beta@market': 'on', 'alpha@market': 'on' }, {}]);
+    assert.deepEqual((await a.call('GET', url())).body, read({ 'beta@market': 'on', 'alpha@market': 'on' }));
+    assert.deepEqual((await loadConfig(w.env)).config.perProject[w.project.key], { plugins: { 'beta@market': 'on', 'alpha@market': 'on' } });
+    assert.deepEqual((await a.call('GET', '/api/app/settings')).body.perProject[w.project.key], { plugins: { 'beta@market': 'on', 'alpha@market': 'on' } });
+    for (const id of ['alpha@market', 'beta@market']) await setPlugin(a, id, null);
   });
 
-  test('(+) a name that is saved but no longer installed is accepted again; [] removes the list', async () => {
-    assert.equal((await put({ plugins: ['alpha@market', 'beta@market'] })).status, 200);
-    const gone = await boot({ deps: makeDeps({ listPlugins: async () => ['alpha@market'] }) }); // beta@market was uninstalled since
-    const r = await gone.call('PUT', url(), { json: { plugins: ['alpha@market', 'beta@market'] } });
-    assert.equal(r.status, 200, 'beta@market is saved for this project, so it stays allowed');
-    assert.deepEqual(r.body, only(['alpha@market', 'beta@market']));
-    const cleared = await put({ plugins: [] });
-    assert.deepEqual([cleared.status, cleared.body], [200, only([])]);
+  test('(+) a plugin that has a state here but is no longer installed can still be changed and cleared (0.6.0: the item route)', async () => {
+    assert.equal((await setPlugin(a, 'alpha@market', 'on')).status, 200);
+    assert.equal((await setPlugin(a, 'beta@market', 'on')).status, 200);
+    const gone = await boot({ ctxOver: { claudeDir: noClaude() } }); // both were uninstalled since
+    const r = await setPlugin(gone, 'beta@market', 'off');
+    assert.equal(r.status, 200, 'beta@market has a state for this project, so it stays allowed');
+    assert.deepEqual(r.body.plugins, { 'alpha@market': 'on', 'beta@market': 'off' });
+    for (const id of ['alpha@market', 'beta@market']) assert.equal((await setPlugin(gone, id, null)).status, 200);
     assert.deepEqual((await loadConfig(w.env)).config.perProject, {});
   });
 
-  test('(−) a name that is neither installed nor already saved for that project is 400 and nothing changes', async () => {
-    assert.equal((await put({ plugins: ['alpha@market'] })).status, 200);
-    const r = await put({ plugins: ['alpha@market', 'gamma@market'] });
-    assert.equal(r.status, 400);
-    assert.equal(r.body.error, 'invalid');
-    assert.match(r.body.message, /gamma@market is not installed/);
-    assert.deepEqual((await a.call('GET', url())).body, only(['alpha@market']));
-    // "saved" is per project: a name saved for another project does not make it known here
+  test('(\u2212) a plugin that is neither installed nor has a state for that project is 409 not-installed and nothing changes (0.6.0: the item route)', async () => {
+    assert.equal((await setPlugin(a, 'alpha@market', 'on')).status, 200);
+    const r = await setPlugin(a, 'gamma@market', 'on');
+    assert.deepEqual([r.status, r.body.error], [409, 'not-installed']);
+    assert.deepEqual((await a.call('GET', url())).body, read({ 'alpha@market': 'on' }));
+    // "has a state" is per project: a state saved for another project does not make it known here
     const other = await addProject(extra, w.env);
-    const gone = await boot({ deps: makeDeps({ listPlugins: async () => [] }) });
-    assert.equal((await gone.call('PUT', url(other.key), { json: { plugins: ['alpha@market'] } })).status, 400);
-    assert.equal((await gone.call('PUT', url(), { json: { plugins: ['alpha@market'] } })).status, 200);
+    const gone = await boot({ ctxOver: { claudeDir: noClaude() } });
+    assert.equal((await setPlugin(gone, 'alpha@market', 'on', other.key)).status, 409);
+    assert.equal((await setPlugin(gone, 'alpha@market', 'off')).status, 200);
     await a.call('DELETE', `/api/app/projects/${other.key}`);
-    assert.equal((await put({ plugins: [] })).status, 200);
+    assert.equal((await setPlugin(a, 'alpha@market', null)).status, 200);
   });
 
   test('(−) an unknown project is 404 not_found, a malformed key is 400, for GET and PUT', async () => {
-    for (const call of [() => a.call('GET', url('0123456789abcdef')), () => put({ plugins: [] }, '0123456789abcdef')]) {
+    for (const call of [() => a.call('GET', url('0123456789abcdef')), () => put({ maxAgents: null }, '0123456789abcdef')]) {
       const r = await call();
       assert.equal(r.status, 404);
       assert.equal(r.body.error, 'not_found');
     }
     for (const key of ['short', '0123456789ABCDEF', '0123456789abcdef0', '..%2F..%2Fetc', '%5Fx']) {
       assert.equal((await a.call('GET', url(key))).status, 400, `GET ${key}`);
-      assert.equal((await put({ plugins: [] }, key)).status, 400, `PUT ${key}`);
+      assert.equal((await put({ maxAgents: null }, key)).status, 400, `PUT ${key}`);
     }
     assert.equal((await a.call('DELETE', url())).status, 405);
   });
 
-  test('(−) a body that is not { plugins: [names] } is 400: wrong type, extra key, bad name, over 200, __proto__', async () => {
+  test('(\u2212) a plugins body in any shape is 400 (0.6.0: saved one at a time), as are an empty body and an extra key; a long name is not echoed; __proto__', async () => {
     for (const body of [{}, { plugins: 'alpha@market' }, { plugins: null }, { plugins: [5] }, { plugins: [['alpha@market']] }, { plugins: ['alpha@market'], models: {} }, { models: {} }, { plugins: Array.from({ length: 201 }, () => 'alpha@market') }]) {
       const r = await put(body);
       assert.equal(r.status, 400, JSON.stringify(body).slice(0, 60));
@@ -573,7 +586,7 @@ describe('project config (GET|PUT /api/app/projects/:key/config)', () => {
     assert.ok(longName.body.message.length < 120, 'the plugin name in the message is cut');
     const proto = await a.call('PUT', url(), { body: '{"__proto__":{"plugins":["alpha@market"]}}', headers: { 'content-type': 'application/json' } });
     assert.equal(proto.status, 400);
-    assert.deepEqual((await a.call('GET', url())).body, only([]));
+    assert.deepEqual((await a.call('GET', url())).body, read({}));
   });
 
   test('(−) PUT needs application/json (415), stays within 16 KB (413) and needs the app secret (403)', async () => {
@@ -588,21 +601,24 @@ describe('project config (GET|PUT /api/app/projects/:key/config)', () => {
   test('(+) PUT { models } saves the four roles (null = the default) and answers 200 { plugins, models }; GET and the settings read them back', async () => {
     const models = { orchestrator: null, reasoner: 'claude-opus-5-5', builder: 'sonnet[1m]', scout: 'claude-not-in-the-catalog-1' };
     const r = await put({ models });
-    assert.deepEqual([r.status, r.body], [200, only([], models)], 'a Custom ID is allowed when it matches MODEL_ID');
-    assert.deepEqual((await a.call('GET', url())).body, only([], models));
+    assert.deepEqual([r.status, r.body], [200, only({}, models)], 'a Custom ID is allowed when it matches MODEL_ID');
+    assert.deepEqual((await a.call('GET', url())).body, read({}, models));
     assert.deepEqual((await loadConfig(w.env)).config.perProject[w.project.key], { models: { reasoner: 'claude-opus-5-5', builder: 'sonnet[1m]', scout: 'claude-not-in-the-catalog-1' } });
     assert.deepEqual((await a.call('GET', '/api/app/settings')).body.perProject[w.project.key], { models: { reasoner: 'claude-opus-5-5', builder: 'sonnet[1m]', scout: 'claude-not-in-the-catalog-1' } });
-    assert.deepEqual((await put({ models: NONE })).body, only([]), 'all null clears them');
+    assert.deepEqual((await put({ models: NONE })).body, only({}), 'all null clears them');
     assert.deepEqual((await loadConfig(w.env)).config.perProject, {});
   });
 
-  test('(+) a plugins save leaves the models untouched, and a models save leaves the plugins untouched', async () => {
+  test('(+) a plugin save leaves the models untouched, and a models save leaves the plugins untouched', async () => {
     const models = { ...NONE, builder: 'claude-opus-5-5' };
+    const on = { 'alpha@market': 'on' };
     assert.equal((await put({ models })).status, 200);
-    assert.deepEqual((await put({ plugins: ['alpha@market'] })).body, only(['alpha@market'], models));
-    assert.deepEqual((await put({ models: { ...NONE, scout: 'haiku' } })).body, only(['alpha@market'], { ...NONE, scout: 'haiku' }));
-    assert.deepEqual((await put({ plugins: [] })).body, only([], { ...NONE, scout: 'haiku' }));
-    assert.deepEqual((await put({ models: NONE })).body, only([]));
+    assert.deepEqual((await setPlugin(a, 'alpha@market', 'on')).body.plugins, on);
+    assert.deepEqual((await a.call('GET', url())).body, read(on, models));
+    assert.deepEqual((await put({ models: { ...NONE, scout: 'haiku' } })).body, only(on, { ...NONE, scout: 'haiku' }));
+    assert.equal((await setPlugin(a, 'alpha@market', null)).status, 200);
+    assert.deepEqual((await a.call('GET', url())).body, read({}, { ...NONE, scout: 'haiku' }));
+    assert.deepEqual((await put({ models: NONE })).body, only({}));
     assert.deepEqual((await loadConfig(w.env)).config.perProject, {});
   });
 
@@ -625,7 +641,7 @@ describe('project config (GET|PUT /api/app/projects/:key/config)', () => {
     const proto = await a.call('PUT', url(), { body: '{"models":{"orchestrator":null,"reasoner":null,"builder":null,"scout":null,"__proto__":null}}', headers: { 'content-type': 'application/json' } });
     assert.equal(proto.status, 400);
     assert.equal(JSON.stringify((await loadConfig(w.env)).config.perProject), saved, 'every refusal left the config as it was');
-    assert.deepEqual((await a.call('GET', url())).body, only([], keep));
+    assert.deepEqual((await a.call('GET', url())).body, read({}, keep));
     assert.equal((await put({ models: NONE })).status, 200);
   });
 
@@ -645,9 +661,9 @@ describe('project config (GET|PUT /api/app/projects/:key/config)', () => {
     for (const body of bodies) {
       items = { ...items, ...body };
       const r = await put(body);
-      assert.deepEqual([r.status, r.body], [200, only([], NONE, items)], JSON.stringify(body));
+      assert.deepEqual([r.status, r.body], [200, only({}, NONE, items)], JSON.stringify(body));
     }
-    assert.deepEqual((await a.call('GET', url())).body, only([], NONE, items));
+    assert.deepEqual((await a.call('GET', url())).body, read({}, NONE, items));
     assert.deepEqual((await loadConfig(w.env)).config.perProject[w.project.key], items);
     assert.deepEqual((await a.call('GET', '/api/app/settings')).body.perProject[w.project.key], items);
     const settings = (await a.call('GET', '/api/app/settings')).body;
@@ -656,22 +672,24 @@ describe('project config (GET|PUT /api/app/projects/:key/config)', () => {
     assert.equal((await put({ maxAgents: 1 })).body.maxAgents, 1);
     assert.equal((await put({ maxAgents: 8 })).body.maxAgents, 8);
     assert.equal((await put({ panePlacement: 'beside' })).body.panePlacement, 'beside');
-    assert.deepEqual((await put({ panePlacement: null })).body, only([], NONE, { permissionMode: 'dontAsk', maxAgents: 8 }));
-    assert.deepEqual((await put({ permissionMode: null })).body, only([], NONE, { maxAgents: 8 }));
-    assert.deepEqual((await put({ maxAgents: null })).body, only([]), 'null = use Settings');
+    assert.deepEqual((await put({ panePlacement: null })).body, only({}, NONE, { permissionMode: 'dontAsk', maxAgents: 8 }));
+    assert.deepEqual((await put({ permissionMode: null })).body, only({}, NONE, { maxAgents: 8 }));
+    assert.deepEqual((await put({ maxAgents: null })).body, only({}), 'null = use Settings');
     assert.deepEqual((await loadConfig(w.env)).config.perProject, {});
   });
 
   test('(+) a save of the three leaves plugins and models untouched, and the other way round', async () => {
     const models = { ...NONE, builder: 'claude-opus-5-5' };
+    const on = { 'alpha@market': 'on' };
     assert.equal((await put({ models })).status, 200);
-    assert.equal((await put({ plugins: ['alpha@market'] })).status, 200);
-    assert.deepEqual((await put({ maxAgents: 2 })).body, only(['alpha@market'], models, { maxAgents: 2 }));
-    assert.deepEqual((await put({ permissionMode: 'plan' })).body, only(['alpha@market'], models, { maxAgents: 2, permissionMode: 'plan' }));
-    assert.deepEqual((await put({ models: NONE })).body, only(['alpha@market'], NONE, { maxAgents: 2, permissionMode: 'plan' }));
-    assert.deepEqual((await put({ plugins: [] })).body, only([], NONE, { maxAgents: 2, permissionMode: 'plan' }));
+    assert.equal((await setPlugin(a, 'alpha@market', 'on')).status, 200);
+    assert.deepEqual((await put({ maxAgents: 2 })).body, only(on, models, { maxAgents: 2 }));
+    assert.deepEqual((await put({ permissionMode: 'plan' })).body, only(on, models, { maxAgents: 2, permissionMode: 'plan' }));
+    assert.deepEqual((await put({ models: NONE })).body, only(on, NONE, { maxAgents: 2, permissionMode: 'plan' }));
+    assert.equal((await setPlugin(a, 'alpha@market', null)).status, 200);
+    assert.deepEqual((await a.call('GET', url())).body, read({}, NONE, { maxAgents: 2, permissionMode: 'plan' }));
     await put({ maxAgents: null });
-    assert.deepEqual((await put({ permissionMode: null })).body, only([]));
+    assert.deepEqual((await put({ permissionMode: null })).body, only({}));
     assert.deepEqual((await loadConfig(w.env)).config.perProject, {});
   });
 
@@ -722,8 +740,8 @@ describe('project config (GET|PUT /api/app/projects/:key/config)', () => {
 
   test('(+) removing a project drops its list: a later GET is 404 and the config has no entry', async () => {
     const p = await addProject(extra, w.env);
-    assert.equal((await put({ plugins: ['alpha@market'] }, p.key)).status, 200);
-    assert.deepEqual((await loadConfig(w.env)).config.perProject[p.key], { plugins: ['alpha@market'] });
+    assert.equal((await setPlugin(a, 'alpha@market', 'on', p.key)).status, 200);
+    assert.deepEqual((await loadConfig(w.env)).config.perProject[p.key], { plugins: { 'alpha@market': 'on' } });
     assert.equal((await a.call('DELETE', `/api/app/projects/${p.key}`)).status, 200);
     assert.equal((await a.call('GET', url(p.key))).status, 404);
     assert.equal(p.key in (await loadConfig(w.env)).config.perProject, false);
@@ -732,7 +750,7 @@ describe('project config (GET|PUT /api/app/projects/:key/config)', () => {
 
 describe('settings', () => {
   let a;
-  before(async () => { a = await boot(); });
+  before(async () => { a = await boot({ ctxOver: { claudeDir: MARKET_CLAUDE } }); }); // 0.6.0: plugin states are set through the item route
   const put = (json) => a.call('PUT', '/api/app/settings', { json });
 
   test('(+) GET returns the config without projects, with perProject (an empty map to start with) and no plugins group', async () => {
@@ -745,10 +763,10 @@ describe('settings', () => {
     assert.equal(r.body.permissionMode, 'default');
   });
 
-  test('(+) GET shows the plugins saved for a project under perProject[key].plugins', async () => {
-    await a.call('PUT', `/api/app/projects/${w.project.key}/config`, { json: { plugins: ['alpha@market'] } });
-    assert.deepEqual((await a.call('GET', '/api/app/settings')).body.perProject, { [w.project.key]: { plugins: ['alpha@market'] } });
-    await a.call('PUT', `/api/app/projects/${w.project.key}/config`, { json: { plugins: [] } });
+  test('(+) GET shows the plugin states saved for a project under perProject[key].plugins (0.6.0: a map)', async () => {
+    assert.equal((await setPlugin(a, 'alpha@market', 'on')).status, 200);
+    assert.deepEqual((await a.call('GET', '/api/app/settings')).body.perProject, { [w.project.key]: { plugins: { 'alpha@market': 'on' } } });
+    await setPlugin(a, 'alpha@market', null);
   });
 
   test('(+) PUT merges a partial patch, saves it and answers with the re-read settings', async () => {
@@ -772,7 +790,7 @@ describe('settings', () => {
   });
 
   test('(−) a body with perProject or the old plugins group is 400 and the project config is not touched', async () => {
-    await a.call('PUT', `/api/app/projects/${w.project.key}/config`, { json: { plugins: ['alpha@market'] } });
+    assert.equal((await setPlugin(a, 'alpha@market', 'on')).status, 200);
     const mine = await put({ perProject: { [w.project.key]: { plugins: ['beta@market'] } } });
     assert.equal(mine.status, 400);
     assert.match(mine.body.message, /project page/);
@@ -781,15 +799,15 @@ describe('settings', () => {
     }
     const proto = await a.call('PUT', '/api/app/settings', { body: '{"perProject":{"__proto__":{"plugins":["alpha@market"]}}}', headers: { 'content-type': 'application/json' } });
     assert.equal(proto.status, 400);
-    assert.deepEqual((await loadConfig(w.env)).config.perProject, { [w.project.key]: { plugins: ['alpha@market'] } });
-    await a.call('PUT', `/api/app/projects/${w.project.key}/config`, { json: { plugins: [] } });
+    assert.deepEqual((await loadConfig(w.env)).config.perProject, { [w.project.key]: { plugins: { 'alpha@market': 'on' } } });
+    await setPlugin(a, 'alpha@market', null);
   });
 
   test('(+) a settings save leaves the project config alone (the page no longer sends plugins)', async () => {
-    await a.call('PUT', `/api/app/projects/${w.project.key}/config`, { json: { plugins: ['beta@market'] } });
+    assert.equal((await setPlugin(a, 'beta@market', 'on')).status, 200);
     assert.equal((await put({ limits: { maxAgents: 2 } })).status, 200);
-    assert.deepEqual((await loadConfig(w.env)).config.perProject, { [w.project.key]: { plugins: ['beta@market'] } });
-    await a.call('PUT', `/api/app/projects/${w.project.key}/config`, { json: { plugins: [] } });
+    assert.deepEqual((await loadConfig(w.env)).config.perProject, { [w.project.key]: { plugins: { 'beta@market': 'on' } } });
+    await setPlugin(a, 'beta@market', null);
   });
 
   test('(−) projects, unknown keys, bad values and a __proto__ key are 400 and name the first bad field', async () => {
@@ -808,13 +826,13 @@ describe('settings', () => {
   });
 
   test('(+) ui.theme: default system; light, dark and system are saved and read back', async () => {
-    assert.deepEqual((await a.call('GET', '/api/app/settings')).body.ui, { theme: 'system', singleKeyShortcuts: true });
+    assert.deepEqual((await a.call('GET', '/api/app/settings')).body.ui, { theme: 'system', singleKeyShortcuts: true, sidebar: 'full' });
     for (const theme of ['dark', 'light', 'system']) {
       const r = await put({ ui: { theme } });
       assert.equal(r.status, 200);
-      assert.deepEqual(r.body.ui, { theme, singleKeyShortcuts: true });
+      assert.deepEqual(r.body.ui, { theme, singleKeyShortcuts: true, sidebar: 'full' });
       assert.equal((await loadConfig(w.env)).config.ui.theme, theme);
-      assert.deepEqual((await a.call('GET', '/api/app/settings')).body.ui, { theme, singleKeyShortcuts: true });
+      assert.deepEqual((await a.call('GET', '/api/app/settings')).body.ui, { theme, singleKeyShortcuts: true, sidebar: 'full' });
     }
   });
 
@@ -851,6 +869,52 @@ describe('settings', () => {
     assert.equal((await put({ ui: { singleKeyShortcuts: true } })).status, 200);
   });
 
+  // 0.6.0 (NAV): the remembered sidebar (design-060-nav 3.3) goes through this route; no new route, no new cap
+  test('(+) ui.sidebar: rail is saved through PUT /api/app/settings and read back; the theme and the switch are kept', async () => {
+    assert.equal((await put({ ui: { theme: 'dark' } })).status, 200);
+    const r = await put({ ui: { sidebar: 'rail' } });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.ui.sidebar, 'rail');
+    assert.equal(r.body.ui.theme, 'dark', 'a sidebar-only PUT keeps the theme');
+    assert.equal(r.body.ui.singleKeyShortcuts, true);
+    assert.equal((await loadConfig(w.env)).config.ui.sidebar, 'rail');
+    assert.equal((await a.call('GET', '/api/app/settings')).body.ui.sidebar, 'rail');
+    assert.equal((await put({ ui: { sidebar: 'full' } })).body.ui.sidebar, 'full');
+    assert.equal((await put({ ui: { theme: 'system' } })).status, 200);
+  });
+
+  test('(-) ui.sidebar: a bad value is 400 invalid naming the field, and nothing is written', async () => {
+    assert.equal((await put({ ui: { sidebar: 'rail' } })).status, 200);
+    const file = path.join(configDir(w.env), 'config.json');
+    const before = fs.readFileSync(file);
+    for (const bad of ['wide', 'Rail', '', null, 1, ['rail']]) {
+      const r = await put({ ui: { sidebar: bad } });
+      assert.equal(r.status, 400, JSON.stringify(bad));
+      assert.equal(r.body.error, 'invalid');
+      assert.match(r.body.message, /ui\.sidebar/);
+    }
+    assert.ok(fs.readFileSync(file).equals(before), 'config.json is byte for byte as before');
+    assert.equal((await loadConfig(w.env)).config.ui.sidebar, 'rail');
+    assert.equal((await put({ ui: { sidebar: 'full' } })).status, 200);
+  });
+
+  test('(-) ui.sidebar: the browser tier (no app handler) has no settings route, so the same body is 404 there', async () => {
+    const server = createServer({ config: fx.config, exec: fakeExec(), token: 'tok', now: () => NOW, version: '0.0.0' });
+    await new Promise((res) => server.listen(0, '127.0.0.1', res));
+    servers.push(server);
+    const port = server.address().port;
+    const body = JSON.stringify({ ui: { sidebar: 'rail' } });
+    const status = await new Promise((resolve, reject) => {
+      const q = http.request({ host: '127.0.0.1', port, method: 'PUT', path: '/api/app/settings', headers: { host: `127.0.0.1:${port}`, 'x-nika-app': SECRET, 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)) } }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode));
+      });
+      q.on('error', reject);
+      q.end(body);
+    });
+    assert.equal(status, 404);
+  });
+
   test('(+) compaction (C7): the default is on, 80 %, 400k; every window and a one-key patch are saved and read back', async () => {
     assert.deepEqual((await a.call('GET', '/api/app/settings')).body.compaction, { enabled: true, pct: 80, window: 400000 });
     for (const window of [200000, 1000000, 'model', 400000]) {
@@ -885,6 +949,775 @@ describe('settings', () => {
   test('(−) POST /settings is 405; a text/plain PUT is 415', async () => {
     assert.equal((await a.call('POST', '/api/app/settings', { json: {} })).status, 405);
     assert.equal((await a.call('PUT', '/api/app/settings', { body: '{}', headers: { 'content-type': 'text/plain' } })).status, 415);
+  });
+});
+
+// 0.6.0 (PS, P2a): plugin and skill states at two levels, the listings, plugin.json and SKILL.md info, and the SKILL.md edit. A
+// world of its own (config, project, another project) and a fake Claude dir: installed records, a plugin cache, user, project and
+// plugin skills. Synthetic data only.
+describe('plugins and skills (0.6.0, PS, P2a)', () => {
+  let pw;
+  let claude;
+  let otherDir;
+  let a;
+  let key;
+  const ID = { a: 'alpha@demo-market', b: 'beta@demo-market', g: 'gamma@demo-market', n: 'nocache@demo-market' };
+  const LONG = 'x'.repeat(100); // a user skill with the longest name SKILL_NAME allows
+  const write = (file, text) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+  };
+  const skill = (base, folder, text) => write(path.join(base, 'skills', folder, 'SKILL.md'), text);
+  const P_TEXT = '---\nname: p-skill\ndescription: Project skill\n---\nbody\n';
+  const P_FILE = () => path.join(pw.project.dir, '.claude', 'skills', 'p-folder', 'SKILL.md');
+  const projectSkills = () => {
+    const base = path.join(pw.project.dir, '.claude');
+    fs.rmSync(path.join(base, 'skills'), { recursive: true, force: true });
+    skill(base, 'p-folder', P_TEXT);
+    skill(base, 'shared', '---\ndescription: Shared here\n---\n');
+    skill(base, 'crlf', '---\r\ndescription: Windows\r\n---\r\nbody\r\n');
+    skill(base, 'mixed', '---\r\ndescription: Mixed\n---\nbody\r\n');
+    skill(base, 'ctl', '---\ndescription: Bell\n---\nring \u0007\n');
+  };
+  const MANIFEST = {
+    name: 'alpha', version: '1.2.0', description: 'Alpha tools', author: { name: 'Demo' },
+    userConfig: {
+      level: { type: 'string', title: 'Level', default: 'high' },
+      apiToken: { type: 'string', sensitive: true, title: 'SYNTH-SENSITIVE-TITLE', default: 'SYNTH-SENSITIVE-DEFAULT' },
+    },
+  };
+  const item = (json, k) => a.call('PUT', k ? `/api/app/projects/${k}/item` : '/api/app/settings/item', { json });
+  const configText = () => fs.readFileSync(path.join(configDir(pw.env), 'config.json'), 'utf8');
+  const CONFIG_FULL = "nika's settings file is full (256 KB). Remove some plugin or skill choices.";
+
+  before(async () => {
+    pw = await makeWorld();
+    key = pw.project.key;
+    claude = path.join(pw.root, 'claude');
+    otherDir = path.join(pw.root, 'Other');
+    fs.mkdirSync(otherDir);
+    await addProject(otherDir, pw.env);
+    const cache = (name, version) => path.join(claude, 'plugins', 'cache', 'demo-market', name, version);
+    write(path.join(cache('alpha', '1.2.0'), '.claude-plugin', 'plugin.json'), JSON.stringify(MANIFEST));
+    skill(cache('alpha', '1.2.0'), 'fmt', '---\ndescription: Format\n---\n');
+    fs.mkdirSync(cache('gamma', '0.1.0'), { recursive: true });
+    write(path.join(claude, 'plugins', 'installed_plugins.json'), JSON.stringify({
+      version: 2,
+      plugins: {
+        [ID.a]: [{ scope: 'user', version: '1.2.0', installPath: cache('alpha', '1.2.0') }],
+        [ID.b]: [{ scope: 'project', version: '2.0.0', projectPath: fs.realpathSync(otherDir) }],
+        [ID.g]: [{ scope: 'local', version: '0.1.0', projectPath: pw.project.dir, installPath: cache('gamma', '0.1.0') }],
+        [ID.n]: [{ scope: 'user', version: '3.0.0' }],
+      },
+    }));
+    skill(claude, 'u-skill', '---\ndescription: Mine\nargument-hint: <file>\n---\n');
+    skill(claude, 'shared', '---\ndescription: Shared mine\n---\n');
+    skill(claude, LONG, '---\ndescription: Long\n---\n');
+    a = await boot({ world: pw, ctxOver: { claudeDir: claude } });
+  });
+  beforeEach(projectSkills);
+  afterEach(async () => {
+    const { config } = await loadConfig(pw.env);
+    config.defaults = { plugins: {}, skills: {} };
+    config.perProject = {};
+    await saveConfig(config, pw.env);
+  });
+  after(() => pw.cleanup());
+
+  // --- item routes
+
+  test('(+) PUT /settings/item sets and clears a plugin and a skill default; the answer is the Settings maps; GET /settings shows them', async () => {
+    let r = await item({ kind: 'plugin', name: ID.a, state: 'on' });
+    assert.deepEqual([r.status, r.body], [200, { plugins: { [ID.a]: 'on' }, skills: {} }]);
+    assert.match(r.headers['cache-control'] ?? '', /no-store/);
+    r = await item({ kind: 'skill', name: 'u-skill', state: 'name-only' });
+    assert.deepEqual(r.body, { plugins: { [ID.a]: 'on' }, skills: { 'u-skill': 'name-only' } });
+    assert.deepEqual((await a.call('GET', '/api/app/settings')).body.defaults, r.body);
+    assert.deepEqual((await item({ kind: 'plugin', name: ID.a, state: null })).body, { plugins: {}, skills: { 'u-skill': 'name-only' } });
+    assert.deepEqual((await item({ kind: 'skill', name: 'u-skill', state: null })).body, { plugins: {}, skills: {} });
+    assert.deepEqual((await loadConfig(pw.env)).config.defaults, { plugins: {}, skills: {} });
+  });
+
+  test('(+) PUT /projects/:key/item answers the project maps and the effective states (the project wins, else Settings); null falls back to Settings', async () => {
+    await item({ kind: 'plugin', name: ID.a, state: 'on' });
+    await item({ kind: 'skill', name: 'u-skill', state: 'off' });
+    let r = await item({ kind: 'plugin', name: ID.a, state: 'off' }, key);
+    assert.deepEqual([r.status, r.body], [200, {
+      plugins: { [ID.a]: 'off' }, skills: {},
+      effective: { plugins: { [ID.a]: { state: 'off', from: 'project' } }, skills: { 'u-skill': { state: 'off', from: 'settings' } } },
+    }]);
+    assert.equal((await item({ kind: 'skill', name: 'p-folder', state: 'user-invocable-only' }, key)).status, 200, 'a project skill');
+    r = await item({ kind: 'skill', name: 'u-skill', state: 'on' }, key);
+    assert.deepEqual(r.body.effective.skills, { 'p-folder': { state: 'user-invocable-only', from: 'project' }, 'u-skill': { state: 'on', from: 'project' } });
+    assert.deepEqual((await a.call('GET', `/api/app/projects/${key}/config`)).body.effective, r.body.effective);
+    r = await item({ kind: 'plugin', name: ID.a, state: null }, key);
+    assert.deepEqual([r.body.plugins, r.body.effective.plugins], [{}, { [ID.a]: { state: 'on', from: 'settings' } }]);
+    assert.deepEqual((await loadConfig(pw.env)).config.perProject[key], { skills: { 'p-folder': 'user-invocable-only', 'u-skill': 'on' } });
+  });
+
+  test('(\u2212) a bad kind, name or state is 400 invalid with EKIND, ENAME or ESTATE, in that order; a missing, extra or __proto__ key is 400; nothing is written', async () => {
+    const before = configText();
+    const cases = [
+      [{ kind: 'mcp', name: 'bad', state: 'x' }, 'EKIND'], [{ kind: 5, name: ID.a, state: 'on' }, 'EKIND'],
+      [{ kind: 'plugin', name: 'alpha', state: 'maybe' }, 'ENAME'], [{ kind: 'plugin', name: 5, state: 'on' }, 'ENAME'],
+      [{ kind: 'skill', name: 'a b', state: 'on' }, 'ENAME'], [{ kind: 'skill', name: 'demo:lint', state: 'on' }, 'ENAME'], [{ kind: 'skill', name: ID.a, state: 'on' }, 'ENAME'],
+      [{ kind: 'plugin', name: ID.a, state: 'name-only' }, 'ESTATE'], [{ kind: 'skill', name: 'u-skill', state: 'hidden' }, 'ESTATE'], [{ kind: 'skill', name: 'u-skill', state: true }, 'ESTATE'],
+    ];
+    for (const k of [null, key]) {
+      for (const [json, code] of cases) {
+        const r = await item(json, k);
+        assert.deepEqual([r.status, r.body.error, r.body.code], [400, 'invalid', code], JSON.stringify([k, json]));
+      }
+      for (const json of [{ kind: 'plugin', name: ID.a }, { kind: 'plugin', name: ID.a, state: 'on', extra: 1 }, { name: ID.a, state: 'on' }, {}]) {
+        const r = await item(json, k);
+        assert.deepEqual([r.status, r.body.error], [400, 'invalid'], JSON.stringify([k, json]));
+      }
+    }
+    const proto = await a.call('PUT', '/api/app/settings/item', { body: `{"kind":"plugin","name":"${ID.a}","state":"on","__proto__":{}}`, headers: { 'content-type': 'application/json' } });
+    assert.equal(proto.status, 400);
+    assert.equal(configText(), before);
+  });
+
+  test('(\u2212) a new state for a plugin that is not installed is 409 not-installed, for a skill nika cannot find skill-missing, for a plugin skill plugin-skill; nothing is written', async () => {
+    const before = configText();
+    const cases = [
+      [null, { kind: 'plugin', name: 'zeta@demo-market', state: 'on' }, 'not-installed'],
+      [key, { kind: 'plugin', name: 'zeta@demo-market', state: 'off' }, 'not-installed'],
+      [null, { kind: 'skill', name: 'ghost', state: 'off' }, 'skill-missing'],
+      [null, { kind: 'skill', name: 'p-folder', state: 'off' }, 'skill-missing'], // a project skill is no Settings skill
+      [key, { kind: 'skill', name: 'p-skill', state: 'off' }, 'skill-missing'], // 0.6.0 (PS, P2AF): a frontmatter name that is not a folder is no key
+      [key, { kind: 'skill', name: 'ghost', state: 'off' }, 'skill-missing'],
+      [null, { kind: 'skill', name: 'fmt', state: 'off' }, 'plugin-skill'],
+      [key, { kind: 'skill', name: 'fmt', state: 'on' }, 'plugin-skill'],
+    ];
+    for (const [k, json, error] of cases) {
+      const r = await item(json, k);
+      assert.deepEqual([r.status, r.body.error], [409, error], JSON.stringify([k, json]));
+      assert.equal(typeof r.body.message, 'string');
+    }
+    const gone = await item({ kind: 'plugin', name: ID.a, state: 'on' }, '0123456789abcdef');
+    assert.deepEqual([gone.status, gone.body.error], [404, 'not_found']);
+    assert.equal((await item({ kind: 'plugin', name: ID.a, state: 'on' }, 'short')).status, 400);
+    assert.equal(configText(), before);
+  });
+
+  test('(+) an item that already has a state at that level can be changed though nika no longer finds it; null is always accepted', async () => {
+    await setItemState('settings', null, 'plugin', 'zeta@demo-market', 'on', pw.env);
+    await setItemState('project', key, 'skill', 'ghost', 'on', pw.env);
+    assert.equal((await item({ kind: 'plugin', name: 'zeta@demo-market', state: 'off' })).status, 200);
+    assert.equal((await item({ kind: 'skill', name: 'ghost', state: 'name-only' }, key)).status, 200);
+    assert.equal((await item({ kind: 'plugin', name: 'zeta@demo-market', state: 'off' }, key)).status, 409, 'a state at the other level does not count');
+    for (const [k, json] of [[null, { kind: 'plugin', name: 'zeta@demo-market', state: null }], [key, { kind: 'skill', name: 'ghost', state: null }], [null, { kind: 'skill', name: 'never-seen', state: null }], [key, { kind: 'plugin', name: 'never@demo-market', state: null }]]) {
+      assert.equal((await item(json, k)).status, 200, JSON.stringify(json));
+    }
+    assert.deepEqual([(await loadConfig(pw.env)).config.defaults, (await loadConfig(pw.env)).config.perProject], [{ plugins: {}, skills: {} }, {}]);
+  });
+
+  test('(+) a plugin installed only for another project can be set On here (200); Apply then warns not-installed and does not write it', async () => {
+    const b = await boot({ world: pw, deps: makeDeps({ preview: realPreview }), ctxOver: { claudeDir: claude } });
+    assert.equal((await b.call('PUT', `/api/app/projects/${key}/item`, { json: { kind: 'plugin', name: ID.b, state: 'on' } })).status, 200);
+    assert.equal((await b.call('PUT', '/api/app/settings/item', { json: { kind: 'plugin', name: ID.b, state: 'on' } })).status, 200, 'at Settings too');
+    const p = await b.call('POST', '/api/app/rules/preview', { json: { project: key } });
+    assert.equal(p.status, 200, JSON.stringify(p.body));
+    assert.ok(p.body.warnings.includes('`beta@demo-market` is On but not installed for this project. Install it here first.'), JSON.stringify(p.body.warnings));
+    assert.equal(p.body.files.find((f) => f.path === '.claude/settings.local.json').action, 'unchanged');
+  });
+
+  test('(\u2212) a new item in a map of 200 is 400 ECOUNT; a write that would pass 256 KB is 409 config-full, through the item route and an older route; the file stays', async () => {
+    const { config } = await loadConfig(pw.env);
+    config.defaults.plugins = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`p${i}@demo-market`, 'off']));
+    await saveConfig(config, pw.env);
+    const full = await item({ kind: 'plugin', name: ID.a, state: 'on' });
+    assert.deepEqual([full.status, full.body.error, full.body.code], [400, 'invalid', 'ECOUNT']);
+    assert.equal((await item({ kind: 'plugin', name: 'p0@demo-market', state: 'on' })).status, 200, 'an item already there can change');
+
+    const target = 262144 - 20;
+    const cfg = (await loadConfig(pw.env)).config;
+    cfg.defaults.plugins = {};
+    const size = () => Buffer.byteLength(`${JSON.stringify(cfg, null, 2)}\n`);
+    let n = 0;
+    let k = 0;
+    let map = null;
+    const room = () => {
+      if (!map || Object.keys(map).length >= 200) {
+        map = {};
+        cfg.perProject[`${k++}`.padStart(16, 'a')] = { skills: map };
+      }
+      return map;
+    };
+    const name = (len) => String(n++).padStart(5, '0').padEnd(len, 's');
+    while (size() < target - 300) room()[name(100)] = 'on';
+    for (;;) {
+      const m = room();
+      const probe = name(5);
+      m[probe] = 'on';
+      const need = target - size();
+      delete m[probe];
+      assert.ok(need >= 0, 'overshot');
+      if (need <= 95) {
+        m[name(5 + need)] = 'on';
+        break;
+      }
+      m[name(100)] = 'on';
+    }
+    await saveConfig(cfg, pw.env);
+    const before = configText();
+    assert.equal(Buffer.byteLength(before), target, 'the config is 20 bytes short of 256 KB');
+    for (const r of [
+      await item({ kind: 'skill', name: LONG, state: 'user-invocable-only' }, key),
+      await a.call('PUT', `/api/app/projects/${key}/config`, { json: { models: { orchestrator: 'claude-opus-5-5', reasoner: 'claude-opus-5-5', builder: 'claude-opus-5-5', scout: 'claude-opus-5-5' } } }),
+    ]) {
+      assert.deepEqual([r.status, r.body], [409, { error: 'config-full', code: 'EFBIG', message: CONFIG_FULL }]);
+    }
+    assert.equal(configText(), before);
+  });
+
+  // --- project config and Settings
+
+  test('(+) GET /projects/:key/config adds effective; (\u2212) PUT { plugins } or { skills } in any shape is 400 and nothing is written; PUT /settings { defaults } is 400', async () => {
+    await item({ kind: 'plugin', name: ID.a, state: 'on' });
+    const r = await a.call('GET', `/api/app/projects/${key}/config`);
+    assert.deepEqual([r.status, r.body.plugins, r.body.skills, r.body.effective], [200, {}, {}, { plugins: { [ID.a]: { state: 'on', from: 'settings' } }, skills: {} }]);
+    const before = configText();
+    for (const body of [{ plugins: [ID.a] }, { plugins: [] }, { plugins: { [ID.a]: 'on' } }, { skills: {} }, { skills: { 'u-skill': 'on' } }]) {
+      const p = await a.call('PUT', `/api/app/projects/${key}/config`, { json: body });
+      assert.deepEqual([p.status, p.body.error, p.body.message], [400, 'invalid', 'plugins and skills are saved one at a time'], JSON.stringify(body));
+    }
+    for (const body of [{ defaults: { plugins: {}, skills: {} } }, { defaults: { plugins: { [ID.a]: 'off' } } }]) {
+      const s = await a.call('PUT', '/api/app/settings', { json: body });
+      assert.deepEqual([s.status, s.body.error], [400, 'invalid'], JSON.stringify(body));
+    }
+    assert.equal(configText(), before);
+  });
+
+  test('(+) GET /commands passes `applied`: the effective On plugins installed for the project, A to Z; Off, another project\'s and not installed are left out', async () => {
+    const calls = [];
+    const b = await boot({ world: pw, deps: makeDeps({ listCommands: async (o) => { calls.push(o.applied); return []; } }), ctxOver: { claudeDir: claude } });
+    await item({ kind: 'plugin', name: ID.g, state: 'on' }, key); // local scope here
+    await item({ kind: 'plugin', name: ID.a, state: 'on' }); // user scope, from Settings
+    await item({ kind: 'plugin', name: ID.b, state: 'on' }, key); // only in another project
+    await item({ kind: 'plugin', name: ID.n, state: 'off' }, key);
+    await b.call('GET', `/api/app/commands?project=${key}`);
+    await b.call('GET', '/api/app/commands');
+    assert.deepEqual(calls, [[ID.a, ID.g], []]);
+  });
+
+  // --- listings
+
+  test('(+) GET /plugins/installed: id, version, user, here, other, A to Z; with a project, `here` names its scope; (\u2212) a bad or unknown project key', async () => {
+    const all = await a.call('GET', '/api/app/plugins/installed');
+    assert.deepEqual([all.status, all.body], [200, { plugins: [
+      { id: ID.a, version: '1.2.0', user: true, here: null, other: false },
+      { id: ID.b, version: '2.0.0', user: false, here: null, other: true },
+      { id: ID.g, version: '0.1.0', user: false, here: null, other: true },
+      { id: ID.n, version: '3.0.0', user: true, here: null, other: false },
+    ] }]);
+    const here = await a.call('GET', `/api/app/plugins/installed?project=${key}`);
+    assert.deepEqual(here.body.plugins.find((p) => p.id === ID.g), { id: ID.g, version: '0.1.0', user: false, here: 'local', other: false });
+    assert.deepEqual(here.body.plugins.find((p) => p.id === ID.b), { id: ID.b, version: '2.0.0', user: false, here: null, other: true });
+    assert.deepEqual([(await a.call('GET', '/api/app/plugins/installed?project=0123456789abcdef')).status, (await a.call('GET', '/api/app/plugins/installed?project=short')).status], [404, 400]);
+    assert.equal((await a.call('POST', '/api/app/plugins/installed', { json: {} })).status, 405);
+  });
+
+  test('(+) GET /skills: user and plugin skills without a project; with one, its project skills too (a name in both sources is one row)', async () => {
+    const plain = (await a.call('GET', '/api/app/skills')).body.skills;
+    assert.deepEqual(plain.map((s) => [s.name, s.sources, s.plugin ?? null]), [['shared', ['user'], null], ['u-skill', ['user'], null], [LONG, ['user'], null], ['fmt', [], ID.a]]);
+    const r = await a.call('GET', `/api/app/skills?project=${key}`);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.skills.map((s) => [s.name, s.sources]), [
+      ['crlf', ['project']], ['ctl', ['project']], ['mixed', ['project']], ['p-folder', ['project']], ['shared', ['user', 'project']], ['u-skill', ['user']], [LONG, ['user']], ['fmt', []],
+    ]);
+    // 0.6.0 (PS, P2AF): the row is named by its folder (the key); the frontmatter name is menuName, shown only
+    assert.deepEqual(r.body.skills.find((s) => s.name === 'p-folder'), { name: 'p-folder', menuName: 'p-skill', sources: ['project'], description: 'Project skill', userInvocable: true, modelInvocable: true });
+    assert.equal(r.body.skills.some((s) => s.name === 'p-skill'), false, 'the frontmatter name is no row');
+    assert.deepEqual(r.body.skills.find((s) => s.name === 'fmt'), { name: 'fmt', sources: [], plugin: ID.a, description: 'Format', userInvocable: true, modelInvocable: true });
+    assert.deepEqual([(await a.call('GET', '/api/app/skills?project=0123456789abcdef')).status, (await a.call('GET', '/api/app/skills?project=x')).status], [404, 400]);
+  });
+
+  // --- plugin.json and SKILL.md info
+
+  test('(+) GET /plugins/info: the summary of plugin.json; a sensitive option is only counted, its key, title and default never sent', async () => {
+    const r = await a.call('GET', `/api/app/plugins/info?name=${encodeURIComponent(ID.a)}`);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual([r.body.id, r.body.marketplace, r.body.manifest, r.body.name, r.body.version, r.body.description, r.body.author], [ID.a, 'demo-market', true, 'alpha', '1.2.0', 'Alpha tools', 'Demo']);
+    assert.deepEqual([r.body.options.map((o) => [o.key, o.type, o.title, o.default]), r.body.sensitiveCount], [[['level', 'string', 'Level', 'high']], 1]);
+    assert.deepEqual(r.body.installed, { user: true, here: null, other: false });
+    for (const s of ['SYNTH-SENSITIVE-TITLE', 'SYNTH-SENSITIVE-DEFAULT', 'apiToken']) assert.equal(r.raw.includes(s), false, s);
+  });
+
+  test('(\u2212) GET /plugins/info: a bad or missing name is 400 ENAME, not installed 404 not-installed, no cache folder 404 no-cache', async () => {
+    for (const q of ['?name=alpha', '?name=', '', `?name=${encodeURIComponent('../x@y')}`]) {
+      const r = await a.call('GET', `/api/app/plugins/info${q}`);
+      assert.deepEqual([r.status, r.body.error, r.body.code], [400, 'invalid', 'ENAME'], q);
+    }
+    const missing = await a.call('GET', `/api/app/plugins/info?name=${encodeURIComponent('zeta@demo-market')}`);
+    assert.deepEqual([missing.status, missing.body.error], [404, 'not-installed']);
+    const nocache = await a.call('GET', `/api/app/plugins/info?name=${encodeURIComponent(ID.n)}`);
+    assert.deepEqual([nocache.status, nocache.body.error], [404, 'no-cache']);
+  });
+
+  // 0.6.0 (PS, P2a): an optional project, as /plugins/installed takes it
+  test('(+) GET /plugins/info?project=: installed.here names the scope for that project (local here), other leaves it out; without a project here is null', async () => {
+    const info = async (id, q = '') => a.call('GET', `/api/app/plugins/info?name=${encodeURIComponent(id)}${q}`);
+    const g = await info(ID.g, `&project=${key}`);
+    assert.equal(g.status, 200, JSON.stringify(g.body));
+    assert.deepEqual(g.body.installed, { user: false, here: 'local', other: false });
+    assert.deepEqual((await info(ID.g)).body.installed, { user: false, here: null, other: true });
+    assert.deepEqual((await info(ID.a, `&project=${key}`)).body.installed, { user: true, here: null, other: false });
+  });
+
+  test('(\u2212) GET /plugins/info?project=: a malformed key is 400 invalid, an unknown project 404 not_found, as the other routes answer', async () => {
+    for (const [q, status, error] of [['short', 400, 'invalid'], ['', 400, 'invalid'], ['0123456789ABCDEF', 400, 'invalid'], ['0123456789abcdef', 404, 'not_found']]) {
+      const r = await a.call('GET', `/api/app/plugins/info?name=${encodeURIComponent(ID.a)}&project=${q}`);
+      assert.deepEqual([r.status, r.body.error], [status, error], q);
+    }
+  });
+
+  const info = (q) => a.call('GET', `/api/app/skills/info?${q}`);
+
+  test('(+) GET /skills/info: a project skill has its headers, its whole SKILL.md as `body` and editable true; a CRLF file comes back with its CRs', async () => {
+    const r = await info(`project=${key}&name=p-folder`);
+    assert.deepEqual([r.status, r.body], [200, {
+      name: 'p-folder', sources: ['project'],
+      headers: [{ source: 'project', name: 'p-folder', description: 'Project skill', argumentHint: '', userInvocable: true, modelInvocable: true }],
+      body: P_TEXT, editable: true,
+    }]);
+    const shared = await info(`project=${key}&name=shared`);
+    assert.deepEqual([shared.body.sources, shared.body.headers.map((h) => [h.source, h.description]), shared.body.body], [['user', 'project'], [['user', 'Shared mine'], ['project', 'Shared here']], '---\ndescription: Shared here\n---\n']);
+    const crlf = await info(`project=${key}&name=crlf`);
+    assert.deepEqual([crlf.body.editable, crlf.body.body], [true, '---\r\ndescription: Windows\r\n---\r\nbody\r\n']);
+  });
+
+  test('(\u2212) GET /skills/info: no body for a user or plugin skill; editable false with a reason and no body for mixed line ends, a control character or a symlinked folder', async () => {
+    const user = await info(`project=${key}&name=u-skill`);
+    assert.deepEqual([user.status, user.body], [200, { name: 'u-skill', sources: ['user'], headers: [{ source: 'user', name: 'u-skill', description: 'Mine', argumentHint: '<file>', userInvocable: true, modelInvocable: true }] }]);
+    assert.deepEqual(Object.keys((await info('name=u-skill')).body), ['name', 'sources', 'headers'], 'without a project too');
+    const plugin = await info(`name=fmt&plugin=${encodeURIComponent(ID.a)}`);
+    assert.deepEqual([plugin.status, plugin.body], [200, { name: 'fmt', sources: [], plugin: ID.a, headers: [{ source: 'plugin', name: 'fmt', description: 'Format', argumentHint: '', userInvocable: true, modelInvocable: true }] }]);
+    for (const [name, reason] of [['mixed', 'EEOL'], ['ctl', 'ECONTROL']]) {
+      const r = await info(`project=${key}&name=${name}`);
+      assert.deepEqual([r.status, r.body.editable, r.body.reason, 'body' in r.body], [200, false, reason, false], name);
+    }
+    const target = path.join(pw.project.dir, 'elsewhere');
+    fs.renameSync(path.dirname(P_FILE()), target);
+    fs.symlinkSync(target, path.dirname(P_FILE()));
+    const link = await info(`project=${key}&name=p-folder`);
+    assert.deepEqual([link.status, link.body.editable, link.body.reason, 'body' in link.body], [200, false, 'ESYMLINK', false]);
+    fs.rmSync(target, { recursive: true, force: true });
+  });
+
+  test('(\u2212) GET /skills/info: a bad name or plugin is 400 ENAME; an unknown skill, a project skill asked without its project and an unknown project are 404', async () => {
+    for (const q of ['name=a%20b', 'name=', `project=${key}`, `name=fmt&plugin=alpha`, `name=${encodeURIComponent('a:b')}`]) {
+      const r = await info(q);
+      assert.deepEqual([r.status, r.body.error, r.body.code], [400, 'invalid', 'ENAME'], q);
+    }
+    for (const q of [`project=${key}&name=ghost`, 'name=p-folder', `project=${key}&name=p-skill`, `name=u-skill&plugin=${encodeURIComponent(ID.a)}`, `project=0123456789abcdef&name=u-skill`]) {
+      assert.equal((await info(q)).status, 404, q);
+    }
+    assert.equal((await info('project=short&name=u-skill')).status, 400);
+  });
+
+  // --- SKILL.md edit (P2a: edit only)
+
+  const save = (op, json) => a.call('POST', `/api/app/projects/${key}/skills/${op}`, { json });
+  const TEXT = '---\nname: p-skill\ndescription: Better\n---\nnew body\n';
+
+  test('(+) edit: the preview answers files and hash; apply with that hash writes the text, keeps the mode minus group and other write, and backs up the old file', async () => {
+    fs.chmodSync(P_FILE(), 0o664);
+    const p = await save('preview', { op: 'edit', name: 'p-folder', text: TEXT });
+    assert.equal(p.status, 200, JSON.stringify(p.body));
+    assert.deepEqual(Object.keys(p.body), ['files', 'hash']);
+    assert.deepEqual(p.body.files.map((f) => [f.path, f.action]), [['.claude/skills/p-folder/SKILL.md', 'update']]);
+    assert.match(p.body.files[0].diff, /^-description: Project skill$/m);
+    assert.equal(fs.readFileSync(P_FILE(), 'utf8'), P_TEXT, 'the preview writes nothing');
+    const r = await save('apply', { op: 'edit', name: 'p-folder', text: TEXT, hash: p.body.hash });
+    assert.deepEqual([r.status, r.body], [200, { written: ['.claude/skills/p-folder/SKILL.md'] }]);
+    assert.equal(fs.readFileSync(P_FILE(), 'utf8'), TEXT);
+    assert.equal(fs.statSync(P_FILE()).mode & 0o777, 0o644);
+    const backups = backupsDir(key, pw.env);
+    const copies = fs.readdirSync(backups).map((d) => path.join(backups, d, '.claude/skills/p-folder/SKILL.md')).filter((f) => fs.existsSync(f));
+    assert.deepEqual(copies.map((f) => fs.readFileSync(f, 'utf8')), [P_TEXT]);
+  });
+
+  // 0.6.0 (PS, P2AF): identity case (a): an edit that changes `name:` keeps the folder, so the key, the saved state and Apply's key stay
+  test('(+) after nika\'s own edit changes a skill\'s frontmatter name, the key is still its folder: GET /skills shows menuName p-renamed, config keeps p-folder, a PUT by the new name is skill-missing, Apply writes p-folder', async () => {
+    assert.equal((await item({ kind: 'skill', name: 'p-folder', state: 'off' }, key)).status, 200);
+    const text = '---\nname: p-renamed\ndescription: Project skill\n---\nbody\n';
+    const p = await save('preview', { op: 'edit', name: 'p-folder', text });
+    assert.equal(p.status, 200, JSON.stringify(p.body));
+    const w = await save('apply', { op: 'edit', name: 'p-folder', text, hash: p.body.hash });
+    assert.deepEqual([w.status, w.body], [200, { written: ['.claude/skills/p-folder/SKILL.md'] }]);
+    const rows = (await a.call('GET', `/api/app/skills?project=${key}`)).body.skills;
+    assert.deepEqual(rows.filter((s) => ['p-folder', 'p-renamed', 'p-skill'].includes(s.name)).map((s) => [s.name, s.menuName ?? null]), [['p-folder', 'p-renamed']]);
+    assert.deepEqual((await loadConfig(pw.env)).config.perProject[key].skills, { 'p-folder': 'off' });
+    const before = configText();
+    const miss = await item({ kind: 'skill', name: 'p-renamed', state: 'on' }, key);
+    assert.deepEqual([miss.status, miss.body.error], [409, 'skill-missing']);
+    assert.equal(configText(), before, 'the refused PUT writes nothing');
+    const b = await boot({ world: pw, deps: makeDeps({ preview: realPreview }), ctxOver: { claudeDir: claude } });
+    const rp = await b.call('POST', '/api/app/rules/preview', { json: { project: key } });
+    assert.equal(rp.status, 200, JSON.stringify(rp.body));
+    const file = rp.body.files.find((f) => f.path === '.claude/settings.local.json');
+    const shown = JSON.stringify(file);
+    assert.ok(shown.includes('\\"p-folder\\": \\"off\\"'), shown.slice(0, 400));
+    assert.equal(shown.includes('p-renamed'), false, 'the frontmatter name is never a skillOverrides key');
+  });
+
+  test('(+) edit of a CRLF SKILL.md: the LF text from the page is written with CRLF line ends, as the file had them', async () => {
+    const text = '---\ndescription: Windows two\n---\nbody\n';
+    const p = await save('preview', { op: 'edit', name: 'crlf', text });
+    const r = await save('apply', { op: 'edit', name: 'crlf', text, hash: p.body.hash });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(fs.readFileSync(path.join(pw.project.dir, '.claude/skills/crlf/SKILL.md'), 'utf8'), '---\r\ndescription: Windows two\r\n---\r\nbody\r\n');
+  });
+
+  test('(\u2212) edit: ENAME, ETEXT, EFBIG and EFRONT are 400; a stale hash is 409 EHASH; a skill that is not a project skill is 409 ENOENT; nothing is written', async () => {
+    const before = fs.readFileSync(P_FILE(), 'utf8');
+    const cases = [
+      [{ op: 'edit', name: 'a b', text: TEXT }, 400, 'ENAME'], [{ op: 'edit', name: 5, text: TEXT }, 400, 'ENAME'],
+      [{ op: 'edit', name: 'p-folder', text: TEXT.replace('\n', '\r\n') }, 400, 'ETEXT'], [{ op: 'edit', name: 'p-folder', text: `${TEXT}\u0007` }, 400, 'ETEXT'], [{ op: 'edit', name: 'p-folder', text: 5 }, 400, 'ETEXT'],
+      [{ op: 'edit', name: 'p-folder', text: `${TEXT}${'a'.repeat(65536)}` }, 400, 'EFBIG'],
+      [{ op: 'edit', name: 'p-folder', text: 'no header\n' }, 400, 'EFRONT'], [{ op: 'edit', name: 'p-folder', text: '---\ndescription: open\n' }, 400, 'EFRONT'],
+      [{ op: 'edit', name: 'p-folder', text: '---\nname: p-skill\n---\n' }, 400, 'EFRONT'], [{ op: 'edit', name: 'p-folder', text: '---\ndescription:\n---\n' }, 400, 'EFRONT'],
+      [{ op: 'edit', name: 'u-skill', text: TEXT }, 409, 'ENOENT'], [{ op: 'edit', name: 'ghost', text: TEXT }, 409, 'ENOENT'], [{ op: 'edit', name: 'fmt', text: TEXT }, 409, 'ENOENT'],
+      [{ op: 'edit', name: 'p-skill', text: TEXT }, 409, 'ENOENT'], // 0.6.0 (PS, P2AF): the frontmatter name of p-folder is no key
+    ];
+    for (const op of ['preview', 'apply']) {
+      for (const [json, status, code] of cases) {
+        const r = await save(op, op === 'apply' ? { ...json, hash: '0'.repeat(64) } : json);
+        assert.deepEqual([r.status, r.body.code], [status, code], `${op} ${JSON.stringify(json).slice(0, 80)}`);
+      }
+    }
+    // a user or a plugin skill is never looked for in the project (it has no folder there)
+    for (const name of ['u-skill', 'fmt']) assert.equal((await save('preview', { op: 'edit', name, text: TEXT })).body.message, 'this is not a skill of this project', name);
+    const stale = await save('apply', { op: 'edit', name: 'p-folder', text: TEXT, hash: '0'.repeat(64) });
+    assert.deepEqual([stale.status, stale.body.error, stale.body.code], [409, 'conflict', 'EHASH']);
+    assert.equal(fs.readFileSync(P_FILE(), 'utf8'), before);
+  });
+
+  test('(\u2212) edit: a body that is not exactly the edit fields (create comes later, an extra key, a bad hash) is 400; a file nika cannot keep is 409; an unknown project 404', async () => {
+    const before = fs.readFileSync(P_FILE(), 'utf8');
+    for (const json of [{ op: 'create', name: 'new-one', description: 'd', body: 'b' }, { op: 'edit', name: 'p-folder' }, { op: 'edit', name: 'p-folder', text: TEXT, path: '/etc/passwd' }, { name: 'p-folder', text: TEXT }, {}]) {
+      assert.deepEqual([(await save('preview', json)).status, (await save('preview', json)).body.error], [400, 'invalid'], JSON.stringify(json));
+    }
+    for (const hash of [undefined, 'h', 5, 'A'.repeat(64)]) {
+      assert.equal((await save('apply', { op: 'edit', name: 'p-folder', text: TEXT, ...(hash === undefined ? {} : { hash }) })).status, 400, String(hash));
+    }
+    for (const [name, code] of [['mixed', 'EEOL'], ['ctl', 'ECONTROL']]) {
+      const r = await save('preview', { op: 'edit', name, text: '---\ndescription: d\n---\n' });
+      assert.deepEqual([r.status, r.body.error, r.body.code], [409, 'refused', code], name);
+    }
+    const target = path.join(pw.project.dir, 'elsewhere');
+    fs.renameSync(path.dirname(P_FILE()), target);
+    fs.symlinkSync(target, path.dirname(P_FILE()));
+    const link = await save('preview', { op: 'edit', name: 'p-folder', text: TEXT });
+    assert.deepEqual([link.status, link.body.error, link.body.code], [409, 'refused', 'ESYMLINK']);
+    for (const root of [pw.root, fs.realpathSync(pw.root)]) assert.equal(link.raw.includes(root), false, 'a refusal says what, never where');
+    assert.equal(fs.readFileSync(path.join(target, 'SKILL.md'), 'utf8'), before);
+    fs.rmSync(target, { recursive: true, force: true });
+    const gone = await a.call('POST', '/api/app/projects/0123456789abcdef/skills/preview', { json: { op: 'edit', name: 'p-folder', text: TEXT } });
+    assert.deepEqual([gone.status, gone.body.error], [404, 'not_found']);
+    assert.equal((await a.call('GET', `/api/app/projects/${key}/skills/preview`)).status, 405);
+  });
+
+  // 0.6.0 (PS, P2a): the 64 KB bound holds after nika gives the text the file's own line ends
+  /** A SKILL.md text in 39-character lines that is `size` bytes as LF or, with `crlf`, once its line ends are CRLF. */
+  const linesText = (size, crlf = false) => {
+    const len = (t) => Buffer.byteLength(t) + (crlf ? t.split('\n').length - 1 : 0);
+    const line = `${'y'.repeat(38)}\n`;
+    let t = '---\ndescription: Windows\n---\n';
+    while (len(t + line) + 40 <= size) t += line;
+    t += `${'z'.repeat(size - len(t) - (crlf ? 2 : 1))}\n`;
+    assert.equal(len(t), size);
+    return t;
+  };
+  const CRLF_FILE = () => path.join(pw.project.dir, '.claude/skills/crlf/SKILL.md');
+
+  test('(\u2212) edit of a CRLF SKILL.md: an LF text of 65513 bytes in 39-character lines passes 64 KB as CRLF, so preview and apply are 400 EFBIG; nothing is written', async () => {
+    const before = fs.readFileSync(CRLF_FILE());
+    for (const text of [linesText(65513), linesText(65537, true)]) {
+      assert.ok(Buffer.byteLength(text) <= 65536, 'the LF text itself is within 64 KB');
+      for (const op of ['preview', 'apply']) {
+        const r = await save(op, { op: 'edit', name: 'crlf', text, ...(op === 'apply' ? { hash: '0'.repeat(64) } : {}) });
+        assert.deepEqual([r.status, r.body.error, r.body.code], [400, 'invalid', 'EFBIG'], `${op} ${Buffer.byteLength(text)}`);
+        assert.match(r.body.message, /line ends/, op);
+      }
+    }
+    assert.deepEqual(fs.readFileSync(CRLF_FILE()), before);
+  });
+
+  test('(+) edit of a CRLF SKILL.md that is exactly 64 KB once its line ends are CRLF is written', async () => {
+    const text = linesText(65536, true);
+    const p = await save('preview', { op: 'edit', name: 'crlf', text });
+    assert.equal(p.status, 200, JSON.stringify(p.body).slice(0, 200));
+    const r = await save('apply', { op: 'edit', name: 'crlf', text, hash: p.body.hash });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(fs.statSync(CRLF_FILE()).size, 65536);
+    assert.equal(fs.readFileSync(CRLF_FILE(), 'utf8'), text.replace(/\n/g, '\r\n'));
+  });
+
+  // 0.6.0 (PS, P2a): a project skill is read and edited only through a folder whose name is a plain SKILL_NAME
+  // 0.6.0 (PS, P2AF): the key is the folder, so such a folder is a read-only row that no route can name (the FOLDER_REFUSED answer is gone)
+  test('(\u2212) a project skill whose folder holds ESC and U+202E is a read-only row (name cleaned, menuName its frontmatter name): no state, no info, no edit by either name; no ESC or U+202E in any answer', async () => {
+    const file = path.join(pw.project.dir, '.claude', 'skills', 'odd\u001b[31m\u202eX', 'SKILL.md');
+    write(file, '---\nname: odd-skill\ndescription: Odd\n---\nbody\n');
+    const before = fs.readFileSync(file);
+    const config = configText();
+    const list = await a.call('GET', `/api/app/skills?project=${key}`);
+    assert.equal(list.status, 200);
+    assert.deepEqual(list.body.skills.filter((s) => s.settable === false), [{ name: 'odd X', menuName: 'odd-skill', settable: false, sources: ['project'], description: 'Odd', userInvocable: true, modelInvocable: true }]);
+    const answers = [list];
+    const expect = async (r, status, error, code) => {
+      const got = await r;
+      answers.push(got);
+      assert.deepEqual([got.status, got.body.error, ...(code ? [got.body.code] : [])], [status, error, ...(code ? [code] : [])], got.raw.slice(0, 160));
+    };
+    await expect(info(`project=${key}&name=odd-skill`), 404, 'not_found');
+    await expect(info(`project=${key}&name=oddX`), 404, 'not_found');
+    await expect(info(`project=${key}&name=${encodeURIComponent('odd X')}`), 400, 'invalid', 'ENAME');
+    await expect(item({ kind: 'skill', name: 'odd-skill', state: 'off' }, key), 409, 'skill-missing');
+    await expect(item({ kind: 'skill', name: 'odd X', state: 'off' }, key), 400, 'invalid', 'ENAME');
+    const text = '---\nname: odd-skill\ndescription: Better\n---\n';
+    await expect(save('preview', { op: 'edit', name: 'odd-skill', text }), 409, 'conflict', 'ENOENT');
+    await expect(save('apply', { op: 'edit', name: 'odd-skill', text, hash: '0'.repeat(64) }), 409, 'conflict', 'ENOENT');
+    await expect(save('preview', { op: 'edit', name: 'odd X', text }), 400, 'invalid', 'ENAME');
+    for (const r of answers) {
+      for (const bad of ['\u001b', '\\u001b', '\u202e', '\\u202e', '[31m', pw.root]) assert.equal(r.raw.includes(bad), false, `${JSON.stringify(bad)} in ${r.raw.slice(0, 120)}`);
+    }
+    assert.deepEqual(fs.readFileSync(file), before);
+    assert.equal(configText(), config, 'no state was saved');
+  });
+
+  // 0.6.0 (PS, P2AF): clean() turns `odd ` (and ESC sequences) into a plain name; such a read-only row must never answer for that name
+  test('(\u2212) a folder whose cleaned name is a plain name is never acted on by that name: item 409 skill-missing, info 404, preview and apply 409 ENOENT, also for a user skill', async () => {
+    const odd = path.join(pw.project.dir, '.claude', 'skills', 'odd ', 'SKILL.md');
+    write(odd, '---\ndescription: Trailing space\n---\nbody\n');
+    write(path.join(pw.project.dir, '.claude', 'skills', 'zed\u001b[31m', 'SKILL.md'), '---\ndescription: Escape\n---\n');
+    const userOdd = path.join(claude, 'skills', 'u-odd\u0007');
+    write(path.join(userOdd, 'SKILL.md'), '---\ndescription: Bell\n---\n');
+    const config = configText();
+    try {
+      const rows = (await a.call('GET', `/api/app/skills?project=${key}`)).body.skills.filter((s) => ['odd', 'zed', 'u-odd'].includes(s.name));
+      assert.deepEqual(rows.map((s) => [s.name, s.settable]), [['odd', false], ['u-odd', false], ['zed', false]]);
+      const text = '---\ndescription: d\n---\n';
+      for (const name of ['odd', 'zed']) {
+        assert.deepEqual([(await item({ kind: 'skill', name, state: 'off' }, key)).body.error, (await info(`project=${key}&name=${name}`)).status], ['skill-missing', 404], name);
+        for (const op of ['preview', 'apply']) assert.deepEqual((await save(op, { op: 'edit', name, text, ...(op === 'apply' ? { hash: '0'.repeat(64) } : {}) })).body.code, 'ENOENT', `${op} ${name}`);
+      }
+      assert.deepEqual([(await item({ kind: 'skill', name: 'u-odd', state: 'on' })).body.error, (await info('name=u-odd')).status], ['skill-missing', 404]);
+      assert.equal(configText(), config, 'no state was saved');
+      assert.equal(fs.readFileSync(odd, 'utf8'), '---\ndescription: Trailing space\n---\nbody\n');
+    } finally {
+      fs.rmSync(userOdd, { recursive: true, force: true });
+    }
+  });
+
+  test('(+) beside a folder that cleans to its name, a plain folder `odd` is the one every route acts on', async () => {
+    const odd = path.join(pw.project.dir, '.claude', 'skills', 'odd ', 'SKILL.md');
+    const plainFile = path.join(pw.project.dir, '.claude', 'skills', 'odd', 'SKILL.md');
+    write(odd, '---\ndescription: Trailing space\n---\nbody\n');
+    write(plainFile, '---\ndescription: Plain odd\n---\nbody\n');
+    const rows = (await a.call('GET', `/api/app/skills?project=${key}`)).body.skills.filter((s) => s.name === 'odd');
+    assert.deepEqual(rows.map((s) => [s.description, s.settable ?? null]), [['Plain odd', null], ['Trailing space', false]]);
+    assert.equal((await item({ kind: 'skill', name: 'odd', state: 'off' }, key)).status, 200);
+    const i = await info(`project=${key}&name=odd`);
+    assert.deepEqual([i.status, i.body.headers.map((h) => h.description), i.body.body], [200, ['Plain odd'], '---\ndescription: Plain odd\n---\nbody\n']);
+    const text = '---\ndescription: Plain two\n---\nbody\n';
+    const p = await save('preview', { op: 'edit', name: 'odd', text });
+    assert.deepEqual(p.body.files.map((f) => f.path), ['.claude/skills/odd/SKILL.md']);
+    assert.equal((await save('apply', { op: 'edit', name: 'odd', text, hash: p.body.hash })).status, 200);
+    assert.deepEqual([fs.readFileSync(plainFile, 'utf8'), fs.readFileSync(odd, 'utf8')], [text, '---\ndescription: Trailing space\n---\nbody\n']);
+  });
+
+  // 0.6.0 (PS, P2AF): a skill's folder now equals the name in the request, so only the source shows that a path never takes the request's string
+  test('(\u2212) a skill route builds a file path only from nika\'s own listing: skillPath and skillText take `folder`, and every `folder` comes from skillDetails(row)', () => {
+    const src = fs.readFileSync(new URL('../src/api-app.js', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1');
+    const calls = [...src.matchAll(/(?<!function )\bskill(?:Path|Text)\(([^)]*)\)/g)].map((m) => m[1].split(',').at(-1).trim());
+    assert.ok(calls.length >= 3, `found ${calls.length} calls`);
+    assert.deepEqual([...new Set(calls)], ['folder'], 'every call passes `folder`');
+    const binds = [...src.matchAll(/\b(?:const|let|var)\s+(\{[^}]*\bfolder\b[^}]*\}|folder)\s*=\s*([^;\n]+)/g)].map((m) => m[2].trim());
+    assert.ok(binds.length >= 2, `found ${binds.length} bindings`);
+    for (const b of binds) assert.match(b, /^skillDetails\(row\)/, b);
+    assert.doesNotMatch(src, /skillPath\((?:body|name|query|params)/);
+  });
+
+  // 0.6.0 (PS, P2a): the request body may hold the 64 KB text with JSON's escapes (at most twice its size)
+  test('(+) a 60 KB SKILL.md of short lines (a 90 KB request body) reaches the text checks and is saved; (\u2212) a body above 2 x 64 KB + 4 KB is 413 and nothing is written', async () => {
+    const text = `---\nname: p-skill\ndescription: d\n---\n${'a\n'.repeat(30000)}`;
+    const json = { op: 'edit', name: 'p-folder', text };
+    assert.ok(Buffer.byteLength(JSON.stringify(json)) > 90000);
+    const p = await save('preview', json);
+    assert.equal(p.status, 200, JSON.stringify(p.body).slice(0, 200));
+    const r = await save('apply', { ...json, hash: p.body.hash });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(fs.readFileSync(P_FILE(), 'utf8'), text);
+    const big = { op: 'edit', name: 'p-folder', text: '\n'.repeat(70000) };
+    assert.ok(Buffer.byteLength(JSON.stringify(big)) > 2 * 64 * 1024 + 4 * 1024);
+    for (const op of ['preview', 'apply']) assert.equal((await save(op, op === 'apply' ? { ...big, hash: '0'.repeat(64) } : big)).status, 413, op);
+    assert.equal(fs.readFileSync(P_FILE(), 'utf8'), text);
+  });
+
+  // 0.6.0 (PS, P2a): SF's own fixed refusal texts name no path, so the skill routes keep them
+  test('(\u2212) apply while every backup folder name of this second is taken: 409 refused EEXIST with SF\'s own text, no backupDir; nothing is written', async () => {
+    const p = await save('preview', { op: 'edit', name: 'p-folder', text: TEXT });
+    const base = path.join(backupsDir(key, pw.env), new Date(1_000_000).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, ''));
+    const made = [];
+    for (let n = 0; n < 100; n++) {
+      const d = n === 0 ? base : `${base}-${n}`;
+      if (!fs.existsSync(d)) {
+        fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+        made.push(d);
+      }
+    }
+    try {
+      const r = await save('apply', { op: 'edit', name: 'p-folder', text: TEXT, hash: p.body.hash });
+      assert.deepEqual([r.status, r.body], [409, { error: 'refused', code: 'EEXIST', message: 'too many backups in the same second' }]);
+      assert.equal(fs.readFileSync(P_FILE(), 'utf8'), P_TEXT);
+    } finally {
+      for (const d of made) fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  // --- no paths
+
+  test('(\u2212) no answer of the new routes holds the Claude dir, the project folder, a cache folder, installPath, projectPath or a sensitive option; the skill apply and error answers neither (0.6.0, PS, P2a)', async () => {
+    await item({ kind: 'plugin', name: ID.a, state: 'on' });
+    const raws = [
+      (await item({ kind: 'skill', name: 'p-folder', state: 'off' }, key)).raw,
+      (await a.call('GET', '/api/app/settings')).raw,
+      (await a.call('GET', `/api/app/projects/${key}/config`)).raw,
+      (await a.call('GET', `/api/app/plugins/installed?project=${key}`)).raw,
+      (await a.call('GET', `/api/app/skills?project=${key}`)).raw,
+      (await a.call('GET', `/api/app/plugins/info?name=${encodeURIComponent(ID.a)}`)).raw,
+      (await a.call('GET', `/api/app/plugins/info?name=${encodeURIComponent(ID.g)}&project=${key}`)).raw,
+      (await info(`project=${key}&name=p-folder`)).raw,
+      (await info(`name=fmt&plugin=${encodeURIComponent(ID.a)}`)).raw,
+    ];
+    // the error answers of the skill editor: conflict, refused, invalid
+    const errors = [];
+    const answer = async (op, json, status, error) => {
+      const r = await save(op, json);
+      assert.deepEqual([r.status, r.body.error], [status, error], `${op} ${JSON.stringify(json).slice(0, 60)}`);
+      errors.push(r.raw);
+    };
+    await answer('apply', { op: 'edit', name: 'p-folder', text: TEXT, hash: '0'.repeat(64) }, 409, 'conflict');
+    await answer('preview', { op: 'edit', name: 'u-skill', text: TEXT }, 409, 'conflict');
+    await answer('preview', { op: 'edit', name: 'mixed', text: TEXT }, 409, 'refused');
+    await answer('preview', { op: 'edit', name: 'p-folder', text: `${TEXT}${'a'.repeat(65536)}` }, 400, 'invalid');
+    const target = path.join(pw.project.dir, 'elsewhere');
+    fs.renameSync(path.dirname(P_FILE()), target);
+    fs.symlinkSync(target, path.dirname(P_FILE()));
+    await answer('preview', { op: 'edit', name: 'p-folder', text: TEXT }, 409, 'refused');
+    fs.rmSync(path.dirname(P_FILE()));
+    fs.renameSync(target, path.dirname(P_FILE()));
+    // the preview and the apply answer carry the file's relative path, the one place a project skill's folder appears
+    const preview = await save('preview', { op: 'edit', name: 'p-folder', text: TEXT });
+    const applied = await save('apply', { op: 'edit', name: 'p-folder', text: TEXT, hash: preview.body.hash });
+    assert.equal(applied.status, 200, applied.raw);
+    const withPath = [preview.raw, applied.raw];
+    const roots = [pw.root, fs.realpathSync(pw.root), claude, pw.project.dir, path.dirname(P_FILE()), backupsDir(key, pw.env)];
+    for (const raw of [...raws, ...errors, ...withPath]) {
+      for (const bad of [...roots, ...roots.map((r) => JSON.stringify(r).slice(1, -1)), 'installPath', 'projectPath', 'plugins/cache', 'backupDir', 'SYNTH-SENSITIVE', 'apiToken']) {
+        assert.equal(raw.includes(bad), false, `${bad} in ${raw.slice(0, 120)}`);
+      }
+    }
+    // 0.6.0 (PS, P2AF): the folder name is now a row's name (the key), so it is sent; a skill file's path is sent only by a preview or an apply
+    for (const raw of [...raws, ...errors]) assert.equal(raw.includes('.claude/skills'), false, 'no path of a project skill is sent, except as the relative file path of a preview or an apply');
+    assert.ok(raws[4].includes('"name":"p-folder"'), 'the listing names the row by its folder');
+  });
+
+  // 0.6.0 (PS, P2AU, owner answer K2): an entry nika applied is removed by a later Apply once its item has no state; the removal is in the
+  // preview's answer first, and nika's own apply record (in its state dir) is never named in an answer. A world of its own.
+  test('(+) Use Settings after an applied Off: the preview answer shows the removal and Apply removes it; (\u2212) no answer names the apply record or its folder', async () => {
+    const rw = await makeWorld();
+    try {
+      const claudeDir = path.join(rw.root, 'claude');
+      skill(claudeDir, 'tidy', '---\ndescription: Tidy\n---\n');
+      const b = await boot({ world: rw, deps: makeDeps({ preview: realPreview, apply: realApply }), ctxOver: { claudeDir } });
+      const k = rw.project.key;
+      const file = path.join(rw.project.dir, '.claude', 'settings.local.json');
+      const step = async (state) => {
+        assert.equal((await b.call('PUT', `/api/app/projects/${k}/item`, { json: { kind: 'skill', name: 'tidy', state } })).status, 200);
+        const p = await b.call('POST', '/api/app/rules/preview', { json: { project: k } });
+        assert.equal(p.status, 200, JSON.stringify(p.body));
+        const r = await b.call('POST', '/api/app/rules/apply', { json: { project: k, hash: p.body.hash } });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        return [p, r];
+      };
+      const first = await step('off');
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { skillOverrides: { tidy: 'off' } });
+      const second = await step(null);
+      const s = second[0].body.files.find((f) => f.path === '.claude/settings.local.json');
+      assert.equal(s.action, 'update');
+      assert.ok(s.diff.split('\n').includes('-    "tidy": "off"'), s.diff);
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { skillOverrides: {} });
+      assert.ok(fs.existsSync(path.join(projectStateDir(k, rw.env), 'apply-record.json')), 'the record is there, so the checks below look at real answers');
+      for (const res of [...first, ...second]) {
+        for (const bad of ['apply-record', `projects/${k}`, projectStateDir(k, rw.env)]) assert.equal(res.raw.includes(bad), false, `${bad} in ${res.raw.slice(0, 160)}`);
+      }
+    } finally {
+      rw.cleanup();
+    }
+  });
+
+  // 0.6.0 (PS, P2AU): the apply record's two answers end to end: a record that cannot be saved after the write (200 with `warnings`),
+  // and a pending removal whose record cannot be cut before the first write (409 refused, nothing written). Each a world of its own.
+  const readOnly = { skip: process.getuid?.() === 0 && 'root ignores a read-only folder' };
+  const routeApply = async (b, k) => {
+    const p = await b.call('POST', '/api/app/rules/preview', { json: { project: k } });
+    assert.equal(p.status, 200, JSON.stringify(p.body));
+    return b.call('POST', '/api/app/rules/apply', { json: { project: k, hash: p.body.hash } });
+  };
+
+  test('(+) a record that cannot be saved: POST /api/app/rules/apply answers 200 with the files written and the warning in warnings', readOnly, async () => {
+    const rw = await makeWorld();
+    try {
+      const b = await boot({ world: rw, deps: makeDeps({ preview: realPreview, apply: realApply }), ctxOver: { claudeDir: path.join(rw.root, 'claude') } });
+      const state = projectStateDir(rw.project.key, rw.env);
+      fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+      fs.chmodSync(state, 0o500);
+      let r;
+      try {
+        r = await routeApply(b, rw.project.key);
+      } finally {
+        fs.chmodSync(state, 0o700);
+      }
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.ok(r.body.written.includes('rules/orchestration.md'), JSON.stringify(r.body));
+      assert.deepEqual(r.body.warnings, ['the apply record was not saved; a later Not set may not undo this Apply']);
+      assert.deepEqual(fs.readdirSync(state), []);
+    } finally {
+      rw.cleanup();
+    }
+  });
+
+  test('(\u2212) a pending removal whose record cannot be cut: POST /api/app/rules/apply answers 409 refused with the fixed text, no path of the state folder, and writes nothing', readOnly, async () => {
+    const rw = await makeWorld();
+    try {
+      const claudeDir = path.join(rw.root, 'claude');
+      skill(claudeDir, 'tidy', '---\ndescription: Tidy\n---\n');
+      const b = await boot({ world: rw, deps: makeDeps({ preview: realPreview, apply: realApply }), ctxOver: { claudeDir } });
+      const k = rw.project.key;
+      const file = path.join(rw.project.dir, '.claude', 'settings.local.json');
+      const set = async (state) => assert.equal((await b.call('PUT', `/api/app/projects/${k}/item`, { json: { kind: 'skill', name: 'tidy', state } })).status, 200);
+      await set('off');
+      assert.equal((await routeApply(b, k)).status, 200);
+      await set(null);
+      const state = projectStateDir(k, rw.env);
+      const before = [fs.readFileSync(file, 'utf8'), fs.readFileSync(path.join(state, 'apply-record.json'), 'utf8')];
+      fs.chmodSync(state, 0o500);
+      let r;
+      try {
+        r = await routeApply(b, k);
+      } finally {
+        fs.chmodSync(state, 0o700);
+      }
+      assert.deepEqual([r.status, r.body], [409, { error: 'refused', message: 'nika could not update its apply record, so nothing was written' }]);
+      for (const bad of ['apply-record', `projects/${k}`, state, rw.root]) assert.equal(r.raw.includes(bad), false, `${bad} in ${r.raw}`);
+      assert.deepEqual([fs.readFileSync(file, 'utf8'), fs.readFileSync(path.join(state, 'apply-record.json'), 'utf8')], before);
+    } finally {
+      rw.cleanup();
+    }
   });
 });
 
@@ -2096,6 +2929,25 @@ describe('a background session that continues the orchestrator\'s conversation a
     assert.equal(m.stamp(), moved, 'Start writes nothing either');
   });
 
+  test('(+) 0.6.0 (RES): the move of the pick from the host to the child keeps the run', async () => {
+    const m = await machine();
+    await setOrchestrator(m.project.key, HOST, m.world.env);
+    const run = (await loadConfig(m.world.env)).config.perProject[m.project.key].orchestratorRun;
+    assert.match(String(run), /^[0-9a-f]{16}$/);
+    await m.listed();
+    assert.deepEqual((await loadConfig(m.world.env)).config.perProject[m.project.key], { orchestratorSessionId: CHILD, orchestratorRun: run });
+  });
+
+  test('(-) 0.6.0 (RES): the move of a pick that has no run makes none up', async () => {
+    const m = await machine();
+    await setOrchestrator(m.project.key, HOST, m.world.env);
+    const { config } = await loadConfig(m.world.env);
+    delete config.perProject[m.project.key].orchestratorRun;
+    await saveConfig(config, m.world.env);
+    await m.listed();
+    assert.deepEqual((await loadConfig(m.world.env)).config.perProject[m.project.key], { orchestratorSessionId: CHILD });
+  });
+
   test('(−) no move when the saved pick already is the child\'s id: the answer is the same and nothing is written', async () => {
     const m = await machine();
     await setOrchestrator(m.project.key, CHILD, m.world.env);
@@ -3301,16 +4153,21 @@ describe('GET /api/app/commands', () => {
     assert.equal(f.calls.length, 0);
   });
 
-  // 0.5: the plugins applied to the project (its saved list in nika's own config) decide the order of the answer
-  const saveList = (a, plugins, key = w.project.key) => a.call('PUT', `/api/app/projects/${key}/config`, { json: { plugins } });
+  // 0.5: the plugins applied to the project decide the order of the answer. 0.6.0 (PS, P2a): they are the effective On plugins installed
+  // for it (A to Z); saveList sets the listed ones On for the project through the item route and clears the others
+  const saveList = async (a, plugins, key = w.project.key) => {
+    let r;
+    for (const id of ['alpha@market', 'beta@market']) r = await setPlugin(a, id, plugins.includes(id) ? 'on' : null, key);
+    return r;
+  };
 
-  test('(+) with a project key the plugins applied to it (its saved list, in nika\'s own config) are passed as `applied`', async () => {
+  test('(+) with a project key the plugins applied to it (its On and installed plugins, from nika\'s own config, A to Z) are passed as `applied`', async () => {
     const f = withList();
-    const a = await boot({ deps: makeDeps(f.deps) });
+    const a = await boot({ deps: makeDeps(f.deps), ctxOver: { claudeDir: MARKET_CLAUDE } });
     try {
       assert.equal((await saveList(a, ['beta@market', 'alpha@market'])).status, 200);
       assert.equal((await a.call('GET', `/api/app/commands?project=${w.project.key}`)).status, 200);
-      assert.deepEqual(f.calls[0].applied, ['beta@market', 'alpha@market']);
+      assert.deepEqual(f.calls[0].applied, ['alpha@market', 'beta@market']);
     } finally {
       await saveList(a, []);
     }
@@ -3327,7 +4184,7 @@ describe('GET /api/app/commands', () => {
   test('(−) the list saved for one project never reaches another project\'s answer', async () => {
     const extra = fs.mkdtempSync(path.join(os.tmpdir(), 'nika-api-cmds-proj-'));
     const f = withList();
-    const a = await boot({ deps: makeDeps(f.deps) });
+    const a = await boot({ deps: makeDeps(f.deps), ctxOver: { claudeDir: MARKET_CLAUDE } });
     try {
       const other = await addProject(extra, w.env);
       assert.equal((await saveList(a, ['alpha@market'])).status, 200); // saved for w.project only

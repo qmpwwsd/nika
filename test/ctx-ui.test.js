@@ -309,7 +309,7 @@ describe('the CSS (design 6.2, 6.3)', () => {
     const css = APPCSS.replace(/\/\*[\s\S]*?\*\//g, '');
     assert.match(css, /\.c-name \{[^}]*container: cname \/ inline-size;[^}]*\}/);
     assert.match(css, /\.c-name \.tag \{ flex: none; \}/);
-    const block = /@container cname \(max-width: 269px\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
+    const block = /@container cname \(max-width: 16\.8125rem\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
     assert.match(block, /\.c-name \.tag \.tag-l \{[^}]*position: absolute;[^}]*clip: rect\(0 0 0 0\)[^}]*\}/, 'the long word stays for screen readers');
     assert.match(block, /\.c-name \.tag \.tag-s \{ display: inline; \}/);
     assert.match(css, /\.name \{[^}]*min-width: 9ch;[^}]*text-overflow: ellipsis;[^}]*\}/);
@@ -324,7 +324,7 @@ describe('the CSS (design 6.2, 6.3)', () => {
     assert.match(css, /\.row\[data-s="attn"\] \.proj-chip \{ flex: 0 100 auto; \}/, 'on a row that needs you the project chip may shrink');
     assert.match(css, /\.row\[data-s="attn"\] \.proj-chip \+ \.proj-chip \{ flex-shrink: 300; \}/, 'the "under <parent>" chip gives way before the project name');
     assert.match(css, /\.branch \{ flex: 0 100 auto; min-width: 10ch; max-width: 22ch;[^}]*text-overflow: ellipsis;[^}]*\}/, 'the branch chip keeps a floor, then ellipsis');
-    assert.match(css, /@container cwhat \(max-width: 188px\) \{ \.branch, \.proj-chip \+ \.proj-chip \{ display: none; \} \}/);
+    assert.match(css, /@container cwhat \(max-width: 11\.75rem\) \{ \.branch, \.proj-chip \+ \.proj-chip \{ display: none; \} \}/);
   });
 
   test('(−) the branch chip no longer shrinks at the text\'s rate (it left the attention text 38 px), and the project chip shrinks only on a row that needs you', () => {

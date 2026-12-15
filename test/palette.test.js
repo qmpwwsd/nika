@@ -1,14 +1,16 @@
 // public/palette.js: the pure rules behind the session window's slash-command palette (query, ranking, list shape, copy, fetch
 // timing, the Commands button). No DOM there: session.js draws what these return. Design: docs/design/spec.md section 9.7.
 // Contract: docs/contracts/api-app.md, GET /api/app/commands. Fixtures are synthetic.
-import { test, describe } from 'node:test';
+import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   PALETTE_MAX, paletteQuery, rankCommands, cleanCommands, sourceLabel, commandsButton, shouldFetch, paletteView, insertion, moveActive,
 } from '../public/palette.js';
+import { listCommands } from '../src/collect/commands.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
@@ -303,6 +305,33 @@ describe('insertion: what Enter, Tab or a click puts in the box', () => {
   test('(−) a missing hint gives no argument line', () => {
     assert.equal(insertion({ name: 'clear' }).hint, '');
     assert.equal(insertion({ name: 'clear', argHint: 5 }).hint, '');
+  });
+});
+
+// 0.6.0 (PS, P2AF): Settings and Apply key a skill by its folder now; the palette keeps the frontmatter name (synthetic folders)
+describe('the palette for a skill whose name differs from its folder (P2AF)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nika-palette-'));
+  after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const claudeDir = path.join(tmp, 'claude');
+  const projectDir = path.join(tmp, 'project');
+  const put = (base, folder, text) => {
+    fs.mkdirSync(path.join(base, 'skills', folder), { recursive: true });
+    fs.writeFileSync(path.join(base, 'skills', folder, 'SKILL.md'), text);
+  };
+  put(path.join(projectDir, '.claude'), 'odd-folder', '---\nname: odd-name\ndescription: Odd one\n---\nbody\n');
+  put(claudeDir, 'plain', '---\ndescription: Plain one\n---\nbody\n');
+  const page = async () => cleanCommands(await listCommands({ claudeDir, projectDir, now: 1 })).filter((c) => c.source !== 'builtin');
+
+  test('(+) the page gets `/odd-name` with its description, and inserts "/odd-name "', async () => {
+    const list = await page();
+    assert.deepEqual(list.map((c) => [c.name, c.description, c.source]), [['odd-name', 'Odd one', 'project'], ['plain', 'Plain one', 'user']]);
+    assert.deepEqual(insertion(rankCommands(list, 'odd')[0]), { text: '/odd-name ', hint: '' });
+  });
+
+  test('(\u2212) the folder is never a palette name: "/odd-folder" matches nothing', async () => {
+    const list = await page();
+    assert.deepEqual(names(rankCommands(list, 'odd-folder')), []);
+    assert.equal(list.some((c) => c.name === 'odd-folder'), false);
   });
 });
 

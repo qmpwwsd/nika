@@ -13,7 +13,8 @@ import { h, icon } from '../public/dom.js';
 import { menuEl, sessionHref } from '../public/ui.js';
 import { orchState, roleTag, savedPick, otherRunning, spawnLimits, effectiveAgents, KINDS, KIND_TEXT, ROLE_KIND, kindFromModel } from '../public/dash-model.js';
 import { parseModes, modesAfter, settingModeEl, MODE_META } from '../public/modes.js';
-import { pluginView, pluginSave, sortIds, countText, filterNote } from '../public/plugin-view.js';
+import { sortIds, countText, filterNote } from '../public/plugin-view.js';
+import { summaryText } from '../public/ps-view.js';
 import {
   CUSTOM, MODEL_ID, MODEL_HINT, ROLES, ROLE_LABEL, modelLabel, fillModelSelect, fillRoleOverride, effectiveRoleModels,
 } from '../public/models-ui.js';
@@ -90,7 +91,7 @@ function rig({
   };
   const ctx = {
     h, icon, $: node, state, hooks: {}, appFetch, applyTheme: () => {}, menuEl, sessionHref, roleTag, orchState, savedPick, otherRunning, spawnLimits, effectiveAgents, syncRadioCards: () => {}, parseModes, modesAfter, settingModeEl, MODE_META,
-    pluginView, pluginSave, sortIds, countText, filterNote,
+    sortIds, countText, filterNote, summaryText,
     CUSTOM, MODEL_ID, MODEL_HINT, ROLES, ROLE_LABEL, modelLabel, fillModelSelect, fillRoleOverride, effectiveRoleModels,
     KINDS, KIND_TEXT, ROLE_KIND, kindFromModel,
     location: { set href(v) {}, get href() { return ''; }, hash: '' },
@@ -103,7 +104,7 @@ function rig({
     render: (force) => renders.push(force), buildGroups: () => [g], agentNodes: () => [new El('ul')], swap: (host, list) => host.replaceChildren(...list), interacting: () => false,
     rulesEl: () => new El('span'), setTimeout, clearTimeout, AbortController, TextEncoder, window: { addEventListener: () => {} },
   };
-  const api = vm.runInNewContext(`${PROJECT_SRC}\n({ setupCards, openModels, mdLoad, wireModels, md, rememberPlugins, renderProject, openSpawn })`, ctx);
+  const api = vm.runInNewContext(`${PROJECT_SRC}\n({ setupCards, openModels, mdLoad, wireModels, md, renderProject, openSpawn })`, ctx);
   api.wireModels();
   return {
     api, ctx, proj, g, state, calls, toastLog, renders, errors, release, node,
@@ -543,7 +544,7 @@ describe('index.html and app.css: the dialog', () => {
 
   test('(+) a static dialog with the class, labelled and described, app tier only, with no form', () => {
     assert.ok(dlg, '#dlg-models exists');
-    assert.match(dlg, /<dialog id="dlg-models" class="dlg-models" aria-labelledby="md-h" aria-describedby="md-d" data-app-only>/);
+    assert.match(dlg, /<dialog id="dlg-models" class="dlg-models" aria-labelledby="md-h" aria-describedby="md-d" data-app-only data-outside="ask">/);
     assert.doesNotMatch(dlg, /<form/);
     assert.match(dlg, /Used when nika starts this project's orchestrator or spawns its agents\. Running sessions keep their model\./);
     assert.match(dlg, /Defaults are in Settings\./);

@@ -367,12 +367,16 @@ const STATE = {
   zoomed: { icon: 'zoom', text: `Fit ${DOT} zoomed, text scaled`, label: 'Fit: zoomed, text scaled', title: TITLE['panel-smaller'] },
   blocked: { icon: 'off', text: `Fit ${DOT} off`, label: 'Fit: off', title: BLOCKED_PLAIN },
   other: { icon: 'window', text: `Fit ${DOT} another window`, label: 'Fit: another window', title: 'Another nika window shows a pane of this tmux window' },
+  // 0.6.0 (FITB): another nika app fits the tmux window, so this one changes nothing; its own icon, words and colour, in every mode
+  app: { icon: 'logo', text: `Fit ${DOT} another nika app`, label: 'Fit: another nika app', title: 'Another nika app fits this tmux window, so this one leaves it alone' },
   // F4: a terminal shows the tmux window, so nika leaves its size to the terminal and only scales the text (one pane or several: one chip)
   // F9: only a window without focus leaves its size to the terminal (a focused one gets the size, `fitted`), which the title says
   terminal: { icon: 'term', text: `Fit ${DOT} your terminal's size`, label: "Fit: your terminal's size", title: 'A terminal shows this tmux window and this window does not have focus, so nika leaves the size to the terminal and scales the text to this panel' },
   // 0.5.4 P2 (design-052d 2.4): Settings turn the fit off. The server holds nothing then and answers with no pane; the chip says so in its own words, icon and look (off-set)
   off: { icon: 'fit-off', text: `Fit ${DOT} off in Settings`, label: 'Fit: off in Settings', title: 'Settings turn Fit off: nika changes nothing in tmux and scales the text to this panel' },
 };
+
+const APP_OLDER_TITLE = 'An older nika app fits this tmux window, so this one leaves it alone'; // 0.6.0 (FITB): app / older
 
 // 0.5.4 P2 (design-052d 2.4): the two looks that name the mode they came from, each with its own icon and words (a look is the chip's data-k). A (state, mode) pair that has no row
 // here (and not `off`, which has its own state) keeps today's key and look for its state and reason, so an answer the server sends for one request at a switch never has no chip.
@@ -409,6 +413,8 @@ export function chipView(body) {
   // 0.5.4 P2 (design-052d 2.4): `off` has its own key whatever the mode says; fill and terminal name themselves where design 2.4 has a row. Under terminal the reason `switching` plays no part
   // (focus is ignored there), and the pane count only decides between the two sentences.
   if (state === 'off') return made('off:', 'off-set', v, v.title);
+  // 0.6.0 (FITB): before the mode rows, so that no mode changes this look; the one reason read is `older`, compared exactly
+  if (state === 'app') return made(fit.reason === 'older' ? 'app:older' : 'app:', 'app', v, fit.reason === 'older' ? APP_OLDER_TITLE : v.title);
   if (mode === 'fill' && state === 'fitted') return made(shared ? 'fitted:fill-terminal' : 'fitted:fill', 'fill', LOOK.fill, shared ? FILL_TERMINAL_TITLE : FILL_TITLE);
   if (mode === 'fill' && state === 'zoomed') return made('zoomed:fill', 'zoomed', v, ZOOMED_FILL_TITLE);
   if (mode === 'terminal' && state === 'terminal') return made(several ? 'terminal:setting-zoom' : 'terminal:setting', 'term-set', LOOK['term-set'], several ? SETTING_ZOOM_TITLE : SETTING_TITLE);
@@ -427,6 +433,20 @@ const ROOM_HINT = "Claude's input box and footer did not fit this panel's rows, 
 const GROW_HINT = "Claude's question is taller than this panel, so nika gave the pane more rows while it is open. Scroll the terminal up to see all of it; the size goes back when the question closes.";
 const FITTING = 'Fitting\u2026';
 const SETTINGS_HINT = 'Change it in nika\'s Settings, under Session window.';
+const PANE = /^%\d+$/; // a tmux pane id: nothing else is ever put into a command
+/**
+ * 0.6.0 (FITB): the panel of another program's mark. The command takes off the mark and the size setting nika left (without the second, the window stays at
+ * the size nika gave it). It names the page's own pane when `pane` is one, else no target: the user runs it in that tmux window.
+ */
+const foreignTag = (pane) => (pane === null
+  ? {
+    hint: 'If no other nika app runs, run this in that tmux window to clear this mark and the size setting nika left; nika then fits it by itself:',
+    code: 'tmux set-option -wu @nika-fit \\; set-option -wu window-size',
+  }
+  : {
+    hint: 'If no other nika app runs, clear this mark and the size setting nika left on that tmux window; nika then fits it by itself:',
+    code: `tmux set-option -wu -t ${pane} @nika-fit \\; set-option -wu -t ${pane} window-size`,
+  });
 // Looked up by the key of a chipView, never by a word of the server. `action` is the button's text: only where open: true can change
 // something (the server refuses it again for user-zoom, size-option and foreign-tag, and those recover once the user acts in tmux).
 const PANEL = {
@@ -439,8 +459,11 @@ const PANEL = {
   'blocked:': { action: 'Fit again' },
   'blocked:user-zoom': { hint: 'Unzoom it in tmux (prefix, then z) and nika fits the window by itself.' },
   'blocked:size-option': {},
-  'blocked:foreign-tag': { hint: 'If no other nika runs, clear the mark in that tmux window, then nika fits it by itself:', code: 'tmux set-option -wu @nika-fit' },
+  'blocked:foreign-tag': foreignTag,
   'other:': { hint: 'The other nika window stops fitting it.', action: 'Fit here' },
+  // 0.6.0 (FITB): no action: the server answers `app` again to Fit again, so this app never fights the other one
+  'app:': { hint: 'Close this session in the other nika app, or quit that app, and this one fits the window within 5 seconds. If that app stops without quitting, this one takes over within about 20 seconds.' },
+  'app:older': { hint: 'Quit the older nika app and this one fits the window within 5 seconds. If none is open, quit and reopen this app: it gives the window back when it starts.' },
   // F9: a terminal shows the window and this window has focus: the panel is filled and the terminal shows dots (no action: nothing to press)
   'fitted:terminal': { hint: 'Your terminal shows dots around this tmux window while this window has focus. Click into the terminal and it gets its own size back within a second.' },
   // F4: no action: the terminal rule cannot be overridden (open: true lands here again); the 30 s are the owner's answer Q2 (GROW_MS on the server).
@@ -467,10 +490,12 @@ const FITTED_KEYS = new Set(['fitted:', 'fitted:terminal', 'fitted:fill', 'fitte
  * ({ text }, "Fitting..." while pending) come from a fixed table by the view's key, and a key it does not know has none of them.
  * F10: `ui.room` (exactly true) turns the hint into ROOM_HINT and the action into Fit again for `fitted:` and `fitted:terminal` (0.5.4 P2: and `fitted:fill`, `fitted:fill-terminal`); every other key ignores it.
  * F16: `ui.grow` (exactly true) turns the hint into GROW_HINT for the same keys, over the room hint; the action is the room's alone; every other key ignores it.
+ * 0.6.0 (FITB): `ui.pane` is the page's pane id; only the foreign-tag command reads it, and only a string that is a pane id.
  */
 export function fitPanelView(view, ui) {
   if (view === null || typeof view !== 'object' || typeof view.key !== 'string') return null;
-  const row = Object.hasOwn(PANEL, view.key) ? PANEL[view.key] : {};
+  const entry = Object.hasOwn(PANEL, view.key) ? PANEL[view.key] : {};
+  const row = typeof entry === 'function' ? entry(typeof ui?.pane === 'string' && PANE.test(ui.pane) ? ui.pane : null) : entry;
   const room = ui?.room === true && FITTED_KEYS.has(view.key);
   const grow = ui?.grow === true && FITTED_KEYS.has(view.key);
   const action = room ? 'Fit again' : row.action;

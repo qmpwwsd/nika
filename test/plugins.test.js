@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { listPlugins, listPluginDirs } from '../src/collect/plugins.js';
+import * as collect from '../src/collect/plugins.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nika-plugins-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -180,5 +181,110 @@ describe('listPluginDirs', () => {
     fs.rmSync(path.join(dir, 'plugins', 'installed_plugins.json'));
     fs.symlinkSync(target, path.join(dir, 'plugins', 'installed_plugins.json'));
     assert.deepEqual(await listPluginDirs(dir), []);
+  });
+});
+
+// 0.6.0 (PS, P2a): listInstalled reads only each record's scope, version and projectPath. The path is compared with the project
+// folder (as given, then by realpath) and never returned. Read through the module namespace so each test fails by name first.
+describe('listInstalled (0.6.0, PS, P2a)', () => {
+  const ROW_KEYS = ['id', 'version', 'user', 'here', 'other'];
+  const folder = (...parts) => { const d = path.join(root, ...parts); fs.mkdirSync(d, { recursive: true }); return fs.realpathSync(d); };
+
+  test('(+) user, project and local scopes, the version, here = local over project, other = a record for another folder; sortIds order', async () => {
+    const proj = folder('li1', 'repo');
+    const other = folder('li1', 'other');
+    const dir = claudeDirWith({ version: 2, plugins: {
+      'zeta@demo-market': [{ scope: 'user', version: '1.2.0', installPath: '/nowhere' }],
+      'alpha@demo-market': [{ scope: 'project', projectPath: proj, version: '0.1.0' }, { scope: 'local', projectPath: proj, version: '0.2.0' }],
+      'Beta@demo-market': [{ scope: 'project', projectPath: proj, version: '3.0.0' }],
+      'gamma@demo-market': [{ scope: 'local', projectPath: other, version: '1.0.0' }],
+      'delta@demo-market': [{ scope: 'project', projectPath: other, version: '2.1.0' }, { scope: 'user', version: '2.0.0' }],
+    } });
+    assert.deepEqual(await collect.listInstalled(dir, proj), [
+      { id: 'alpha@demo-market', version: '0.2.0', user: false, here: 'local', other: false },
+      { id: 'Beta@demo-market', version: '3.0.0', user: false, here: 'project', other: false },
+      { id: 'delta@demo-market', version: '2.0.0', user: true, here: null, other: true },
+      { id: 'gamma@demo-market', version: '1.0.0', user: false, here: null, other: true },
+      { id: 'zeta@demo-market', version: '1.2.0', user: true, here: null, other: false },
+    ]);
+    assert.deepEqual(await collect.listInstalled(dir), [
+      { id: 'alpha@demo-market', version: '0.1.0', user: false, here: null, other: true },
+      { id: 'Beta@demo-market', version: '3.0.0', user: false, here: null, other: true },
+      { id: 'delta@demo-market', version: '2.0.0', user: true, here: null, other: true },
+      { id: 'gamma@demo-market', version: '1.0.0', user: false, here: null, other: true },
+      { id: 'zeta@demo-market', version: '1.2.0', user: true, here: null, other: false },
+    ], 'with no project every project or local record is for another folder');
+  });
+
+  test('(+) projectPath matches the project by realpath: a symlink, a path with `..` and a project given through a symlink all count as here', async () => {
+    const proj = folder('li2', 'repo');
+    folder('li2', 'repo', 'sub');
+    const link = path.join(root, 'li2', 'link');
+    fs.symlinkSync(proj, link);
+    const dir = claudeDirWith({ version: 2, plugins: {
+      'a@demo-market': [{ scope: 'local', projectPath: link }],
+      'b@demo-market': [{ scope: 'project', projectPath: path.join(proj, 'sub') + '/..' }],
+      'c@demo-market': [{ scope: 'project', projectPath: 'repo' }],
+      'd@demo-market': [{ scope: 'local', projectPath: path.join(root, 'li2', 'missing') }],
+    } });
+    const viaLink = path.join(root, 'li2', 'link2');
+    fs.symlinkSync(proj, viaLink);
+    for (const given of [proj, viaLink]) {
+      assert.deepEqual((await collect.listInstalled(dir, given)).map((r) => [r.id, r.here, r.other]), [
+        ['a@demo-market', 'local', false], ['b@demo-market', 'project', false], ['c@demo-market', null, true], ['d@demo-market', null, true],
+      ], given === proj ? 'project as stored' : 'project through a symlink');
+    }
+  });
+
+  test('(\u2212) a record with a bad scope or a non-string path is skipped; an id with no usable record, a bad id and records after the 20th are left out', async () => {
+    const proj = folder('li3', 'repo');
+    const late = Array.from({ length: 20 }, () => ({ scope: 'global' }));
+    const text = JSON.stringify({ version: 2, plugins: {
+      'a@demo-market': [{ scope: 'global', version: '9' }, { scope: 'USER' }, { scope: 'project', projectPath: 5 }, { scope: 'local' }, { scope: 'local', projectPath: null },
+        { scope: 'project', projectPath: [proj] }, null, 'user', [], { scope: 'user', version: 7 }],
+      'b@demo-market': [{ scope: 'global', projectPath: proj }],
+      'c@demo-market': { scope: 'user' },
+      'd@demo-market': [...late, { scope: 'local', projectPath: proj }],
+      'e@demo-market': [{ scope: 'user', version: `${'x'.repeat(60)}\u001b[31m` }],
+      'bad name@demo-market': [{ scope: 'user' }],
+      'XPROTO': [{ scope: 'user' }],
+    } }).replace('"XPROTO"', '"__proto__"');
+    const list = await collect.listInstalled(claudeDirWith(text), proj);
+    assert.deepEqual(list, [
+      { id: 'a@demo-market', version: null, user: true, here: null, other: false },
+      { id: 'e@demo-market', version: 'x'.repeat(40), user: true, here: null, other: false },
+    ]);
+    assert.equal(Object.getPrototypeOf(list[0]), Object.prototype);
+  });
+
+  test('(\u2212) projectPath and installPath never appear in the answer: each row has exactly id, version, user, here and other', async () => {
+    const proj = folder('li4', 'PROJECT-PATH-MARKER');
+    const elsewhere = folder('li4', 'OTHER-PATH-MARKER');
+    const dir = claudeDirWith({ version: 2, plugins: {
+      'a@demo-market': [{ scope: 'local', projectPath: proj, installPath: '/INSTALL-PATH-MARKER', gitCommitSha: 'SHA-MARKER' }],
+      'b@demo-market': [{ scope: 'project', projectPath: elsewhere }],
+    } });
+    for (const list of [await collect.listInstalled(dir, proj), await collect.listInstalled(dir)]) {
+      const text = JSON.stringify(list);
+      for (const marker of ['PROJECT-PATH-MARKER', 'OTHER-PATH-MARKER', 'INSTALL-PATH-MARKER', 'SHA-MARKER', 'projectPath', 'installPath', root]) assert.ok(!text.includes(marker), marker);
+      assert.equal(list.length, 2);
+      for (const row of list) assert.deepEqual(Object.keys(row), ROW_KEYS);
+    }
+  });
+
+  test('(\u2212) missing file, invalid JSON, a symlinked file and a non-object plugins give []; at most 200 rows, the first 200 in sortIds order', async () => {
+    assert.deepEqual(await collect.listInstalled(claudeDirWith()), []);
+    assert.deepEqual(await collect.listInstalled(claudeDirWith('{nope')), []);
+    assert.deepEqual(await collect.listInstalled(claudeDirWith({ plugins: [] })), []);
+    const real = claudeDirWith({ version: 2, plugins: { 'a@demo-market': [{ scope: 'user' }] } });
+    const linked = claudeDirWith();
+    fs.mkdirSync(path.join(linked, 'plugins'), { recursive: true });
+    fs.symlinkSync(path.join(real, 'plugins', 'installed_plugins.json'), path.join(linked, 'plugins', 'installed_plugins.json'));
+    assert.deepEqual(await collect.listInstalled(linked), []);
+    const plugins = {};
+    for (let i = 0; i < 205; i++) plugins[`${i % 2 ? 'P' : 'p'}${String(i).padStart(3, '0')}@demo-market`] = [{ scope: 'user' }];
+    const list = await collect.listInstalled(claudeDirWith({ version: 2, plugins }));
+    assert.equal(list.length, 200);
+    assert.deepEqual([list[0].id, list[1].id, list[199].id], ['p000@demo-market', 'P001@demo-market', 'P199@demo-market']);
   });
 });
