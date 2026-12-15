@@ -1,5 +1,5 @@
-//! The command line. This version has one command, `_host`, which the other parts of nika start;
-//! the commands for people come next.
+//! The command line: `status`, `help` and `--version` for people, and `_host`, which the other
+//! parts of nika start.
 
 use std::ffi::OsString;
 use std::time::Duration;
@@ -33,6 +33,12 @@ impl Default for Timing {
 /// What the command line asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Command {
+    /// List the commands.
+    Help,
+    /// Print the version.
+    Version,
+    /// List the agents, as JSON when `json` is set.
+    Status { json: bool },
     /// Be the host.
     Host(Timing),
 }
@@ -40,15 +46,18 @@ pub(crate) enum Command {
 /// Reads the arguments after the program's name; `None` is a usage error.
 pub(crate) fn parse(args: &[OsString]) -> Option<Command> {
     let (command, rest) = args.split_first()?;
-    if command != "_host" {
-        return None;
+    match command.to_str()? {
+        "_host" if rest.is_empty() => Some(Command::Host(Timing::default())),
+        "_host" => extras(rest).map(Command::Host),
+        "status" => match rest {
+            [] => Some(Command::Status { json: false }),
+            [option] if option == "--json" => Some(Command::Status { json: true }),
+            _ => None,
+        },
+        "help" if rest.is_empty() => Some(Command::Help),
+        "--version" if rest.is_empty() => Some(Command::Version),
+        _ => None,
     }
-    let timing = if rest.is_empty() {
-        Timing::default()
-    } else {
-        extras(rest)?
-    };
-    Some(Command::Host(timing))
 }
 
 /// The settings a test build reads after `_host`.
@@ -82,12 +91,32 @@ mod tests {
     }
 
     #[test]
+    fn pos_the_commands_for_people_are_read() {
+        for (args, command) in [
+            (&["help"][..], Command::Help),
+            (&["--version"], Command::Version),
+            (&["status"], Command::Status { json: false }),
+            (&["status", "--json"], Command::Status { json: true }),
+        ] {
+            assert_eq!(parse(&words(args)), Some(command), "{args:?}");
+        }
+    }
+
+    #[test]
     fn neg_anything_else_is_a_usage_error() {
         for args in [
             &[][..],
             &["host"],
-            &["status"],
-            &["--version"],
+            &["spawn"],
+            &["Status"],
+            &["--help"],
+            &["version"],
+            &["help", "status"],
+            &["--version", "x"],
+            &["status", "x"],
+            &["status", "--ended"],
+            &["status", "--json=1"],
+            &["status", "--json", "--json"],
             &["_host", "x"],
             &["_host", "_host"],
         ] {

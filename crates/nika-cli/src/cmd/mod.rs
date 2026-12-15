@@ -3,3 +3,4 @@
 pub(crate) mod host;
 #[cfg(feature = "test-fakes")]
 pub(crate) mod host_fakes;
+pub(crate) mod status;

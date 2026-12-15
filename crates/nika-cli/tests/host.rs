@@ -337,7 +337,7 @@ fn neg_other_arguments_are_a_usage_error_and_create_nothing() -> TestResult {
     let sandbox = Sandbox::new()?;
     let bad: [&[&str]; 7] = [
         &[],
-        &["status"],
+        &["status", "--ended"],
         &["_host", "extra"],
         &["_host", "--test-config"],
         &["_host", "--test-config", "{bad"],
