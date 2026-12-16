@@ -293,7 +293,8 @@ fn pos_a_grandchild_maps_to_its_agent_root() {
     let listener = Listener::bind(&place.endpoint).unwrap();
     let identity = OsPeerIdentity::default();
     // The agent's first process. It starts its child only when told, so that on Windows it is
-    // in the agent's job first and the child is born into it.
+    // in the agent's job first and the child is born into it. Its root's start comes from the
+    // same reader and clock as the walk's starts (`root_of`), or the two would never match.
     let mut first = Helper::start("parent", &place);
     first.heard("ready");
     let root = root_of(first.pid());
@@ -394,6 +395,17 @@ fn pos_each_process_is_read_once_per_walk() {
         let once = HashMap::from([(900, 1), (800, 1), (700, 1)]);
         assert_eq!(table.reads.into_inner(), once);
     }
+}
+
+#[test]
+fn pos_a_client_that_is_the_agents_first_process_is_that_agent() {
+    // No walk is needed: the client's own id and start are the root's. Not the user.
+    let roots = [agent("1", 700, ProcStart(10))];
+    let table = Table::new(&LINE);
+    assert_eq!(
+        peer_chain(700, &|pid| table.read(pid), &roots),
+        (Some(ProcStart(10)), ChainResult::Agent(roots[0].id.clone()))
+    );
 }
 
 #[test]
