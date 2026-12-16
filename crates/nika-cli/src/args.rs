@@ -1,0 +1,126 @@
+//! The command line: `status`, `help` and `--version` for people, and `_host`, which the other
+//! parts of nika start.
+
+use std::ffi::OsString;
+use std::time::Duration;
+
+use nika_kernel::proto::{PROTO, Proto};
+
+/// How long the host stays up with no connection open.
+const IDLE_EXIT: Duration = Duration::from_secs(60);
+
+/// How often the host looks whether its lock and its socket are still at their paths.
+const INODE_CHECK_EVERY: Duration = Duration::from_secs(5);
+
+/// The host's timing and protocol. Only a test build can change them from the command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Timing {
+    pub(crate) idle_exit: Duration,
+    pub(crate) inode_check_every: Duration,
+    pub(crate) proto: Proto,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            idle_exit: IDLE_EXIT,
+            inode_check_every: INODE_CHECK_EVERY,
+            proto: PROTO,
+        }
+    }
+}
+
+/// What the command line asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Command {
+    /// List the commands.
+    Help,
+    /// Print the version.
+    Version,
+    /// List the agents, as JSON when `json` is set.
+    Status { json: bool },
+    /// Be the host.
+    Host(Timing),
+}
+
+/// Reads the arguments after the program's name; `None` is a usage error.
+pub(crate) fn parse(args: &[OsString]) -> Option<Command> {
+    let (command, rest) = args.split_first()?;
+    match command.to_str()? {
+        "_host" if rest.is_empty() => Some(Command::Host(Timing::default())),
+        "_host" => extras(rest).map(Command::Host),
+        "status" => match rest {
+            [] => Some(Command::Status { json: false }),
+            [option] if option == "--json" => Some(Command::Status { json: true }),
+            _ => None,
+        },
+        "help" if rest.is_empty() => Some(Command::Help),
+        "--version" if rest.is_empty() => Some(Command::Version),
+        _ => None,
+    }
+}
+
+/// The settings a test build reads after `_host`.
+#[cfg(feature = "test-fakes")]
+fn extras(rest: &[OsString]) -> Option<Timing> {
+    crate::cmd::host_fakes::parse(rest)
+}
+
+/// A release build takes nothing after `_host`.
+#[cfg(not(feature = "test-fakes"))]
+fn extras(_rest: &[OsString]) -> Option<Timing> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn pos_host_takes_the_standard_timing() {
+        let timing = Timing {
+            idle_exit: Duration::from_secs(60),
+            inode_check_every: Duration::from_secs(5),
+            proto: Proto(1, 0),
+        };
+        assert_eq!(parse(&words(&["_host"])), Some(Command::Host(timing)));
+    }
+
+    #[test]
+    fn pos_the_commands_for_people_are_read() {
+        for (args, command) in [
+            (&["help"][..], Command::Help),
+            (&["--version"], Command::Version),
+            (&["status"], Command::Status { json: false }),
+            (&["status", "--json"], Command::Status { json: true }),
+        ] {
+            assert_eq!(parse(&words(args)), Some(command), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn neg_anything_else_is_a_usage_error() {
+        for args in [
+            &[][..],
+            &["host"],
+            &["spawn"],
+            &["Status"],
+            &["--help"],
+            &["version"],
+            &["help", "status"],
+            &["--version", "x"],
+            &["status", "x"],
+            &["status", "--ended"],
+            &["status", "--json=1"],
+            &["status", "--json", "--json"],
+            &["_host", "x"],
+            &["_host", "_host"],
+        ] {
+            assert_eq!(parse(&words(args)), None, "{args:?}");
+        }
+    }
+}

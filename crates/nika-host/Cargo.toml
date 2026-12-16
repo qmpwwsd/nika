@@ -10,7 +10,13 @@ publish.workspace = true
 workspace = true
 
 [features]
-test-fakes = []
+test-fakes = ["nika-platform/test-fakes"]
+
+[dependencies]
+nika-kernel.workspace = true
+nika-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 nika-platform = { workspace = true, features = ["test-fakes"] }

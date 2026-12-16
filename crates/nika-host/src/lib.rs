@@ -1,2 +1,113 @@
 //! Sessions, guards, spawn and limits, hooks, stores and the local channel server.
 #![forbid(unsafe_code)]
+
+mod compose;
+mod features;
+mod shared;
+
+use std::convert::Infallible;
+use std::fmt;
+use std::io;
+use std::time::Duration;
+
+use nika_kernel::proto::Proto;
+use nika_platform::channel::{Endpoint, Listener, ServerCheck};
+use nika_platform::paths::{Paths, PathsError};
+use nika_platform::private_fs::FsError;
+use nika_platform::user::Owner;
+
+/// What a host runs with.
+#[derive(Debug, Clone)]
+pub struct HostConfig {
+    /// nika's folders.
+    pub paths: Paths,
+    /// Where the host listens. A Windows pipe name is the base name: when it is taken the host
+    /// binds a suffixed one.
+    pub endpoint: Endpoint,
+    /// How long the host stays up with no connection open.
+    pub idle_exit: Duration,
+    /// How often the host looks whether its lock and its socket are still at their paths.
+    pub inode_check_every: Duration,
+    /// The protocol the host announces in `hello` and in `host.json`. Only tests give another
+    /// than [`PROTO`](nika_kernel::proto::PROTO).
+    pub proto: Proto,
+}
+
+/// How a [`run`] that worked ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunOutcome {
+    /// The host stayed idle for its limit and left.
+    Exited,
+    /// Another host has the place: this one never served, or gave way.
+    AnotherHostRunning,
+}
+
+/// Why a host could not run, or stopped. No variant holds text of the OS or a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostError {
+    /// A folder or the socket path could not be computed.
+    Paths(PathsError),
+    /// A private folder or file could not be used.
+    Fs(FsError),
+    /// The channel could not be bound or served.
+    Channel(io::ErrorKind),
+}
+
+impl fmt::Display for HostError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Paths(error) => write!(f, "{error}"),
+            Self::Fs(error) => write!(f, "{error}"),
+            Self::Channel(kind) => write!(f, "channel error: {kind}"),
+        }
+    }
+}
+
+impl std::error::Error for HostError {}
+
+impl From<PathsError> for HostError {
+    fn from(error: PathsError) -> Self {
+        Self::Paths(error)
+    }
+}
+
+impl From<FsError> for HostError {
+    fn from(error: FsError) -> Self {
+        Self::Fs(error)
+    }
+}
+
+/// Runs a host, on the calling thread, until it has idled for [`HostConfig::idle_exit`] or has to
+/// give way.
+///
+/// The host claims its state folder first (private folders, `host.lock`, a `host.json` that names
+/// no live host, `check` deciding that), listens, writes `host.json`, and serves as [`serve`]
+/// does. It takes again a lock or a socket that was moved away. On the way out it removes its
+/// socket and its `host.json`. It never ends the process: that is the caller's job, and the
+/// threads that still wait for clients end with it.
+///
+/// # Errors
+///
+/// [`HostError`] when the claim cannot be made, or can no longer be held.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the host owns its configuration and its check"
+)]
+pub fn run(config: HostConfig, check: Box<dyn ServerCheck>) -> Result<RunOutcome, HostError> {
+    compose::run(&config, check.as_ref())
+}
+
+/// Serves the host's channel on the calling thread, for ever.
+///
+/// Every client that connects to `listener` gets a thread of its own, and its frames go through the
+/// host's stage pipeline. A connection whose peer runs as a user other than `owner` is dropped
+/// before a frame is read. A failure with one client, whether its accept, its frames or its
+/// thread, ends that connection only. The function never returns: the host stops by ending its
+/// process.
+#[allow(
+    clippy::must_use_candidate,
+    reason = "the function never returns, so there is no value to use"
+)]
+pub fn serve(listener: &Listener, owner: &Owner) -> Infallible {
+    compose::serve(listener, owner)
+}

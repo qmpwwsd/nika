@@ -10,9 +10,15 @@ use std::path::{Path, PathBuf};
 use nika_platform::testing::TempDir;
 use rules::Violation;
 
+mod edges_tests;
+mod fakes_tests;
+mod manifest;
+mod paths_tests;
+mod purity_tests;
 mod rules;
 mod scan;
 mod supply_chain;
+mod supply_chain_tests;
 
 /// The root of the real workspace.
 pub(crate) fn workspace_root() -> PathBuf {
@@ -22,6 +28,22 @@ pub(crate) fn workspace_root() -> PathBuf {
 /// The rule name of every violation, in report order.
 pub(crate) fn rules_hit(v: &[Violation]) -> Vec<&'static str> {
     v.iter().map(|x| x.rule).collect()
+}
+
+/// Where each violation is: its file, line and rule, in report order.
+pub(crate) fn spots(v: &[Violation]) -> Vec<(&Path, usize, &'static str)> {
+    v.iter()
+        .map(|x| (x.file.as_path(), x.line, x.rule))
+        .collect()
+}
+
+/// The place `spots` reports for a violation of `rule` at `line` of `file`.
+pub(crate) fn spot<'a>(
+    file: &'a str,
+    line: usize,
+    rule: &'static str,
+) -> (&'a Path, usize, &'static str) {
+    (Path::new(file), line, rule)
 }
 
 /// A domain file of a feature.
@@ -441,8 +463,19 @@ package = "nika-app"
         ("crates/nika-new/src/lib.rs", "#![forbid(unsafe_code)]\n"),
     ])
     .unwrap();
-    // Five edges, and one for the crate that the table does not name.
-    assert_eq!(rules_hit(&v), ["crate-edges"; 6]);
+    // Five edges, one in each form, and one for the crate that the table does not name.
+    let kernel = "crates/nika-kernel/Cargo.toml";
+    assert_eq!(
+        spots(&v),
+        [
+            spot(kernel, 5, "crate-edges"),
+            spot(kernel, 6, "crate-edges"),
+            spot(kernel, 7, "crate-edges"),
+            spot(kernel, 10, "crate-edges"),
+            spot(kernel, 12, "crate-edges"),
+            spot("crates/nika-new/Cargo.toml", 1, "crate-edges"),
+        ]
+    );
 }
 
 #[test]

@@ -99,9 +99,46 @@ jobs:
       - name: Audit dependencies
         if: runner.os != 'Windows'
         run: cargo audit
+      # E1.2 spike (ruling R3): prints what a non-dumpable process hides from same-user processes on the runner's
+      # kernel and Yama setting. It runs before the workspace tests so the table is in the log whatever else fails.
+      # continue-on-error: `cargo gate-test` below runs the same tests and still fails the job if one fails, so this
+      # step only keeps the table in the log, and the workspace tests and the audit keep running after a failure here.
+      - name: 'Spike: dumpable versus exe (Linux)'
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        working-directory: .
+        run: cargo test -p nika-platform --test spike_dumpable --locked -- --nocapture
       - name: Workspace tests
         working-directory: .
         run: cargo gate-test
+      - name: A release build refuses --test-config
+        shell: bash
+        working-directory: .
+        run: |
+          cargo build -p nika-cli --locked
+          bin=target/debug/nika
+          if [ "$RUNNER_OS" = "Windows" ]; then bin="$bin.exe"; fi
+          # The refusal comes before any file is made: both folders point at an empty one.
+          dir=$(mktemp -d)
+          env_dir=$dir
+          if [ "$RUNNER_OS" = "Windows" ]; then env_dir=$(cygpath -w "$dir"); fi
+          err=$(mktemp)
+          code=0
+          XDG_STATE_HOME="$env_dir" NIKA_CONFIG_DIR="$env_dir" "$bin" _host --test-config '{}' 2>"$err" || code=$?
+          cat "$err"
+          if [ "$code" -ne 2 ]; then
+            echo "expected exit code 2, got $code"
+            exit 1
+          fi
+          lines=$(grep -c '' "$err" || true)
+          if [ "$lines" -ne 1 ]; then
+            echo "expected 1 line on stderr, got $lines"
+            exit 1
+          fi
+          if [ -n "$(ls -A "$dir")" ]; then
+            echo "expected nothing in the state and config folder, found: $(ls -A "$dir")"
+            exit 1
+          fi
       - name: Workspace audit
         working-directory: .
         run: cargo audit

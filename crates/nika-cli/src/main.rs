@@ -1,0 +1,42 @@
+//! The `nika` binary: its commands, `attach`, `hook` and `_host`.
+#![forbid(unsafe_code)]
+
+mod args;
+mod cmd;
+mod exit;
+mod out;
+
+use std::ffi::OsString;
+use std::process::ExitCode;
+
+use crate::args::Command;
+
+/// What a usage error says: one line.
+const USAGE_LINE: &str = "usage: nika <status [--json] | help | --version>";
+
+/// What `nika help` prints.
+const HELP: &str = "\
+nika: the agents of this machine, from a terminal
+
+usage:
+  nika status [--json]   list the agents; starts the host when none runs
+  nika help              show this text
+  nika --version         show the version
+";
+
+fn main() -> ExitCode {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let code = match args::parse(&args) {
+        Some(Command::Help) => out::stdout(|w| w.write_all(HELP.as_bytes())),
+        Some(Command::Version) => {
+            out::stdout(|w| writeln!(w, "nika {}", env!("CARGO_PKG_VERSION")))
+        }
+        Some(Command::Status { json }) => cmd::status::run(json),
+        Some(Command::Host(timing)) => cmd::host::run(timing),
+        None => {
+            out::error(format_args!("{USAGE_LINE}"));
+            exit::USAGE
+        }
+    };
+    ExitCode::from(code)
+}
