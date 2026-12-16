@@ -1,5 +1,5 @@
 //! Windows: `OpenProcess` with query and wait rights, `GetProcessTimes` for the start time,
-//! `QueryFullProcessImageNameW` for the program.
+//! `QueryFullProcessImageNameW` for the program, job objects for what belongs to an agent.
 //!
 //! A process that has exited is gone even while a handle to it is open, and std's `Child` keeps
 //! one open after `wait()`. So `OpenProcess` succeeding does not mean the process runs: the
@@ -7,19 +7,25 @@
 //! has exited.
 
 use std::ffi::OsString;
+use std::io;
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ::windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use ::windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
 };
 use ::windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
-use ::windows::core::{Owned, PWSTR};
+use ::windows::core::{BOOL, Owned, PCWSTR, PWSTR};
 
-use super::{ProcError, ProcStart};
+use super::{ProcError, ProcStart, filetime_since_1601};
 
 /// The longest path Windows allows, in UTF-16 units, with the terminating NUL.
 const PATH_UNITS: usize = 32_768;
@@ -122,6 +128,154 @@ pub(super) fn executable(pid: u32) -> Result<PathBuf, ProcError> {
     let written = buf.get(..len as usize).ok_or(ProcError::Unreadable)?;
     // A path that does not resolve is a deleted program, not a missing process.
     std::fs::canonicalize(OsString::from_wide(written)).map_err(|_| ProcError::Unreadable)
+}
+
+/// See [`crate::procinfo::clock_now`]. std reads the precise system time, on the clock of a
+/// process creation time, which the OS stamps with the coarse one (up to a tick behind).
+pub(super) fn clock_now() -> ProcStart {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(filetime_since_1601);
+    ProcStart(now.unwrap_or(0))
+}
+
+/// Takes ownership of a handle the OS just gave.
+#[allow(
+    unsafe_code,
+    reason = "an owned handle is made from the raw handle a Win32 call returned"
+)]
+fn own(handle: HANDLE) -> OwnedHandle {
+    // SAFETY: `handle` was returned by a successful call a moment ago, is valid, and nothing else
+    // owns or closes it.
+    unsafe { OwnedHandle::from_raw_handle(handle.0) }
+}
+
+/// A handle to one process, closed when dropped. While it is open, Windows does not give the
+/// process's id to another process, so the id stands for this process.
+#[derive(Debug)]
+pub struct ProcessHandle(OwnedHandle);
+
+impl ProcessHandle {
+    /// Opens the process `pid` with the right to query it, which is all that reading its start
+    /// and its program and asking whether a job holds it need.
+    ///
+    /// # Errors
+    ///
+    /// [`ProcError::Gone`] when the id names no process, [`ProcError::Denied`] when the OS
+    /// refuses, [`ProcError::Unreadable`] for any other failure.
+    #[allow(
+        unsafe_code,
+        reason = "OpenProcess takes plain values and returns a handle"
+    )]
+    pub fn open(pid: u32) -> Result<Self, ProcError> {
+        // SAFETY: `OpenProcess` takes plain values and returns a new handle or an error.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+            .map_err(|e| error_of(&e))?;
+        Ok(Self(own(handle)))
+    }
+
+    /// Another handle to the process `handle` is for, with the same rights. From the handle of a
+    /// `std::process::Child` it can also be assigned to a job.
+    ///
+    /// # Errors
+    ///
+    /// The error of the OS when the handle cannot be duplicated.
+    pub fn duplicate(handle: BorrowedHandle<'_>) -> io::Result<Self> {
+        handle.try_clone_to_owned().map(Self)
+    }
+
+    /// The handle, for the calls that take a `HANDLE`.
+    pub(crate) fn raw(&self) -> HANDLE {
+        HANDLE(self.0.as_raw_handle())
+    }
+}
+
+/// A job object, closed when dropped: Windows's group of a process and everything it starts.
+/// nika puts each agent's first process in one, so a process that asks for something is traced
+/// to its agent however many processes are in between.
+#[derive(Debug)]
+pub struct JobHandle(OwnedHandle);
+
+impl JobHandle {
+    /// Makes a job with no limits. So no process in it can start one outside it: neither
+    /// `JOB_OBJECT_LIMIT_BREAKAWAY_OK` nor `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK` is set. A
+    /// process that a service starts on request (WMI, the task scheduler) is not in the job.
+    ///
+    /// # Errors
+    ///
+    /// The error of the OS when the job cannot be made.
+    #[allow(
+        unsafe_code,
+        reason = "CreateJobObjectW takes a null name and null attributes"
+    )]
+    pub fn create() -> io::Result<Self> {
+        // SAFETY: no pointer is passed but two nulls.
+        let job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }?;
+        Ok(Self(own(job)))
+    }
+
+    /// Puts `process` in the job. What it starts from now on is in the job too.
+    ///
+    /// # Errors
+    ///
+    /// The error of the OS: `PermissionDenied` for a handle without the rights to set a quota
+    /// and to terminate, which [`ProcessHandle::open`] does not ask for.
+    #[allow(unsafe_code, reason = "AssignProcessToJobObject takes two handles")]
+    pub fn assign(&self, process: &ProcessHandle) -> io::Result<()> {
+        // SAFETY: both handles are owned by their wrappers and open for the call.
+        unsafe { AssignProcessToJobObject(self.raw(), process.raw()) }?;
+        Ok(())
+    }
+
+    /// Whether `process` is in this job, itself or through the process that started it.
+    ///
+    /// # Errors
+    ///
+    /// The error of the OS when it cannot tell.
+    #[allow(unsafe_code, reason = "IsProcessInJob fills a BOOL this function owns")]
+    pub fn contains(&self, process: &ProcessHandle) -> io::Result<bool> {
+        let mut contained = BOOL(0);
+        // SAFETY: both handles are open for the call, and `contained` is a live out pointer.
+        unsafe { IsProcessInJob(process.raw(), Some(self.raw()), &raw mut contained) }?;
+        Ok(contained.as_bool())
+    }
+
+    /// The limit flags of the job, read back from the OS.
+    #[cfg(test)]
+    #[allow(
+        unsafe_code,
+        reason = "QueryInformationJobObject fills a structure this function owns"
+    )]
+    pub(super) fn limit_flags(&self) -> io::Result<u32> {
+        use std::ffi::c_void;
+        use std::mem::size_of;
+
+        use ::windows::Win32::System::JobObjects::{
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            QueryInformationJobObject,
+        };
+
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        let size = u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+            .map_err(|_| io::Error::other("limits too large"))?;
+        // SAFETY: the handle is open for the call, and `limits` is writable for `size` bytes, the
+        // size passed for its class.
+        unsafe {
+            QueryInformationJobObject(
+                Some(self.raw()),
+                JobObjectExtendedLimitInformation,
+                (&raw mut limits).cast::<c_void>(),
+                size,
+                None,
+            )
+        }?;
+        Ok(limits.BasicLimitInformation.LimitFlags.0)
+    }
+
+    fn raw(&self) -> HANDLE {
+        HANDLE(self.0.as_raw_handle())
+    }
 }
 
 #[cfg(test)]

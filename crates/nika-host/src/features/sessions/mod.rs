@@ -5,6 +5,7 @@
 
 mod app;
 mod domain;
+mod infra;
 
 #[allow(
     unused_imports,
@@ -17,6 +18,17 @@ pub(crate) use app::{Caps, Identity, Sessions};
     reason = "the facade is where the identity rule is named; only its tests use it so far"
 )]
 pub(crate) use domain::identity::{
-    AgentLookup, AgentRoot, ChainResult, IdentityError, MAX_CHAIN_STEPS, PeerFacts, resolve_caller,
-    walk_chain,
+    AcceptedView, AgentLookup, AgentRoot, ChainResult, IdentityError, MAX_CHAIN_STEPS, PeerFacts,
+    PeerIdentity, resolve_caller, walk_chain,
 };
+#[cfg(any(test, feature = "test-fakes"))]
+#[allow(
+    unused_imports,
+    reason = "the identity stage (E1.3 Task 5) and the tests of the host take the fake here"
+)]
+pub(crate) use infra::fake::FakePeerIdentity;
+#[allow(
+    unused_imports,
+    reason = "compose builds the adapter in E1.3 Task 5; until then only its tests do"
+)]
+pub(crate) use infra::peer::OsPeerIdentity;

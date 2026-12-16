@@ -1,11 +1,12 @@
-//! Linux: the start time from `/proc/<pid>/stat`, the program from `/proc/<pid>/exe`.
+//! Linux: the parent and the start time from `/proc/<pid>/stat`, the program from
+//! `/proc/<pid>/exe`, the current moment from `CLOCK_BOOTTIME`.
 //!
-//! The parser is a pure function over bytes, so it is tested on every OS with fixture lines.
+//! The parser and the tick count are pure functions, so they are tested on every OS.
 
 use super::{ProcError, ProcStart};
 
 #[cfg(target_os = "linux")]
-pub(super) use self::os::{executable, start_time};
+pub(super) use self::os::{clock_now, executable, parent_and_start, start_time};
 
 /// The most bytes read from a stat file. A real line is well under 1 KiB: the command name is at
 /// most 15 bytes and the other 50 fields are numbers. A read that fills the limit may have been
@@ -19,14 +20,23 @@ const START_FIELD: usize = 22;
 /// The number of the first field after the command name: the state.
 const STATE_FIELD: usize = 3;
 
-/// The start time of a process from the content of its `/proc/<pid>/stat`.
+/// The number of the parent's process id, the field after the state.
+const PARENT_FIELD: usize = STATE_FIELD + 1;
+
+/// The start time of a process from the content of its `/proc/<pid>/stat`, as
+/// [`parent_and_start_from_stat`] reads it.
+pub(super) fn start_from_stat(bytes: &[u8]) -> Result<ProcStart, ProcError> {
+    parent_and_start_from_stat(bytes).map(|(_, start)| start)
+}
+
+/// The parent's id and the start time of a process from the content of its `/proc/<pid>/stat`.
 ///
 /// The command name (field 2) sits in parentheses and may hold spaces and `)` itself, so the
 /// fields are counted from the last `)`. A zombie (`Z`) or a dead process (`X`) is
 /// [`ProcError::Gone`]. Anything else that is not a whole, well-formed line is
 /// [`ProcError::Unreadable`]; the start time counts only when a field follows it, because a
 /// line cut inside it would give a smaller number that looks valid.
-pub(super) fn start_from_stat(bytes: &[u8]) -> Result<ProcStart, ProcError> {
+pub(super) fn parent_and_start_from_stat(bytes: &[u8]) -> Result<(u32, ProcStart), ProcError> {
     if bytes.len() >= STAT_LIMIT {
         return Err(ProcError::Unreadable);
     }
@@ -42,13 +52,29 @@ pub(super) fn start_from_stat(bytes: &[u8]) -> Result<ProcStart, ProcError> {
         [_] => {}
         _ => return Err(ProcError::Unreadable),
     }
+    let parent = fields.next().ok_or(ProcError::Unreadable)?;
     let start = fields
-        .nth(START_FIELD - STATE_FIELD - 1)
+        .nth(START_FIELD - PARENT_FIELD - 1)
         .ok_or(ProcError::Unreadable)?;
     fields.next().ok_or(ProcError::Unreadable)?;
-    parse_decimal(start)
-        .map(ProcStart)
-        .ok_or(ProcError::Unreadable)
+    let parent = parse_decimal(parent)
+        .and_then(|parent| u32::try_from(parent).ok())
+        .ok_or(ProcError::Unreadable)?;
+    let start = parse_decimal(start).ok_or(ProcError::Unreadable)?;
+    Ok((parent, ProcStart(start)))
+}
+
+/// Clock ticks since boot from a boot clock reading, rounded down as the kernel rounds field 22.
+/// `None` for a negative part, a tick rate that is not positive, or a count beyond `u64`.
+pub(super) fn ticks_since_boot(seconds: i64, nanos: i64, per_second: i64) -> Option<u64> {
+    let seconds = u64::try_from(seconds).ok()?;
+    let nanos = u64::try_from(nanos).ok()?;
+    let per_second = u64::try_from(per_second).ok()?;
+    // The kernel divides nanoseconds by the whole length of a tick.
+    let tick = 1_000_000_000_u64
+        .checked_div(per_second)
+        .filter(|&tick| tick > 0)?;
+    seconds.checked_mul(per_second)?.checked_add(nanos / tick)
 }
 
 /// A plain unsigned decimal number: digits only, no sign, and it fits a `u64`.
@@ -59,24 +85,56 @@ fn parse_decimal(field: &[u8]) -> Option<u64> {
     std::str::from_utf8(field).ok()?.parse().ok()
 }
 
-/// The reads of `/proc`. Built only for Linux, and run only by CI.
+/// The reads of `/proc` and of the boot clock. Built only for Linux, and run only by CI.
 #[cfg(target_os = "linux")]
 mod os {
     use std::fs::{self, File};
     use std::io::Read;
     use std::path::PathBuf;
 
-    use super::{STAT_LIMIT, start_from_stat};
+    use super::{STAT_LIMIT, parent_and_start_from_stat, start_from_stat, ticks_since_boot};
     use crate::procinfo::{ProcError, ProcStart, error_of_io};
 
-    /// See [`crate::procinfo::start_time`].
-    pub(crate) fn start_time(pid: u32) -> Result<ProcStart, ProcError> {
+    /// The content of `/proc/<pid>/stat`, at most [`STAT_LIMIT`] bytes of it.
+    fn stat(pid: u32) -> Result<Vec<u8>, ProcError> {
         let file = File::open(format!("/proc/{pid}/stat")).map_err(|e| error_of_io(&e))?;
         let mut bytes = Vec::new();
         file.take(STAT_LIMIT as u64)
             .read_to_end(&mut bytes)
             .map_err(|e| error_of_io(&e))?;
-        start_from_stat(&bytes)
+        Ok(bytes)
+    }
+
+    /// See [`crate::procinfo::start_time`].
+    pub(crate) fn start_time(pid: u32) -> Result<ProcStart, ProcError> {
+        start_from_stat(&stat(pid)?)
+    }
+
+    /// See [`crate::procinfo::parent_and_start`].
+    pub(crate) fn parent_and_start(pid: u32) -> Result<(u32, ProcStart), ProcError> {
+        parent_and_start_from_stat(&stat(pid)?)
+    }
+
+    /// See [`crate::procinfo::clock_now`].
+    #[allow(
+        unsafe_code,
+        reason = "clock_gettime fills a timespec this function owns; sysconf takes a number"
+    )]
+    pub(crate) fn clock_now() -> ProcStart {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a live, writable timespec for the length of the call.
+        let rc = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut now) };
+        // SAFETY: no pointer is passed.
+        let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        let ticks = if rc == 0 {
+            ticks_since_boot(now.tv_sec, now.tv_nsec, per_second)
+        } else {
+            None
+        };
+        ProcStart(ticks.unwrap_or(0))
     }
 
     /// See [`crate::procinfo::executable`].
@@ -102,7 +160,26 @@ mod os {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProcError, ProcStart, start_from_stat};
+    use super::{
+        ProcError, ProcStart, parent_and_start_from_stat, start_from_stat, ticks_since_boot,
+    };
+
+    #[test]
+    fn pos_a_boot_time_counts_in_whole_ticks_rounded_down() {
+        // As the kernel counts field 22: 100 ticks a second, the rest dropped.
+        assert_eq!(ticks_since_boot(12, 999_999_999, 100), Some(1299));
+        assert_eq!(ticks_since_boot(0, 9_999_999, 100), Some(0));
+        assert_eq!(ticks_since_boot(1, 10_000_000, 100), Some(101));
+    }
+
+    #[test]
+    fn neg_a_time_or_a_rate_that_is_not_one_is_no_tick_count() {
+        assert_eq!(ticks_since_boot(-1, 0, 100), None);
+        assert_eq!(ticks_since_boot(1, -1, 100), None);
+        assert_eq!(ticks_since_boot(1, 0, 0), None);
+        assert_eq!(ticks_since_boot(1, 0, -1), None);
+        assert_eq!(ticks_since_boot(i64::MAX, 0, 100), None);
+    }
 
     /// The start value of every fixture line unless a test sets another. It differs from the
     /// fields on both sides (111 before, 222222 after), so a miscount by one shows.
@@ -126,6 +203,44 @@ mod tests {
 
     fn line(state: &str, start: &str) -> Vec<u8> {
         line_with(b"nika-test", state, start)
+    }
+
+    /// A live line whose parent (field 4) is `parent`.
+    fn line_of_parent(parent: &str) -> Vec<u8> {
+        String::from_utf8(line("S", START))
+            .unwrap()
+            .replacen(") S 1 ", &format!(") S {parent} "), 1)
+            .into_bytes()
+    }
+
+    #[test]
+    fn pos_field_4_is_the_parent_and_field_22_the_start() {
+        for (parent, pid) in [("777", 777), ("0", 0), ("4294967295", u32::MAX)] {
+            assert_eq!(
+                parent_and_start_from_stat(&line_of_parent(parent)),
+                Ok((pid, ProcStart(987_654))),
+                "{parent}"
+            );
+        }
+    }
+
+    #[test]
+    fn neg_a_parent_that_is_not_a_process_id_is_unreadable() {
+        for parent in ["-1", "1a", "+7", "4294967296"] {
+            assert_eq!(
+                parent_and_start_from_stat(&line_of_parent(parent)),
+                Err(ProcError::Unreadable),
+                "{parent}"
+            );
+        }
+    }
+
+    #[test]
+    fn neg_a_zombie_has_no_parent_to_follow() {
+        assert_eq!(
+            parent_and_start_from_stat(&line("Z", START)),
+            Err(ProcError::Gone)
+        );
     }
 
     #[test]

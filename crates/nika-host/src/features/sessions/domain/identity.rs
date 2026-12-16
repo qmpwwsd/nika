@@ -68,6 +68,28 @@ pub(crate) struct PeerFacts {
     pub(crate) exe: Option<PathBuf>,
 }
 
+/// What the host knows of a client when it has just accepted its connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AcceptedView {
+    /// The process id of the client.
+    pub(crate) pid: u32,
+    /// When the connection was accepted, on the clock of the process start times.
+    pub(crate) at: ProcStart,
+    /// The program of the client, when the accept already knew it.
+    #[allow(
+        dead_code,
+        reason = "no adapter reads it: each asks the OS for the program"
+    )]
+    pub(crate) exe_hint: Option<PathBuf>,
+}
+
+/// The port that reads the facts of a client's process.
+pub(crate) trait PeerIdentity: Send + Sync {
+    /// The facts of the client of `accepted`, whose process is traced to one of `roots`. What
+    /// cannot be read is left out, and [`resolve_caller`] refuses it.
+    fn facts(&self, accepted: &AcceptedView, roots: &[AgentRoot]) -> PeerFacts;
+}
+
 /// What the rule needs to know of the agents the host started. E1.4's table implements it.
 pub(crate) trait AgentLookup {
     /// The agent `token` belongs to, compared in constant time. A token that was revoked, as when
@@ -141,8 +163,8 @@ pub(crate) fn walk_chain(
 /// the host, as a real path. The checks run in this order:
 ///
 /// 1. A remote client is refused, before any fact is read.
-/// 2. The process must be alive, have started no later than the connection was accepted, and have
-///    a resolved tree.
+/// 2. The process id must not be 0 or 1: no client is the kernel or init. The process must be
+///    alive, have started no later than the connection was accepted, and have a resolved tree.
 /// 3. In an agent's tree it is that agent, or its hook for a `hook` client. A token must be that
 ///    agent's.
 /// 4. Outside every agent's tree a token is refused. An outside claude is
@@ -165,7 +187,7 @@ pub(crate) fn resolve_caller(
         ClientKind::App | ClientKind::Cli => false,
     };
     let started_in_time = facts.start.is_some_and(|start| start <= facts.accepted_at);
-    if !facts.alive || !started_in_time {
+    if facts.pid <= 1 || !facts.alive || !started_in_time {
         return Err(IdentityError::Forbidden);
     }
     match &facts.chain {
@@ -322,6 +344,24 @@ mod tests {
                         Err(IdentityError::Forbidden),
                         "{bad:?}, token: {}",
                         token.is_some()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn neg_peer_pid_0_or_1_is_forbidden() {
+        // No client is the kernel or init: such an id is a peer that could not be read, or one
+        // that another pid namespace hides.
+        for pid in [0, 1] {
+            for base in [root(), agent(a())] {
+                let peer = PeerFacts { pid, ..base };
+                for client in [ClientKind::App, ClientKind::Cli, ClientKind::Hook] {
+                    assert_eq!(
+                        rc(&peer, client, None),
+                        Err(IdentityError::Forbidden),
+                        "{pid} {client:?}"
                     );
                 }
             }
