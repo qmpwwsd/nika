@@ -3,6 +3,8 @@
 //! stages there are and in what order.
 
 use std::convert::Infallible;
+use std::env::consts::EXE_SUFFIX;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
@@ -11,6 +13,7 @@ use std::time::{Duration, Instant};
 use nika_kernel::proto::{HostInfo, PROTO, Proto};
 use nika_platform::channel::{Listener, ServerCheck};
 use nika_platform::private_fs::FsError;
+use nika_platform::procinfo::own_exe_realpath;
 use nika_platform::user::{Owner, current_owner};
 
 use crate::features::host::{self, HostService};
@@ -54,6 +57,22 @@ pub(crate) fn run(config: &HostConfig, check: &dyn ServerCheck) -> Result<RunOut
     accept(&server, instance.listener())?;
     // `instance` is dropped on the way out, which removes what is still the host's own.
     wait(&inbox, &server, config.idle_exit)
+}
+
+/// What [`crate::default_app_exe`] gives.
+pub(crate) fn default_app_exe() -> Option<PathBuf> {
+    resolved_app(&own_exe_realpath().ok()?)
+}
+
+/// Where the desktop app is installed for a host that runs the program `host_exe`: next to it.
+fn app_beside(host_exe: &Path) -> PathBuf {
+    host_exe.with_file_name(format!("nika-app{EXE_SUFFIX}"))
+}
+
+/// The real path of the app next to `host_exe`, resolved as the host's own path is, so it compares
+/// equal with the program the OS names for a client. `None` when it does not resolve.
+fn resolved_app(host_exe: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(app_beside(host_exe)).ok()
 }
 
 /// Sends what the claim's watcher says to the main thread. A send can only fail after `run` has
@@ -133,9 +152,60 @@ fn pipeline(table: &Arc<OpTable>, sessions: &Arc<Sessions>, proto: Proto) -> Pip
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use nika_kernel::ops::OpName;
+    use nika_platform::testing::TempDir;
 
     use super::*;
+
+    /// The app's file name on this OS.
+    const APP_NAME: &str = if cfg!(windows) {
+        "nika-app.exe"
+    } else {
+        "nika-app"
+    };
+
+    #[test]
+    fn pos_the_app_is_named_next_to_the_host_binary() {
+        let host = Path::new("/opt/nika/bin/nika");
+        assert_eq!(app_beside(host), Path::new("/opt/nika/bin").join(APP_NAME));
+    }
+
+    #[test]
+    fn pos_default_app_exe_is_the_sibling_of_the_host_binary() {
+        let temp = TempDir::new().unwrap();
+        let app = temp.path().join(APP_NAME);
+        fs::write(&app, "").unwrap();
+
+        let found = resolved_app(&temp.path().join("nika"));
+
+        assert_eq!(found, Some(fs::canonicalize(&app).unwrap()));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pos_a_linked_app_is_named_by_its_real_path() {
+        let temp = TempDir::new().unwrap();
+        let installed = temp.path().join("installed");
+        fs::write(&installed, "").unwrap();
+        std::os::unix::fs::symlink(&installed, temp.path().join(APP_NAME)).unwrap();
+
+        let found = resolved_app(&temp.path().join("nika"));
+
+        assert_eq!(found, Some(fs::canonicalize(&installed).unwrap()));
+    }
+
+    #[test]
+    fn neg_default_app_exe_is_none_when_the_sibling_is_missing() {
+        let temp = TempDir::new().unwrap();
+        let host = temp.path().join("nika");
+        fs::write(&host, "").unwrap();
+        // Another name next to the host is not the app.
+        fs::write(temp.path().join("nika-app-old"), "").unwrap();
+
+        assert_eq!(resolved_app(&host), None);
+    }
 
     #[test]
     fn pos_stage_order_is_fixed() {

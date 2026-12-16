@@ -228,7 +228,7 @@ fn caller(facts: &PeerFacts) -> Result<Caller, IdentityError> {
         facts,
         ClientKind::Cli,
         None,
-        Path::new("/nika-app"),
+        Some(Path::new("/nika-app")),
         &NoAgents,
     )
 }

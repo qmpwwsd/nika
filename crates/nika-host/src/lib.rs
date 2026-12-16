@@ -8,6 +8,7 @@ mod shared;
 use std::convert::Infallible;
 use std::fmt;
 use std::io;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use nika_kernel::proto::Proto;
@@ -31,6 +32,20 @@ pub struct HostConfig {
     /// The protocol the host announces in `hello` and in `host.json`. Only tests give another
     /// than [`PROTO`](nika_kernel::proto::PROTO).
     pub proto: Proto,
+    /// The program a client has to run to be the verified app, as a real path:
+    /// [`default_app_exe`], which only tests replace. `None` when no app is installed, and then no
+    /// client is the verified app.
+    pub app_exe: Option<PathBuf>,
+}
+
+/// The desktop app that belongs to this program: the real path of `nika-app` (`nika-app.exe` on
+/// Windows) in the folder of the program's own real path.
+///
+/// `None` when no such file resolves, as in an install of the command line alone, or when the
+/// program's own path cannot be read.
+#[must_use]
+pub fn default_app_exe() -> Option<PathBuf> {
+    compose::default_app_exe()
 }
 
 /// How a [`run`] that worked ended.

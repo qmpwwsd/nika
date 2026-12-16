@@ -160,7 +160,8 @@ pub(crate) fn walk_chain(
 /// Who the client of a connection is, from what the host read about its process.
 ///
 /// `agent_token` is the secret the client sent in `hello`, and `app_exe` the desktop app next to
-/// the host, as a real path. The checks run in this order:
+/// the host, as a real path; `None` when none is installed, and then no client is the verified app.
+/// The checks run in this order:
 ///
 /// 1. A remote client is refused, before any fact is read.
 /// 2. The process id must not be 0 or 1: no client is the kernel or init. The process must be
@@ -178,7 +179,7 @@ pub(crate) fn resolve_caller(
     facts: &PeerFacts,
     client: ClientKind,
     agent_token: Option<&str>,
-    app_exe: &Path,
+    app_exe: Option<&Path>,
     agents: &dyn AgentLookup,
 ) -> Result<Caller, IdentityError> {
     let hook = match client {
@@ -210,7 +211,11 @@ pub(crate) fn resolve_caller(
         ChainResult::Root if agent_token.is_some() => Err(IdentityError::Forbidden),
         ChainResult::Root if facts.outside_claude => Ok(Caller::OutsideAgent),
         ChainResult::Root if hook => Err(IdentityError::Forbidden),
-        ChainResult::Root if client == ClientKind::App && facts.exe.as_deref() == Some(app_exe) => {
+        // No app and an unreadable program are both `None`, so the app has to be there.
+        ChainResult::Root
+            if client == ClientKind::App
+                && app_exe.is_some_and(|app| facts.exe.as_deref() == Some(app)) =>
+        {
             Ok(Caller::VerifiedApp)
         }
         ChainResult::Root => Ok(Caller::User),
@@ -306,7 +311,7 @@ mod tests {
         client: ClientKind,
         token: Option<&str>,
     ) -> Result<Caller, IdentityError> {
-        resolve_caller(facts, client, token, Path::new(APP), &table())
+        resolve_caller(facts, client, token, Some(Path::new(APP)), &table())
     }
 
     fn as_agent(id: AgentId, role: AgentRole) -> Caller {
@@ -450,7 +455,7 @@ mod tests {
                     &agent(a()),
                     ClientKind::Cli,
                     Some(&token),
-                    Path::new(APP),
+                    Some(Path::new(APP)),
                     &ended
                 ),
                 Err(IdentityError::Forbidden)
@@ -474,7 +479,7 @@ mod tests {
                         &agent(gone.clone()),
                         client,
                         token,
-                        Path::new(APP),
+                        Some(Path::new(APP)),
                         &holds_token
                     ),
                     Err(IdentityError::Forbidden),
@@ -572,6 +577,18 @@ mod tests {
             );
         }
         assert_eq!(rc(&root(), ClientKind::App, None), Ok(Caller::User));
+    }
+
+    #[test]
+    fn neg_no_app_exe_means_no_verified_app() {
+        // No app is installed. Not even a client whose own program cannot be read is taken for it.
+        for facts in [running(APP, root()), root()] {
+            assert_eq!(
+                resolve_caller(&facts, ClientKind::App, None, None, &table()),
+                Ok(Caller::User),
+                "{facts:?}"
+            );
+        }
     }
 
     #[test]

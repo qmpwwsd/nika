@@ -3,7 +3,7 @@
 #[cfg(all(windows, not(feature = "test-fakes")))]
 use std::io;
 
-use nika_host::{HostConfig, HostError, RunOutcome, run as run_host};
+use nika_host::{HostConfig, HostError, RunOutcome, default_app_exe, run as run_host};
 use nika_platform::channel::{Endpoint, SiblingExeCheck};
 use nika_platform::paths::Paths;
 #[cfg(all(windows, not(feature = "test-fakes")))]
@@ -51,6 +51,7 @@ fn host(timing: Timing, check: SiblingExeCheck) -> Result<RunOutcome, HostError>
         idle_exit: timing.idle_exit,
         inode_check_every: timing.inode_check_every,
         proto: timing.proto,
+        app_exe: timing.app_exe.or_else(default_app_exe),
     };
     run_host(config, Box::new(check))
 }
