@@ -1,15 +1,15 @@
 //! Who a connection is and what it may ask: the `identity` and `caps` stages of the pipeline, and
 //! the table of agents.
 //!
-//! Both stages are provisional in E1.2. `identity` takes every local client for the user and
-//! `caps` allows every op but `shutdown`, which no caller may ask until the host can tell the app
-//! from any other program. E1.3 replaces them with the real rules.
+//! `identity` is still provisional: it takes every local client for the user, until E1.3 replaces
+//! it with the real rule. `caps` applies the role table of `domain::caps`.
 
 use nika_kernel::error::ErrorCode;
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{AgentRow, ClientKind, HelloArgs};
 use serde_json::from_value;
 
+use crate::features::sessions::domain::caps;
 use crate::shared::caller::Caller;
 use crate::shared::pipeline::{RequestCtx, Stage, StageResult, refusal};
 
@@ -73,8 +73,8 @@ impl Stage for Identity {
     }
 }
 
-/// Refuses the ops a caller may not ask. No caller may ask `shutdown` yet: the app is not
-/// verified, so the op fails closed.
+/// Refuses the ops a caller may not ask, and any op of a connection with no caller. `shutdown` is
+/// only the verified app's, which `identity` does not make yet, so no client may ask it.
 pub(crate) struct Caps;
 
 impl Stage for Caps {
@@ -87,15 +87,10 @@ impl Stage for Caps {
             return StageResult::Reject(refusal(ErrorCode::Internal));
         };
         match ctx.caller.as_ref() {
-            Some(caller) if allowed(caller, op) => StageResult::Continue,
+            Some(caller) if caps::allowed(caller, op) => StageResult::Continue,
             _ => StageResult::Reject(refusal(ErrorCode::Forbidden)),
         }
     }
-}
-
-/// Whether `caller` may ask `op`.
-const fn allowed(_caller: &Caller, op: OpName) -> bool {
-    !matches!(op, OpName::Shutdown)
 }
 
 #[cfg(test)]
@@ -222,10 +217,16 @@ mod tests {
     }
 
     #[test]
-    fn neg_caps_refuse_shutdown_for_every_caller() {
+    fn pos_caps_let_the_verified_app_shut_down() {
+        let mut ctx = ctx(OpName::Shutdown, json!({"end_agents": true}));
+        ctx.caller = Some(Caller::VerifiedApp);
+        assert_eq!(Caps.run(&mut ctx), StageResult::Continue);
+    }
+
+    #[test]
+    fn neg_caps_refuse_shutdown_for_every_caller_but_the_app() {
         let callers = [
             Caller::User,
-            Caller::VerifiedApp,
             Caller::Agent {
                 id: AgentId::from_bytes([0x11; 8]),
                 role: AgentRole::Orchestrator,
