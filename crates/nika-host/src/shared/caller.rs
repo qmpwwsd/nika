@@ -8,7 +8,7 @@ use nika_kernel::proto::CallerKind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(
     dead_code,
-    reason = "E1.2 knows only the user; E1.3 and E1.4 decide the agent callers"
+    reason = "E1.4's agent table is what names a role; until then only tests do"
 )]
 pub(crate) enum AgentRole {
     /// A project's main orchestrator.
@@ -21,10 +21,6 @@ pub(crate) enum AgentRole {
 
 /// The caller of a connection, as the host decided it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "E1.2 knows only the user; E1.3 and E1.4 decide the other callers"
-)]
 pub(crate) enum Caller {
     /// The user, at a terminal.
     User,
