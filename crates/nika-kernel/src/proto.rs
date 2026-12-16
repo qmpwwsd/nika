@@ -5,11 +5,13 @@
 //! first request of a connection is `hello`: an ordinary [`Request`] with `op` `hello` and
 //! [`HelloArgs`] as its `args`, answered with a [`HelloReply`] as the `data` of an [`Answer::Ok`].
 //!
-//! What a client sends is strict: [`Request`] and [`HelloArgs`] refuse a field they do not know.
-//! What the host sends is read loosely: a newer minor version of the protocol may add a field, and
-//! [`check_major`] lets an older client talk to it, so the readers of an [`Answer`], an [`Event`]
-//! and the types inside them skip a field they do not know. A value that has a type of this crate
-//! (an id, a token, a model) is checked when it is read, as in [`crate::ids`].
+//! What a client sends is strict: an object with a field that [`Request`] or [`HelloArgs`] does
+//! not know is refused. Their derived readers also take a JSON array of the fields in order, so
+//! the host checks the shape itself and refuses a frame, or the `args` of a `hello`, that is not
+//! an object. What the host sends is read loosely: a newer minor version of the protocol may add
+//! a field, and [`check_major`] lets an older client talk to it, so the readers of an [`Answer`],
+//! an [`Event`] and the types inside them skip a field they do not know. A value that has a type
+//! of this crate (an id, a token, a model) is checked when it is read, as in [`crate::ids`].
 
 use serde::de::Error as _;
 use serde::ser::SerializeStruct;
@@ -20,7 +22,11 @@ use crate::error::ErrorBody;
 use crate::ids::{AgentId, AgentName, AgentToken, ModelId, ProjectKey};
 
 /// The version of the shape of a [`Request`] (its `v`). Only this one is spoken.
-const REQUEST_VERSION: u8 = 1;
+pub const REQUEST_VERSION: u8 = 1;
+
+/// The `reason` of the error that answers a `hello` of another major protocol; a client tells
+/// that refusal from any other by it.
+pub const PROTO_REASON: &str = "proto";
 
 /// The version of the protocol: major, then minor. A change that older clients cannot ignore
 /// raises the major; an added field or op raises the minor.

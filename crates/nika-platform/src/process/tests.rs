@@ -12,12 +12,12 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 #[cfg(unix)]
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{HOST_ENV_KEEP, spawn_detached};
+use super::{HOST_ENV_KEEP, WINDOWS_ENV_KEEP, spawn_detached};
 use crate::testing::TempDir;
 
 /// The file name of a helper's report.
@@ -44,6 +44,12 @@ fn helper_reports_its_env_and_session() {
         lines.push(format!("pid={}", std::process::id()));
         lines.push(format!("sid={}", session_of_this_process()));
         lines.push(format!("stdio_null={}", stdio_is_null()));
+        // Every open descriptor above the standard three, by the file it names.
+        lines.extend(
+            (3..1024)
+                .filter_map(try_fstat)
+                .map(|st| format!("open_file={}", file_of(&st))),
+        );
     }
     lines.push(END.to_owned());
     fs::write(path, lines.join("\n") + "\n").unwrap();
@@ -60,20 +66,46 @@ fn session_of_this_process() -> i64 {
     i64::from(unsafe { libc::getsid(0) })
 }
 
-/// The `stat` of the open descriptor `fd`.
+/// The `stat` of the descriptor `fd`, `None` when it is not open.
 #[cfg(unix)]
 #[allow(
     unsafe_code,
     reason = "fstat fills a struct this function owns, the one way to compare descriptors by what they are"
 )]
-fn fstat(fd: RawFd) -> libc::stat {
+fn try_fstat(fd: RawFd) -> Option<libc::stat> {
     // SAFETY: an all-zero `stat` is a valid value; `fstat` overwrites it.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: `st` is a live out pointer for the length of the call, and a descriptor that is not
-    // open makes `fstat` return an error, which the assert below turns into a failure.
+    // open makes `fstat` return an error.
     let rc = unsafe { libc::fstat(fd, &raw mut st) };
-    assert_eq!(rc, 0, "fstat({fd}): {}", io::Error::last_os_error());
-    st
+    (rc == 0).then_some(st)
+}
+
+/// The `stat` of the open descriptor `fd`.
+#[cfg(unix)]
+fn fstat(fd: RawFd) -> libc::stat {
+    try_fstat(fd).unwrap_or_else(|| panic!("fstat({fd}): {}", io::Error::last_os_error()))
+}
+
+/// The file a `stat` names: its device and its inode.
+#[cfg(unix)]
+fn file_of(st: &libc::stat) -> String {
+    format!("{}:{}", st.st_dev, st.st_ino)
+}
+
+/// A second descriptor of `file`, at 100 or above and without the close-on-exec flag, as a shell
+/// leaves one open for every program it starts.
+#[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "fcntl(F_DUPFD) is the one way to make a descriptor that a child inherits"
+)]
+fn inheritable_copy(file: &fs::File) -> OwnedFd {
+    // SAFETY: `fcntl(F_DUPFD)` takes an open descriptor, borrowed from `file`, and an integer.
+    let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 100) };
+    assert!(fd >= 100, "fcntl(F_DUPFD): {}", io::Error::last_os_error());
+    // SAFETY: `fd` was made by the call above and nothing else owns or closes it.
+    unsafe { OwnedFd::from_raw_fd(fd) }
 }
 
 /// Whether descriptors 0, 1 and 2 of this process are the null device.
@@ -97,6 +129,9 @@ struct Report {
     /// Whether its stdin, stdout and stderr are the null device (Unix).
     #[cfg(unix)]
     stdio_null: bool,
+    /// The files of its open descriptors above 2 (Unix).
+    #[cfg(unix)]
+    open_files: Vec<String>,
 }
 
 /// Starts the helper through [`spawn_detached`] with `keep_env`, and waits for its report.
@@ -150,6 +185,12 @@ fn parse(text: &str) -> Report {
         pid_and_sid: (number("pid="), number("sid=")),
         #[cfg(unix)]
         stdio_null: text.lines().any(|line| line == "stdio_null=true"),
+        #[cfg(unix)]
+        open_files: text
+            .lines()
+            .filter_map(|line| line.strip_prefix("open_file="))
+            .map(str::to_owned)
+            .collect(),
     }
 }
 
@@ -165,6 +206,12 @@ fn same_name(a: &str, b: &str) -> bool {
 /// Whether `name` is one of `names`.
 fn has_name<S: AsRef<str>>(names: &[S], name: &str) -> bool {
     names.iter().any(|n| same_name(n.as_ref(), name))
+}
+
+#[test]
+fn pos_the_windows_keep_list_has_the_claude_config_folder() {
+    // `<claude dir>` comes from `CLAUDE_CONFIG_DIR` on every OS, so a host needs it on Windows.
+    assert!(WINDOWS_ENV_KEEP.contains(&"CLAUDE_CONFIG_DIR"));
 }
 
 #[test]
@@ -202,6 +249,7 @@ fn pos_host_env_keep_is_exactly_the_agreed_list() {
         "LOCALAPPDATA",
         "USERNAME",
         "PATH",
+        "CLAUDE_CONFIG_DIR",
         "NIKA_CONFIG_DIR",
         "XDG_CONFIG_HOME",
         "XDG_STATE_HOME",
@@ -286,6 +334,23 @@ fn pos_detached_child_has_the_null_device_for_stdio() {
     // The caller's pipes and terminal are not the child's: it cannot hold them open or write to
     // them after the caller has gone.
     assert!(report.stdio_null);
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_detached_child_gets_no_descriptor_of_the_caller() {
+    // Without this, a host would hold the pipe of a caller's shell redirection (`3>&1`) open
+    // for as long as it runs.
+    let tmp = TempDir::new().unwrap();
+    let marker = fs::File::create(tmp.path().join("marker")).unwrap();
+    let copy = inheritable_copy(&marker);
+    let held = file_of(&fstat(copy.as_raw_fd()));
+    let report = run_helper(HOST_ENV_KEEP);
+    assert!(
+        !report.open_files.contains(&held),
+        "the child holds the caller's file {held}: {:?}",
+        report.open_files
+    );
 }
 
 #[test]

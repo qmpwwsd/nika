@@ -13,7 +13,7 @@ use std::time::Duration;
 use nika_kernel::proto::Proto;
 #[cfg(windows)]
 use nika_platform::channel::bind_pipe_with_fallback;
-use nika_platform::channel::{ChannelError, Endpoint, Listener, ServerCheck};
+use nika_platform::channel::{ChannelError, Endpoint, Listener, ServerCheck, forget_pipe_name};
 use nika_platform::lock::FileLock;
 use nika_platform::paths::Paths;
 use nika_platform::private_fs::{
@@ -127,6 +127,7 @@ impl Instance {
             lock,
             socket: socket_of(endpoint, &listener),
             host_json: None,
+            pipe_record: own_suffix(endpoint, &name).map(|name| (paths.run.clone(), name)),
         };
         held.host_json = write_host_json(&paths.run, terms.proto, name, &held.owner)?;
         Self::watched(held, listener, notice, terms).map(Some)
@@ -177,6 +178,18 @@ struct Held {
     /// The socket's path and the file the listener made there; `None` for a pipe.
     socket: Option<(PathBuf, FileId)>,
     host_json: Option<(PathBuf, FileId)>,
+    /// The run folder and the pipe name the host had to take and recorded there; `None` for the
+    /// base name and for a socket.
+    pipe_record: Option<(PathBuf, String)>,
+}
+
+/// The name the host that asked for `endpoint` and got `name` has recorded in `pipe.name`: only
+/// a pipe can get another name than asked for (S19).
+fn own_suffix(endpoint: &Endpoint, name: &str) -> Option<String> {
+    match endpoint {
+        Endpoint::Pipe(base) if base != name => Some(name.to_owned()),
+        Endpoint::Pipe(_) | Endpoint::Unix(_) => None,
+    }
 }
 
 impl Held {
@@ -249,9 +262,12 @@ impl Held {
 }
 
 impl Drop for Held {
-    /// Removes the socket and `host.json` when they are still the claim's. The lock goes after,
-    /// with the field.
+    /// Removes the socket, `host.json` and the recorded pipe name when they are still the
+    /// claim's. The lock goes after, with the field.
     fn drop(&mut self) {
+        if let Some((run, name)) = &self.pipe_record {
+            forget_pipe_name(run, name, &self.owner);
+        }
         for (path, id) in [&self.socket, &self.host_json].into_iter().flatten() {
             if names(path, Some(*id)) {
                 // Best effort: `drop` cannot report, and the next host removes a stale socket.
@@ -520,6 +536,75 @@ mod tests {
         #[cfg(windows)]
         assert!(watched.changes.try_recv().is_err());
         assert!(watched.instance.is_some());
+    }
+
+    /// What a claim holds, with no socket and no `host.json` of its own, but with `pipe_name`
+    /// recorded.
+    fn held(setup: &Setup, pipe_name: Option<&str>) -> Held {
+        let owner = current_owner().unwrap();
+        let lock_path = setup.file("host.lock");
+        let lock = FileLock::try_acquire(&lock_path, &owner).unwrap().unwrap();
+        Held {
+            folders: Vec::new(),
+            lock_path,
+            lock,
+            socket: None,
+            host_json: None,
+            pipe_record: pipe_name.map(|name| (setup.paths.run.clone(), name.to_owned())),
+            owner,
+        }
+    }
+
+    /// Puts `name` in `pipe.name`, as a host with a suffixed pipe does.
+    fn leave_pipe_name(setup: &Setup, name: &str) {
+        let owner = current_owner().unwrap();
+        ensure_private_dir(&setup.paths.run, &owner).unwrap();
+        write_private_atomic(&setup.paths.run, "pipe.name", name.as_bytes(), &owner).unwrap();
+    }
+
+    #[test]
+    fn pos_a_pipe_that_got_another_name_is_the_record_of_the_host() {
+        let base = Endpoint::Pipe("base".to_owned());
+        assert_eq!(
+            own_suffix(&base, "base-0123456789abcdef"),
+            Some("base-0123456789abcdef".to_owned())
+        );
+    }
+
+    #[test]
+    fn neg_a_base_name_and_a_socket_leave_no_record() {
+        assert_eq!(own_suffix(&Endpoint::Pipe("base".to_owned()), "base"), None);
+        let socket = Endpoint::Unix(PathBuf::from("host.sock"));
+        assert_eq!(own_suffix(&socket, "host.sock"), None);
+    }
+
+    #[test]
+    fn pos_dropping_a_claim_removes_the_pipe_name_it_recorded() {
+        let setup = Setup::new();
+        leave_pipe_name(&setup, "own-name");
+        drop(held(&setup, Some("own-name")));
+        assert!(!setup.file("pipe.name").exists());
+    }
+
+    #[test]
+    fn neg_dropping_a_claim_keeps_a_pipe_name_that_is_not_its_own() {
+        for recorded in [Some("own-name"), None] {
+            let setup = Setup::new();
+            leave_pipe_name(&setup, "newer-name");
+            drop(held(&setup, recorded));
+            assert_eq!(fs::read(setup.file("pipe.name")).unwrap(), b"newer-name");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pos_a_claim_on_a_taken_pipe_name_removes_its_record_when_it_ends() {
+        let setup = Setup::new();
+        let _squatter = Listener::bind(&setup.endpoint).unwrap();
+        let watched = setup.claim(&[]);
+        assert!(setup.file("pipe.name").exists());
+        drop(watched);
+        assert!(!setup.file("pipe.name").exists());
     }
 
     #[test]

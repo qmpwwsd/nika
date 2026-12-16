@@ -2,8 +2,8 @@
 //! `status` starts a host when none answers. Every host and every file lives in the test's own
 //! temp folder (see `common`).
 //!
-//! The `nika` these tests run writes to files and not to pipes, because a host it starts must not
-//! keep a pipe of the test open: Windows hands every inheritable handle on to it.
+//! Most runs write to files, so a host that kept a handle of its starter could hang no test. The
+//! one test that reads pipes, with a deadline, shows that the host keeps none.
 
 #[allow(dead_code, reason = "this test uses only a part of the shared helper")]
 mod common;
@@ -15,6 +15,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
 
+use nika_kernel::proto::PROTO;
 #[cfg(windows)]
 use nika_platform::channel::{Endpoint, Listener};
 use nika_platform::paths::Paths;
@@ -22,8 +23,12 @@ use nika_platform::paths::Paths;
 use nika_platform::paths::pipe_base_name;
 #[cfg(unix)]
 use nika_platform::paths::{SocketFallback, unix_socket_path};
+#[cfg(windows)]
+use nika_platform::private_fs::{ensure_private_dir, write_private_atomic};
+#[cfg(windows)]
+use nika_platform::user::current_owner;
 
-use common::{DEADLINE, Sandbox, TestResult, wait_until};
+use common::{DEADLINE, Sandbox, TestResult, hello, wait_until};
 
 /// The longest a `nika` command may run: the command itself waits at most 5 s for a host.
 const COMMAND_DEADLINE: Duration = Duration::from_secs(10);
@@ -204,6 +209,60 @@ fn pos_status_starts_the_host_and_prints_no_agents() -> TestResult {
     assert_eq!(
         sandbox.record()?.map(|record| record.pid),
         Some(started.pid)
+    );
+    Ok(())
+}
+
+/// Reads `pipe` to its end on a thread of its own, so a pipe that never ends is a wait that runs
+/// out and not a hung test.
+fn read_to_end_apart(mut pipe: impl Read + Send + 'static) -> Receiver<io::Result<Vec<u8>>> {
+    let (done, told) = mpsc::channel();
+    thread::spawn(move || {
+        let mut all = Vec::new();
+        drop(done.send(pipe.read_to_end(&mut all).map(|_| all)));
+    });
+    told
+}
+
+#[test]
+fn pos_status_into_a_pipe_ends_while_the_host_it_started_runs() -> TestResult {
+    // A host that kept the pipe would keep `nika status | more` waiting until it leaves, 60 s
+    // after its last use.
+    let sandbox = Sandbox::new()?;
+    sandbox.assert_socket_inside()?;
+    let mut child = sandbox.nika(&["status"]).spawn()?;
+    let stdout = read_to_end_apart(child.stdout.take().ok_or("no stdout pipe")?);
+    let stderr = read_to_end_apart(child.stderr.take().ok_or("no stderr pipe")?);
+    let out = stdout.recv_timeout(COMMAND_DEADLINE)??;
+    let err = stderr.recv_timeout(COMMAND_DEADLINE)??;
+    assert_eq!(String::from_utf8_lossy(&err), "");
+    assert_eq!(String::from_utf8_lossy(&out), "No agents.\n");
+    assert_eq!(child.wait()?.code(), Some(0));
+    // The host it started still answers: the pipes ended with the command, not with the host.
+    let started = sandbox.record()?.ok_or("status left no host behind")?;
+    sandbox.assert_inside(&started);
+    hello(&mut started.connect()?, PROTO)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn pos_status_gets_past_a_stale_pipe_name() -> TestResult {
+    // A host that had to take a suffixed pipe name, and then died, leaves `pipe.name` behind. The
+    // host that `status` starts binds the base name, so the client has to look again.
+    let sandbox = Sandbox::new()?;
+    let paths = sandbox.assert_socket_inside()?;
+    let base = pipe_base_name(&format!("test:{}", paths.state.display()));
+    let me = current_owner()?;
+    ensure_private_dir(&paths.run, &me)?;
+    let stale = format!("{base}-0123456789abcdef");
+    write_private_atomic(&paths.run, "pipe.name", stale.as_bytes(), &me)?;
+    let ran = run(&sandbox, &["status"])?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(ran.stdout, "No agents.\n");
+    assert!(
+        !paths.run.join("pipe.name").exists(),
+        "the stale record is gone"
     );
     Ok(())
 }

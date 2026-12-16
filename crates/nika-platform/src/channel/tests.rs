@@ -18,11 +18,10 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::{
-    Accepted, ChannelError, Conn, Endpoint, Listener, pipe_name_from_file, suffixed_pipe_name,
-    wait_millis,
+    Accepted, ChannelError, Conn, Endpoint, Listener, forget_pipe_name, pipe_name_from_file,
+    suffixed_pipe_name, wait_millis,
 };
-#[cfg(unix)]
-use crate::private_fs::ensure_private_dir;
+use crate::private_fs::{ensure_private_dir, write_private_atomic};
 use crate::testing::TempDir;
 use crate::user::{Owner, current_owner};
 
@@ -615,6 +614,35 @@ fn neg_wait_millis_clamps_the_ends() {
         wait_millis(Duration::from_millis(u64::from(u32::MAX))),
         u32::MAX - 1
     );
+}
+
+/// A private run folder that holds `held` as `pipe.name`, and the folder's owner.
+fn run_with_pipe_name(held: &[u8]) -> (TempDir, PathBuf, Owner) {
+    let tmp = TempDir::new().unwrap();
+    let run = tmp.path().join("run");
+    let owner = current_owner().unwrap();
+    ensure_private_dir(&run, &owner).unwrap();
+    write_private_atomic(&run, "pipe.name", held, &owner).unwrap();
+    (tmp, run, owner)
+}
+
+#[test]
+fn pos_forget_pipe_name_removes_the_record_of_that_name() {
+    let (_tmp, run, owner) = run_with_pipe_name(b"pipe-a");
+    forget_pipe_name(&run, "pipe-a", &owner);
+    assert!(!run.join("pipe.name").exists());
+    // Nothing to remove is not an error.
+    forget_pipe_name(&run, "pipe-a", &owner);
+}
+
+#[test]
+fn neg_forget_pipe_name_keeps_the_record_of_another_name() {
+    // A newer host has written its own name, or one that only starts like this host's.
+    for held in [&b"pipe-b"[..], b"pipe-a0", b"pipe-a\n", b""] {
+        let (_tmp, run, owner) = run_with_pipe_name(held);
+        forget_pipe_name(&run, "pipe-a", &owner);
+        assert_eq!(std::fs::read(run.join("pipe.name")).unwrap(), held);
+    }
 }
 
 #[test]

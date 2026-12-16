@@ -49,15 +49,60 @@ fn write_to(w: &mut dyn Write, write: impl FnOnce(&mut dyn Write) -> io::Result<
     }
 }
 
-/// `text`, which holds words of the host and is escaped already, cut to at most
-/// [`HOST_TEXT_MAX`] characters. A text that was cut ends in `…`.
+/// `text`, which holds words of the host, made safe to print: escaped by [`escape`], then cut to
+/// at most [`HOST_TEXT_MAX`] characters. A text that was cut ends in `…`.
 pub(crate) fn host_text(text: &str) -> String {
+    let text = escape(text);
     if text.chars().nth(HOST_TEXT_MAX).is_none() {
-        return text.to_owned();
+        return text;
     }
     let mut cut: String = text.chars().take(HOST_TEXT_MAX - 1).collect();
     cut.push('…');
     cut
+}
+
+/// `text` with every control and format character written as its escape (`\n`, `\u{202e}`), so it
+/// can neither drive a terminal nor change how a line reads. Quotes and backslashes stay.
+fn escape(text: &str) -> String {
+    let mut safe = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_control_or_format(c) {
+            safe.extend(c.escape_default());
+        } else {
+            safe.push(c);
+        }
+    }
+    safe
+}
+
+/// A control character (Unicode's Cc), a format character (Cf: the bidi controls, the zero-width
+/// characters and their like) or a line or paragraph separator (Zl, Zp).
+fn is_control_or_format(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{600}'..='\u{605}'
+                | '\u{61c}'
+                | '\u{6dd}'
+                | '\u{70f}'
+                | '\u{890}'..='\u{891}'
+                | '\u{8e2}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{110bd}'
+                | '\u{110cd}'
+                | '\u{13430}'..='\u{1343f}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0001}'
+                | '\u{e0020}'..='\u{e007f}'
+        )
 }
 
 #[cfg(test)]
@@ -118,6 +163,23 @@ mod tests {
         for text in [String::new(), "conflict".to_owned(), "é".repeat(200)] {
             assert_eq!(host_text(&text), text);
         }
+    }
+
+    #[test]
+    fn neg_host_text_escapes_control_and_format_characters() {
+        // C0, DEL, C1, a newline, then the format characters and separators that reorder, hide
+        // or break a line.
+        let raw = "\u{1b}\u{7f}\u{9b}\n\u{ad}\u{61c}\u{200b}\u{2028}\u{202e}\u{2066}\u{feff}";
+        assert_eq!(
+            host_text(raw),
+            r"\u{1b}\u{7f}\u{9b}\n\u{ad}\u{61c}\u{200b}\u{2028}\u{202e}\u{2066}\u{feff}"
+        );
+    }
+
+    #[test]
+    fn pos_host_text_keeps_quotes_backslashes_and_letters_of_any_script() {
+        let text = "can't read \"a.txt\" \\ é e\u{301} 中 \u{a0}\u{202f}";
+        assert_eq!(host_text(text), text);
     }
 
     #[test]

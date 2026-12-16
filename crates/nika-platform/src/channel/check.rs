@@ -182,33 +182,51 @@ pub fn connect_checked(
     Ok(conn)
 }
 
-/// [`connect_checked`], and when nothing answers, starts a host and tries again.
+/// [`connect_checked`], and when no host answers, starts one and tries again.
 ///
-/// Only [`ConnectError::NotRunning`] counts as "nothing answers". Then `start` runs once and the
-/// connect is tried again at once and every 100 ms, each try with every check of
-/// [`connect_checked`], until `wait` has passed. Every other error, a refused check included,
-/// is returned at once and never starts a host.
+/// Each try asks `resolve` where the host listens: the host that is started may record a name of
+/// its own (S19). `base` is the name it has when nothing else holds that name.
+///
+/// Two results of a try count as "no host answers": [`ConnectError::NotRunning`], and a pipe of
+/// another user at `base`, which is sent nothing (a started host takes a suffixed name and
+/// records it). Such a pipe shows as [`ServerCheckError::ForeignOwner`] or, when it lets nobody
+/// look, as a [`ChannelError::Peer`] or [`ChannelError::Io`] of
+/// [`io::ErrorKind::PermissionDenied`]. Then `start` runs once and the connect is tried again at
+/// once and every 100 ms, each try with every check of [`connect_checked`], until `wait` has
+/// passed. Every other error, a refused check included, is returned at once and never starts a
+/// host; so is another user's pipe at any other name, and another user's socket.
 ///
 /// # Errors
 ///
 /// [`ConnectError::Channel`] with [`ChannelError::Io`] of the kind of the error `start` returned,
-/// [`ConnectError::NotRunning`] when nothing answered within `wait` of the start, and any other
+/// [`ConnectError::NotRunning`] when no host answered within `wait` of the start, and any other
 /// error of [`connect_checked`].
 pub fn connect_or_start(
-    endpoint: &Endpoint,
+    base: &Endpoint,
+    resolve: &dyn Fn() -> Endpoint,
     me: &Owner,
     check: &dyn ServerCheck,
     start: &dyn Fn() -> io::Result<()>,
     wait: Duration,
 ) -> Result<Conn, ConnectError> {
-    match connect_checked(endpoint, me, check) {
+    let attempt = || {
+        let endpoint = resolve();
+        connect_checked(&endpoint, me, check).map_err(|e| {
+            if counts_as_not_running(&e, &endpoint, base) {
+                ConnectError::NotRunning
+            } else {
+                e
+            }
+        })
+    };
+    match attempt() {
         Err(ConnectError::NotRunning) => {}
         answered => return answered,
     }
     start().map_err(|e| ConnectError::Channel(ChannelError::Io(e.kind())))?;
     let deadline = Instant::now() + wait;
     loop {
-        match connect_checked(endpoint, me, check) {
+        match attempt() {
             Err(ConnectError::NotRunning) => {}
             answered => return answered,
         }
@@ -222,6 +240,22 @@ pub fn connect_or_start(
 
 /// How long [`connect_or_start`] waits between two tries.
 const RETRY_EVERY: Duration = Duration::from_millis(100);
+
+/// Whether `error`, from a try at `endpoint`, means that no host of this user answers, so that
+/// one may be started: nothing listens, or `endpoint` is the pipe name `base` and another user
+/// holds it (S19), seen as another owner or as a refused open or process read. Everything else is
+/// a refusal, so another program, an older nika included, is never doubled (S10).
+fn counts_as_not_running(error: &ConnectError, endpoint: &Endpoint, base: &Endpoint) -> bool {
+    match error {
+        ConnectError::NotRunning => true,
+        ConnectError::NotNika(ServerCheckError::ForeignOwner)
+        | ConnectError::Channel(
+            ChannelError::Peer(io::ErrorKind::PermissionDenied)
+            | ChannelError::Io(io::ErrorKind::PermissionDenied),
+        ) => matches!(endpoint, Endpoint::Pipe(_)) && endpoint == base,
+        ConnectError::NotNika(_) | ConnectError::Channel(_) => false,
+    }
+}
 
 /// What `found` says about a program that must be `expected`: the same path passes, another path
 /// is named in the refusal, and anything the OS would not say is never a pass.

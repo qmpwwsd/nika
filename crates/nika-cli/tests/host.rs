@@ -203,8 +203,8 @@ fn neg_lock_swap_is_relocked() -> TestResult {
     hello(&mut client, PROTO)?;
     fs::rename(sandbox.lock_path(), sandbox.run_dir().join("host.lock.old"))?;
     wait_until(Duration::from_secs(1), || Ok(sandbox.lock_path().exists()))?;
-    // The host does not end over it, and has had the time to take the new file's lock: a probe
-    // that came first would take the lock itself and make the host leave.
+    // The host does not end over it, and gets time to take the new file's lock. A fixed wait is
+    // the allowed exception here: a probe would take the lock itself and make the host leave.
     thread::sleep(SETTLE);
     assert!(host.running()?);
     assert!(FileLock::try_acquire(&sandbox.lock_path(), &owner)?.is_none());

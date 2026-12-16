@@ -1,7 +1,7 @@
 //! Length-prefixed frames of the host channel.
 //!
 //! A frame is a 4-byte big-endian length, then that many bytes (one JSON message). The length
-//! is checked against [`MAX_FRAME_BYTES`] before anything is allocated or read, so a peer cannot
+//! is checked against [`MAX_FRAME_BYTES`] before the body is allocated or read, so a peer cannot
 //! make the reader buffer more than 1 MiB by sending a large header. Both functions work on any
 //! [`Read`] and [`Write`], so the kernel makes no OS call of its own.
 
@@ -12,6 +12,10 @@ use std::io::{self, ErrorKind, Read, Write};
 pub const MAX_FRAME_BYTES: u32 = 1_048_576;
 
 /// Why a frame was not read or written.
+///
+/// After [`Io`](Self::Io), or a read that gave [`Truncated`](Self::Truncated) or
+/// [`TooLarge`](Self::TooLarge), the stream may stand inside a frame, so its next bytes are not
+/// known to be a header: drop it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {
     /// The stream ended cleanly, before the first byte of a frame.
@@ -75,6 +79,10 @@ fn read_header<R: Read>(reader: &mut R) -> Result<[u8; 4], FrameError> {
 /// [`FrameError::Closed`] when the stream ends before a frame starts, [`FrameError::Truncated`]
 /// when it ends inside one, [`FrameError::TooLarge`] when the header names more than
 /// [`MAX_FRAME_BYTES`], and [`FrameError::Io`] when the stream fails.
+///
+/// A stream ends by giving no bytes. A reader that returns an `UnexpectedEof` error inside the
+/// header instead gets it back as [`FrameError::Io`]; inside the body it is
+/// [`FrameError::Truncated`].
 pub fn read_frame<R: Read>(reader: &mut R) -> Result<Vec<u8>, FrameError> {
     let len = u32::from_be_bytes(read_header(reader)?);
     if len > MAX_FRAME_BYTES {

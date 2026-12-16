@@ -36,7 +36,8 @@ impl HostService {
         domain::status_reply(self.sessions.rows(caller))
     }
 
-    /// The reply to `shutdown`. The host stops after it, in `run`.
+    /// The reply to `shutdown`. `caps` refuses the op in E1.2, so no client reaches this yet;
+    /// stopping the host on `shutdown` comes when an epic allows the op.
     pub(crate) fn shutdown(&self, args: ShutdownArgs) -> Result<Value, ErrorBody> {
         domain::shutdown_reply(self.sessions.agent_count(), args)
     }

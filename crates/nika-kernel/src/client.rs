@@ -14,10 +14,7 @@ use serde_json::{Value, from_slice, from_value, to_value};
 use crate::error::{ErrorBody, ErrorCode};
 use crate::frame::{FrameError, read_frame, write_frame};
 use crate::ops::OpName;
-use crate::proto::{Answer, HelloArgs, HelloReply, Proto, Request};
-
-/// The `reason` of the error that answers a `hello` of another major protocol.
-const PROTO_REASON: &str = "proto";
+use crate::proto::{Answer, HelloArgs, HelloReply, PROTO_REASON, Proto, Request};
 
 /// Why a call did not return the host's data.
 ///
@@ -492,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn neg_hello_mismatch_detail_may_carry_more_than_it_needs() {
+    fn pos_hello_mismatch_detail_may_carry_more_than_it_needs() {
         let err = r#"{"code":"unsupported","reason":"proto","detail":{"proto":[3,1],"agents":0,"note":"x"}}"#;
         let e = client(&[&err_answer(err)])
             .hello(&hello_args())
@@ -608,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn neg_the_id_counter_wraps_to_one_and_never_panics() {
+    fn pos_the_id_counter_wraps_to_one_and_never_panics() {
         let mut client = client(&[
             r#"{"id":4294967295,"ok":true,"data":1}"#,
             r#"{"id":1,"ok":true,"data":2}"#,
@@ -643,7 +640,7 @@ mod tests {
         assert!(text.contains("2.0") && text.contains('3'), "{text}");
         let remote = ClientError::Remote(ErrorBody {
             code: ErrorCode::Conflict,
-            reason: Some("not-idle\u{1b}[31m".to_owned()),
+            reason: Some("not-idle\u{1b}[31m\u{9b}31m\u{202e}".to_owned()),
             detail: None,
         });
         let text = remote.to_string();
@@ -651,10 +648,12 @@ mod tests {
             text.contains("conflict") && text.contains("not-idle"),
             "{text}"
         );
-        assert!(
-            !text.contains('\u{1b}'),
-            "no raw escape from the peer: {text:?}"
-        );
+        for raw in ['\u{1b}', '\u{9b}', '\u{202e}'] {
+            assert!(
+                !text.contains(raw),
+                "no raw control or bidi character from the peer: {text:?}"
+            );
+        }
         assert!(
             ClientError::Protocol("answer is not JSON")
                 .to_string()

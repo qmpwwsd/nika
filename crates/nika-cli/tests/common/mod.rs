@@ -97,8 +97,9 @@ impl Sandbox {
         command
     }
 
-    /// `nika _host` with the test keys in `config`.
+    /// `nika _host` with the test keys in `config`, once its folders are known to be the test's.
     pub(crate) fn host(&self, config: &str) -> TestResult<HostProcess> {
+        self.assert_socket_inside()?;
         let child = self.nika(&["_host", "--test-config", config]).spawn()?;
         Ok(HostProcess { child })
     }
@@ -156,10 +157,7 @@ impl Sandbox {
 
     /// Ruling E, before a host starts: a host that a `nika` of this environment starts keeps its
     /// state, and on Unix its socket, inside the test's folder. Gives that host's folders.
-    #[allow(
-        dead_code,
-        reason = "only the tests that let `nika` start a host need it"
-    )]
+    #[allow(dead_code, reason = "only the tests that start a host need it")]
     pub(crate) fn assert_socket_inside(&self) -> TestResult<Paths> {
         // A started host gets only the variables `nika` keeps for it, so look at those.
         let command = self.nika(&[]);

@@ -5,24 +5,21 @@
 //! on the other side ([`PeerCred`], [`ServerPeer`]). What differs between the OSes lives in
 //! `unix` and `windows`; the types and the rules every OS shares are here.
 //!
-//! Nothing in this module checks that the peer is nika or the user: the caller reads the peer
-//! and decides. A read that times out is `io::ErrorKind::TimedOut` on every OS.
+//! [`Listener`] and [`Conn`] only say who the peer is. Whether it is the user and nika is decided
+//! by the caller: a client connects through [`connect_checked`], which checks both before it
+//! hands the connection back. A read that times out is `io::ErrorKind::TimedOut` on every OS.
 
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::private_fs::{FileId, FsError};
-use crate::user::Owner;
-
 #[cfg(windows)]
-use std::path::Path;
-
-#[cfg(windows)]
-use crate::private_fs::{read_private_bounded, write_private_atomic};
+use crate::private_fs::write_private_atomic;
+use crate::private_fs::{FileId, FsError, read_private_bounded};
 #[cfg(windows)]
 use crate::rand::random_bytes;
+use crate::user::Owner;
 
 mod check;
 #[cfg(unix)]
@@ -42,11 +39,9 @@ use self::unix as sys;
 use self::windows as sys;
 
 /// The name of the file that holds a Windows pipe name other than the base name.
-#[cfg(windows)]
 const PIPE_NAME_FILE: &str = "pipe.name";
 
 /// The most bytes read from the pipe name file; a longer file is not one nika wrote.
-#[cfg(windows)]
 const PIPE_NAME_MAX: u64 = 256;
 
 /// How many suffixed names are tried when the base name is taken.
@@ -387,6 +382,19 @@ pub fn resolve_pipe_name(base: &str, run: &Path, owner: &Owner) -> String {
         .ok()
         .and_then(|bytes| pipe_name_from_file(base, &bytes))
         .unwrap_or_else(|| base.to_owned())
+}
+
+/// Removes `<run>/pipe.name` when it still holds exactly `name`, the suffixed name a host wrote
+/// there and is about to let go of, so that no client is sent to a pipe that is gone.
+///
+/// Another content, a file that is not a private file of `owner`, and no file are left as they
+/// are. This is a best effort: a record that stays is one a client gets past, as a started host
+/// writes or removes it anew.
+pub fn forget_pipe_name(run: &Path, name: &str, owner: &Owner) {
+    let path = run.join(PIPE_NAME_FILE);
+    if read_private_bounded(&path, PIPE_NAME_MAX, owner).is_ok_and(|held| held == name.as_bytes()) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]

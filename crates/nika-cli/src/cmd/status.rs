@@ -39,7 +39,10 @@ const OTHER_INSTALL: &str =
 
 /// How to reach the host: where it listens, who may answer there and how one is started.
 struct Link<'a> {
-    endpoint: &'a Endpoint,
+    /// Where the host listens when nothing else holds that name.
+    base: &'a Endpoint,
+    /// Where the host listens now; asked again for every try.
+    resolve: &'a dyn Fn() -> Endpoint,
     me: &'a Owner,
     check: &'a dyn ServerCheck,
     start: &'a dyn Fn() -> io::Result<()>,
@@ -128,13 +131,13 @@ fn local_status() -> Result<StatusData, Failure> {
     let paths = Paths::from_process_env().map_err(|e| Failure::Setup(e.to_string()))?;
     let me = current_owner()
         .map_err(|e| Failure::Setup(format!("cannot read who you are: {}", e.kind())))?;
-    let endpoint = endpoint_for(&paths).map_err(|e| Failure::Setup(e.to_string()))?;
-    #[cfg(windows)]
-    let endpoint = recorded(endpoint, &paths, &me);
+    let base = endpoint_for(&paths).map_err(|e| Failure::Setup(e.to_string()))?;
+    let resolve = || recorded(&base, &paths, &me);
     let check = SiblingExeCheck::new(own.clone());
     let start = || spawn_detached(&own, &["_host"], HOST_ENV_KEEP);
     ask(&Link {
-        endpoint: &endpoint,
+        base: &base,
+        resolve: &resolve,
         me: &me,
         check: &check,
         start: &start,
@@ -143,13 +146,20 @@ fn local_status() -> Result<StatusData, Failure> {
     })
 }
 
-/// The pipe the running host recorded, when it had to take another name than `endpoint`.
+/// Where the host listens now: the pipe it recorded, when it had to take another name than
+/// `base` (S19).
 #[cfg(windows)]
-fn recorded(endpoint: Endpoint, paths: &Paths, me: &Owner) -> Endpoint {
-    match endpoint {
-        Endpoint::Pipe(base) => Endpoint::Pipe(resolve_pipe_name(&base, &paths.run, me)),
-        unix @ Endpoint::Unix(_) => unix,
+fn recorded(base: &Endpoint, paths: &Paths, me: &Owner) -> Endpoint {
+    match base {
+        Endpoint::Pipe(name) => Endpoint::Pipe(resolve_pipe_name(name, &paths.run, me)),
+        Endpoint::Unix(_) => base.clone(),
     }
+}
+
+/// Where the host listens: only a Windows pipe can have another name than `base`.
+#[cfg(not(windows))]
+fn recorded(base: &Endpoint, _paths: &Paths, _me: &Owner) -> Endpoint {
+    base.clone()
 }
 
 /// Connects, says hello and asks for the agents.
@@ -173,16 +183,16 @@ fn ask(link: &Link<'_>) -> Result<StatusData, Failure> {
 /// Connects to the host, starting one when none answers, and says hello.
 fn greet(link: &Link<'_>) -> Result<(HostClient<Conn>, HelloReply), Failure> {
     let conn = connect_or_start(
-        link.endpoint,
+        link.base,
+        link.resolve,
         link.me,
         link.check,
         link.start,
         link.start_wait,
     )
     .map_err(Failure::Connect)?;
-    // A host that stops answering must not hang the command. macOS refuses the timeout once the
-    // other end has closed, and then a read ends at once anyway.
-    let _ = conn.set_read_timeout(Some(link.reply_wait));
+    // A host that stops answering must not hang the command.
+    read_limit_set(conn.set_read_timeout(Some(link.reply_wait)))?;
     let mut client = HostClient::new(conn);
     let hello = HelloArgs {
         proto: PROTO,
@@ -194,6 +204,18 @@ fn greet(link: &Link<'_>) -> Result<(HostClient<Conn>, HelloReply), Failure> {
         Ok(reply) => Ok((client, reply)),
         Err(ClientError::ProtoMismatch { agents, .. }) => Err(Failure::Restart(Some(agents))),
         Err(error) => Err(Failure::Call(error)),
+    }
+}
+
+/// Whether the command goes on after it set how long to wait for the host's answer. macOS
+/// refuses the limit once the other end has closed, and then a read ends at once anyway; any
+/// other failure would leave the answer with no limit, so it ends the command.
+fn read_limit_set(set: io::Result<()>) -> Result<(), Failure> {
+    match set {
+        Err(e) if !(cfg!(target_os = "macos") && e.kind() == ErrorKind::InvalidInput) => Err(
+            Failure::Setup("cannot set how long to wait for the host".to_owned()),
+        ),
+        _ => Ok(()),
     }
 }
 
@@ -264,13 +286,17 @@ fn render(agents: &[AgentRow]) -> String {
         // Writing to a `String` never fails.
         let _ = writeln!(text, "{}", project.as_str());
         for row in agents.iter().filter(|row| row.project == *project) {
+            // No reason, no brackets.
+            let reason = match row.reason.as_str() {
+                "" => String::new(),
+                words => format!(" ({})", out::host_text(words)),
+            };
             let _ = writeln!(
                 text,
-                "  {:<20} {:<8} {} ({})",
+                "  {:<20} {:<8} {}{reason}",
                 row.name.as_str(),
                 status_word(row.status),
                 row.model.as_str(),
-                out::host_text(&row.reason.escape_debug().to_string()),
             );
         }
     }
@@ -361,7 +387,8 @@ mod tests {
                 allowed: vec![std::process::id()],
             };
             ask(&Link {
-                endpoint: &self.endpoint,
+                base: &self.endpoint,
+                resolve: &|| self.endpoint.clone(),
                 me: &me,
                 check: &check,
                 start: &|| Err(io::Error::other("no host is started here")),
@@ -657,15 +684,62 @@ mod tests {
                 FIRST,
                 "one",
                 AgentStatus::Failed,
-                "a\u{1b}[31m\nb\u{85}c\u{202e}",
+                "a\u{1b}[31m\nb\u{85}c\u{9b}\u{202e}",
             ),
             row(FIRST, "two", AgentStatus::Failed, &"x".repeat(500)),
         ];
         let text = render(&rows);
         assert_eq!(text.lines().count(), 3, "{text}");
-        for raw in ['\u{1b}', '\u{85}', '\u{202e}'] {
+        for raw in ['\u{1b}', '\u{85}', '\u{9b}', '\u{202e}'] {
             assert!(!text.contains(raw), "{text:?}");
         }
+        assert!(
+            text.contains(r"(a\u{1b}[31m\nb\u{85}c\u{9b}\u{202e})"),
+            "{text}"
+        );
         assert!(text.contains(&format!("({}…)", "x".repeat(199))), "{text}");
+    }
+
+    #[test]
+    fn pos_a_read_limit_that_is_set_goes_on() {
+        assert!(read_limit_set(Ok(())).is_ok());
+    }
+
+    #[test]
+    fn neg_a_read_limit_that_cannot_be_set_ends_the_command() {
+        let failed = read_limit_set(Err(ErrorKind::PermissionDenied.into()));
+        assert!(
+            matches!(
+                &failed,
+                Err(Failure::Setup(line)) if line == "cannot set how long to wait for the host"
+            ),
+            "{failed:?}"
+        );
+        assert_eq!(failed.map_err(|e| e.exit_code()), Err(exit::RUNTIME));
+        // Only macOS refuses the limit of a connection whose other end has closed.
+        let closed = read_limit_set(Err(ErrorKind::InvalidInput.into()));
+        assert_eq!(closed.is_ok(), cfg!(target_os = "macos"), "{closed:?}");
+    }
+
+    #[test]
+    fn neg_an_empty_reason_prints_no_brackets() {
+        let rows = [row(FIRST, "one", AgentStatus::Working, "")];
+        let text = render(&rows);
+        assert!(!text.contains(['(', ')']), "{text}");
+        let line = text.lines().nth(1).unwrap_or_default();
+        assert!(line.starts_with("  one"), "{text}");
+        assert_eq!(line, line.trim_end(), "{text}");
+    }
+
+    #[test]
+    fn pos_a_reason_keeps_its_quotes() {
+        let rows = [row(
+            FIRST,
+            "one",
+            AgentStatus::Failed,
+            r#"can't read "a.txt""#,
+        )];
+        let text = render(&rows);
+        assert!(text.contains(r#"(can't read "a.txt")"#), "{text}");
     }
 }

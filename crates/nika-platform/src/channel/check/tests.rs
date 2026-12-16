@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     ConnectError, FakeServerCheck, ServerCheck, ServerCheckError, SiblingExeCheck, check_server,
-    connect_checked, connect_or_start, exe_verdict, live_host,
+    connect_checked, connect_or_start, counts_as_not_running, exe_verdict, live_host,
 };
 use crate::channel::{ChannelError, Conn, Endpoint, Listener, ServerPeer};
 #[cfg(unix)]
@@ -99,6 +99,17 @@ impl Place {
             Endpoint::Pipe(_) => unreachable!("a Unix place holds a socket"),
         }
     }
+}
+
+/// [`connect_or_start`] with an endpoint that never changes.
+fn connect_or_start_at(
+    endpoint: &Endpoint,
+    me: &Owner,
+    check: &dyn ServerCheck,
+    start: &dyn Fn() -> io::Result<()>,
+    wait: Duration,
+) -> Result<Conn, ConnectError> {
+    connect_or_start(endpoint, &|| endpoint.clone(), me, check, start, wait)
 }
 
 /// A check that accepts every peer and counts how often it was asked.
@@ -448,7 +459,7 @@ fn pos_connect_or_start_does_not_start_a_host_that_answers() {
         started.set(started.get() + 1);
         Ok(())
     };
-    let conn = connect_or_start(
+    let conn = connect_or_start_at(
         &place.endpoint,
         &me(),
         &allow_this_process(),
@@ -477,7 +488,7 @@ fn pos_connect_or_start_waits_for_a_late_listener() {
         Ok(())
     };
     let began = Instant::now();
-    let conn = connect_or_start(
+    let conn = connect_or_start_at(
         &place.endpoint,
         &me(),
         &allow_this_process(),
@@ -503,8 +514,8 @@ fn neg_connect_or_start_gives_up_after_the_wait() {
     };
     let wait = Duration::from_millis(500);
     let began = Instant::now();
-    let refused =
-        connect_or_start(&place.endpoint, &me(), &allow_this_process(), &start, wait).unwrap_err();
+    let refused = connect_or_start_at(&place.endpoint, &me(), &allow_this_process(), &start, wait)
+        .unwrap_err();
     assert_eq!(refused, ConnectError::NotRunning);
     assert_eq!(started.get(), 1);
     assert!(began.elapsed() >= wait, "{:?}", began.elapsed());
@@ -520,7 +531,7 @@ fn neg_refused_check_never_starts_a_host() {
         Ok(())
     };
     let nobody = FakeServerCheck { allowed: vec![] };
-    let refused = connect_or_start(
+    let refused = connect_or_start_at(
         &place.endpoint,
         &me(),
         &nobody,
@@ -552,7 +563,7 @@ fn neg_a_late_listener_that_fails_the_check_is_refused_and_not_started_again() {
     };
     // Every try after the start goes through the checks too: what binds is not the host.
     let nobody = FakeServerCheck { allowed: vec![] };
-    let refused = connect_or_start(
+    let refused = connect_or_start_at(
         &place.endpoint,
         &me(),
         &nobody,
@@ -580,7 +591,7 @@ fn neg_other_errors_never_start_a_host() {
         started.set(started.get() + 1);
         Ok(())
     };
-    let refused = connect_or_start(
+    let refused = connect_or_start_at(
         &other,
         &me(),
         &allow_this_process(),
@@ -601,7 +612,7 @@ fn neg_a_failed_start_is_returned_at_once() {
         Err(io::Error::from(io::ErrorKind::PermissionDenied))
     };
     // A long wait: an error that were retried would end as `NotRunning` after it.
-    let refused = connect_or_start(
+    let refused = connect_or_start_at(
         &place.endpoint,
         &me(),
         &allow_this_process(),
@@ -614,6 +625,153 @@ fn neg_a_failed_start_is_returned_at_once() {
         ConnectError::Channel(ChannelError::Io(io::ErrorKind::PermissionDenied))
     );
     assert_eq!(started.get(), 1);
+}
+
+#[test]
+fn pos_connect_or_start_asks_for_the_endpoint_again_after_the_start() {
+    // The host that is started may listen under a name the client learns only then (S19).
+    let dead = Place::new();
+    let live = Place::new();
+    let listener = RefCell::new(None);
+    let resolve = || {
+        if listener.borrow().is_some() {
+            live.endpoint.clone()
+        } else {
+            dead.endpoint.clone()
+        }
+    };
+    let start = || {
+        *listener.borrow_mut() = Some(Listener::bind(&live.endpoint).unwrap());
+        Ok(())
+    };
+    let conn = connect_or_start(
+        &dead.endpoint,
+        &resolve,
+        &me(),
+        &allow_this_process(),
+        &start,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    drop(conn);
+}
+
+/// The base pipe name, a suffixed one and a socket, for the verdicts on a failed try.
+fn endpoints() -> (Endpoint, Endpoint, Endpoint) {
+    (
+        Endpoint::Pipe(r"\\.\pipe\nika-test-base".to_owned()),
+        Endpoint::Pipe(r"\\.\pipe\nika-test-base-0123456789abcdef".to_owned()),
+        Endpoint::Unix(PathBuf::from("host.sock")),
+    )
+}
+
+#[test]
+fn pos_no_listener_and_a_foreign_pipe_at_the_base_name_count_as_not_running() {
+    let (base, suffixed, socket) = endpoints();
+    for (endpoint, base) in [(&base, &base), (&suffixed, &base), (&socket, &socket)] {
+        assert!(counts_as_not_running(
+            &ConnectError::NotRunning,
+            endpoint,
+            base
+        ));
+    }
+    for error in foreign_holder() {
+        assert!(counts_as_not_running(&error, &base, &base), "{error:?}");
+    }
+}
+
+/// What a try gives when another user holds the name: the other owner, or, when that user's
+/// pipe lets nobody look, a refused read of its process or a refused open.
+fn foreign_holder() -> [ConnectError; 3] {
+    [
+        ConnectError::NotNika(ServerCheckError::ForeignOwner),
+        ConnectError::Channel(ChannelError::Peer(io::ErrorKind::PermissionDenied)),
+        ConnectError::Channel(ChannelError::Io(io::ErrorKind::PermissionDenied)),
+    ]
+}
+
+#[test]
+fn neg_every_other_failure_stays_a_refusal() {
+    let (base, suffixed, socket) = endpoints();
+    // Another user's pipe at a name the host itself recorded, and another user's socket.
+    for error in foreign_holder() {
+        assert!(
+            !counts_as_not_running(&error, &suffixed, &base),
+            "{error:?}"
+        );
+        assert!(
+            !counts_as_not_running(&error, &socket, &socket),
+            "{error:?}"
+        );
+    }
+    // Another program (an older nika among them), a server that cannot be read and a pipe that
+    // stays busy, anywhere.
+    for error in [
+        ConnectError::NotNika(ServerCheckError::NotNika { exe: None }),
+        ConnectError::NotNika(ServerCheckError::Unreadable),
+        ConnectError::Channel(ChannelError::Peer(io::ErrorKind::TimedOut)),
+        ConnectError::Channel(ChannelError::Io(io::ErrorKind::TimedOut)),
+        ConnectError::Channel(ChannelError::Unsupported),
+    ] {
+        for endpoint in [&base, &suffixed] {
+            assert!(!counts_as_not_running(&error, endpoint, &base), "{error:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_a_foreign_socket_is_refused_and_starts_no_host() {
+    let place = Place::new();
+    let _listener = Listener::bind(&place.endpoint).unwrap();
+    let started = Cell::new(0_u32);
+    let start = || {
+        started.set(started.get() + 1);
+        Ok(())
+    };
+    let refused = connect_or_start_at(
+        &place.endpoint,
+        &other_owner(),
+        &allow_this_process(),
+        &start,
+        Duration::from_secs(5),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused,
+        ConnectError::NotNika(ServerCheckError::ForeignOwner)
+    );
+    assert_eq!(started.get(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn pos_a_foreign_pipe_at_the_base_name_starts_a_host_and_is_not_checked_further() {
+    let place = Place::new();
+    let listener = Listener::bind(&place.endpoint).unwrap();
+    // The other user's server takes every client, so each try finds its pipe free.
+    thread::spawn(move || {
+        loop {
+            drop(listener.accept());
+        }
+    });
+    let check = Recorder::default();
+    let started = Cell::new(0_u32);
+    let start = || {
+        started.set(started.get() + 1);
+        Ok(())
+    };
+    let refused = connect_or_start_at(
+        &place.endpoint,
+        &other_owner(),
+        &check,
+        &start,
+        Duration::from_millis(300),
+    )
+    .unwrap_err();
+    assert_eq!(refused, ConnectError::NotRunning);
+    assert_eq!(started.get(), 1);
+    assert_eq!(check.asked(), 0);
 }
 
 #[test]

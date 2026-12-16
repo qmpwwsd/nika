@@ -8,8 +8,12 @@
 pub(super) use self::os::{executable, start_time};
 
 /// The start time in microseconds since the Unix epoch, from the seconds and microseconds the
-/// kernel reports. `None` when the result does not fit a `u64`.
+/// kernel reports. `None` when the result does not fit a `u64`, or when `micros` is a second or
+/// more, which no valid `timeval` holds.
 pub(super) fn micros_since_epoch(seconds: u64, micros: u64) -> Option<u64> {
+    if micros >= 1_000_000 {
+        return None;
+    }
     seconds.checked_mul(1_000_000)?.checked_add(micros)
 }
 
@@ -158,10 +162,18 @@ mod tests {
     }
 
     #[test]
+    fn neg_microseconds_of_a_second_or_more_are_no_time() {
+        assert_eq!(micros_since_epoch(1, 999_999), Some(1_999_999));
+        assert_eq!(micros_since_epoch(1, 1_000_000), None);
+        assert_eq!(micros_since_epoch(0, u64::MAX), None);
+    }
+
+    #[test]
     fn neg_overflow_is_none_and_never_a_panic() {
         assert_eq!(micros_since_epoch(u64::MAX, 0), None);
         assert_eq!(micros_since_epoch(u64::MAX / 1_000_000 + 1, 0), None);
         assert_eq!(micros_since_epoch(u64::MAX / 1_000_000, u64::MAX), None);
-        assert_eq!(micros_since_epoch(0, u64::MAX), Some(u64::MAX));
+        // The seconds fit on their own; adding the microseconds is what overflows.
+        assert_eq!(micros_since_epoch(u64::MAX / 1_000_000, 999_999), None);
     }
 }

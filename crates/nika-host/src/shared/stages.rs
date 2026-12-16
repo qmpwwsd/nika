@@ -5,18 +5,11 @@ use std::sync::Arc;
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::ops::OpName;
-use nika_kernel::proto::{Proto, Request, check_major};
+use nika_kernel::proto::{PROTO_REASON, Proto, REQUEST_VERSION, Request, check_major};
 use serde_json::{Value, from_slice, from_value, json};
 
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::{RequestCtx, Stage, StageResult, refusal};
-
-/// The one shape version of a request this host speaks.
-const REQUEST_VERSION: u8 = 1;
-
-/// The `reason` of the refusal that answers a `hello` of another major protocol; the client reads
-/// it to tell this refusal from any other.
-const PROTO_REASON: &str = "proto";
 
 /// Reads the frame as a request and finds its op.
 ///

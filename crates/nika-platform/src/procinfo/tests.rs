@@ -6,7 +6,7 @@
 //! sleeps: the parent waits for the ready line, and ends the child by closing the pipe.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use super::{ProcError, executable, own_exe_realpath, start_time};
@@ -19,15 +19,12 @@ const READY: &str = "procinfo-helper-ready";
 /// The helper child's entry point. Started by [`Helper::start`] only.
 #[test]
 #[ignore = "helper process of the procinfo tests, started by them with NIKA_PROCINFO_HELPER set"]
-#[allow(
-    clippy::print_stdout,
-    reason = "the ready line is how the parent knows this helper is blocking"
-)]
 fn helper_blocks_until_stdin_closes() {
     if std::env::var_os(HELPER_VAR).is_none() {
         return;
     }
-    println!("{READY}");
+    // The ready line is how the parent knows this helper is blocking.
+    writeln!(std::io::stdout(), "{READY}").unwrap();
     // Blocks until the parent closes its end of the pipe.
     let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
 }

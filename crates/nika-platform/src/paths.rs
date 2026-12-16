@@ -4,7 +4,8 @@
 //! config folder is `${NIKA_CONFIG_DIR || XDG_CONFIG_HOME || <home>/.config}/nika` and the state
 //! folder `${XDG_STATE_HOME || <home>/.local/state}/nika`, on every OS. An environment value that
 //! is empty or not an absolute path counts as unset. The functions here compute names and make no
-//! change on disk; Task 6's checks create and verify the folders.
+//! change on disk; [`ensure_private_dir`](crate::private_fs::ensure_private_dir) creates and
+//! verifies the folders.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -160,7 +161,8 @@ impl SocketFallback {
 /// The fallback is used only when it is an absolute folder with no `..` part outside the shared
 /// folders (`/tmp`, `/private/tmp`, `/var/tmp`, `/private/var/tmp`, `/dev/shm`, compared by
 /// whole path parts): a runtime folder that fails this counts as none. The state folder is not
-/// checked against them: the user may have set it there, and Task 6 checks its owner and mode.
+/// checked against them: the user may have set it there, and
+/// [`ensure_private_dir`](crate::private_fs::ensure_private_dir) checks its owner and mode.
 ///
 /// # Errors
 ///
@@ -554,7 +556,7 @@ mod tests {
 
         #[test]
         fn pos_a_user_set_state_under_tmp_is_not_refused_here() {
-            // Task 6 checks the owner and mode of a state folder the user chose.
+            // `ensure_private_dir` checks the owner and mode of a state folder the user chose.
             let p = paths_with_run(PathBuf::from("/tmp/n1/run"));
             assert_eq!(
                 unix_socket_path(&p, &NONE).unwrap(),
@@ -844,7 +846,7 @@ mod tests {
             buf.len() + 1
         });
         assert_eq!(got, None);
-        assert!(calls <= 4, "{calls}");
+        assert_eq!(calls, CONFSTR_ATTEMPTS);
     }
 
     #[cfg(target_os = "macos")]
@@ -853,13 +855,7 @@ mod tests {
         // `detect` reads the OS (confstr), not the process environment.
         let dir = SocketFallback::detect().runtime_dir.unwrap();
         assert!(dir.is_absolute(), "{dir:?}");
-        for tmp in [
-            "/tmp",
-            "/private/tmp",
-            "/var/tmp",
-            "/private/var/tmp",
-            "/dev/shm",
-        ] {
+        for tmp in SHARED_TMP {
             assert!(!dir.starts_with(tmp), "{dir:?}");
         }
         assert!(bytes_of(&dir) + "/nika/host.sock".len() <= MAX_SOCKET_PATH_BYTES);
