@@ -135,7 +135,8 @@ impl Drop for Open {
     }
 }
 
-/// Reads frames from `conn` and answers them until the connection ends.
+/// Reads frames from `conn` and answers them until the connection ends, or until it has answered
+/// a `shutdown` that was allowed.
 ///
 /// A frame error ends it, whatever the error: after a short or failed read the stream is in the
 /// middle of a frame and is not read on, and a frame over the limit is not answered.
