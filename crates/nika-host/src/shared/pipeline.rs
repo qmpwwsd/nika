@@ -6,8 +6,12 @@
 //! by `read_frame`.
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
+use nika_kernel::ids::{AgentName, ProjectKey};
 use nika_kernel::ops::OpName;
+use nika_kernel::proc::ProcStart;
 use nika_kernel::proto::{Answer, ClientKind, Request};
+#[cfg(windows)]
+use nika_platform::procinfo::ProcessHandle;
 
 use crate::shared::caller::Caller;
 use crate::shared::optable::OpTable;
@@ -15,31 +19,42 @@ use crate::shared::optable::OpTable;
 /// What the pipeline knows about the connection a request came in on.
 pub(crate) struct ConnInfo {
     /// The process id of the client.
-    #[allow(
-        dead_code,
-        reason = "E1.3's identity stage resolves the caller from the client's process"
-    )]
     pub(crate) peer_pid: u32,
+    /// When the connection was accepted, on the clock of the process start times.
+    pub(crate) at: ProcStart,
+    /// The client's process, held open for as long as the connection is: while it is, Windows
+    /// gives the client's id to no other process. Nothing reads it.
+    #[cfg(windows)]
+    pub(crate) _process: ProcessHandle,
+}
+
+#[cfg(test)]
+impl ConnInfo {
+    /// A connection of the test's own process, accepted now.
+    pub(crate) fn test() -> Self {
+        Self {
+            peer_pid: std::process::id(),
+            at: nika_platform::procinfo::clock_now(),
+            #[cfg(windows)]
+            _process: ProcessHandle::open(std::process::id()).unwrap(),
+        }
+    }
 }
 
 /// One connection's state, and the request being run through the pipeline.
 ///
-/// It lives as long as the connection: the caller and the client kind stay from `hello` to the
-/// end, and [`begin`](Self::begin) clears the rest for each new frame.
+/// It lives as long as the connection: who `hello` made it stays to the end, and
+/// [`begin`](Self::begin) clears the rest for each new frame.
 pub(crate) struct RequestCtx {
     /// The connection.
-    #[allow(
-        dead_code,
-        reason = "E1.3's identity stage resolves the caller from the connection's peer"
-    )]
     pub(crate) conn: ConnInfo,
     /// Who the connection is, once `hello` has been accepted.
     pub(crate) caller: Option<Caller>,
+    /// The project and the name of the agent the caller is, or is the hook of; `None` for any
+    /// other caller.
+    pub(crate) label: Option<(ProjectKey, AgentName)>,
     /// What kind of program said `hello`.
-    #[allow(
-        dead_code,
-        reason = "E1.3's role cap reads the client kind; E1.2 only records it"
-    )]
+    #[allow(dead_code, reason = "recorded at `hello`; no stage or op reads it yet")]
     pub(crate) client: Option<ClientKind>,
     /// The bytes of the frame being run.
     pub(crate) frame: Vec<u8>,
@@ -57,6 +72,7 @@ impl RequestCtx {
         Self {
             conn,
             caller: None,
+            label: None,
             client: None,
             frame: Vec::new(),
             id: 0,
@@ -153,6 +169,7 @@ impl Pipeline {
         let refused = matches!(outcome.answer(), Answer::Err { .. });
         if refused && !had_caller && ctx.op == Some(OpName::Hello) {
             ctx.caller = None;
+            ctx.label = None;
             ctx.client = None;
         }
         outcome
@@ -224,6 +241,7 @@ mod tests {
                 Act::Pass => StageResult::Continue,
                 Act::SetCaller => {
                     ctx.caller = Some(Caller::User);
+                    ctx.label = Some(label());
                     ctx.client = Some(ClientKind::Cli);
                     StageResult::Continue
                 }
@@ -231,6 +249,13 @@ mod tests {
                 Act::Close(code) => StageResult::RejectAndClose(refusal(code)),
             }
         }
+    }
+
+    fn label() -> (ProjectKey, AgentName) {
+        (
+            ProjectKey::parse("2222222222222222").unwrap(),
+            AgentName::parse("demo").unwrap(),
+        )
     }
 
     fn pipeline(acts: &[(&'static str, Act)]) -> (Pipeline, Log) {
@@ -267,7 +292,7 @@ mod tests {
     }
 
     fn ctx(op: Option<OpName>, id: u32) -> RequestCtx {
-        let mut ctx = RequestCtx::new(ConnInfo { peer_pid: 1 });
+        let mut ctx = RequestCtx::new(ConnInfo::test());
         ctx.begin(Vec::new());
         ctx.op = op;
         ctx.id = id;
@@ -390,6 +415,7 @@ mod tests {
             PipelineOutcome::Answer(Answer::Err { .. })
         ));
         assert_eq!((ctx.caller, ctx.client), (None, None));
+        assert_eq!(ctx.label, None);
     }
 
     #[test]
@@ -422,12 +448,14 @@ mod tests {
     fn pos_begin_drops_the_last_request_and_keeps_the_connection() {
         let mut ctx = ctx(Some(OpName::Ping), 8);
         ctx.caller = Some(Caller::User);
+        ctx.label = Some(label());
         ctx.client = Some(ClientKind::Cli);
         ctx.req = Some(Request::new(8, "ping", json!({})));
         ctx.begin(b"next".to_vec());
         assert_eq!(ctx.frame, b"next");
         assert_eq!((ctx.id, ctx.req, ctx.op), (0, None, None));
         assert_eq!(ctx.caller, Some(Caller::User));
+        assert_eq!(ctx.label, Some(label()));
         assert_eq!(ctx.client, Some(ClientKind::Cli));
     }
 }

@@ -1,0 +1,552 @@
+//! Tests of the OS adapter. The ones with real processes run on the OS they are built for: macOS
+//! locally, Linux and Windows in CI. The walk over a fake reader and the choice among jobs run
+//! everywhere.
+//!
+//! A helper is this test binary run again on [`helper_runs_a_role`], which takes its role from
+//! the environment. No test sleeps: a helper says when it is ready, and blocks on its stdin
+//! until the test closes the pipe.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::io::{BufRead, BufReader, Write};
+#[cfg(windows)]
+use std::os::windows::io::AsHandle;
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+#[cfg(windows)]
+use std::sync::Arc;
+
+use nika_kernel::ids::AgentId;
+use nika_kernel::proc::ProcStart;
+use nika_kernel::proto::ClientKind;
+use nika_platform::channel::{Accepted, Conn, Endpoint, Listener};
+use nika_platform::procinfo::{self, ProcError};
+#[cfg(windows)]
+use nika_platform::procinfo::{JobHandle, ProcessHandle};
+#[cfg(windows)]
+use nika_platform::rand::random_bytes;
+use nika_platform::testing::TempDir;
+#[cfg(unix)]
+use nika_platform::{private_fs::ensure_private_dir, user::current_owner};
+
+use super::{OsPeerIdentity, job_chain, job_facts, parents_of, peer_chain};
+use crate::features::sessions::domain::identity::{
+    AcceptedView, AgentRoot, ChainResult, IdentityError, NoAgents, PeerFacts, PeerIdentity,
+    resolve_caller,
+};
+use crate::shared::caller::Caller;
+
+/// Set only by the tests that start a helper, so a plain `--ignored` run does nothing.
+const ROLE_VAR: &str = "NIKA_PEER_HELPER";
+/// Where a helper connects.
+const ENDPOINT_VAR: &str = "NIKA_PEER_ENDPOINT";
+/// What a helper writes before what it says, so it is told apart from libtest's own lines.
+const SAY: &str = "peer-helper: ";
+
+/// The helper process's entry point. Started by [`helper_command`] only.
+#[test]
+#[ignore = "helper process of the peer tests, started by them with NIKA_PEER_HELPER set"]
+fn helper_runs_a_role() {
+    let Some(role) = std::env::var_os(ROLE_VAR) else {
+        return;
+    };
+    let endpoint = std::env::var_os(ENDPOINT_VAR).unwrap();
+    match role.to_str() {
+        // Stays until its stdin closes.
+        Some("wait") => {
+            say("ready");
+            until_stdin_closes();
+        }
+        // Connects, says its process id, and stays until its stdin closes.
+        Some("connect") => {
+            #[cfg(unix)]
+            let endpoint = Endpoint::Unix(endpoint.into());
+            #[cfg(windows)]
+            let endpoint = Endpoint::Pipe(endpoint.into_string().unwrap());
+            let _conn = Conn::connect(&endpoint).unwrap();
+            say(&format!("connected {}", std::process::id()));
+            until_stdin_closes();
+        }
+        // Waits to be told "go", then starts a "connect" helper that shares its pipes.
+        Some("parent") => {
+            say("ready");
+            let mut go = String::new();
+            std::io::stdin().read_line(&mut go).unwrap();
+            assert_eq!(go.trim_end(), "go");
+            let mut child = helper_command("connect", &endpoint).spawn().unwrap();
+            assert!(child.wait().unwrap().success());
+        }
+        _ => panic!("unknown role {role:?}"),
+    }
+}
+
+fn say(what: &str) {
+    writeln!(std::io::stdout(), "{SAY}{what}").unwrap();
+}
+
+fn until_stdin_closes() {
+    let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+}
+
+/// A helper of the role `role`, with no environment but what it needs. Its pipes are this
+/// process's unless the caller sets them.
+fn helper_command(role: &str, endpoint: &OsStr) -> Command {
+    // `nika_host::features::…` becomes `features::…`, the name libtest knows.
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let name = format!("{module}::helper_runs_a_role");
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--ignored", "--exact", &name, "--nocapture"])
+        .env_clear()
+        .env(ROLE_VAR, role)
+        .env(ENDPOINT_VAR, endpoint);
+    // A Windows process started with no environment at all may fail to load its libraries.
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
+    command
+}
+
+/// A test's own place to listen: a folder of its own with a socket in it (Unix), or a pipe name
+/// of its own (Windows).
+struct Place {
+    _tmp: TempDir,
+    endpoint: Endpoint,
+    /// The endpoint as a helper reads it from its environment.
+    text: OsString,
+}
+
+impl Place {
+    fn new() -> Self {
+        let tmp = TempDir::new().unwrap();
+        #[cfg(unix)]
+        let (endpoint, text) = {
+            let run = tmp.path().join("run");
+            ensure_private_dir(&run, &current_owner().unwrap()).unwrap();
+            let socket = run.join("host.sock");
+            (Endpoint::Unix(socket.clone()), socket.into_os_string())
+        };
+        #[cfg(windows)]
+        let (endpoint, text) = {
+            let random = u64::from_be_bytes(random_bytes::<8>().unwrap());
+            let name = format!(r"\\.\pipe\nika-test-{random:016x}");
+            (Endpoint::Pipe(name.clone()), OsString::from(name))
+        };
+        Self {
+            _tmp: tmp,
+            endpoint,
+            text,
+        }
+    }
+}
+
+/// A helper process and the pipes to it. Dropping it closes its stdin and waits for it, so no
+/// failure leaves one behind.
+struct Helper {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl Helper {
+    fn start(role: &str, place: &Place) -> Self {
+        let mut child = helper_command(role, &place.text)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        Self {
+            child,
+            stdin,
+            stdout,
+        }
+    }
+
+    /// Waits until the helper, or one it started, says `word`, and gives what follows it.
+    fn heard(&mut self, word: &str) -> String {
+        let mut seen = String::new();
+        loop {
+            let mut line = String::new();
+            let read = self.stdout.read_line(&mut line).unwrap();
+            assert!(
+                read > 0,
+                "the helper ended before it said {word:?}; its output: {seen:?}"
+            );
+            let said = line
+                .split_once(SAY)
+                .and_then(|(_, said)| said.trim_end().strip_prefix(word));
+            if let Some(rest) = said {
+                return rest.trim().to_owned();
+            }
+            seen.push_str(&line);
+        }
+    }
+
+    fn tell(&mut self, line: &str) {
+        writeln!(self.stdin.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Lets the helper end and waits for it.
+    fn finish(&mut self) {
+        self.stdin = None;
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        self.stdin = None;
+        let _ = self.child.wait();
+    }
+}
+
+/// Who the rule says a `cli` client with these facts is.
+fn caller(facts: &PeerFacts) -> Result<Caller, IdentityError> {
+    resolve_caller(
+        facts,
+        ClientKind::Cli,
+        None,
+        Some(Path::new("/nika-app")),
+        &NoAgents,
+    )
+}
+
+/// What the adapter says of the client of `accepted`, as the host asks it.
+fn facts_of(identity: &OsPeerIdentity, accepted: &Accepted, roots: &[AgentRoot]) -> PeerFacts {
+    let view = AcceptedView {
+        pid: accepted.peer.pid,
+        at: accepted.at,
+    };
+    identity.facts(&view, roots)
+}
+
+fn agent(digit: &str, pid: u32, start: ProcStart) -> AgentRoot {
+    AgentRoot {
+        id: AgentId::parse(&digit.repeat(16)).unwrap(),
+        pid,
+        start,
+    }
+}
+
+/// The root of an agent whose first process is `pid`. Its start comes from the reader and the
+/// clock the walk uses (`start_time` reads what `parent_and_start` reads), as E1.4 must.
+fn root_of(pid: u32) -> AgentRoot {
+    agent("1", pid, procinfo::start_time(pid).unwrap())
+}
+
+/// Puts `process` in the job of the agent `root`, as the PTY adapter does.
+#[cfg(windows)]
+fn enter_a_job(identity: &OsPeerIdentity, root: &AgentRoot, process: &Helper) {
+    let job = JobHandle::create().unwrap();
+    let handle = ProcessHandle::duplicate(process.child.as_handle()).unwrap();
+    job.assign(&handle).unwrap();
+    identity.jobs().insert(root.id.clone(), Arc::new(job));
+}
+
+#[test]
+fn pos_this_process_is_alive_with_a_root_chain() {
+    let place = Place::new();
+    let listener = Listener::bind(&place.endpoint).unwrap();
+    let _client = Conn::connect(&place.endpoint).unwrap();
+    let accepted = listener.accept().unwrap();
+    let me = std::process::id();
+
+    let found = facts_of(&OsPeerIdentity::default(), &accepted, &[]);
+
+    assert_eq!(found.pid, me);
+    assert!(found.alive, "{found:?}");
+    assert_eq!(found.start, procinfo::start_time(me).ok());
+    assert_eq!(found.accepted_at, accepted.at);
+    assert!(found.start.unwrap() <= found.accepted_at, "{found:?}");
+    assert_eq!(found.chain, ChainResult::Root);
+    assert!(!found.outside_claude);
+    assert_eq!(found.exe, procinfo::own_exe_realpath().ok());
+    assert_eq!(caller(&found), Ok(Caller::User));
+}
+
+#[test]
+fn pos_a_grandchild_maps_to_its_agent_root() {
+    let place = Place::new();
+    let listener = Listener::bind(&place.endpoint).unwrap();
+    let identity = OsPeerIdentity::default();
+    // The agent's first process. It starts its child only when told, so that on Windows it is
+    // in the agent's job first and the child is born into it. Its root's start comes from the
+    // same reader and clock as the walk's starts (`root_of`), or the two would never match.
+    let mut first = Helper::start("parent", &place);
+    first.heard("ready");
+    let root = root_of(first.pid());
+    #[cfg(windows)]
+    enter_a_job(&identity, &root, &first);
+    first.tell("go");
+    let grandchild: u32 = first.heard("connected").parse().unwrap();
+    let accepted = listener.accept().unwrap();
+    assert_eq!(accepted.peer.pid, grandchild);
+    assert_ne!(grandchild, first.pid());
+
+    let found = facts_of(&identity, &accepted, std::slice::from_ref(&root));
+
+    assert!(found.alive, "{found:?}");
+    assert_eq!(found.chain, ChainResult::Agent(root.id));
+}
+
+#[test]
+fn neg_connect_then_exit_is_not_alive() {
+    let place = Place::new();
+    let listener = Listener::bind(&place.endpoint).unwrap();
+    let mut client = Helper::start("connect", &place);
+    client.heard("connected");
+    let accepted = listener.accept().unwrap();
+    client.finish();
+
+    // On Windows `accepted.process` keeps the id from another process; on Unix a reuse in this
+    // moment is not expected.
+    let found = facts_of(&OsPeerIdentity::default(), &accepted, &[]);
+
+    assert!(!found.alive, "{found:?}");
+    assert_eq!(found.start, None);
+    assert_eq!(found.exe, None);
+    assert_eq!(found.chain, ChainResult::Unresolved);
+    assert_eq!(caller(&found), Err(IdentityError::Forbidden));
+}
+
+#[test]
+fn neg_unrelated_process_is_not_mapped_to_a_root() {
+    let place = Place::new();
+    let listener = Listener::bind(&place.endpoint).unwrap();
+    let identity = OsPeerIdentity::default();
+    // An agent's process that is no parent of the client.
+    let mut other = Helper::start("wait", &place);
+    other.heard("ready");
+    let root = root_of(other.pid());
+    #[cfg(windows)]
+    enter_a_job(&identity, &root, &other);
+    let mut client = Helper::start("connect", &place);
+    client.heard("connected");
+    let accepted = listener.accept().unwrap();
+
+    let found = facts_of(&identity, &accepted, std::slice::from_ref(&root));
+
+    assert!(found.alive, "{found:?}");
+    assert_eq!(found.chain, ChainResult::Root);
+}
+
+/// A reader over (process, parent, start) rows that counts each process's reads.
+struct Table {
+    rows: Vec<(u32, u32, u64)>,
+    reads: RefCell<HashMap<u32, usize>>,
+}
+
+impl Table {
+    fn new(rows: &[(u32, u32, u64)]) -> Self {
+        Self {
+            rows: rows.to_vec(),
+            reads: RefCell::default(),
+        }
+    }
+
+    fn read(&self, pid: u32) -> Result<(u32, ProcStart), ProcError> {
+        *self.reads.borrow_mut().entry(pid).or_default() += 1;
+        self.rows
+            .iter()
+            .find(|(known, ..)| *known == pid)
+            .map(|&(_, parent, start)| (parent, ProcStart(start)))
+            .ok_or(ProcError::Gone)
+    }
+}
+
+/// 900 is a child of 800, a child of 700, a child of pid 1.
+const LINE: [(u32, u32, u64); 3] = [(900, 800, 30), (800, 700, 20), (700, 1, 10)];
+
+#[test]
+fn pos_each_process_is_read_once_per_walk() {
+    let to_an_agent = vec![agent("1", 700, ProcStart(10))];
+    let id = to_an_agent[0].id.clone();
+    for (roots, end) in [
+        (to_an_agent, ChainResult::Agent(id)),
+        // To the top: pid 1 is not read.
+        (Vec::new(), ChainResult::Root),
+    ] {
+        let table = Table::new(&LINE);
+        let walked = peer_chain(900, &|pid| table.read(pid), &roots);
+        assert_eq!(walked, (Some(ProcStart(30)), end));
+        let once = HashMap::from([(900, 1), (800, 1), (700, 1)]);
+        assert_eq!(table.reads.into_inner(), once);
+    }
+}
+
+#[test]
+fn pos_a_client_that_is_the_agents_first_process_is_that_agent() {
+    // No walk is needed: the client's own id and start are the root's. Not the user.
+    let roots = [agent("1", 700, ProcStart(10))];
+    let table = Table::new(&LINE);
+    assert_eq!(
+        peer_chain(700, &|pid| table.read(pid), &roots),
+        (Some(ProcStart(10)), ChainResult::Agent(roots[0].id.clone()))
+    );
+}
+
+#[test]
+fn neg_a_process_that_changes_between_reads_is_not_followed() {
+    // The id 800 is reused after its first read: a second read of it would say that its parent
+    // is the agent's process. The walk keeps to the one read, so it never sees that.
+    let reads = RefCell::new(0);
+    let read = |pid: u32| match pid {
+        900 => Ok((800, ProcStart(30))),
+        800 => {
+            *reads.borrow_mut() += 1;
+            if *reads.borrow() == 1 {
+                Ok((1, ProcStart(20)))
+            } else {
+                Ok((700, ProcStart(25)))
+            }
+        }
+        700 => Ok((1, ProcStart(10))),
+        _ => Err(ProcError::Gone),
+    };
+    let walked = peer_chain(900, &read, &[agent("1", 700, ProcStart(10))]);
+    assert_eq!(walked, (Some(ProcStart(30)), ChainResult::Root));
+}
+
+#[test]
+fn neg_a_parent_younger_than_the_client_is_unresolved() {
+    // 800 started after its child: the parent's id belongs to a newer process now.
+    let table = Table::new(&[(900, 800, 30), (800, 700, 31), (700, 1, 10)]);
+    let walked = peer_chain(
+        900,
+        &|pid| table.read(pid),
+        &[agent("1", 700, ProcStart(10))],
+    );
+    assert_eq!(walked, (Some(ProcStart(30)), ChainResult::Unresolved));
+}
+
+#[test]
+fn neg_a_process_that_cannot_be_read_leaves_the_walk_unresolved() {
+    let table = Table::new(&[(900, 800, 30)]);
+    // Its parent cannot be read: the client's own start is still known.
+    assert_eq!(
+        peer_chain(900, &|pid| table.read(pid), &[]),
+        (Some(ProcStart(30)), ChainResult::Unresolved)
+    );
+    // The client cannot be read at all.
+    assert_eq!(
+        peer_chain(901, &|pid| table.read(pid), &[]),
+        (None, ChainResult::Unresolved)
+    );
+}
+
+#[test]
+fn neg_the_parent_of_a_process_the_walk_did_not_reach_is_not_given() {
+    let table = Table::new(&LINE);
+    let read = |pid| table.read(pid);
+    let parents = parents_of(900, 800, &read);
+    // 900 is the process whose parent is known: not 700, which was not read at all.
+    assert_eq!(parents(700), Err(()));
+    assert_eq!(parents(900), Ok((800, ProcStart(20))));
+    // The walk is at 800 now.
+    assert_eq!(parents(900), Err(()));
+    assert_eq!(parents(800), Ok((700, ProcStart(10))));
+}
+
+#[test]
+fn pos_a_client_that_stays_keeps_what_its_job_said() {
+    let agent = ChainResult::Agent(AgentId::from_bytes([0x11; 8]));
+    assert_eq!(
+        job_facts(|| agent.clone(), || Ok(ProcStart(30))),
+        (Some(ProcStart(30)), agent.clone())
+    );
+}
+
+#[test]
+fn neg_a_client_that_exits_between_the_two_reads_is_not_alive() {
+    // The client exits right after the first of the two reads, whichever that is. An exited
+    // process may be in no job any more: asked then, the jobs say it is nobody's.
+    let exited = Cell::new(false);
+    let found = job_facts(
+        || {
+            if exited.replace(true) {
+                ChainResult::Root
+            } else {
+                ChainResult::Agent(AgentId::from_bytes([0x11; 8]))
+            }
+        },
+        || {
+            if exited.replace(true) {
+                Err(ProcError::Gone)
+            } else {
+                Ok(ProcStart(30))
+            }
+        },
+    );
+    // Never alive and outside every job, which would be the user.
+    assert_eq!(found, (None, ChainResult::Unresolved));
+}
+
+/// A member of an agent's job that has exited, its handle still held so its id is not reused.
+/// Windows only, so only CI runs it.
+#[cfg(windows)]
+#[test]
+fn neg_a_job_member_that_exited_is_never_the_user() {
+    let place = Place::new();
+    let listener = Listener::bind(&place.endpoint).unwrap();
+    let identity = OsPeerIdentity::default();
+    let mut client = Helper::start("connect", &place);
+    let root = agent("1", client.pid(), ProcStart(0));
+    enter_a_job(&identity, &root, &client);
+    client.heard("connected");
+    let accepted = listener.accept().unwrap();
+    let _held = ProcessHandle::duplicate(client.child.as_handle()).unwrap();
+    client.finish();
+
+    let found = facts_of(&identity, &accepted, std::slice::from_ref(&root));
+
+    assert!(!found.alive, "{found:?}");
+    assert_eq!(caller(&found), Err(IdentityError::Forbidden));
+}
+
+/// Two agents, whose processes are 700 and 800.
+fn two_agents() -> [AgentRoot; 2] {
+    [
+        agent("1", 700, ProcStart(10)),
+        agent("2", 800, ProcStart(20)),
+    ]
+}
+
+#[test]
+fn pos_a_client_is_the_agent_whose_job_holds_it() {
+    let roots = two_agents();
+    for root in &roots {
+        assert_eq!(
+            job_chain(&roots, &|asked| Some(asked.pid == root.pid)),
+            ChainResult::Agent(root.id.clone())
+        );
+    }
+    assert_eq!(job_chain(&roots, &|_| Some(false)), ChainResult::Root);
+    assert_eq!(job_chain(&[], &|_| None), ChainResult::Root);
+}
+
+#[test]
+fn neg_a_job_that_cannot_be_asked_or_two_jobs_leave_it_unresolved() {
+    let roots = two_agents();
+    // An agent with no job, or one the OS does not answer for: the client may be in it, also
+    // when another agent's job holds the client or none does.
+    for other in [false, true] {
+        for unknown in [700, 800] {
+            assert_eq!(
+                job_chain(&roots, &|asked| (asked.pid != unknown).then_some(other)),
+                ChainResult::Unresolved,
+                "{unknown} {other}"
+            );
+        }
+    }
+    // In two agents' jobs: either could be its agent.
+    assert_eq!(job_chain(&roots, &|_| Some(true)), ChainResult::Unresolved);
+}

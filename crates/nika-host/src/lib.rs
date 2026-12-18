@@ -8,6 +8,7 @@ mod shared;
 use std::convert::Infallible;
 use std::fmt;
 use std::io;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use nika_kernel::proto::Proto;
@@ -31,12 +32,26 @@ pub struct HostConfig {
     /// The protocol the host announces in `hello` and in `host.json`. Only tests give another
     /// than [`PROTO`](nika_kernel::proto::PROTO).
     pub proto: Proto,
+    /// The program a client has to run to be the verified app, as a real path:
+    /// [`default_app_exe`], which only tests replace. `None` when no app is installed, and then no
+    /// client is the verified app.
+    pub app_exe: Option<PathBuf>,
+}
+
+/// The desktop app that belongs to this program: the real path of `nika-app` (`nika-app.exe` on
+/// Windows) in the folder of the program's own real path.
+///
+/// `None` when no such file resolves, as in an install of the command line alone, or when the
+/// program's own path cannot be read.
+#[must_use]
+pub fn default_app_exe() -> Option<PathBuf> {
+    compose::default_app_exe()
 }
 
 /// How a [`run`] that worked ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunOutcome {
-    /// The host stayed idle for its limit and left.
+    /// The host stayed idle for its limit, or the app shut it down, and left.
     Exited,
     /// Another host has the place: this one never served, or gave way.
     AnotherHostRunning,
@@ -77,14 +92,15 @@ impl From<FsError> for HostError {
     }
 }
 
-/// Runs a host, on the calling thread, until it has idled for [`HostConfig::idle_exit`] or has to
-/// give way.
+/// Runs a host, on the calling thread, until it has idled for [`HostConfig::idle_exit`], the
+/// verified app has shut it down or it has to give way.
 ///
 /// The host claims its state folder first (private folders, `host.lock`, a `host.json` that names
 /// no live host, `check` deciding that), listens, writes `host.json`, and serves as [`serve`]
-/// does. It takes again a lock or a socket that was moved away. On the way out it removes its
-/// socket and its `host.json`. It never ends the process: that is the caller's job, and the
-/// threads that still wait for clients end with it.
+/// does. It takes again a lock or a socket that was moved away. An allowed `shutdown` is answered
+/// first and then ends the run, whoever is still connected. On the way out it removes its socket
+/// and its `host.json`. It never ends the process: that is the caller's job, and the threads that
+/// still wait for clients end with it, as do the connections that are still open.
 ///
 /// # Errors
 ///

@@ -9,7 +9,7 @@ use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{ErrorKind, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -73,8 +73,13 @@ impl Sandbox {
 
     /// `nika` with `args` and an environment built from nothing.
     pub(crate) fn nika(&self, args: &[&str]) -> Command {
+        self.command(Path::new(env!("CARGO_BIN_EXE_nika")), args)
+    }
+
+    /// `program` with `args` and the environment of this folder.
+    fn command(&self, program: &Path, args: &[&str]) -> Command {
         let root = self.root();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_nika"));
+        let mut command = Command::new(program);
         command
             .args(args)
             .env_clear()
@@ -99,8 +104,26 @@ impl Sandbox {
 
     /// `nika _host` with the test keys in `config`, once its folders are known to be the test's.
     pub(crate) fn host(&self, config: &str) -> TestResult<HostProcess> {
+        self.host_from(Path::new(env!("CARGO_BIN_EXE_nika")), config)
+    }
+
+    /// [`host`](Self::host), run from `program`: `nika` or a copy of it.
+    pub(crate) fn host_from(&self, program: &Path, config: &str) -> TestResult<HostProcess> {
         self.assert_socket_inside()?;
-        let child = self.nika(&["_host", "--test-config", config]).spawn()?;
+        let mut command = self.command(program, &["_host", "--test-config", config]);
+        let start = Instant::now();
+        // Linux does not run a copy while a process that another test forked, as the copy was
+        // written, still holds it open for writing.
+        let child = loop {
+            match command.spawn() {
+                Err(e)
+                    if e.kind() == ErrorKind::ExecutableFileBusy && start.elapsed() < DEADLINE =>
+                {
+                    thread::sleep(POLL);
+                }
+                spawned => break spawned?,
+            }
+        };
         Ok(HostProcess { child })
     }
 

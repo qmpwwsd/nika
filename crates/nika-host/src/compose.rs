@@ -3,6 +3,8 @@
 //! stages there are and in what order.
 
 use std::convert::Infallible;
+use std::env::consts::EXE_SUFFIX;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
@@ -11,31 +13,37 @@ use std::time::{Duration, Instant};
 use nika_kernel::proto::{HostInfo, PROTO, Proto};
 use nika_platform::channel::{Listener, ServerCheck};
 use nika_platform::private_fs::FsError;
+use nika_platform::procinfo::own_exe_realpath;
 use nika_platform::user::{Owner, current_owner};
 
 use crate::features::host::{self, HostService};
-use crate::features::sessions::{Caps, Identity, Sessions};
+use crate::features::sessions::{Caps, Identity, NoAgents, OsPeerIdentity, Sessions};
 use crate::shared::idle::IdleClock;
 use crate::shared::instance::{Change, Instance, NoticeSink, Terms};
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::Pipeline;
-use crate::shared::server::{Connection, ConnectionWatch, Server};
-use crate::shared::stages::{Args, Decode, Version};
+use crate::shared::server::{Connection, ConnectionWatch, Server, StopHook};
+use crate::shared::stages::{Args, Decode, Rate, Version};
 use crate::{HostConfig, HostError, RunOutcome};
 
 /// Serves the clients that come in on `listener`, for ever, on the calling thread. Only
 /// connections of `owner` are served; any other is dropped unread.
 pub(crate) fn serve(listener: &Listener, owner: &Owner) -> Infallible {
-    assemble(owner.clone(), PROTO).serve(listener)
+    // No configuration comes this way, so no client is the verified app.
+    assemble(owner.clone(), PROTO, os_identity(None)).serve(listener)
 }
 
 /// What wakes the host's main thread.
 enum Event {
     Connection(Connection),
     Claim(Change),
+    /// The host was asked to stop, and has answered.
+    Shutdown,
 }
 
-/// Runs a host until it has idled for its limit or gives way.
+/// Runs a host until it has idled for its limit, is shut down or gives way. The caller ends its
+/// process on return: that closes the connections that are still open and ends the thread that
+/// accepts.
 pub(crate) fn run(config: &HostConfig, check: &dyn ServerCheck) -> Result<RunOutcome, HostError> {
     let (events, inbox) = mpsc::channel();
     let terms = Terms {
@@ -50,10 +58,31 @@ pub(crate) fn run(config: &HostConfig, check: &dyn ServerCheck) -> Result<RunOut
         return Ok(RunOutcome::AnotherHostRunning);
     };
     let owner = current_owner().map_err(FsError::from)?;
-    let server = Arc::new(assemble(owner, config.proto).watched(connection_events(events)));
+    let identity = os_identity(config.app_exe.clone());
+    let server = Arc::new(
+        assemble(owner, config.proto, identity)
+            .watched(connection_events(events.clone()))
+            .stopped_by(shutdown_events(events)),
+    );
     accept(&server, instance.listener())?;
     // `instance` is dropped on the way out, which removes what is still the host's own.
     wait(&inbox, &server, config.idle_exit)
+}
+
+/// What [`crate::default_app_exe`] gives.
+pub(crate) fn default_app_exe() -> Option<PathBuf> {
+    resolved_app(&own_exe_realpath().ok()?)
+}
+
+/// Where the desktop app is installed for a host that runs the program `host_exe`: next to it.
+fn app_beside(host_exe: &Path) -> PathBuf {
+    host_exe.with_file_name(format!("nika-app{EXE_SUFFIX}"))
+}
+
+/// The real path of the app next to `host_exe`, resolved as the host's own path is, so it compares
+/// equal with the program the OS names for a client. `None` when it does not resolve.
+fn resolved_app(host_exe: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(app_beside(host_exe)).ok()
 }
 
 /// Sends what the claim's watcher says to the main thread. A send can only fail after `run` has
@@ -68,6 +97,11 @@ fn connection_events(events: Sender<Event>) -> ConnectionWatch {
     Arc::new(move |change| drop(events.send(Event::Connection(change))))
 }
 
+/// Sends the server's call to stop to the main thread.
+fn shutdown_events(events: Sender<Event>) -> StopHook {
+    Arc::new(move || drop(events.send(Event::Shutdown)))
+}
+
 /// Serves `listener` on a thread of its own, which ends with the process.
 fn accept(server: &Arc<Server>, listener: Arc<Listener>) -> Result<(), HostError> {
     let server = Arc::clone(server);
@@ -79,8 +113,8 @@ fn accept(server: &Arc<Server>, listener: Arc<Listener>) -> Result<(), HostError
     Ok(())
 }
 
-/// Waits until no connection has been open for `limit`, or until the claim ends. A listener the
-/// watcher binds again is served like the first.
+/// Waits until no connection has been open for `limit`, until a shutdown or until the claim ends.
+/// A listener the watcher binds again is served like the first.
 fn wait(
     inbox: &Receiver<Event>,
     server: &Arc<Server>,
@@ -98,14 +132,28 @@ fn wait(
             Ok(Event::Claim(Change::Rebound(listener))) => accept(server, listener)?,
             Ok(Event::Claim(Change::Replaced)) => return Ok(RunOutcome::AnotherHostRunning),
             Ok(Event::Claim(Change::Failed(error))) => return Err(error),
-            // The limit passed. The channel cannot close: the server holds a sender.
-            Err(_) => return Ok(RunOutcome::Exited),
+            // A `shutdown`, or the limit passed: the channel cannot close, the server holds a
+            // sender.
+            Ok(Event::Shutdown) | Err(_) => return Ok(RunOutcome::Exited),
         }
     }
 }
 
-/// The server for `owner`: the host's ops and the stages in front of them, announcing `proto`.
-fn assemble(owner: Owner, proto: Proto) -> Server {
+/// The `identity` stage that reads this machine's processes and takes `app_exe` for the desktop
+/// app. The host starts no agent yet, so there is no agent to know and no root process: E1.4
+/// passes its agent table and its roots here.
+fn os_identity(app_exe: Option<PathBuf>) -> Identity {
+    Identity::new(
+        Arc::new(OsPeerIdentity::default()),
+        Arc::new(NoAgents),
+        Box::new(Vec::new),
+        app_exe,
+    )
+}
+
+/// The server for `owner`: the host's ops and the stages in front of them, announcing `proto`,
+/// with `identity` deciding who each connection is.
+fn assemble(owner: Owner, proto: Proto, identity: Identity) -> Server {
     let sessions = Arc::new(Sessions::new());
     let info = HostInfo {
         version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -113,36 +161,109 @@ fn assemble(owner: Owner, proto: Proto) -> Server {
     };
     let service = Arc::new(HostService::new(info, Arc::clone(&sessions), proto));
     let table = Arc::new(host::register(OpTable::new(), &service));
-    let pipeline = Arc::new(pipeline(&table, &sessions, proto));
+    let pipeline = Arc::new(pipeline(&table, &sessions, proto, identity));
     Server::new(owner, pipeline, table)
 }
 
 /// The stages, in the fixed order of the spec's chain: decode, protocol version, caller identity,
-/// role cap, argument check. The frame size is checked before the pipeline, and E1.3 puts the
-/// rate limit between the cap and the argument check.
-fn pipeline(table: &Arc<OpTable>, sessions: &Arc<Sessions>, proto: Proto) -> Pipeline {
+/// role cap, rate limit, argument check. The frame size is checked before the pipeline.
+fn pipeline(
+    table: &Arc<OpTable>,
+    sessions: &Arc<Sessions>,
+    proto: Proto,
+    identity: Identity,
+) -> Pipeline {
     let live = Arc::clone(sessions);
     Pipeline::new(vec![
         Box::new(Decode::new(table.ops())),
         Box::new(Version::new(proto, Box::new(move || live.agent_count()))),
-        Box::new(Identity),
+        Box::new(identity),
         Box::new(Caps),
+        Box::new(Rate),
         Box::new(Args::new(Arc::clone(table))),
     ])
 }
 
 #[cfg(test)]
+mod hello_tests;
+
+#[cfg(test)]
 mod tests {
+    use std::fs;
+
     use nika_kernel::ops::OpName;
+    use nika_platform::testing::TempDir;
 
     use super::*;
 
+    /// The app's file name on this OS.
+    const APP_NAME: &str = if cfg!(windows) {
+        "nika-app.exe"
+    } else {
+        "nika-app"
+    };
+
     #[test]
-    fn pos_stage_order_is_fixed() {
-        let server = assemble(Owner::Uid(1000), PROTO);
+    fn pos_the_app_is_named_next_to_the_host_binary() {
+        let host = Path::new("/opt/nika/bin/nika");
+        assert_eq!(app_beside(host), Path::new("/opt/nika/bin").join(APP_NAME));
+    }
+
+    #[test]
+    fn pos_default_app_exe_is_the_sibling_of_the_host_binary() {
+        let temp = TempDir::new().unwrap();
+        let app = temp.path().join(APP_NAME);
+        fs::write(&app, "").unwrap();
+
+        let found = resolved_app(&temp.path().join("nika"));
+
+        assert_eq!(found, Some(fs::canonicalize(&app).unwrap()));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pos_a_linked_app_is_named_by_its_real_path() {
+        let temp = TempDir::new().unwrap();
+        let installed = temp.path().join("installed");
+        fs::write(&installed, "").unwrap();
+        std::os::unix::fs::symlink(&installed, temp.path().join(APP_NAME)).unwrap();
+
+        let found = resolved_app(&temp.path().join("nika"));
+
+        assert_eq!(found, Some(fs::canonicalize(&installed).unwrap()));
+    }
+
+    #[test]
+    fn neg_default_app_exe_is_none_when_the_sibling_is_missing() {
+        let temp = TempDir::new().unwrap();
+        let host = temp.path().join("nika");
+        fs::write(&host, "").unwrap();
+        // Another name next to the host is not the app.
+        fs::write(temp.path().join("nika-app-old"), "").unwrap();
+
+        assert_eq!(resolved_app(&host), None);
+    }
+
+    #[test]
+    fn pos_a_shutdown_ends_the_wait_while_a_client_is_connected() {
+        let (events, inbox) = mpsc::channel();
+        let server = Arc::new(assemble(Owner::Uid(1000), PROTO, os_identity(None)));
+        events.send(Event::Connection(Connection::Opened)).unwrap();
+        events.send(Event::Shutdown).unwrap();
+        // Read only by a wait that went past the shutdown; it ends that wait with another outcome.
+        events.send(Event::Claim(Change::Replaced)).unwrap();
+
+        let outcome = wait(&inbox, &server, Duration::from_secs(60));
+
+        assert!(matches!(outcome, Ok(RunOutcome::Exited)), "{outcome:?}");
+    }
+
+    #[test]
+    fn pos_stage_order() {
+        let server = assemble(Owner::Uid(1000), PROTO, os_identity(None));
         assert_eq!(
             server.stage_names(),
-            ["decode", "version", "identity", "caps", "args"]
+            ["decode", "version", "identity", "caps", "rate", "args"]
         );
     }
 

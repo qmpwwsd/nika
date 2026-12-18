@@ -181,12 +181,26 @@ fn pos_hello_replies_proto_host_and_user_caller() -> TestResult {
 }
 
 #[test]
-fn pos_every_local_client_kind_is_the_user_for_now() -> TestResult {
+fn pos_a_cli_or_app_client_outside_every_agent_is_the_user() -> TestResult {
+    // This test process is in no agent's tree, and the host started by `serve` has no app.
     let host = Host::start()?;
-    for kind in [ClientKind::App, ClientKind::Cli, ClientKind::Hook] {
+    for kind in [ClientKind::App, ClientKind::Cli] {
         let reply = host.client()?.hello(&hello_args(kind, PROTO))?;
         assert_eq!(reply.caller.kind, CallerKind::User, "{kind:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn neg_a_hook_outside_every_agent_is_forbidden_and_closes() -> TestResult {
+    let host = Host::start()?;
+    let mut conn = host.connect()?;
+
+    send(&mut conn, &hello_frame(1, ClientKind::Hook))?;
+
+    let (id, body) = refused(read_answer(&mut conn)?)?;
+    assert_eq!((id, code(&body)), (1, ErrorCode::Forbidden));
+    assert_closed(&mut conn);
     Ok(())
 }
 
@@ -502,7 +516,7 @@ fn neg_ping_and_status_take_no_arguments() -> TestResult {
 }
 
 #[test]
-fn neg_shutdown_is_forbidden_until_the_app_check_exists() -> TestResult {
+fn neg_the_plain_user_may_not_shut_down() -> TestResult {
     let host = Host::start()?;
     let mut client = host.user()?;
     for end_agents in [false, true] {

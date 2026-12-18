@@ -8,13 +8,21 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::Duration;
 
-use super::{ProcError, executable, own_exe_realpath, start_time};
+use super::{ProcError, clock_now, executable, filetime_since_1601, own_exe_realpath, start_time};
 
 /// Set only by the tests that start a helper, so a plain `--ignored` run does nothing.
 const HELPER_VAR: &str = "NIKA_PROCINFO_HELPER";
 /// The line the helper prints once it is about to block.
 const READY: &str = "procinfo-helper-ready";
+
+/// How far a start may read before a clock read made earlier: Windows stamps a process with the
+/// coarse system time (a tick, at most 15.6 ms behind), while `clock_now` reads the precise one.
+#[cfg(windows)]
+const COARSE: u64 = 200_000; // 20 ms in 100 ns units
+#[cfg(not(windows))]
+const COARSE: u64 = 0;
 
 /// The helper child's entry point. Started by [`Helper::start`] only.
 #[test]
@@ -125,6 +133,21 @@ fn pos_child_started_after_me() {
 }
 
 #[test]
+fn pos_a_childs_start_lies_between_two_clock_reads() {
+    // `clock_now` must read the clock `start_time` reports, in its unit: no other unit or
+    // clock puts a child's start between two reads made around its start.
+    let before = clock_now();
+    let helper = Helper::start();
+    let child = start_time(helper.pid()).unwrap();
+    let after = clock_now();
+    assert!(
+        before.0 - COARSE <= child.0,
+        "before {before:?}, child {child:?}"
+    );
+    assert!(child <= after, "child {child:?}, after {after:?}");
+}
+
+#[test]
 fn pos_executable_of_a_child_is_its_binary() {
     let helper = Helper::start();
     let binary = fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
@@ -170,6 +193,21 @@ fn neg_pid_out_of_range_is_gone() {
 }
 
 #[test]
+fn pos_a_filetime_counts_100_ns_steps_since_1601() {
+    let unix_epoch = 116_444_736_000_000_000;
+    assert_eq!(filetime_since_1601(Duration::ZERO), Some(unix_epoch));
+    assert_eq!(
+        filetime_since_1601(Duration::new(1, 250)),
+        Some(unix_epoch + 10_000_002)
+    );
+}
+
+#[test]
+fn neg_a_filetime_beyond_u64_is_none() {
+    assert_eq!(filetime_since_1601(Duration::MAX), None);
+}
+
+#[test]
 fn neg_error_words_differ() {
     let words = [ProcError::Gone, ProcError::Denied, ProcError::Unreadable].map(|e| e.to_string());
     assert!(words.iter().all(|w| !w.is_empty()));
@@ -178,14 +216,87 @@ fn neg_error_words_differ() {
     assert_ne!(words[0], words[2]);
 }
 
+#[cfg(windows)]
+mod windows_jobs {
+    //! The job objects agents run in. Built and run on Windows only (CI).
+
+    use std::os::windows::io::AsHandle;
+
+    use ::windows::Win32::System::JobObjects::{
+        JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+    };
+
+    use super::Helper;
+    use crate::procinfo::{JobHandle, ProcessHandle};
+
+    #[test]
+    fn neg_job_does_not_allow_breakaway() {
+        // A process that could leave its agent's job would read as the user.
+        let job = JobHandle::create().unwrap();
+        let flags = job.limit_flags().unwrap();
+        let breakaway = JOB_OBJECT_LIMIT_BREAKAWAY_OK.0 | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK.0;
+        assert_eq!(flags & breakaway, 0, "limit flags {flags:#x}");
+    }
+
+    #[test]
+    fn pos_a_job_contains_only_the_process_assigned_to_it() {
+        let job = JobHandle::create().unwrap();
+        let inside = Helper::start();
+        let outside = Helper::start();
+        let assigned = ProcessHandle::duplicate(inside.child.as_handle()).unwrap();
+        job.assign(&assigned).unwrap();
+        for (pid, contained) in [(inside.pid(), true), (outside.pid(), false)] {
+            let process = ProcessHandle::open(pid).unwrap();
+            assert_eq!(job.contains(&process).unwrap(), contained, "{pid}");
+        }
+    }
+
+    #[test]
+    fn neg_a_gone_process_cannot_be_opened() {
+        assert!(ProcessHandle::open(0).is_err());
+        assert!(ProcessHandle::open(u32::MAX).is_err());
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     //! Tests that need Unix: error numbers, and a child that has exited but is not reaped.
 
     use std::io;
+    use std::os::unix::process::parent_id;
 
-    use super::{Helper, ProcError, executable, start_time};
-    use crate::procinfo::error_of_io;
+    use super::{Helper, ProcError, clock_now, executable, start_time};
+    use crate::procinfo::{ProcStart, error_of_io, parent, parent_and_start};
+
+    #[test]
+    fn pos_parent_and_clock_now_share_the_start_clock() {
+        let me = std::process::id();
+        let mine = start_time(me).unwrap();
+        assert!(clock_now() >= mine);
+        let (parent_pid, parent_start) = parent(me).unwrap();
+        assert_eq!(parent_pid, parent_id());
+        assert!(parent_start <= mine, "{parent_start:?} after {mine:?}");
+    }
+
+    #[test]
+    fn pos_a_childs_parent_is_this_process() {
+        let helper = Helper::start();
+        let me = std::process::id();
+        let start = start_time(helper.pid()).unwrap();
+        assert_eq!(parent_and_start(helper.pid()), Ok((me, start)));
+        assert_eq!(parent(helper.pid()), Ok((me, start_time(me).unwrap())));
+    }
+
+    #[test]
+    fn neg_the_parent_of_a_gone_process_is_gone() {
+        let mut helper = Helper::start();
+        let pid = helper.pid();
+        helper.finish();
+        for pid in [pid, 0, u32::MAX] {
+            assert_eq!(parent_and_start(pid), Err(ProcError::Gone), "{pid}");
+            assert_eq!(parent(pid), Err(ProcError::Gone), "{pid}");
+        }
+    }
 
     #[test]
     fn pos_no_such_process_is_gone() {
@@ -245,6 +356,17 @@ mod unix {
     }
 
     #[test]
+    fn pos_start_time_and_parent_of_pid_1_are_readable() {
+        // pid 1 is root's, as `login` and `sshd` above a shell are. A walk up a shell's tree
+        // reads them, so a reader that refuses another user's process would lock the user out.
+        let first = start_time(1);
+        assert!(first.is_ok(), "{first:?}");
+        assert_eq!(parent_and_start(1), Ok((0, first.unwrap())));
+        // pid 1 has no parent: (0, 0) is the top of the tree.
+        assert_eq!(parent(1), Ok((0, ProcStart(0))));
+    }
+
+    #[test]
     fn neg_exited_but_not_reaped_is_gone() {
         let mut helper = Helper::start();
         let pid = helper.pid();
@@ -255,6 +377,7 @@ mod unix {
         // The process is a zombie now: its id is still taken, and it has exited.
         assert_eq!(start_time(pid), Err(ProcError::Gone));
         assert_eq!(executable(pid), Err(ProcError::Gone));
+        assert_eq!(parent_and_start(pid), Err(ProcError::Gone));
         helper.finish();
     }
 }

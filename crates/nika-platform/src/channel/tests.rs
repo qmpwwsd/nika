@@ -22,6 +22,9 @@ use super::{
     suffixed_pipe_name, wait_millis,
 };
 use crate::private_fs::{ensure_private_dir, write_private_atomic};
+#[cfg(windows)]
+use crate::procinfo::JobHandle;
+use crate::procinfo::{clock_now, start_time};
 use crate::testing::TempDir;
 use crate::user::{Owner, current_owner};
 
@@ -263,6 +266,24 @@ fn pos_peer_pid_is_the_connecting_process() {
     assert_ne!(helper.pid(), std::process::id());
     assert_eq!(accepted.peer.pid, helper.pid());
     assert_eq!(accepted.peer.owner, me());
+}
+
+#[test]
+fn pos_accept_time_is_read_on_the_start_clock() {
+    let place = Place::new();
+    let before = clock_now();
+    let (_listener, _client, accepted) = connected(&place);
+    let after = clock_now();
+    let at = accepted.at;
+    assert!(before <= at && at <= after, "{before:?} {at:?} {after:?}");
+    // The client is this process: on that clock it started before it was accepted.
+    assert!(start_time(std::process::id()).unwrap() <= at);
+    // The handle opened at the accept answers for the client's job membership.
+    #[cfg(windows)]
+    {
+        let job = JobHandle::create().unwrap();
+        assert!(!job.contains(&accepted.process).unwrap());
+    }
 }
 
 #[test]

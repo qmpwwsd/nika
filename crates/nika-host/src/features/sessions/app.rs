@@ -1,17 +1,24 @@
 //! Who a connection is and what it may ask: the `identity` and `caps` stages of the pipeline, and
 //! the table of agents.
 //!
-//! Both stages are provisional in E1.2. `identity` takes every local client for the user and
-//! `caps` allows every op but `shutdown`, which no caller may ask until the host can tell the app
-//! from any other program. E1.3 replaces them with the real rules.
+//! `identity` reads the client's process once, at `hello`, and fixes the connection's caller for as
+//! long as the connection lasts. `caps` applies the role table of `domain::caps` to every request.
+
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use nika_kernel::error::ErrorCode;
+use nika_kernel::ids::{AgentName, AgentToken, ProjectKey};
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{AgentRow, ClientKind, HelloArgs};
 use serde_json::from_value;
 
+use crate::features::sessions::domain::caps;
+use crate::features::sessions::domain::identity::{
+    AcceptedView, AgentLookup, AgentRoot, IdentityError, PeerIdentity, resolve_caller,
+};
 use crate::shared::caller::Caller;
-use crate::shared::pipeline::{RequestCtx, Stage, StageResult, refusal};
+use crate::shared::pipeline::{ConnInfo, RequestCtx, Stage, StageResult, refusal};
 
 /// The agents the host knows. The table is empty until E1.4 starts agents.
 pub(crate) struct Sessions {
@@ -35,12 +42,69 @@ impl Sessions {
     }
 }
 
-/// Decides who the connection is, from its `hello`.
+/// The agents' root processes as they are at the moment of asking.
+pub(crate) type Roots = Box<dyn Fn() -> Vec<AgentRoot> + Send + Sync>;
+
+/// Decides who the connection is, from its `hello` and the client's process.
 ///
-/// Any op but `hello` before a `hello` is `forbidden`. A `hello` of a client that is not remote
-/// makes the caller the user; a `remote` client is `unsupported`, and a second `hello` is
-/// `invalid`. A refused `hello` makes no caller.
-pub(crate) struct Identity;
+/// Any op but `hello` before a `hello` is `forbidden`. At `hello` the process is read once and
+/// [`resolve_caller`] makes the caller of the connection; an agent's caller also takes the agent's
+/// project and name. A `remote` client is `unsupported` before anything is read, a client that the
+/// facts do not prove is `forbidden` and its connection ends, and a second `hello` is `invalid`. A
+/// refused `hello` makes no caller.
+pub(crate) struct Identity {
+    peers: Arc<dyn PeerIdentity>,
+    agents: Arc<dyn AgentLookup>,
+    roots: Roots,
+    app_exe: Option<PathBuf>,
+}
+
+impl Identity {
+    /// The stage that reads the client's process through `peers`, knows the agents of `agents`,
+    /// whose processes `roots` gives, and takes `app_exe` for the desktop app.
+    pub(crate) fn new(
+        peers: Arc<dyn PeerIdentity>,
+        agents: Arc<dyn AgentLookup>,
+        roots: Roots,
+        app_exe: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            peers,
+            agents,
+            roots,
+            app_exe,
+        }
+    }
+
+    /// The caller the client's process makes it and, for an agent or its hook, that agent's
+    /// project and name. An agent the table cannot name is not proven: `forbidden`.
+    fn identify(
+        &self,
+        conn: &ConnInfo,
+        args: &HelloArgs,
+    ) -> Result<(Caller, Option<(ProjectKey, AgentName)>), IdentityError> {
+        let accepted = AcceptedView {
+            pid: conn.peer_pid,
+            at: conn.at,
+        };
+        let facts = self.peers.facts(&accepted, &(self.roots)());
+        let caller = resolve_caller(
+            &facts,
+            args.client,
+            args.agent_token.as_ref().map(AgentToken::as_str),
+            self.app_exe.as_deref(),
+            self.agents.as_ref(),
+        )?;
+        let label = match &caller {
+            Caller::Agent { id, .. } | Caller::Hook { agent: id } => {
+                let label = self.agents.label(id.clone());
+                Some(label.ok_or(IdentityError::Forbidden)?)
+            }
+            Caller::VerifiedApp | Caller::User | Caller::OutsideAgent => None,
+        };
+        Ok((caller, label))
+    }
+}
 
 impl Stage for Identity {
     fn name(&self) -> &'static str {
@@ -64,17 +128,24 @@ impl Stage for Identity {
         let Ok(args) = from_value::<HelloArgs>(req.args.clone()) else {
             return StageResult::Reject(refusal(ErrorCode::Invalid));
         };
+        // The rule refuses a remote client too, but only once the facts are read.
         if args.client == ClientKind::Remote {
             return StageResult::Reject(refusal(ErrorCode::Unsupported));
         }
-        ctx.client = Some(args.client);
-        ctx.caller = Some(Caller::User);
-        StageResult::Continue
+        match self.identify(&ctx.conn, &args) {
+            Ok((caller, label)) => {
+                ctx.client = Some(args.client);
+                ctx.caller = Some(caller);
+                ctx.label = label;
+                StageResult::Continue
+            }
+            // Nothing a later frame says changes what the client's process is.
+            Err(error) => StageResult::RejectAndClose(refusal(error.code())),
+        }
     }
 }
 
-/// Refuses the ops a caller may not ask. No caller may ask `shutdown` yet: the app is not
-/// verified, so the op fails closed.
+/// Refuses the ops a caller may not ask, and any op of a connection with no caller.
 pub(crate) struct Caps;
 
 impl Stage for Caps {
@@ -87,28 +158,61 @@ impl Stage for Caps {
             return StageResult::Reject(refusal(ErrorCode::Internal));
         };
         match ctx.caller.as_ref() {
-            Some(caller) if allowed(caller, op) => StageResult::Continue,
+            Some(caller) if caps::allowed(caller, op) => StageResult::Continue,
             _ => StageResult::Reject(refusal(ErrorCode::Forbidden)),
         }
     }
 }
 
-/// Whether `caller` may ask `op`.
-const fn allowed(_caller: &Caller, op: OpName) -> bool {
-    !matches!(op, OpName::Shutdown)
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use nika_kernel::ids::AgentId;
+    use nika_kernel::proc::ProcStart;
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::features::sessions::domain::identity::{
+        AcceptedView, ChainResult, NoAgents, PeerFacts,
+    };
     use crate::shared::caller::AgentRole;
     use crate::shared::pipeline::ConnInfo;
 
+    /// The facts of a live client outside every agent's tree.
+    fn user_facts() -> PeerFacts {
+        PeerFacts {
+            pid: 900,
+            alive: true,
+            start: Some(ProcStart(10)),
+            accepted_at: ProcStart(20),
+            chain: ChainResult::Root,
+            outside_claude: false,
+            exe: None,
+        }
+    }
+
+    /// The stage of a host with no agent and no app, that reads its client as a user's.
+    fn identity() -> Identity {
+        let peers = Arc::new(Recording::default());
+        Identity::new(peers, Arc::new(NoAgents), Box::new(Vec::new), None)
+    }
+
+    /// A port that reads every client as a user's, and keeps what it was asked: the accept's
+    /// facts and the roots.
+    #[derive(Default)]
+    struct Recording(Mutex<Vec<(AcceptedView, Vec<AgentRoot>)>>);
+
+    impl PeerIdentity for Recording {
+        fn facts(&self, accepted: &AcceptedView, roots: &[AgentRoot]) -> PeerFacts {
+            let asked = (accepted.clone(), roots.to_vec());
+            self.0.lock().unwrap().push(asked);
+            user_facts()
+        }
+    }
+
     fn ctx(op: OpName, args: Value) -> RequestCtx {
-        let mut ctx = RequestCtx::new(ConnInfo { peer_pid: 1 });
+        let mut ctx = RequestCtx::new(ConnInfo::test());
         ctx.begin(Vec::new());
         ctx.op = Some(op);
         ctx.req = Some(nika_kernel::proto::Request::new(1, op.as_str(), args));
@@ -132,23 +236,58 @@ mod tests {
     }
 
     #[test]
-    fn pos_hello_of_a_local_client_makes_the_user() {
-        for (name, kind) in [
-            ("cli", ClientKind::Cli),
-            ("app", ClientKind::App),
-            ("hook", ClientKind::Hook),
-        ] {
+    fn pos_hello_of_a_cli_or_app_client_outside_every_agent_makes_the_user() {
+        for (name, kind) in [("cli", ClientKind::Cli), ("app", ClientKind::App)] {
             let mut ctx = hello_as(name);
-            assert_eq!(Identity.run(&mut ctx), StageResult::Continue, "{name}");
+            assert_eq!(identity().run(&mut ctx), StageResult::Continue, "{name}");
             assert_eq!(ctx.caller, Some(Caller::User), "{name}");
             assert_eq!(ctx.client, Some(kind), "{name}");
         }
     }
 
     #[test]
+    fn neg_hello_of_a_hook_outside_every_agent_is_forbidden_and_closes() {
+        let mut ctx = hello_as("hook");
+        assert_eq!(
+            identity().run(&mut ctx),
+            StageResult::RejectAndClose(refusal(ErrorCode::Forbidden))
+        );
+        assert_eq!((ctx.caller, ctx.client), (None, None));
+    }
+
+    #[test]
+    fn pos_the_port_is_asked_with_the_accept_facts_and_the_roots_of_that_moment() {
+        let root = AgentRoot {
+            id: AgentId::from_bytes([0x11; 8]),
+            pid: 700,
+            start: ProcStart(5),
+        };
+        let started: Arc<Mutex<Vec<AgentRoot>>> = Arc::default();
+        let now = Arc::clone(&started);
+        let peers = Arc::new(Recording::default());
+        let identity = Identity::new(
+            Arc::clone(&peers) as _,
+            Arc::new(NoAgents),
+            Box::new(move || now.lock().unwrap().clone()),
+            None,
+        );
+        // An agent that starts after the stage was built is still asked about.
+        started.lock().unwrap().push(root.clone());
+        let mut ctx = hello_as("cli");
+
+        identity.run(&mut ctx);
+
+        let accepted = AcceptedView {
+            pid: ctx.conn.peer_pid,
+            at: ctx.conn.at,
+        };
+        assert_eq!(*peers.0.lock().unwrap(), [(accepted, vec![root])]);
+    }
+
+    #[test]
     fn neg_hello_of_a_remote_client_is_unsupported_and_makes_no_caller() {
         let mut ctx = hello_as("remote");
-        assert_eq!(Identity.run(&mut ctx), refused(ErrorCode::Unsupported));
+        assert_eq!(identity().run(&mut ctx), refused(ErrorCode::Unsupported));
         assert_eq!((ctx.caller, ctx.client), (None, None));
     }
 
@@ -164,7 +303,7 @@ mod tests {
         ] {
             let mut ctx = ctx(OpName::Hello, args.clone());
             assert_eq!(
-                Identity.run(&mut ctx),
+                identity().run(&mut ctx),
                 refused(ErrorCode::Invalid),
                 "{args}"
             );
@@ -174,9 +313,10 @@ mod tests {
 
     #[test]
     fn neg_a_second_hello_is_invalid_and_keeps_the_caller() {
+        let identity = identity();
         let mut ctx = hello_as("cli");
-        assert_eq!(Identity.run(&mut ctx), StageResult::Continue);
-        assert_eq!(Identity.run(&mut ctx), refused(ErrorCode::Invalid));
+        assert_eq!(identity.run(&mut ctx), StageResult::Continue);
+        assert_eq!(identity.run(&mut ctx), refused(ErrorCode::Invalid));
         assert_eq!(ctx.caller, Some(Caller::User));
     }
 
@@ -191,7 +331,7 @@ mod tests {
         ] {
             let mut ctx = ctx(op, json!({}));
             assert_eq!(
-                Identity.run(&mut ctx),
+                identity().run(&mut ctx),
                 refused(ErrorCode::Forbidden),
                 "{op:?}"
             );
@@ -203,13 +343,13 @@ mod tests {
     fn pos_an_op_after_hello_goes_on() {
         let mut ctx = ctx(OpName::Ping, json!({}));
         ctx.caller = Some(Caller::User);
-        assert_eq!(Identity.run(&mut ctx), StageResult::Continue);
+        assert_eq!(identity().run(&mut ctx), StageResult::Continue);
     }
 
     #[test]
     fn neg_identity_without_a_decoded_request_is_an_internal_error() {
-        let mut ctx = RequestCtx::new(ConnInfo { peer_pid: 1 });
-        assert_eq!(Identity.run(&mut ctx), refused(ErrorCode::Internal));
+        let mut ctx = RequestCtx::new(ConnInfo::test());
+        assert_eq!(identity().run(&mut ctx), refused(ErrorCode::Internal));
     }
 
     #[test]
@@ -222,10 +362,16 @@ mod tests {
     }
 
     #[test]
-    fn neg_caps_refuse_shutdown_for_every_caller() {
+    fn pos_caps_let_the_verified_app_shut_down() {
+        let mut ctx = ctx(OpName::Shutdown, json!({"end_agents": true}));
+        ctx.caller = Some(Caller::VerifiedApp);
+        assert_eq!(Caps.run(&mut ctx), StageResult::Continue);
+    }
+
+    #[test]
+    fn neg_caps_refuse_shutdown_for_every_caller_but_the_app() {
         let callers = [
             Caller::User,
-            Caller::VerifiedApp,
             Caller::Agent {
                 id: AgentId::from_bytes([0x11; 8]),
                 role: AgentRole::Orchestrator,
@@ -250,7 +396,7 @@ mod tests {
     fn neg_caps_without_a_caller_or_an_op_fail_closed() {
         let mut no_caller = ctx(OpName::Ping, json!({}));
         assert_eq!(Caps.run(&mut no_caller), refused(ErrorCode::Forbidden));
-        let mut no_op = RequestCtx::new(ConnInfo { peer_pid: 1 });
+        let mut no_op = RequestCtx::new(ConnInfo::test());
         no_op.caller = Some(Caller::User);
         assert_eq!(Caps.run(&mut no_op), refused(ErrorCode::Internal));
     }

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use nika_kernel::error::ErrorBody;
+use nika_kernel::ids::{AgentName, ProjectKey};
 use nika_kernel::proto::{HelloReply, HostInfo, Proto, StatusData};
 use serde_json::Value;
 
@@ -26,9 +27,14 @@ impl HostService {
         }
     }
 
-    /// The reply to the `hello` of `caller`.
-    pub(crate) fn hello(&self, caller: &Caller) -> HelloReply {
-        domain::hello_reply(&self.info, self.proto, caller.kind())
+    /// The reply to the `hello` of `caller`; `agent` is the project and name of the agent the
+    /// caller is, or is the hook of.
+    pub(crate) fn hello(
+        &self,
+        caller: &Caller,
+        agent: Option<(ProjectKey, AgentName)>,
+    ) -> HelloReply {
+        domain::hello_reply(&self.info, self.proto, caller.kind(), agent)
     }
 
     /// The agents `caller` may see.
@@ -36,8 +42,9 @@ impl HostService {
         domain::status_reply(self.sessions.rows(caller))
     }
 
-    /// The reply to `shutdown`. `caps` refuses the op in E1.2, so no client reaches this yet;
-    /// stopping the host on `shutdown` comes when an epic allows the op.
+    /// The reply to `shutdown`, which `caps` lets only the verified app ask. The server stops the
+    /// host once it has sent a reply that allows it. `end_agents` has no effect yet: there is no
+    /// agent table, and E1.4 wires it.
     pub(crate) fn shutdown(&self, args: ShutdownArgs) -> Result<Value, ErrorBody> {
         domain::shutdown_reply(self.sessions.agent_count(), args)
     }
@@ -60,9 +67,10 @@ mod tests {
 
     #[test]
     fn pos_hello_tells_the_user_what_the_host_is() {
-        let reply = service().hello(&Caller::User);
+        let reply = service().hello(&Caller::User, None);
         assert_eq!(reply.host.pid, 4242);
         assert_eq!(reply.caller.kind, CallerKind::User);
+        assert_eq!((reply.caller.project, reply.caller.name), (None, None));
     }
 
     #[test]
