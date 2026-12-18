@@ -51,7 +51,7 @@ pub fn default_app_exe() -> Option<PathBuf> {
 /// How a [`run`] that worked ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunOutcome {
-    /// The host stayed idle for its limit and left.
+    /// The host stayed idle for its limit, or the app shut it down, and left.
     Exited,
     /// Another host has the place: this one never served, or gave way.
     AnotherHostRunning,
@@ -92,14 +92,15 @@ impl From<FsError> for HostError {
     }
 }
 
-/// Runs a host, on the calling thread, until it has idled for [`HostConfig::idle_exit`] or has to
-/// give way.
+/// Runs a host, on the calling thread, until it has idled for [`HostConfig::idle_exit`], the
+/// verified app has shut it down or it has to give way.
 ///
 /// The host claims its state folder first (private folders, `host.lock`, a `host.json` that names
 /// no live host, `check` deciding that), listens, writes `host.json`, and serves as [`serve`]
-/// does. It takes again a lock or a socket that was moved away. On the way out it removes its
-/// socket and its `host.json`. It never ends the process: that is the caller's job, and the
-/// threads that still wait for clients end with it.
+/// does. It takes again a lock or a socket that was moved away. An allowed `shutdown` is answered
+/// first and then ends the run, whoever is still connected. On the way out it removes its socket
+/// and its `host.json`. It never ends the process: that is the caller's job, and the threads that
+/// still wait for clients end with it, as do the connections that are still open.
 ///
 /// # Errors
 ///

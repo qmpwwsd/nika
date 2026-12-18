@@ -6,7 +6,7 @@
 //! the environment. No test sleeps: a helper says when it is ready, and blocks on its stdin
 //! until the test closes the pipe.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Write};
@@ -30,12 +30,12 @@ use nika_platform::testing::TempDir;
 #[cfg(unix)]
 use nika_platform::{private_fs::ensure_private_dir, user::current_owner};
 
-use super::{OsPeerIdentity, job_chain, peer_chain};
+use super::{OsPeerIdentity, job_chain, job_facts, parents_of, peer_chain};
 use crate::features::sessions::domain::identity::{
-    AcceptedView, AgentLookup, AgentRoot, ChainResult, IdentityError, PeerFacts, PeerIdentity,
+    AcceptedView, AgentRoot, ChainResult, IdentityError, NoAgents, PeerFacts, PeerIdentity,
     resolve_caller,
 };
-use crate::shared::caller::{AgentRole, Caller};
+use crate::shared::caller::Caller;
 
 /// Set only by the tests that start a helper, so a plain `--ignored` run does nothing.
 const ROLE_VAR: &str = "NIKA_PEER_HELPER";
@@ -209,19 +209,6 @@ impl Drop for Helper {
     }
 }
 
-/// The agent table of a test with no agents.
-struct NoAgents;
-
-impl AgentLookup for NoAgents {
-    fn by_token(&self, _: &str) -> Option<AgentId> {
-        None
-    }
-
-    fn role(&self, _: AgentId) -> Option<AgentRole> {
-        None
-    }
-}
-
 /// Who the rule says a `cli` client with these facts is.
 fn caller(facts: &PeerFacts) -> Result<Caller, IdentityError> {
     resolve_caller(
@@ -238,7 +225,6 @@ fn facts_of(identity: &OsPeerIdentity, accepted: &Accepted, roots: &[AgentRoot])
     let view = AcceptedView {
         pid: accepted.peer.pid,
         at: accepted.at,
-        exe_hint: None,
     };
     identity.facts(&view, roots)
 }
@@ -455,6 +441,75 @@ fn neg_a_process_that_cannot_be_read_leaves_the_walk_unresolved() {
         peer_chain(901, &|pid| table.read(pid), &[]),
         (None, ChainResult::Unresolved)
     );
+}
+
+#[test]
+fn neg_the_parent_of_a_process_the_walk_did_not_reach_is_not_given() {
+    let table = Table::new(&LINE);
+    let read = |pid| table.read(pid);
+    let parents = parents_of(900, 800, &read);
+    // 900 is the process whose parent is known: not 700, which was not read at all.
+    assert_eq!(parents(700), Err(()));
+    assert_eq!(parents(900), Ok((800, ProcStart(20))));
+    // The walk is at 800 now.
+    assert_eq!(parents(900), Err(()));
+    assert_eq!(parents(800), Ok((700, ProcStart(10))));
+}
+
+#[test]
+fn pos_a_client_that_stays_keeps_what_its_job_said() {
+    let agent = ChainResult::Agent(AgentId::from_bytes([0x11; 8]));
+    assert_eq!(
+        job_facts(|| agent.clone(), || Ok(ProcStart(30))),
+        (Some(ProcStart(30)), agent.clone())
+    );
+}
+
+#[test]
+fn neg_a_client_that_exits_between_the_two_reads_is_not_alive() {
+    // The client exits right after the first of the two reads, whichever that is. An exited
+    // process may be in no job any more: asked then, the jobs say it is nobody's.
+    let exited = Cell::new(false);
+    let found = job_facts(
+        || {
+            if exited.replace(true) {
+                ChainResult::Root
+            } else {
+                ChainResult::Agent(AgentId::from_bytes([0x11; 8]))
+            }
+        },
+        || {
+            if exited.replace(true) {
+                Err(ProcError::Gone)
+            } else {
+                Ok(ProcStart(30))
+            }
+        },
+    );
+    // Never alive and outside every job, which would be the user.
+    assert_eq!(found, (None, ChainResult::Unresolved));
+}
+
+/// A member of an agent's job that has exited, its handle still held so its id is not reused.
+/// Windows only, so only CI runs it.
+#[cfg(windows)]
+#[test]
+fn neg_a_job_member_that_exited_is_never_the_user() {
+    let place = Place::new();
+    let listener = Listener::bind(&place.endpoint).unwrap();
+    let identity = OsPeerIdentity::default();
+    let mut client = Helper::start("connect", &place);
+    let root = agent("1", client.pid(), ProcStart(0));
+    enter_a_job(&identity, &root, &client);
+    client.heard("connected");
+    let accepted = listener.accept().unwrap();
+    let _held = ProcessHandle::duplicate(client.child.as_handle()).unwrap();
+    client.finish();
+
+    let found = facts_of(&identity, &accepted, std::slice::from_ref(&root));
+
+    assert!(!found.alive, "{found:?}");
+    assert_eq!(caller(&found), Err(IdentityError::Forbidden));
 }
 
 /// Two agents, whose processes are 700 and 800.

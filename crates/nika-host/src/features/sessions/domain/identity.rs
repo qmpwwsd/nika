@@ -5,24 +5,23 @@
 //! It fails closed. Whatever is not proven is `forbidden`, and a token never establishes identity
 //! alone: it has to belong to the agent the process tree maps to.
 
-#![cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "E1.3's process facts and identity stage call the rule; until then only its tests do"
-    )
-)]
-
 use std::path::{Path, PathBuf};
 
 use nika_kernel::error::ErrorCode;
-use nika_kernel::ids::AgentId;
+use nika_kernel::ids::{AgentId, AgentName, ProjectKey};
 use nika_kernel::proc::ProcStart;
 use nika_kernel::proto::ClientKind;
 
 use crate::shared::caller::{AgentRole, Caller};
 
 /// The most parents [`walk_chain`] reads before it gives up.
+#[cfg_attr(
+    all(windows, not(test)),
+    allow(
+        dead_code,
+        reason = "only `walk_chain` reads it, which Windows does not call"
+    )
+)]
 pub(crate) const MAX_CHAIN_STEPS: usize = 64;
 
 /// The process an agent runs in. A process below it belongs to the agent.
@@ -75,12 +74,6 @@ pub(crate) struct AcceptedView {
     pub(crate) pid: u32,
     /// When the connection was accepted, on the clock of the process start times.
     pub(crate) at: ProcStart,
-    /// The program of the client, when the accept already knew it.
-    #[allow(
-        dead_code,
-        reason = "no adapter reads it: each asks the OS for the program"
-    )]
-    pub(crate) exe_hint: Option<PathBuf>,
 }
 
 /// The port that reads the facts of a client's process.
@@ -91,13 +84,34 @@ pub(crate) trait PeerIdentity: Send + Sync {
 }
 
 /// What the rule needs to know of the agents the host started. E1.4's table implements it.
-pub(crate) trait AgentLookup {
+pub(crate) trait AgentLookup: Send + Sync {
     /// The agent `token` belongs to, compared in constant time. A token that was revoked, as when
     /// its agent ended, belongs to none.
     fn by_token(&self, token: &str) -> Option<AgentId>;
 
     /// The role of an agent; `None` when the table does not know the agent.
     fn role(&self, id: AgentId) -> Option<AgentRole>;
+
+    /// The project and the name of an agent; `None` when the table does not know the agent.
+    fn label(&self, id: AgentId) -> Option<(ProjectKey, AgentName)>;
+}
+
+/// The table of a host that starts no agent, which knows none: E1.4 puts its agent table here.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NoAgents;
+
+impl AgentLookup for NoAgents {
+    fn by_token(&self, _: &str) -> Option<AgentId> {
+        None
+    }
+
+    fn role(&self, _: AgentId) -> Option<AgentRole> {
+        None
+    }
+
+    fn label(&self, _: AgentId) -> Option<(ProjectKey, AgentName)> {
+        None
+    }
 }
 
 /// Why a connection gets no caller.
@@ -127,6 +141,13 @@ impl IdentityError {
 /// [`MAX_CHAIN_STEPS`] steps, so a tree that loops or is deeper than that is
 /// [`ChainResult::Unresolved`], as is one with a process that cannot be read.
 /// A parent that started later than its child is a reused id (`Unresolved`); equal starts walk on.
+#[cfg_attr(
+    all(windows, not(test)),
+    allow(
+        dead_code,
+        reason = "Windows asks the agents' jobs, not the process tree; only the tests walk one there"
+    )
+)]
 pub(crate) fn walk_chain(
     pid: u32,
     start: ProcStart,
@@ -267,6 +288,11 @@ mod tests {
         fn role(&self, id: AgentId) -> Option<AgentRole> {
             let found = self.roles.iter().find(|(known, _)| *known == id);
             found.map(|(_, role)| *role)
+        }
+
+        // The rule does not read the label: the identity stage does.
+        fn label(&self, _: AgentId) -> Option<(ProjectKey, AgentName)> {
+            None
         }
     }
 
@@ -523,6 +549,21 @@ mod tests {
             rc(&agent(a()), ClientKind::Remote, Some(&token_a())),
             Err(IdentityError::Unsupported)
         );
+    }
+
+    #[test]
+    fn neg_the_table_of_no_agents_knows_no_token_role_or_label() {
+        assert_eq!(NoAgents.by_token(&token_a()), None);
+        assert_eq!(NoAgents.role(a()), None);
+        assert_eq!(NoAgents.label(a()), None);
+        // So a client the walk took for an agent's gets nothing.
+        for client in [ClientKind::App, ClientKind::Cli, ClientKind::Hook] {
+            assert_eq!(
+                resolve_caller(&agent(a()), client, None, None, &NoAgents),
+                Err(IdentityError::Forbidden),
+                "{client:?}"
+            );
+        }
     }
 
     #[test]

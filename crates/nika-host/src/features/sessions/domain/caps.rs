@@ -21,7 +21,7 @@ pub(crate) const fn allowed(caller: &Caller, op: OpName) -> bool {
             Caller::VerifiedApp | Caller::User | Caller::Agent { .. } | Caller::OutsideAgent
         ),
         OpName::Shutdown => matches!(caller, Caller::VerifiedApp),
-        // No agent spawns until E6 adds nesting.
+        // No agent caller may spawn until E6 adds nesting.
         OpName::AgentSpawn => matches!(caller, Caller::VerifiedApp | Caller::User),
         OpName::HookDeliver => matches!(caller, Caller::Hook { .. }),
     }

@@ -115,11 +115,16 @@ pub fn parent(pid: u32) -> Result<(u32, ProcStart), ProcError> {
 /// process creation time. A clock that cannot be read gives 0, before every start, so a peer
 /// compared with it is refused.
 ///
-/// What a check `start <= moment` does not catch:
+/// What a check `start <= moment` gets wrong, or does not catch:
 ///
-/// - macOS: the clock is the calendar clock. When it is set back, a process that started within
-///   the step before the change seems to start in the future, and is refused until it is
-///   restarted (it fails closed).
+/// - macOS and Windows: the clock is the calendar (UTC wall) clock. When it is set back, a process
+///   that started within the step before the change seems to start in the future, and is refused
+///   until it is restarted (it fails closed). A walk up a process tree also refuses a parent that
+///   seems younger than its child, on the same clock: so a process whose ancestor started before a
+///   backward step, while its descendant started after it, is refused until that ancestor is
+///   restarted, and so is everything else below that ancestor.
+/// - Linux: the clock counts in ticks of 10 ms, so a process that takes a reused id within the
+///   tick the connection was accepted in passes.
 /// - A start at or before the moment a connection was accepted shows that the id was not reused
 ///   after that moment, not between the connect and the accept. A Windows process handle pins an
 ///   id only from the moment it is opened, which is after the accept, and a Windows creation

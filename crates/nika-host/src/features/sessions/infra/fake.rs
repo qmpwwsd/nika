@@ -2,6 +2,7 @@
 //! `test-fakes` feature only.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use crate::features::sessions::domain::identity::{
@@ -11,19 +12,31 @@ use crate::features::sessions::domain::identity::{
 /// Answers each question with the next of the facts it was given, whoever asks. When they are
 /// used up it answers a client that is gone, which the rule refuses.
 #[derive(Debug)]
-pub(crate) struct FakePeerIdentity(Mutex<VecDeque<PeerFacts>>);
+pub(crate) struct FakePeerIdentity {
+    facts: Mutex<VecDeque<PeerFacts>>,
+    asked: AtomicUsize,
+}
 
 impl FakePeerIdentity {
     /// A fake that answers `facts`, one for each question, in this order.
     pub(crate) fn sequence(facts: Vec<PeerFacts>) -> Self {
-        Self(Mutex::new(facts.into()))
+        Self {
+            facts: Mutex::new(facts.into()),
+            asked: AtomicUsize::new(0),
+        }
+    }
+
+    /// How many questions it was asked.
+    pub(crate) fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
     }
 }
 
 impl PeerIdentity for FakePeerIdentity {
     fn facts(&self, accepted: &AcceptedView, _: &[AgentRoot]) -> PeerFacts {
+        self.asked.fetch_add(1, Ordering::SeqCst);
         let next = self
-            .0
+            .facts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .pop_front();
@@ -64,15 +77,16 @@ mod tests {
         AcceptedView {
             pid,
             at: ProcStart(50),
-            exe_hint: None,
         }
     }
 
     #[test]
-    fn pos_fake_answers_in_sequence() {
+    fn pos_fake_answers_in_sequence_and_counts_the_questions() {
         let fake = FakePeerIdentity::sequence(vec![facts(900), facts(901)]);
+        assert_eq!(fake.asked(), 0);
         assert_eq!(fake.facts(&accepted(5), &[]), facts(900));
         assert_eq!(fake.facts(&accepted(5), &[]), facts(901));
+        assert_eq!(fake.asked(), 2);
     }
 
     #[test]
