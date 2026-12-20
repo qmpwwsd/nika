@@ -2,6 +2,8 @@
 //! hardening test (S3). It lives here because `unsafe` may be used in this crate only, and the
 //! tests of `nika-platform` and of `nika-cli` both need it.
 
+use std::sync::OnceLock;
+
 use ::windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, LUID};
 use ::windows::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME,
@@ -26,12 +28,14 @@ use ::windows::core::{Owned, PCWSTR};
 /// in a helper process that no other test shares.
 #[must_use]
 pub fn probe_process(id: &str, pid: u32) -> String {
+    // Once for the process: a helper that probes two pids asks the token only the first time.
+    static DROPPED: OnceLock<Result<(), i32>> = OnceLock::new();
     let Some(right) = right_of(id) else {
         return "unknown-probe".to_owned();
     };
-    match drop_debug_privilege() {
+    match DROPPED.get_or_init(|| drop_debug_privilege().map_err(|e| e.code().0)) {
         Ok(()) => open(right, pid),
-        Err(e) => format!("privilege-error{:#010x}", e.code().0),
+        Err(code) => format!("privilege-error{code:#010x}"),
     }
 }
 
