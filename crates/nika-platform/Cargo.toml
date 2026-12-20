@@ -12,13 +12,19 @@ workspace = true
 [features]
 test-fakes = []
 
+# tests/hardening.rs takes its folders from `testing`, which only `test-fakes` builds.
+[[test]]
+name = "hardening"
+required-features = ["test-fakes"]
+
 [dependencies]
 getrandom.workspace = true
 nika-kernel.workspace = true
 sha2.workspace = true
 
 # paths.rs asks macOS for the user's private temp folder (confstr). The spike test
-# (tests/spike_dumpable.rs) calls prctl, pidfd_open, pidfd_getfd and proc_pidpath.
+# (tests/spike_dumpable.rs) calls prctl, pidfd_open, pidfd_getfd and proc_pidpath, and
+# tests/hardening.rs calls pidfd_open, pidfd_getfd and geteuid.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
@@ -27,6 +33,8 @@ libc.workspace = true
 # (Win32_Storage_FileSystem), and read the process token (Win32_System_Threading).
 # channel/windows.rs makes and joins the named pipe (Win32_System_Pipes), does its overlapped I/O
 # (Win32_System_IO), waits on events and reads a peer's process token (Win32_System_Threading) and
-# gives the pipe its user-only security attributes (Win32_Security).
+# gives the pipe its user-only security attributes (Win32_Security). hardening/windows.rs reads,
+# merges and sets the DACL of the process (Win32_Security_Authorization), and tests/hardening.rs
+# opens a process with each denied right (Win32_System_Threading).
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

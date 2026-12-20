@@ -1,4 +1,8 @@
-//! The replies of the host's own ops, as plain values with no I/O.
+//! The replies of the host's own ops, as plain values with no I/O, and the port through which the
+//! host hardens its own process.
+
+use std::fmt;
+use std::io;
 
 use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
 use nika_kernel::ids::{AgentName, ProjectKey};
@@ -7,6 +11,31 @@ use nika_kernel::proto::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
+
+/// Keeps the other programs of the user out of the host process (S3). The host applies it before
+/// it listens, and does not listen when it fails.
+#[cfg_attr(not(test), expect(dead_code, reason = "Part B wires it"))]
+pub(crate) trait Hardening {
+    /// Hardens this process.
+    ///
+    /// # Errors
+    ///
+    /// [`HardeningError`] when it cannot, and then the host must stop.
+    fn apply(&self) -> Result<(), HardeningError>;
+}
+
+/// Why the host process could not be hardened. It holds no text of the OS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "Part B wires it"))]
+pub(crate) struct HardeningError(pub(crate) io::ErrorKind);
+
+impl fmt::Display for HardeningError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the host process could not be hardened: {}", self.0)
+    }
+}
+
+impl std::error::Error for HardeningError {}
 
 /// The arguments of `shutdown`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

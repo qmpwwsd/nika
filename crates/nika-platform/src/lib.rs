@@ -4,6 +4,7 @@
 //! `#[allow(unsafe_code, reason = "…")]` and a `// SAFETY:` comment.
 
 pub mod channel;
+pub mod hardening;
 pub mod lock;
 pub mod paths;
 pub mod private_fs;

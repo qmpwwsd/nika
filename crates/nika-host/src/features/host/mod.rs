@@ -3,6 +3,7 @@
 mod api;
 mod app;
 mod domain;
+mod infra;
 
 pub(crate) use api::register;
 pub(crate) use app::HostService;
