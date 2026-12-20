@@ -1,7 +1,5 @@
 //! The `host` feature's port over the platform: hardening the host process.
 
-#![cfg_attr(not(test), expect(dead_code, reason = "Part B wires it"))]
-
 use std::io;
 
 use nika_platform::hardening::{self, HardeningPolicy};

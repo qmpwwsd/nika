@@ -33,10 +33,7 @@ const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// What the host logs. Every field is an id, a number, an enum or constant text (S22).
 #[cfg_attr(
     not(test),
-    allow(
-        dead_code,
-        reason = "the hardening task and E1.4 write the events that no code writes yet"
-    )
+    allow(dead_code, reason = "E1.4 writes the events that no code writes yet")
 )]
 pub(crate) enum LogEvent {
     /// The host started.
@@ -65,6 +62,8 @@ pub(crate) enum LogEvent {
         policy: &'static str,
         yama: Option<u8>,
     },
+    /// A notice: on Linux, Yama is off (0) or absent, so it keeps no process of the user out.
+    YamaOff,
 }
 
 impl LogEvent {
@@ -113,6 +112,7 @@ impl fmt::Display for LogEvent {
                 write!(f, "hardening policy={policy} yama=")?;
                 or_none(f, *yama)
             }
+            Self::YamaOff => f.write_str("yama_off"),
         }
     }
 }
@@ -342,6 +342,7 @@ mod tests {
                 },
                 "hardening policy=none yama=none",
             ),
+            (LogEvent::YamaOff, "yama_off"),
         ]
     }
 
@@ -498,6 +499,7 @@ mod tests {
                 LogEvent::Hardening { policy, yama } => {
                     let _: (&'static str, Option<u8>) = (policy, yama);
                 }
+                LogEvent::YamaOff => {}
             }
         }
         for (event, _) in every_event() {

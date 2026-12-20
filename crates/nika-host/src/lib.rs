@@ -17,6 +17,8 @@ use nika_platform::paths::{Paths, PathsError};
 use nika_platform::private_fs::FsError;
 use nika_platform::user::Owner;
 
+pub use features::host::HardeningError;
+
 /// How long a connection that is not the verified app's may send nothing before the host closes
 /// it, unless the host is given another time.
 pub const DEFAULT_CONN_IDLE: Duration = Duration::from_secs(60);
@@ -75,6 +77,8 @@ pub enum HostError {
     Channel(io::ErrorKind),
     /// The log could not be opened.
     Log(FsError),
+    /// The host process could not be hardened, so nothing was claimed or bound.
+    Hardening(HardeningError),
 }
 
 impl fmt::Display for HostError {
@@ -84,6 +88,7 @@ impl fmt::Display for HostError {
             Self::Fs(error) => write!(f, "{error}"),
             Self::Channel(kind) => write!(f, "channel error: {kind}"),
             Self::Log(error) => write!(f, "log error: {error}"),
+            Self::Hardening(error) => write!(f, "{error}"),
         }
     }
 }
@@ -102,19 +107,27 @@ impl From<FsError> for HostError {
     }
 }
 
+impl From<HardeningError> for HostError {
+    fn from(error: HardeningError) -> Self {
+        Self::Hardening(error)
+    }
+}
+
 /// Runs a host, on the calling thread, until it has idled for [`HostConfig::idle_exit`], the
 /// verified app has shut it down or it has to give way.
 ///
-/// The host claims its state folder first (private folders, `host.lock`, a `host.json` that names
-/// no live host, `check` deciding that), listens, writes `host.json`, and serves as [`serve`]
-/// does. It takes again a lock or a socket that was moved away. An allowed `shutdown` is answered
-/// first and then ends the run, whoever is still connected. On the way out it removes its socket
-/// and its `host.json`. It never ends the process: that is the caller's job, and the threads that
-/// still wait for clients end with it, as do the connections that are still open.
+/// The host first hardens its own process (S3, `nika_platform::hardening`). It then claims its
+/// state folder (private folders, `host.lock`, a `host.json` that names no live host, `check`
+/// deciding that), listens, writes `host.json`, and serves as [`serve`] does. It takes again a
+/// lock or a socket that was moved away. An allowed `shutdown` is answered first and then ends the
+/// run, whoever is still connected. On the way out it removes its socket and its `host.json`. It
+/// never ends the process: that is the caller's job, and the threads that still wait for clients
+/// end with it, as do the connections that are still open.
 ///
 /// # Errors
 ///
-/// [`HostError`] when the claim cannot be made, or can no longer be held.
+/// [`HostError`] when the process cannot be hardened (nothing is then made or bound), or when the
+/// claim cannot be made or can no longer be held.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "the host owns its configuration and its check"

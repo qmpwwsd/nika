@@ -53,6 +53,14 @@ impl std::error::Error for HardeningError {}
 /// [`HardeningPolicy::WindowsDacl`] is a speed bump, not a boundary: the user owns the process and
 /// may rewrite its DACL again.
 ///
+/// Two ways in stay open, whatever the policy (ADR 0023 records them):
+///
+/// - Windows: a handle opened before this call keeps its rights. `nika status` starts the host, so
+///   a program of the user can start it that way and open it first.
+/// - Linux: Yama at 1 lets an ancestor attach. The processes that started the host, the ones that
+///   ran `nika status` among them, are its ancestors until that command ends, and longer when one
+///   of them is a child subreaper.
+///
 /// # Errors
 ///
 /// [`HardeningError::Unsupported`] for a policy of another OS, [`HardeningError::Os`] when the OS

@@ -14,7 +14,6 @@ use serde_json::{Map, Value};
 
 /// Keeps the other programs of the user out of the host process (S3). The host applies it before
 /// it listens, and does not listen when it fails.
-#[cfg_attr(not(test), expect(dead_code, reason = "Part B wires it"))]
 pub(crate) trait Hardening {
     /// Hardens this process.
     ///
@@ -26,8 +25,7 @@ pub(crate) trait Hardening {
 
 /// Why the host process could not be hardened. It holds no text of the OS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "Part B wires it"))]
-pub(crate) struct HardeningError(pub(crate) io::ErrorKind);
+pub struct HardeningError(pub(crate) io::ErrorKind);
 
 impl fmt::Display for HardeningError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
