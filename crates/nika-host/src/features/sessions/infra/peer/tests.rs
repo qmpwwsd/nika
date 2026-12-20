@@ -30,7 +30,7 @@ use nika_platform::testing::TempDir;
 #[cfg(unix)]
 use nika_platform::{private_fs::ensure_private_dir, user::current_owner};
 
-use super::{OsPeerIdentity, job_chain, job_facts, parents_of, peer_chain};
+use super::{HostJob, OsPeerIdentity, job_chain, job_facts, parents_of, peer_chain, with_host_job};
 use crate::features::sessions::domain::identity::{
     AcceptedView, AgentRoot, ChainResult, IdentityError, NoAgents, PeerFacts, PeerIdentity,
     resolve_caller,
@@ -549,4 +549,124 @@ fn neg_a_job_that_cannot_be_asked_or_two_jobs_leave_it_unresolved() {
     }
     // In two agents' jobs: either could be its agent.
     assert_eq!(job_chain(&roots, &|_| Some(true)), ChainResult::Unresolved);
+}
+
+#[test]
+fn neg_peer_in_the_host_job_but_no_agent_job_is_unresolved() {
+    let roots = two_agents();
+    // No agent's job holds the client, so the agents' jobs alone would call it the user's.
+    let outside = job_chain(&roots, &|_| Some(false));
+    assert_eq!(outside, ChainResult::Root);
+
+    // The host's job holds it: a process an agent started before it was in its job (the PTY
+    // adapter cannot start one suspended), so it is not the user's. A host job that cannot be
+    // asked leaves it the same.
+    for host in [HostJob::Holds, HostJob::Unknown] {
+        assert_eq!(
+            with_host_job(outside.clone(), || host),
+            ChainResult::Unresolved,
+            "{host:?}"
+        );
+    }
+}
+
+#[test]
+fn neg_the_host_job_changes_nothing_for_a_client_an_agent_job_holds_or_that_is_unresolved() {
+    let roots = two_agents();
+    let agent = job_chain(&roots, &|asked| Some(asked.pid == 800));
+    assert_eq!(agent, ChainResult::Agent(roots[1].id.clone()));
+    for host in [
+        HostJob::NoJob,
+        HostJob::Holds,
+        HostJob::DoesNotHold,
+        HostJob::Unknown,
+    ] {
+        // Agents' jobs are inside the host's, so the host's job holds an agent's client too.
+        assert_eq!(with_host_job(agent.clone(), || host), agent, "{host:?}");
+        assert_eq!(
+            with_host_job(ChainResult::Unresolved, || host),
+            ChainResult::Unresolved,
+            "{host:?}"
+        );
+    }
+}
+
+#[test]
+fn pos_peer_in_no_job_at_all_is_root() {
+    let roots = two_agents();
+    let outside = job_chain(&roots, &|_| Some(false));
+
+    // The host's job does not hold it, or the host has none (a host not started by `run`).
+    for host in [HostJob::DoesNotHold, HostJob::NoJob] {
+        assert_eq!(
+            with_host_job(outside.clone(), || host),
+            ChainResult::Root,
+            "{host:?}"
+        );
+    }
+}
+
+#[test]
+fn pos_the_host_job_is_asked_only_when_the_agents_jobs_leave_it_open() {
+    let asked = Cell::new(0);
+    let ask = || {
+        asked.set(asked.get() + 1);
+        HostJob::DoesNotHold
+    };
+
+    with_host_job(ChainResult::Agent(AgentId::from_bytes([0x11; 8])), ask);
+    with_host_job(ChainResult::Unresolved, ask);
+    assert_eq!(asked.get(), 0);
+
+    assert_eq!(with_host_job(ChainResult::Root, ask), ChainResult::Root);
+    assert_eq!(asked.get(), 1);
+}
+
+/// Puts `process` in `job`, which stands for the host's.
+#[cfg(windows)]
+fn enter_host_job(identity: &OsPeerIdentity, job: JobHandle, process: &Helper) {
+    let handle = ProcessHandle::duplicate(process.child.as_handle()).unwrap();
+    job.assign(&handle).unwrap();
+    identity.jobs().set_host_job(Arc::new(job));
+}
+
+/// A client the host's job holds and no agent's job does is nobody's: not the user's. Windows
+/// only, so only CI runs it.
+#[cfg(windows)]
+#[test]
+fn neg_a_client_in_the_host_job_but_in_no_agent_job_is_unresolved() {
+    let place = Place::new();
+    let listener = Listener::bind(&place.endpoint).unwrap();
+    let identity = OsPeerIdentity::default();
+    let mut client = Helper::start("connect", &place);
+    enter_host_job(&identity, JobHandle::create().unwrap(), &client);
+    client.heard("connected");
+    let accepted = listener.accept().unwrap();
+
+    let found = facts_of(&identity, &accepted, &[]);
+
+    assert!(found.alive, "{found:?}");
+    assert_eq!(found.chain, ChainResult::Unresolved);
+    assert_eq!(caller(&found), Err(IdentityError::Forbidden));
+}
+
+/// A client outside the host's job and every agent's is the user. Windows only, so only CI runs
+/// it.
+#[cfg(windows)]
+#[test]
+fn pos_a_client_outside_the_host_job_is_the_user() {
+    let place = Place::new();
+    let listener = Listener::bind(&place.endpoint).unwrap();
+    let identity = OsPeerIdentity::default();
+    // A job that holds nobody, standing for the host's.
+    identity
+        .jobs()
+        .set_host_job(Arc::new(JobHandle::create().unwrap()));
+    let _client = Conn::connect(&place.endpoint).unwrap();
+    let accepted = listener.accept().unwrap();
+
+    let found = facts_of(&identity, &accepted, &[]);
+
+    assert_eq!(found.chain, ChainResult::Root);
+    assert_eq!(caller(&found), Ok(Caller::User));
 }

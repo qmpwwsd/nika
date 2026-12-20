@@ -1,8 +1,9 @@
 //! [`OsPeerIdentity`]: what the OS says about the process on the other end of a connection.
 //!
 //! On Unix it reads the process and walks up its parents to an agent's process or to the top of
-//! the tree. On Windows it asks which agent's job holds the process. What cannot be read leaves
-//! the facts short, and the rule refuses them.
+//! the tree. On Windows it asks which agent's job holds the process, and, when none does, whether
+//! the host's own job does: such a process is not the user's. What cannot be read leaves the facts
+//! short, and the rule refuses them.
 
 #[cfg(any(unix, test))]
 use std::cell::Cell;
@@ -152,12 +153,48 @@ fn job_chain(roots: &[AgentRoot], holds: &dyn Fn(&AgentRoot) -> Option<bool>) ->
     chain
 }
 
-/// The job each agent runs in. Whoever starts an agent puts its job here before the host knows
-/// the agent's root (E1.4's PTY adapter): a root with no job here leaves every client
-/// unresolved.
+/// What the host's own job says about a client. The host puts itself in a job that holds every
+/// process it starts, so a client it holds and no agent's job holds is a process of an agent that
+/// started before the agent's job held it (the PTY adapter cannot start one suspended), not the
+/// user's.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostJob {
+    /// The host has no job it knows of: a host that did not start itself in one, as in a test.
+    NoJob,
+    /// The host's job holds the client.
+    Holds,
+    /// The host's job does not hold the client.
+    DoesNotHold,
+    /// The host's job could not be asked.
+    Unknown,
+}
+
+/// What a client is once the host's job is asked, after the agents' jobs gave `chain`. Only a
+/// client no agent's job holds ([`ChainResult::Root`]) is asked about: an agent's job is inside
+/// the host's, so the host's job holds an agent's client too, and what the agents' jobs resolved
+/// stays. A client the host's job holds, or cannot be asked about, is [`ChainResult::Unresolved`],
+/// which the rule refuses.
+#[cfg(any(windows, test))]
+fn with_host_job(chain: ChainResult, host_job: impl FnOnce() -> HostJob) -> ChainResult {
+    if chain != ChainResult::Root {
+        return chain;
+    }
+    match host_job() {
+        HostJob::NoJob | HostJob::DoesNotHold => ChainResult::Root,
+        HostJob::Holds | HostJob::Unknown => ChainResult::Unresolved,
+    }
+}
+
+/// The job each agent runs in, and the host's own. Whoever starts an agent puts its job here
+/// before the host knows the agent's root (E1.4's PTY adapter): a root with no job here leaves
+/// every client unresolved.
 #[cfg(windows)]
 #[derive(Debug, Default)]
-pub(crate) struct JobRegistry(Mutex<HashMap<AgentId, Arc<JobHandle>>>);
+pub(crate) struct JobRegistry {
+    agents: Mutex<HashMap<AgentId, Arc<JobHandle>>>,
+    host: Mutex<Option<Arc<JobHandle>>>,
+}
 
 #[cfg(windows)]
 impl JobRegistry {
@@ -170,19 +207,39 @@ impl JobRegistry {
         )
     )]
     pub(crate) fn insert(&self, agent: AgentId, job: Arc<JobHandle>) {
-        self.0
+        self.agents
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(agent, job);
     }
 
-    /// Which agent's job holds the process `pid`.
+    /// Records the job the host runs in. With none, no client is taken for a process of the host's
+    /// job.
+    pub(crate) fn set_host_job(&self, job: Arc<JobHandle>) {
+        *self.host.lock().unwrap_or_else(PoisonError::into_inner) = Some(job);
+    }
+
+    /// Which agent's job holds the process `pid`, and whether the host's job does when no agent's.
     fn chain_of(&self, pid: u32, roots: &[AgentRoot]) -> ChainResult {
         let Ok(process) = ProcessHandle::open(pid) else {
             return ChainResult::Unresolved;
         };
-        let jobs = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        job_chain(roots, &|root| jobs.get(&root.id)?.contains(&process).ok())
+        let chain = {
+            let jobs = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
+            job_chain(roots, &|root| jobs.get(&root.id)?.contains(&process).ok())
+        };
+        with_host_job(chain, || self.host_job_says(&process))
+    }
+
+    /// Whether the host's job holds `process`.
+    fn host_job_says(&self, process: &ProcessHandle) -> HostJob {
+        let host = self.host.lock().unwrap_or_else(PoisonError::into_inner);
+        match host.as_ref().map(|job| job.contains(process)) {
+            None => HostJob::NoJob,
+            Some(Ok(true)) => HostJob::Holds,
+            Some(Ok(false)) => HostJob::DoesNotHold,
+            Some(Err(_)) => HostJob::Unknown,
+        }
     }
 }
 

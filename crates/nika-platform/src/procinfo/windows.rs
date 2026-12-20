@@ -228,6 +228,43 @@ impl JobHandle {
         Ok(())
     }
 
+    /// Makes the OS end every process in the job when its last handle closes
+    /// (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), and sets no other limit. The host's own job is one:
+    /// what the host started does not outlive it.
+    ///
+    /// # Errors
+    ///
+    /// The error of the OS when it refuses the limit.
+    #[allow(
+        unsafe_code,
+        reason = "SetInformationJobObject reads a structure this function owns"
+    )]
+    pub fn set_kill_on_close(&self) -> io::Result<()> {
+        use std::ffi::c_void;
+        use std::mem::size_of;
+
+        use ::windows::Win32::System::JobObjects::{
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+            .map_err(|_| io::Error::other("limits too large"))?;
+        // SAFETY: the handle is open for the call, and `limits` is readable for `size` bytes, the
+        // size of the structure of its class.
+        unsafe {
+            SetInformationJobObject(
+                self.raw(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast::<c_void>(),
+                size,
+            )
+        }?;
+        Ok(())
+    }
+
     /// Whether `process` is in this job, itself or through the process that started it.
     ///
     /// # Errors
@@ -281,8 +318,23 @@ impl JobHandle {
 #[cfg(test)]
 mod tests {
     use ::windows::Win32::Foundation::FILETIME;
+    use ::windows::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 
-    use super::filetime_to_u64;
+    use super::{JobHandle, filetime_to_u64};
+
+    #[test]
+    fn pos_kill_on_close_is_the_one_limit_the_setter_sets() {
+        let job = JobHandle::create().unwrap();
+        assert_eq!(job.limit_flags().unwrap(), 0);
+
+        job.set_kill_on_close().unwrap();
+
+        // Breakaway stays refused: it is not among the flags.
+        assert_eq!(
+            job.limit_flags().unwrap(),
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.0
+        );
+    }
 
     #[test]
     fn pos_filetime_halves_make_one_number() {

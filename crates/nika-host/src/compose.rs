@@ -4,6 +4,7 @@
 
 use std::convert::Infallible;
 use std::env::consts::EXE_SUFFIX;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -16,6 +17,9 @@ use nika_platform::hardening::{HardeningPolicy, yama_ptrace_scope};
 use nika_platform::paths::Paths;
 use nika_platform::private_fs::FsError;
 use nika_platform::procinfo::{executable, own_exe_realpath};
+#[cfg(windows)]
+use nika_platform::pty::host_job;
+use nika_platform::pty::host_job_kill_on_close;
 use nika_platform::user::{Owner, current_owner};
 
 use crate::features::host::{
@@ -114,6 +118,10 @@ fn claim_and_serve(
     // Opened before the claim, so that a log that cannot be used stops the host before it takes
     // its place. A host that loses the claim writes nothing.
     let log = Arc::new(HostLog::open(&config.paths).map_err(HostError::Log)?);
+    // After the hardening and before the listener binds: what the host starts must not outlive it,
+    // and the peer check needs the host's job to tell an agent's stray process from the user's.
+    // Windows only: elsewhere this does nothing. A host that cannot be put in it stops.
+    host_job_kill_on_close().map_err(|error| host_job_failure(&error))?;
     let claim = Instance::claim(
         &config.paths,
         &config.endpoint,
@@ -262,12 +270,29 @@ fn wait(
 /// app. The host starts no agent yet, so there is no agent to know and no root process: E1.4
 /// passes its agent table and its roots here.
 fn os_identity(app_exe: Option<PathBuf>) -> Identity {
+    let peers = OsPeerIdentity::default();
+    // On Windows the host's job holds every process of the host, so a client that is in it and in
+    // no agent's job is not the user's.
+    #[cfg(windows)]
+    if let Some(job) = host_job() {
+        peers.jobs().set_host_job(job);
+    }
     Identity::new(
-        Arc::new(OsPeerIdentity::default()),
+        Arc::new(peers),
         Arc::new(NoAgents),
         Box::new(Vec::new),
         app_exe,
     )
+}
+
+/// Why the host stops when it cannot put itself in its job: the job is part of what keeps its
+/// agents' processes apart from the user's, so it is reported as a hardening failure, which
+/// leaves the host nothing claimed or bound, with the kind and the number the OS gave.
+fn host_job_failure(error: &io::Error) -> HostError {
+    HostError::Hardening(HardeningError {
+        kind: error.kind(),
+        code: error.raw_os_error(),
+    })
 }
 
 /// Whether a client's process runs `app_exe`, which is what gives it one of the app's slots. The
@@ -658,6 +683,33 @@ mod tests {
         let outcome = wait(&inbox, &server, Duration::from_secs(60));
 
         assert!(matches!(outcome, Ok(RunOutcome::Exited)), "{outcome:?}");
+    }
+
+    #[test]
+    fn neg_a_host_job_that_cannot_be_made_stops_the_host_as_a_hardening_failure() {
+        // 2 is `ENOENT` on Unix and `ERROR_FILE_NOT_FOUND` on Windows: `NotFound` on both.
+        assert_eq!(
+            host_job_failure(&io::Error::from_raw_os_error(2)),
+            HostError::Hardening(HardeningError {
+                kind: io::ErrorKind::NotFound,
+                code: Some(2),
+            })
+        );
+        assert_eq!(
+            host_job_failure(&io::Error::from(io::ErrorKind::PermissionDenied)),
+            HostError::Hardening(HardeningError {
+                kind: io::ErrorKind::PermissionDenied,
+                code: None,
+            })
+        );
+    }
+
+    #[test]
+    fn pos_the_host_job_is_made_once_and_asking_again_is_not_an_error() {
+        // On Windows the first call puts this test process in the job, and the second changes
+        // nothing; elsewhere both do nothing.
+        assert!(host_job_kill_on_close().is_ok());
+        assert!(host_job_kill_on_close().is_ok());
     }
 
     #[test]

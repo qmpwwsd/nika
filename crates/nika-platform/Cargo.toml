@@ -17,9 +17,16 @@ test-fakes = []
 name = "hardening"
 required-features = ["test-fakes"]
 
+# tests/pty.rs takes its folders from `testing` too.
+[[test]]
+name = "pty"
+required-features = ["test-fakes"]
+
 [dependencies]
 getrandom.workspace = true
 nika-kernel.workspace = true
+# pty.rs runs an agent in a pseudo-terminal the host owns (ConPTY on Windows).
+portable-pty.workspace = true
 sha2.workspace = true
 
 # paths.rs asks macOS for the user's private temp folder (confstr). The spike test
