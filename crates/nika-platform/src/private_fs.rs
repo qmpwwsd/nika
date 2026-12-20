@@ -174,6 +174,22 @@ pub fn read_private_bounded(path: &Path, max: u64, owner: &Owner) -> Result<Vec<
     read_bounded(file, len, max)
 }
 
+/// Opens the file at `path` to append to it, creating it when it is not there.
+///
+/// A link is refused by the open, a FIFO or folder without blocking, the file must be owned by
+/// `owner` and have one name (a second hard link would let a write land in another file). The file
+/// is private to the user: on Unix it is created with mode 0600 and an older, looser one of
+/// `owner`'s is tightened through the open handle; on Windows it takes the DACL of its folder. The
+/// folder of `path` is not checked: make it with [`ensure_private_dir`] first.
+///
+/// # Errors
+///
+/// [`FsError::Link`], [`FsError::NotRegular`], [`FsError::ForeignOwner`], or [`FsError::Io`] for
+/// any other failure.
+pub fn open_private_append(path: &Path, owner: &Owner) -> Result<File, FsError> {
+    sys::open_for_append(path, owner)
+}
+
 /// The identity of whatever is at `path`, read without following a link.
 ///
 /// Works for any kind of file (a folder, a socket). Two reads give the same value while the path

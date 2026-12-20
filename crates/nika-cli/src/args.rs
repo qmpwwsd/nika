@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use nika_host::DEFAULT_CONN_IDLE;
 use nika_kernel::proto::{PROTO, Proto};
 
 /// How long the host stays up with no connection open.
@@ -12,9 +13,6 @@ const IDLE_EXIT: Duration = Duration::from_secs(60);
 
 /// How often the host looks whether its lock and its socket are still at their paths.
 const INODE_CHECK_EVERY: Duration = Duration::from_secs(5);
-
-/// How long a connection that is not the app's may send nothing before the host closes it.
-const CONN_IDLE: Duration = Duration::from_secs(60);
 
 /// The host's timing, protocol and desktop app. Only a test build can change them from the command
 /// line.
@@ -36,7 +34,7 @@ impl Default for Timing {
             inode_check_every: INODE_CHECK_EVERY,
             proto: PROTO,
             app_exe: None,
-            conn_idle: CONN_IDLE,
+            conn_idle: DEFAULT_CONN_IDLE,
         }
     }
 }

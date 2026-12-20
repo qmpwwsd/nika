@@ -1,0 +1,649 @@
+//! The host's log, `<state>/logs/host.log`: one line per event, rotated at 1 MiB into `host.log.1`
+//! and `host.log.2`. An event holds only ids, numbers, enums and constant text, so no body, brief,
+//! token, card text, deny message, attachment name or typed text can reach the file (S22).
+//!
+//! The log never stops the host: a line that cannot be written or rotated is dropped. Only a log
+//! that cannot be opened at start is an error ([`HostError::Log`](crate::HostError::Log)).
+
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use nika_kernel::ids::{AgentId, AgentName, ModelId, ProjectKey};
+use nika_kernel::ops::OpName;
+use nika_platform::paths::Paths;
+use nika_platform::private_fs::{FsError, ensure_private_dir, open_private_append};
+use nika_platform::user::{Owner, current_owner};
+
+/// The log's folder below the state folder.
+const LOG_DIR: &str = "logs";
+
+/// The file that is written.
+const LOG_FILE: &str = "host.log";
+
+/// The older files, the newer first.
+const OLDER_FILES: [&str; 2] = ["host.log.1", "host.log.2"];
+
+/// The most bytes a log file holds: a line that would take it further goes to a new file.
+const MAX_FILE_BYTES: u64 = 1024 * 1024;
+
+/// What the host logs. Every field is an id, a number, an enum or constant text (S22).
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the hardening task and E1.4 write the events that no code writes yet"
+    )
+)]
+pub(crate) enum LogEvent {
+    /// The host started.
+    Started { version: &'static str, pid: u32 },
+    /// The watcher took `what` again: `"socket"` or `"lock"`.
+    Rebound { what: &'static str },
+    /// A connection was refused.
+    ConnRefused { reason: &'static str },
+    /// A caller was not allowed the op it asked for.
+    Forbidden { op: OpName, caller: &'static str },
+    /// An agent started.
+    AgentStarted {
+        id: AgentId,
+        project: ProjectKey,
+        name: AgentName,
+        model: ModelId,
+    },
+    /// An agent ended, with its exit code when it has one.
+    AgentEnded { id: AgentId, code: Option<i32> },
+    /// A hook call was refused with this status.
+    HookRefused { status: u16, reason: &'static str },
+    /// A held hook call of `agent` was let go.
+    HoldReleased { agent: AgentId, why: &'static str },
+    /// The hardening the host applied, and Linux's Yama ptrace scope.
+    Hardening {
+        policy: &'static str,
+        yama: Option<u8>,
+    },
+}
+
+impl LogEvent {
+    /// The line of this event at `at`, the time since 1970 in UTC: `<seconds>.<3 digits of
+    /// milliseconds> <event> <key>=<value> …` and a newline (Ruling L1).
+    fn into_line(self, at: Duration) -> String {
+        format!("{}.{:03} {self}\n", at.as_secs(), at.subsec_millis())
+    }
+}
+
+impl fmt::Display for LogEvent {
+    /// The event's name in snake case and its fields as `key=value`, in the order declared. A
+    /// number that is absent is `none`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Started { version, pid } => write!(f, "started version={version} pid={pid}"),
+            Self::Rebound { what } => write!(f, "rebound what={what}"),
+            Self::ConnRefused { reason } => write!(f, "conn_refused reason={reason}"),
+            Self::Forbidden { op, caller } => {
+                write!(f, "forbidden op={} caller={caller}", op.as_str())
+            }
+            Self::AgentStarted {
+                id,
+                project,
+                name,
+                model,
+            } => write!(
+                f,
+                "agent_started id={} project={} name={} model={}",
+                id.as_str(),
+                project.as_str(),
+                name.as_str(),
+                model.as_str()
+            ),
+            Self::AgentEnded { id, code } => {
+                write!(f, "agent_ended id={} code=", id.as_str())?;
+                or_none(f, *code)
+            }
+            Self::HookRefused { status, reason } => {
+                write!(f, "hook_refused status={status} reason={reason}")
+            }
+            Self::HoldReleased { agent, why } => {
+                write!(f, "hold_released agent={} why={why}", agent.as_str())
+            }
+            Self::Hardening { policy, yama } => {
+                write!(f, "hardening policy={policy} yama=")?;
+                or_none(f, *yama)
+            }
+        }
+    }
+}
+
+/// Writes `value`, or `none` so that the key of an absent number stays.
+fn or_none<T: fmt::Display>(f: &mut fmt::Formatter<'_>, value: Option<T>) -> fmt::Result {
+    match value {
+        Some(value) => write!(f, "{value}"),
+        None => f.write_str("none"),
+    }
+}
+
+/// The host's log: one writer behind a mutex.
+pub(crate) struct HostLog {
+    dir: PathBuf,
+    owner: Owner,
+    writer: Mutex<Option<Current>>,
+}
+
+/// The file being written and its length. There is none after a write or a rotation failed, and
+/// the next line opens it again.
+struct Current {
+    file: File,
+    len: u64,
+}
+
+impl HostLog {
+    /// Opens `<state>/logs/host.log`, making both folders private. The state folder is checked
+    /// first, so that nothing is made through a link there.
+    ///
+    /// # Errors
+    ///
+    /// [`FsError`] when a folder or the file is a link, belongs to another user or is not what it
+    /// has to be, or cannot be made or opened.
+    pub(crate) fn open(paths: &Paths) -> Result<Self, FsError> {
+        let owner = current_owner()?;
+        ensure_private_dir(&paths.state, &owner)?;
+        let dir = paths.state.join(LOG_DIR);
+        ensure_private_dir(&dir, &owner)?;
+        let current = open_current(&dir, &owner)?;
+        Ok(Self {
+            dir,
+            owner,
+            writer: Mutex::new(Some(current)),
+        })
+    }
+
+    /// Writes `event` as one line. A line that cannot be written is dropped, as is one when a
+    /// writer panicked while it held the lock or the clock is before 1970.
+    pub(crate) fn write(&self, event: LogEvent) {
+        let Ok(mut current) = self.writer.lock() else {
+            return;
+        };
+        let Ok(at) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+            return;
+        };
+        // Nothing to tell anybody: the log never stops the host.
+        let _ = self.append(&mut current, event.into_line(at).as_bytes());
+    }
+
+    /// Appends `line`, rotating first when it would take the file past [`MAX_FILE_BYTES`]. On a
+    /// failure `current` is left empty.
+    fn append(&self, current: &mut Option<Current>, line: &[u8]) -> Result<(), FsError> {
+        let more = u64::try_from(line.len()).unwrap_or(u64::MAX);
+        let mut open = match current.take() {
+            Some(open) => open,
+            None => open_current(&self.dir, &self.owner)?,
+        };
+        if open.len.saturating_add(more) > MAX_FILE_BYTES {
+            // Closed before the rename: an open file cannot always be renamed on Windows.
+            drop(open);
+            rotate(&self.dir)?;
+            open = open_current(&self.dir, &self.owner)?;
+        }
+        open.file.write_all(line)?;
+        open.len += more;
+        *current = Some(open);
+        Ok(())
+    }
+}
+
+/// Opens `host.log` in `dir` to append and reads how long it is.
+fn open_current(dir: &Path, owner: &Owner) -> Result<Current, FsError> {
+    let file = open_private_append(&dir.join(LOG_FILE), owner)?;
+    let len = file.metadata()?.len();
+    Ok(Current { file, len })
+}
+
+/// Moves `host.log.1` to `host.log.2`, which drops the oldest file, and `host.log` to
+/// `host.log.1`. When the first move fails the second does not run, so no file is written over.
+fn rotate(dir: &Path) -> Result<(), FsError> {
+    let [newer, older] = OLDER_FILES.map(|name| dir.join(name));
+    rename_if_there(&newer, &older)?;
+    rename_if_there(&dir.join(LOG_FILE), &newer)
+}
+
+/// Renames `from` over `to`. A `from` that is not there is the first rotation, not a failure.
+fn rename_if_there(from: &Path, to: &Path) -> Result<(), FsError> {
+    match fs::rename(from, to) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::path::{Path, PathBuf};
+    use std::thread;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use nika_kernel::ids::{AgentId, AgentName, ModelId, ProjectKey};
+    use nika_kernel::ops::OpName;
+    use nika_platform::private_fs::ensure_private_dir;
+    use nika_platform::testing::TempDir;
+    use nika_platform::user::current_owner;
+
+    use super::*;
+
+    /// The limit of a log file.
+    const MIB: u64 = 1_048_576;
+
+    fn temp_paths() -> (TempDir, Paths) {
+        let tmp = TempDir::new().unwrap();
+        let state = tmp.path().join("s");
+        let paths = Paths {
+            config: tmp.path().join("c"),
+            run: state.join("run"),
+            state,
+        };
+        (tmp, paths)
+    }
+
+    fn logs(paths: &Paths) -> PathBuf {
+        paths.state.join("logs")
+    }
+
+    /// Makes the private folders that `HostLog::open` would make, so that a test can put a file
+    /// in them first.
+    fn make_logs_dir(paths: &Paths) {
+        let owner = current_owner().unwrap();
+        ensure_private_dir(&paths.state, &owner).unwrap();
+        ensure_private_dir(&logs(paths), &owner).unwrap();
+    }
+
+    fn read(paths: &Paths, name: &str) -> String {
+        fs::read_to_string(logs(paths).join(name)).unwrap()
+    }
+
+    fn len(paths: &Paths, name: &str) -> u64 {
+        fs::metadata(logs(paths).join(name)).unwrap().len()
+    }
+
+    fn link_to_file(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(target, link).unwrap();
+    }
+
+    fn link_to_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(target, link).unwrap();
+    }
+
+    fn agent_id() -> AgentId {
+        AgentId::parse("1111111111111111").unwrap()
+    }
+
+    fn rebound() -> LogEvent {
+        LogEvent::Rebound { what: "socket" }
+    }
+
+    fn agent_started() -> LogEvent {
+        LogEvent::AgentStarted {
+            id: agent_id(),
+            project: ProjectKey::parse("2222222222222222").unwrap(),
+            name: AgentName::parse("builder-1").unwrap(),
+            model: ModelId::parse("claude-sonnet-5-5[1m]").unwrap(),
+        }
+    }
+
+    /// One event of every kind, and the two that have no number, with the line each gives after
+    /// its time.
+    fn every_event() -> Vec<(LogEvent, &'static str)> {
+        let mut events = host_events();
+        events.extend(agent_events());
+        events
+    }
+
+    /// The events about the host and its connections.
+    fn host_events() -> Vec<(LogEvent, &'static str)> {
+        vec![
+            (
+                LogEvent::Started {
+                    version: "1.2.3",
+                    pid: 4242,
+                },
+                "started version=1.2.3 pid=4242",
+            ),
+            (rebound(), "rebound what=socket"),
+            (
+                LogEvent::ConnRefused { reason: "limit" },
+                "conn_refused reason=limit",
+            ),
+            (
+                LogEvent::Forbidden {
+                    op: OpName::AgentSpawn,
+                    caller: "agent",
+                },
+                "forbidden op=agent.spawn caller=agent",
+            ),
+            (
+                LogEvent::Hardening {
+                    policy: "none",
+                    yama: Some(1),
+                },
+                "hardening policy=none yama=1",
+            ),
+            (
+                LogEvent::Hardening {
+                    policy: "none",
+                    yama: None,
+                },
+                "hardening policy=none yama=none",
+            ),
+        ]
+    }
+
+    /// The events about agents and their hooks.
+    fn agent_events() -> Vec<(LogEvent, &'static str)> {
+        vec![
+            (
+                agent_started(),
+                "agent_started id=1111111111111111 project=2222222222222222 name=builder-1 \
+                 model=claude-sonnet-5-5[1m]",
+            ),
+            (
+                LogEvent::AgentEnded {
+                    id: agent_id(),
+                    code: Some(-1),
+                },
+                "agent_ended id=1111111111111111 code=-1",
+            ),
+            (
+                LogEvent::AgentEnded {
+                    id: agent_id(),
+                    code: None,
+                },
+                "agent_ended id=1111111111111111 code=none",
+            ),
+            (
+                LogEvent::HookRefused {
+                    status: 401,
+                    reason: "token",
+                },
+                "hook_refused status=401 reason=token",
+            ),
+            (
+                LogEvent::HoldReleased {
+                    agent: agent_id(),
+                    why: "timeout",
+                },
+                "hold_released agent=1111111111111111 why=timeout",
+            ),
+        ]
+    }
+
+    /// `<digits>.<3 digits> <event>( <key>=<value>)*` and a newline (Ruling L1), with names in
+    /// snake case and no space inside a value.
+    fn is_line(line: &str) -> bool {
+        let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        let snake = |text: &str| {
+            !text.is_empty() && text.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        };
+        let Some(body) = line.strip_suffix('\n') else {
+            return false;
+        };
+        let mut words = body.split(' ');
+        let time = words
+            .next()
+            .and_then(|word| word.split_once('.'))
+            .is_some_and(|(secs, millis)| digits(secs) && millis.len() == 3 && digits(millis));
+        let event = words.next().is_some_and(snake);
+        let pairs = words.all(|word| {
+            word.split_once('=').is_some_and(|(key, value)| {
+                snake(key) && !value.is_empty() && !value.contains(char::is_whitespace)
+            })
+        });
+        time && event && pairs
+    }
+
+    fn unix_seconds() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    #[test]
+    fn pos_the_time_is_unix_seconds_and_three_digits_of_milliseconds() {
+        let at = Duration::new(1_700_000_000, 5_999_999);
+        assert_eq!(
+            rebound().into_line(at),
+            "1700000000.005 rebound what=socket\n"
+        );
+    }
+
+    #[test]
+    fn pos_events_are_one_line_each_with_a_timestamp() {
+        let (_tmp, paths) = temp_paths();
+        let log = HostLog::open(&paths).unwrap();
+        let before = unix_seconds();
+        let mut bodies = Vec::new();
+        for (event, body) in every_event() {
+            log.write(event);
+            bodies.push(body);
+        }
+        let after = unix_seconds();
+
+        let text = read(&paths, "host.log");
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        assert_eq!(lines.len(), bodies.len());
+        for (line, body) in lines.iter().zip(bodies) {
+            assert!(is_line(line), "{line:?}");
+            let (time, rest) = line.split_once(' ').unwrap();
+            assert_eq!(rest, format!("{body}\n"));
+            let seconds: u64 = time.split_once('.').unwrap().0.parse().unwrap();
+            assert!((before..=after).contains(&seconds), "{line:?}");
+        }
+        // The check is strict: each of these is one step from a good line.
+        for bad in [
+            "1700000000.005 rebound what=socket",
+            "1700000000.5 rebound what=socket\n",
+            "1700000000 rebound what=socket\n",
+            "1700000000.005 Rebound what=socket\n",
+            "1700000000.005 rebound what\n",
+            "1700000000.005 rebound what=a b\n",
+        ] {
+            assert!(!is_line(bad), "{bad:?}");
+        }
+    }
+
+    /// S22: an event holds only ids, numbers, enums and constant text. The match is exhaustive and
+    /// names every field with its type, so a field that could carry text made at run time (a
+    /// `String`, a borrowed `str`, a JSON value, a path) does not compile here.
+    #[test]
+    fn neg_no_event_has_a_field_for_runtime_text() {
+        fn fields(event: LogEvent) {
+            match event {
+                LogEvent::Started { version, pid } => {
+                    let _: (&'static str, u32) = (version, pid);
+                }
+                LogEvent::Rebound { what } => {
+                    let _: &'static str = what;
+                }
+                LogEvent::ConnRefused { reason } => {
+                    let _: &'static str = reason;
+                }
+                LogEvent::Forbidden { op, caller } => {
+                    let _: (OpName, &'static str) = (op, caller);
+                }
+                LogEvent::AgentStarted {
+                    id,
+                    project,
+                    name,
+                    model,
+                } => {
+                    let _: (AgentId, ProjectKey, AgentName, ModelId) = (id, project, name, model);
+                }
+                LogEvent::AgentEnded { id, code } => {
+                    let _: (AgentId, Option<i32>) = (id, code);
+                }
+                LogEvent::HookRefused { status, reason } => {
+                    let _: (u16, &'static str) = (status, reason);
+                }
+                LogEvent::HoldReleased { agent, why } => {
+                    let _: (AgentId, &'static str) = (agent, why);
+                }
+                LogEvent::Hardening { policy, yama } => {
+                    let _: (&'static str, Option<u8>) = (policy, yama);
+                }
+            }
+        }
+        for (event, _) in every_event() {
+            fields(event);
+        }
+    }
+
+    #[test]
+    fn pos_rotation_keeps_three_files_of_at_most_1_mib() {
+        let (_tmp, paths) = temp_paths();
+        let log = HostLog::open(&paths).unwrap();
+        // About 117 bytes a line: more than three full files.
+        for _ in 0..30_000 {
+            log.write(agent_started());
+        }
+
+        let mut names: Vec<String> = fs::read_dir(logs(&paths))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["host.log", "host.log.1", "host.log.2"]);
+        for name in &names {
+            assert!(len(&paths, name) <= MIB, "{name}: {}", len(&paths, name));
+            let text = read(&paths, name);
+            assert!(text.split_inclusive('\n').all(is_line), "{name}");
+        }
+        // A file is left only when the next line would not fit.
+        for name in ["host.log.1", "host.log.2"] {
+            assert!(len(&paths, name) > MIB - 200, "{name}");
+        }
+    }
+
+    #[test]
+    fn neg_a_line_that_would_take_the_file_past_1_mib_starts_a_new_one() {
+        let (_tmp, paths) = temp_paths();
+        make_logs_dir(&paths);
+        // A rebound line is as long at any time until the seconds get an eleventh digit.
+        let line = rebound()
+            .into_line(Duration::from_secs(1_700_000_000))
+            .len();
+        let filled = usize::try_from(MIB).unwrap() - line;
+        fs::write(logs(&paths).join("host.log"), vec![b'x'; filled]).unwrap();
+        let log = HostLog::open(&paths).unwrap();
+
+        log.write(rebound());
+
+        assert_eq!(len(&paths, "host.log"), MIB);
+        assert!(!logs(&paths).join("host.log.1").exists());
+
+        log.write(rebound());
+
+        assert_eq!(len(&paths, "host.log.1"), MIB);
+        assert_eq!(len(&paths, "host.log"), u64::try_from(line).unwrap());
+    }
+
+    #[test]
+    fn neg_a_rotation_that_fails_drops_the_line_and_never_grows_the_file() {
+        let (_tmp, paths) = temp_paths();
+        make_logs_dir(&paths);
+        let full = usize::try_from(MIB).unwrap() - 1;
+        fs::write(logs(&paths).join("host.log"), vec![b'x'; full]).unwrap();
+        fs::write(logs(&paths).join("host.log.1"), "older").unwrap();
+        // A folder that is not empty cannot be written over, so `host.log.1` cannot move there.
+        let blocker = logs(&paths).join("host.log.2");
+        fs::create_dir(&blocker).unwrap();
+        fs::write(blocker.join("keep"), "").unwrap();
+        let log = HostLog::open(&paths).unwrap();
+
+        log.write(rebound());
+
+        assert_eq!(len(&paths, "host.log"), MIB - 1);
+        assert_eq!(read(&paths, "host.log.1"), "older");
+
+        fs::remove_file(blocker.join("keep")).unwrap();
+        fs::remove_dir(&blocker).unwrap();
+        log.write(rebound());
+
+        assert_eq!(read(&paths, "host.log.2"), "older");
+        assert_eq!(len(&paths, "host.log.1"), MIB - 1);
+        assert_eq!(read(&paths, "host.log").lines().count(), 1);
+    }
+
+    #[test]
+    fn neg_a_write_that_fails_drops_the_line_and_the_next_one_opens_again() {
+        let (_tmp, paths) = temp_paths();
+        let log = HostLog::open(&paths).unwrap();
+        let read_only = File::open(logs(&paths).join("host.log")).unwrap();
+        *log.writer.lock().unwrap() = Some(Current {
+            file: read_only,
+            len: 0,
+        });
+
+        log.write(rebound());
+
+        assert_eq!(read(&paths, "host.log"), "");
+        log.write(rebound());
+        assert_eq!(read(&paths, "host.log").lines().count(), 1);
+    }
+
+    #[test]
+    fn neg_a_poisoned_log_drops_the_line_and_does_not_panic() {
+        let (_tmp, paths) = temp_paths();
+        let log = HostLog::open(&paths).unwrap();
+        let panicked: thread::Result<()> = catch_unwind(AssertUnwindSafe(|| {
+            let _held = log.writer.lock().unwrap();
+            panic!("poisons the lock");
+        }));
+        assert!(panicked.is_err());
+
+        log.write(rebound());
+
+        assert_eq!(read(&paths, "host.log"), "");
+    }
+
+    #[test]
+    fn neg_log_path_that_is_a_symlink_is_refused() {
+        let (tmp, paths) = temp_paths();
+        make_logs_dir(&paths);
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::write(&elsewhere, "keep").unwrap();
+        link_to_file(&elsewhere, &logs(&paths).join("host.log"));
+
+        let opened = HostLog::open(&paths).map(drop);
+
+        assert_eq!(opened, Err(FsError::Link));
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "keep");
+    }
+
+    #[test]
+    fn neg_a_linked_state_or_logs_folder_is_refused_and_nothing_is_made_through_it() {
+        for linked in ["state", "logs"] {
+            let (tmp, paths) = temp_paths();
+            let elsewhere = tmp.path().join("elsewhere");
+            fs::create_dir(&elsewhere).unwrap();
+            if linked == "state" {
+                link_to_dir(&elsewhere, &paths.state);
+            } else {
+                ensure_private_dir(&paths.state, &current_owner().unwrap()).unwrap();
+                link_to_dir(&elsewhere, &logs(&paths));
+            }
+
+            let opened = HostLog::open(&paths).map(drop);
+
+            assert_eq!(opened, Err(FsError::Link), "{linked}");
+            assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "{linked}");
+        }
+    }
+}

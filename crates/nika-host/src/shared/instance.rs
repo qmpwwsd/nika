@@ -56,8 +56,7 @@ struct Named {
 pub(crate) enum Notice {
     /// The socket or the lock file at its path was not the host's any more.
     Rebound {
-        /// `"socket"` or `"lock"`.
-        #[cfg_attr(not(test), allow(dead_code, reason = "E1.3 logs which of the two"))]
+        /// `"socket"` or `"lock"`; the host's log says which of the two.
         what: &'static str,
     },
 }

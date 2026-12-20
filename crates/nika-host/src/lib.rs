@@ -17,6 +17,10 @@ use nika_platform::paths::{Paths, PathsError};
 use nika_platform::private_fs::FsError;
 use nika_platform::user::Owner;
 
+/// How long a connection that is not the verified app's may send nothing before the host closes
+/// it, unless the host is given another time.
+pub const DEFAULT_CONN_IDLE: Duration = Duration::from_secs(60);
+
 /// What a host runs with.
 #[derive(Debug, Clone)]
 pub struct HostConfig {
@@ -37,7 +41,7 @@ pub struct HostConfig {
     /// client is the verified app.
     pub app_exe: Option<PathBuf>,
     /// How long a connection may send nothing before the host closes it, unless it is the
-    /// verified app's. [`serve`] takes 60 seconds.
+    /// verified app's. [`serve`] takes [`DEFAULT_CONN_IDLE`].
     pub conn_idle: Duration,
 }
 
@@ -69,6 +73,8 @@ pub enum HostError {
     Fs(FsError),
     /// The channel could not be bound or served.
     Channel(io::ErrorKind),
+    /// The log could not be opened.
+    Log(FsError),
 }
 
 impl fmt::Display for HostError {
@@ -77,6 +83,7 @@ impl fmt::Display for HostError {
             Self::Paths(error) => write!(f, "{error}"),
             Self::Fs(error) => write!(f, "{error}"),
             Self::Channel(kind) => write!(f, "channel error: {kind}"),
+            Self::Log(error) => write!(f, "log error: {error}"),
         }
     }
 }

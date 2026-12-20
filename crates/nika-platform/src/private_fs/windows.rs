@@ -23,7 +23,7 @@ use ::windows::Win32::Security::{
     OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
 };
 use ::windows::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY,
+    BY_HANDLE_FILE_INFORMATION, FILE_ALL_ACCESS, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_READ_ATTRIBUTES, GetFileInformationByHandle, MOVEFILE_REPLACE_EXISTING,
     MOVEFILE_WRITE_THROUGH, MoveFileExW, READ_CONTROL, WRITE_DAC,
@@ -312,6 +312,29 @@ pub(super) fn open_for_read(path: &Path, owner: &Owner) -> Result<(File, u64), F
     check_file_owner(&file, owner)?;
     let size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
     Ok((file, size))
+}
+
+/// Opens the file at `path` to append to it (creating it), itself and not what a link leads to,
+/// and checks the handle: a regular file with one link, owned by `owner`. A new file takes the
+/// DACL of its folder, which is the user only.
+pub(super) fn open_for_append(path: &Path, owner: &Owner) -> Result<File, FsError> {
+    // Appending alone (no `FILE_WRITE_DATA`) sends every write to the end of the file; the other
+    // two rights are what the checks below read.
+    let file = OpenOptions::new()
+        .access_mode((FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL).0)
+        .append(true)
+        .create(true)
+        .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+        .open(path)?;
+    let info = handle_info(&file)?;
+    if is_link(&info) {
+        return Err(FsError::Link);
+    }
+    if is_dir(&info) || info.nNumberOfLinks != 1 {
+        return Err(FsError::NotRegular);
+    }
+    check_file_owner(&file, owner)?;
+    Ok(file)
 }
 
 /// The identity of whatever is at `path`: refused when it is a link, which is not followed.

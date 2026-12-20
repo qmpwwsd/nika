@@ -6,6 +6,7 @@ pub(crate) mod clock;
 pub(crate) mod idle;
 pub(crate) mod instance;
 pub(crate) mod limiter;
+pub(crate) mod log;
 pub(crate) mod optable;
 pub(crate) mod pipeline;
 pub(crate) mod server;

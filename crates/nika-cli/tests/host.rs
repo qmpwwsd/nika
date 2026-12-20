@@ -193,6 +193,30 @@ fn neg_socket_swap_is_rebound_within_the_check_period() -> TestResult {
     Ok(())
 }
 
+/// Unix only: a named pipe has no file that could be moved away. The host's log is where the notice
+/// of the rebind goes, in a private folder and file of the state folder.
+#[cfg(unix)]
+#[test]
+fn pos_rebind_notice_is_logged() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new()?;
+    let mut host = sandbox.host(r#"{"idle_ms":3000,"inode_ms":100}"#)?;
+    sandbox.wait_for(&mut host)?;
+    fs::rename(
+        sandbox.run_dir().join("host.sock"),
+        sandbox.run_dir().join("host.sock.old"),
+    )?;
+    let logs = sandbox.state_dir().join("logs");
+    let log = logs.join("host.log");
+    wait_until(Duration::from_secs(2), || {
+        Ok(fs::read_to_string(&log).is_ok_and(|text| text.contains(" rebound what=socket\n")))
+    })?;
+    assert_eq!(fs::metadata(&logs)?.permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::metadata(&log)?.permissions().mode() & 0o777, 0o600);
+    host.exits_cleanly()
+}
+
 #[test]
 fn neg_lock_swap_is_relocked() -> TestResult {
     let sandbox = Sandbox::new()?;

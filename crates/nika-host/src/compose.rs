@@ -20,8 +20,9 @@ use crate::features::host::{self, HostService};
 use crate::features::sessions::{Caps, Identity, NoAgents, OsPeerIdentity, Rate, Sessions};
 use crate::shared::clock::{Clock, SystemClock};
 use crate::shared::idle::IdleClock;
-use crate::shared::instance::{Change, Instance, NoticeSink, Terms};
+use crate::shared::instance::{Change, Instance, Notice, NoticeSink, Terms};
 use crate::shared::limiter::{RATE_BURST, RATE_PER_SEC, RateLimiter};
+use crate::shared::log::{HostLog, LogEvent};
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::Pipeline;
 use crate::shared::server::{
@@ -61,9 +62,16 @@ pub(crate) fn run(config: &HostConfig, check: &dyn ServerCheck) -> Result<RunOut
         check_every: config.inode_check_every,
         changes: claim_events(&events),
     };
-    // E1.3 logs these notices.
-    let silent: NoticeSink = Arc::new(|_| {});
-    let claim = Instance::claim(&config.paths, &config.endpoint, check, silent, terms)?;
+    // Opened before the claim, so that a log that cannot be used stops the host before it takes
+    // its place. A host that loses the claim writes nothing.
+    let log = Arc::new(HostLog::open(&config.paths).map_err(HostError::Log)?);
+    let claim = Instance::claim(
+        &config.paths,
+        &config.endpoint,
+        check,
+        notice_log(log),
+        terms,
+    )?;
     let Some(instance) = claim else {
         return Ok(RunOutcome::AnotherHostRunning);
     };
@@ -83,6 +91,11 @@ pub(crate) fn run(config: &HostConfig, check: &dyn ServerCheck) -> Result<RunOut
     accept(&server, instance.listener())?;
     // `instance` is dropped on the way out, which removes what is still the host's own.
     wait(&inbox, &server, config.idle_exit)
+}
+
+/// Writes each notice of the claim's watcher to the log.
+fn notice_log(log: Arc<HostLog>) -> NoticeSink {
+    Arc::new(move |Notice::Rebound { what }| log.write(LogEvent::Rebound { what }))
 }
 
 /// What [`crate::default_app_exe`] gives.
@@ -222,9 +235,75 @@ mod tests {
     use std::fs;
 
     use nika_kernel::ops::OpName;
+    use nika_platform::channel::{Endpoint, FakeServerCheck};
+    use nika_platform::paths::Paths;
+    use nika_platform::private_fs::ensure_private_dir;
     use nika_platform::testing::TempDir;
 
     use super::*;
+
+    /// Folders of a host inside `temp`.
+    fn temp_paths(temp: &TempDir) -> Paths {
+        let state = temp.path().join("s");
+        Paths {
+            config: temp.path().join("c"),
+            run: state.join("run"),
+            state,
+        }
+    }
+
+    #[test]
+    fn pos_a_notice_of_the_claim_is_written_to_the_log() {
+        let temp = TempDir::new().unwrap();
+        let paths = temp_paths(&temp);
+        let sink = notice_log(Arc::new(HostLog::open(&paths).unwrap()));
+
+        sink(Notice::Rebound { what: "lock" });
+        sink(Notice::Rebound { what: "socket" });
+
+        let text = fs::read_to_string(paths.state.join("logs").join("host.log")).unwrap();
+        let events: Vec<&str> = text
+            .lines()
+            .filter_map(|line| Some(line.split_once(' ')?.1))
+            .collect();
+        assert_eq!(events, ["rebound what=lock", "rebound what=socket"]);
+    }
+
+    #[test]
+    fn neg_a_host_whose_log_cannot_be_opened_does_not_claim_its_place() {
+        let temp = TempDir::new().unwrap();
+        let paths = temp_paths(&temp);
+        let owner = current_owner().unwrap();
+        let logs = paths.state.join("logs");
+        ensure_private_dir(&paths.state, &owner).unwrap();
+        ensure_private_dir(&logs, &owner).unwrap();
+        fs::create_dir(logs.join("host.log")).unwrap();
+        let endpoint = if cfg!(windows) {
+            let name = temp.path().file_name().unwrap().to_string_lossy();
+            Endpoint::Pipe(format!(r"\\.\pipe\nika-test-log-{name}"))
+        } else {
+            Endpoint::Unix(paths.run.join("host.sock"))
+        };
+        let config = HostConfig {
+            paths: paths.clone(),
+            endpoint,
+            idle_exit: Duration::from_millis(100),
+            inode_check_every: Duration::from_secs(60),
+            proto: PROTO,
+            app_exe: None,
+            conn_idle: Duration::from_secs(60),
+        };
+
+        let outcome = run(
+            &config,
+            &FakeServerCheck {
+                allowed: Vec::new(),
+            },
+        );
+
+        assert!(matches!(outcome, Err(HostError::Log(_))), "{outcome:?}");
+        assert!(!paths.run.exists(), "nothing was claimed");
+    }
 
     /// The app's file name on this OS.
     const APP_NAME: &str = if cfg!(windows) {

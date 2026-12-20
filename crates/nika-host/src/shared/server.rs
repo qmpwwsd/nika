@@ -12,6 +12,10 @@
 //! two connections for an agent and its hooks together; and an idle close for every connection
 //! that is not the app's. A client with no slot is told `conflict` `limit`, and one for which
 //! there is not even a thread is closed unread.
+//!
+//! A connection counts against its agent only after an accepted `hello`: a client that sends
+//! none, or one that is not accepted, holds an ordinary slot that no agent's count includes. The
+//! fix, identity at accept, is E1.4's (owner decision R-27).
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -29,6 +33,7 @@ use nika_platform::channel::{Accepted, ChannelError, Conn, Listener};
 use nika_platform::user::Owner;
 use serde_json::{Value, from_slice, json};
 
+use crate::DEFAULT_CONN_IDLE;
 use crate::shared::limiter::CallerKey;
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::{ConnInfo, Pipeline, PipelineOutcome, RequestCtx, refusal};
@@ -45,9 +50,14 @@ const REFUSAL_WAIT: Duration = Duration::from_secs(2);
 /// At most `max_threads` connection threads run, with one exception that keeps the app's slots the
 /// app's: the threads that refuse clients are among the `max_threads`, so they can fill the limit
 /// while a slot of the app's is free, and the app takes that slot all the same. So at most
-/// `max_threads + app_reserved` threads run, 34 with the standard limits. The count is back to
-/// `max_threads` within `refusal_wait` (2 seconds), as the refusals end, and no new refusal
-/// starts until there is room under `max_threads` again.
+/// `max_threads + app_reserved` threads run, 34 with the standard limits. `refusal_wait`
+/// (2 seconds) bounds the read of a refusal; the write of its answer has no timeout yet (E1.4,
+/// Tasks 7 and 8). So the count is back to `max_threads` once the refusal's read deadline and its
+/// write end, and no new refusal starts until there is room under `max_threads` again.
+///
+/// `per_agent` counts a connection only after its accepted `hello`: a client that sends none, or
+/// one that is not accepted, holds an ordinary slot uncounted. Identity at accept, which closes
+/// this, is E1.4's (owner decision R-27).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ServerLimits {
     /// Connection threads at once: a client that would need one more is closed unread, unless it
@@ -70,7 +80,7 @@ impl Default for ServerLimits {
             max_threads: 32,
             app_reserved: 2,
             per_agent: 2,
-            idle_close: Duration::from_secs(60),
+            idle_close: DEFAULT_CONN_IDLE,
             refusal_wait: REFUSAL_WAIT,
         }
     }
@@ -454,7 +464,8 @@ fn connection(
 
 /// What an accepted `hello` changes for its connection, which the limits count for `key`: the
 /// app's may stay quiet as long as it likes, and an agent's takes a place in that agent's count.
-/// An error is what to answer instead of the welcome, and then the connection ends.
+/// An error is what to answer instead of the welcome, and then the connection ends. With no key
+/// the pipeline is broken, and the connection is refused (fail closed).
 fn welcome(
     conn: &Conn,
     key: Option<&CallerKey>,
@@ -470,7 +481,8 @@ fn welcome(
             let slot = slots.claim_agent(agent);
             slot.map(Some).ok_or_else(|| too_many_connections(max, max))
         }
-        Some(CallerKey::User | CallerKey::Outside) | None => Ok(None),
+        Some(CallerKey::User | CallerKey::Outside) => Ok(None),
+        None => Err(refusal(ErrorCode::Internal)),
     }
 }
 
@@ -534,10 +546,56 @@ fn stops_the_host(op: Option<OpName>, answer: &Answer) -> bool {
 #[cfg(test)]
 mod tests {
     use nika_kernel::error::ErrorCode;
+    use nika_platform::channel::Endpoint;
+    #[cfg(unix)]
+    use nika_platform::private_fs::ensure_private_dir;
+    #[cfg(windows)]
+    use nika_platform::rand::random_bytes;
+    use nika_platform::testing::TempDir;
+    #[cfg(unix)]
+    use nika_platform::user::current_owner;
     use serde_json::json;
 
     use super::*;
     use crate::shared::pipeline::refusal;
+
+    /// A connection to a listener of the test's own, for a rule that sets something on it.
+    fn a_connection(temp: &TempDir) -> (Listener, Conn) {
+        #[cfg(unix)]
+        let endpoint = {
+            let run = temp.path().join("run");
+            ensure_private_dir(&run, &current_owner().unwrap()).unwrap();
+            Endpoint::Unix(run.join("s.sock"))
+        };
+        #[cfg(windows)]
+        let endpoint = Endpoint::Pipe(format!(
+            r"\\.\pipe\nika-test-{:016x}",
+            u64::from_be_bytes(random_bytes::<8>().unwrap())
+        ));
+        #[cfg(windows)]
+        let _ = temp;
+        let listener = Listener::bind(&endpoint).unwrap();
+        let conn = Conn::connect(&endpoint).unwrap();
+        (listener, conn)
+    }
+
+    #[test]
+    fn neg_an_accepted_hello_with_no_caller_key_is_refused_as_internal() {
+        let temp = TempDir::new().unwrap();
+        let (_listener, conn) = a_connection(&temp);
+        let got = welcome(&conn, None, &slots()).map(drop);
+        assert_eq!(got, Err(refusal(ErrorCode::Internal)));
+    }
+
+    #[test]
+    fn pos_a_user_and_an_outside_caller_are_welcomed_without_an_agent_place() {
+        let temp = TempDir::new().unwrap();
+        let (_listener, conn) = a_connection(&temp);
+        for key in [CallerKey::User, CallerKey::Outside] {
+            let got = welcome(&conn, Some(&key), &slots());
+            assert!(matches!(got, Ok(None)));
+        }
+    }
 
     fn allowed() -> Answer {
         Answer::Ok {

@@ -6,7 +6,7 @@
 mod common;
 
 use std::io::ErrorKind;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nika_kernel::frame::{FrameError, read_frame, write_frame};
 use nika_kernel::ops::OpName;
@@ -27,6 +27,10 @@ const CONN_IDLE_MS: u64 = 2_000;
 
 /// How long one read waits before [`wait_closed`] looks at its deadline again.
 const LOOK: Duration = Duration::from_millis(100);
+
+/// How much sooner than [`CONN_IDLE_MS`] a close may be seen: a Windows wait ends on a system
+/// timer tick, up to 16 ms early by the clock that [`Instant`] reads.
+const TIMER_SLACK: Duration = Duration::from_millis(if cfg!(windows) { 16 } else { 0 });
 
 /// The test config of a host that takes this program for the app and closes a quiet connection
 /// after `conn_idle_ms`.
@@ -101,17 +105,37 @@ fn neg_the_33rd_connection_is_closed_unread() -> TestResult {
     Ok(())
 }
 
+/// Waits until the host has closed `conn`, and checks that the idle limit passed first. `since`
+/// is a time before the host began to wait on `conn`.
+fn wait_idle_closed(conn: &mut Conn, since: Instant) -> TestResult {
+    wait_closed(conn)?;
+    let quiet = since.elapsed();
+    let limit = Duration::from_millis(CONN_IDLE_MS);
+    assert!(
+        quiet + TIMER_SLACK >= limit,
+        "closed after {quiet:?}, sooner than {limit:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn neg_idle_non_app_connection_is_closed() -> TestResult {
     let sandbox = Sandbox::new()?;
     let mut host = sandbox.host(&config(CONN_IDLE_MS)?)?;
     let record = sandbox.wait_for(&mut host)?;
+    // One connection at a time: a wait that was looked at after another one would seem long
+    // whatever the host did.
+    let since = Instant::now();
     let mut user = welcomed(&record, "cli")?;
-    // A client that never says hello is not the app either.
-    let mut mute = connect(&record)?;
+    wait_idle_closed(&mut user, since)?;
 
-    wait_closed(&mut user)?;
-    wait_closed(&mut mute)?;
+    // A client that never says hello is not the app either.
+    let since = Instant::now();
+    let mut mute = connect(&record)?;
+    wait_idle_closed(&mut mute, since)?;
+
+    // The host goes on taking connections.
+    welcomed(&record, "cli")?;
     Ok(())
 }
 

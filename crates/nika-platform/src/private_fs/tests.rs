@@ -6,7 +6,7 @@
 pub(crate) mod dacl;
 
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::sync::mpsc;
@@ -14,8 +14,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::{
-    FsError, create_temp_file, ensure_private_dir, file_identity, read_bounded,
-    read_private_bounded, write_private_atomic, write_via_temp,
+    FsError, create_temp_file, ensure_private_dir, file_identity, open_private_append,
+    read_bounded, read_private_bounded, write_private_atomic, write_via_temp,
 };
 use crate::testing::TempDir;
 use crate::user::{Owner, current_owner};
@@ -595,6 +595,107 @@ fn neg_bounded_read_of_a_missing_file() {
         read_via(&tmp.path().join("nope"), 100),
         Err(FsError::Io(io::ErrorKind::NotFound))
     );
+}
+
+// --- open_private_append -----------------------------------------------------------------------
+
+/// Opens `path` to append and writes `bytes`.
+fn append(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    open_private_append(path, &me())?.write_all(bytes)?;
+    Ok(())
+}
+
+/// The error an open to append gives for `path`, if any.
+fn open_to_append(path: &Path, owner: &Owner) -> Result<(), FsError> {
+    open_private_append(path, owner).map(drop)
+}
+
+#[test]
+fn pos_append_creates_a_private_file_and_appends_to_it() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("f");
+    append(&file, b"one\n").unwrap();
+    append(&file, b"two\n").unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"one\ntwo\n");
+    #[cfg(unix)]
+    assert_eq!(mode_of(&file), 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn pos_append_tightens_a_loose_own_file_to_0600() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("f");
+    fs::write(&file, b"old\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    append(&file, b"new\n").unwrap();
+    assert_eq!(mode_of(&file), 0o600);
+    assert_eq!(fs::read(&file).unwrap(), b"old\nnew\n");
+}
+
+#[test]
+fn neg_append_onto_a_symlink_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("real"), b"keep").unwrap();
+    let link = tmp.path().join("link");
+    link_to_file(&tmp.path().join("real"), &link);
+    assert_eq!(open_to_append(&link, &me()), Err(FsError::Link));
+    assert_eq!(fs::read(tmp.path().join("real")).unwrap(), b"keep");
+    // A link that leads nowhere creates nothing there.
+    let dangling = tmp.path().join("dangling");
+    link_to_file(&tmp.path().join("nowhere"), &dangling);
+    assert_eq!(open_to_append(&dangling, &me()), Err(FsError::Link));
+    assert!(!tmp.path().join("nowhere").exists());
+}
+
+/// A second name for a file would let the appended lines land in that other file.
+#[cfg(unix)]
+#[test]
+fn neg_append_onto_a_file_with_two_links_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("a"), b"keep").unwrap();
+    fs::hard_link(tmp.path().join("a"), tmp.path().join("b")).unwrap();
+    assert_eq!(
+        open_to_append(&tmp.path().join("b"), &me()),
+        Err(FsError::NotRegular)
+    );
+    assert_eq!(fs::read(tmp.path().join("a")).unwrap(), b"keep");
+}
+
+#[test]
+fn neg_append_onto_a_file_of_another_owner_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("f");
+    fs::write(&file, b"keep").unwrap();
+    assert_eq!(open_to_append(&file, &not_me()), Err(FsError::ForeignOwner));
+    assert_eq!(fs::read(&file).unwrap(), b"keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_append_onto_a_directory_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir(tmp.path().join("d")).unwrap();
+    assert_eq!(
+        open_to_append(&tmp.path().join("d"), &me()),
+        Err(FsError::NotRegular)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_append_onto_a_fifo_is_refused_without_blocking() {
+    let tmp = TempDir::new().unwrap();
+    let fifo = tmp.path().join("fifo");
+    make_fifo(&fifo);
+    let (tx, rx) = mpsc::channel();
+    // An open that blocks on the FIFO would never answer; the timeout turns that into a failure.
+    std::thread::spawn(move || {
+        let _ = tx.send(open_to_append(&fifo, &me()));
+    });
+    let got = rx.recv_timeout(Duration::from_secs(10));
+    assert_eq!(got, Ok(Err(FsError::NotRegular)));
 }
 
 // --- file_identity -----------------------------------------------------------------------------
