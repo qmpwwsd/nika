@@ -1,5 +1,4 @@
-//! [`FakePeerIdentity`]: the peer facts a test gives, in order. Built for tests and with the
-//! `test-fakes` feature only.
+//! [`FakePeerIdentity`]: the peer facts a test gives, in order. Built for tests only.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};

@@ -21,6 +21,9 @@ struct TestConfig {
     proto: Option<Proto>,
     /// The real path of the program to take for the desktop app, used as it is given.
     app_exe: Option<PathBuf>,
+    /// How long a connection that is not the app's may send nothing: not `idle_ms`, which is the
+    /// host's own idle exit.
+    conn_idle_ms: Option<u64>,
 }
 
 /// The base name of the pipe in a test build: one for each state folder. The release name is one
@@ -47,6 +50,9 @@ pub(crate) fn parse(rest: &[OsString]) -> Option<Timing> {
             .map_or(own.inode_check_every, Duration::from_millis),
         proto: config.proto.unwrap_or(own.proto),
         app_exe: config.app_exe.or(own.app_exe),
+        conn_idle: config
+            .conn_idle_ms
+            .map_or(own.conn_idle, Duration::from_millis),
     })
 }
 
@@ -69,8 +75,16 @@ mod tests {
             inode_check_every: Duration::from_millis(100),
             proto: Proto(2, 0),
             app_exe: None,
+            conn_idle: Timing::default().conn_idle,
         };
         assert_eq!(timing, Some(wanted));
+    }
+
+    #[test]
+    fn pos_test_config_conn_idle_ms_is_used_and_leaves_the_hosts_idle_exit() {
+        let timing = parse(&words(&["--test-config", r#"{"conn_idle_ms": 200}"#])).unwrap();
+        assert_eq!(timing.conn_idle, Duration::from_millis(200));
+        assert_eq!(timing.idle_exit, Timing::default().idle_exit);
     }
 
     #[test]

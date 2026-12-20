@@ -52,6 +52,7 @@ fn host(timing: Timing, check: SiblingExeCheck) -> Result<RunOutcome, HostError>
         inode_check_every: timing.inode_check_every,
         proto: timing.proto,
         app_exe: timing.app_exe.or_else(default_app_exe),
+        conn_idle: timing.conn_idle,
     };
     run_host(config, Box::new(check))
 }

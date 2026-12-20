@@ -9,11 +9,12 @@ use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::ids::{AgentName, ProjectKey};
 use nika_kernel::ops::OpName;
 use nika_kernel::proc::ProcStart;
-use nika_kernel::proto::{Answer, ClientKind, Request};
+use nika_kernel::proto::{Answer, Request};
 #[cfg(windows)]
 use nika_platform::procinfo::ProcessHandle;
 
 use crate::shared::caller::Caller;
+use crate::shared::limiter::CallerKey;
 use crate::shared::optable::OpTable;
 
 /// What the pipeline knows about the connection a request came in on.
@@ -53,9 +54,9 @@ pub(crate) struct RequestCtx {
     /// The project and the name of the agent the caller is, or is the hook of; `None` for any
     /// other caller.
     pub(crate) label: Option<(ProjectKey, AgentName)>,
-    /// What kind of program said `hello`.
-    #[allow(dead_code, reason = "recorded at `hello`; no stage or op reads it yet")]
-    pub(crate) client: Option<ClientKind>,
+    /// Whom the limits count this connection for, once its `hello` has reached the `rate` stage.
+    /// The server reads it after an accepted `hello`.
+    pub(crate) key: Option<CallerKey>,
     /// The bytes of the frame being run.
     pub(crate) frame: Vec<u8>,
     /// The `id` of the request, or 0 until `decode` has read one. The answer carries it.
@@ -73,7 +74,7 @@ impl RequestCtx {
             conn,
             caller: None,
             label: None,
-            client: None,
+            key: None,
             frame: Vec::new(),
             id: 0,
             req: None,
@@ -170,7 +171,7 @@ impl Pipeline {
         if refused && !had_caller && ctx.op == Some(OpName::Hello) {
             ctx.caller = None;
             ctx.label = None;
-            ctx.client = None;
+            ctx.key = None;
         }
         outcome
     }
@@ -242,7 +243,7 @@ mod tests {
                 Act::SetCaller => {
                     ctx.caller = Some(Caller::User);
                     ctx.label = Some(label());
-                    ctx.client = Some(ClientKind::Cli);
+                    ctx.key = Some(CallerKey::User);
                     StageResult::Continue
                 }
                 Act::Reject(code) => StageResult::Reject(refusal(code)),
@@ -397,7 +398,7 @@ mod tests {
             PipelineOutcome::Answer(Answer::Ok { .. })
         ));
         assert_eq!(ctx.caller, Some(Caller::User));
-        assert_eq!(ctx.client, Some(ClientKind::Cli));
+        assert_eq!(ctx.key, Some(CallerKey::User));
         assert_eq!(*log.lock().unwrap(), ["identity"]);
     }
 
@@ -414,7 +415,7 @@ mod tests {
             outcome,
             PipelineOutcome::Answer(Answer::Err { .. })
         ));
-        assert_eq!((ctx.caller, ctx.client), (None, None));
+        assert_eq!((ctx.caller, ctx.key), (None, None));
         assert_eq!(ctx.label, None);
     }
 
@@ -424,14 +425,14 @@ mod tests {
         let table = table(&log);
         let mut ctx = ctx(Some(OpName::Hello), 2);
         ctx.caller = Some(Caller::User);
-        ctx.client = Some(ClientKind::App);
+        ctx.key = Some(CallerKey::User);
         let outcome = pipeline.run(&mut ctx, &table);
         assert!(matches!(
             outcome,
             PipelineOutcome::Answer(Answer::Err { .. })
         ));
         assert_eq!(ctx.caller, Some(Caller::User));
-        assert_eq!(ctx.client, Some(ClientKind::App));
+        assert_eq!(ctx.key, Some(CallerKey::User));
     }
 
     #[test]
@@ -449,13 +450,13 @@ mod tests {
         let mut ctx = ctx(Some(OpName::Ping), 8);
         ctx.caller = Some(Caller::User);
         ctx.label = Some(label());
-        ctx.client = Some(ClientKind::Cli);
+        ctx.key = Some(CallerKey::User);
         ctx.req = Some(Request::new(8, "ping", json!({})));
         ctx.begin(b"next".to_vec());
         assert_eq!(ctx.frame, b"next");
         assert_eq!((ctx.id, ctx.req, ctx.op), (0, None, None));
         assert_eq!(ctx.caller, Some(Caller::User));
         assert_eq!(ctx.label, Some(label()));
-        assert_eq!(ctx.client, Some(ClientKind::Cli));
+        assert_eq!(ctx.key, Some(CallerKey::User));
     }
 }

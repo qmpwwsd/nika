@@ -1,8 +1,9 @@
-//! Who a connection is and what it may ask: the `identity` and `caps` stages of the pipeline, and
-//! the table of agents.
+//! Who a connection is, what it may ask and how often: the `identity`, `caps` and `rate` stages of
+//! the pipeline, and the table of agents.
 //!
 //! `identity` reads the client's process once, at `hello`, and fixes the connection's caller for as
-//! long as the connection lasts. `caps` applies the role table of `domain::caps` to every request.
+//! long as the connection lasts. `caps` applies the role table of `domain::caps` to every request,
+//! and `rate` counts it for the caller.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use crate::features::sessions::domain::identity::{
     AcceptedView, AgentLookup, AgentRoot, IdentityError, PeerIdentity, resolve_caller,
 };
 use crate::shared::caller::Caller;
+use crate::shared::limiter::{CallerKey, RateLimiter};
 use crate::shared::pipeline::{ConnInfo, RequestCtx, Stage, StageResult, refusal};
 
 /// The agents the host knows. The table is empty until E1.4 starts agents.
@@ -134,13 +136,57 @@ impl Stage for Identity {
         }
         match self.identify(&ctx.conn, &args) {
             Ok((caller, label)) => {
-                ctx.client = Some(args.client);
                 ctx.caller = Some(caller);
                 ctx.label = label;
                 StageResult::Continue
             }
             // Nothing a later frame says changes what the client's process is.
             Err(error) => StageResult::RejectAndClose(refusal(error.code())),
+        }
+    }
+}
+
+/// Whom the limits count `caller` for.
+fn key_of(caller: &Caller) -> CallerKey {
+    match caller {
+        Caller::User => CallerKey::User,
+        Caller::VerifiedApp => CallerKey::App,
+        Caller::Agent { id, .. } => CallerKey::Agent(id.clone()),
+        Caller::Hook { agent } => CallerKey::Hook(agent.clone()),
+        Caller::OutsideAgent => CallerKey::Outside,
+    }
+}
+
+/// Lets a caller ask only so often (S7): every request of a connection with a caller takes a
+/// token from that caller's bucket, and with none left it is `rate_limited`. It also notes the
+/// caller's key on the request, where the server reads it for the connection limits.
+pub(crate) struct Rate {
+    limiter: RateLimiter,
+}
+
+impl Rate {
+    /// A stage that counts with `limiter`.
+    pub(crate) fn new(limiter: RateLimiter) -> Self {
+        Self { limiter }
+    }
+}
+
+impl Stage for Rate {
+    fn name(&self) -> &'static str {
+        "rate"
+    }
+
+    fn run(&self, ctx: &mut RequestCtx) -> StageResult {
+        // `identity` refuses every request of a connection with no caller before this stage.
+        let Some(caller) = ctx.caller.as_ref() else {
+            return StageResult::Reject(refusal(ErrorCode::Internal));
+        };
+        let key = key_of(caller);
+        ctx.key = Some(key.clone());
+        if self.limiter.take(key) {
+            StageResult::Continue
+        } else {
+            StageResult::Reject(refusal(ErrorCode::RateLimited))
         }
     }
 }
@@ -177,6 +223,8 @@ mod tests {
         AcceptedView, ChainResult, NoAgents, PeerFacts,
     };
     use crate::shared::caller::AgentRole;
+    use crate::shared::clock::FakeClock;
+    use crate::shared::limiter::{RATE_BURST, RATE_PER_SEC};
     use crate::shared::pipeline::ConnInfo;
 
     /// The facts of a live client outside every agent's tree.
@@ -237,11 +285,10 @@ mod tests {
 
     #[test]
     fn pos_hello_of_a_cli_or_app_client_outside_every_agent_makes_the_user() {
-        for (name, kind) in [("cli", ClientKind::Cli), ("app", ClientKind::App)] {
+        for name in ["cli", "app"] {
             let mut ctx = hello_as(name);
             assert_eq!(identity().run(&mut ctx), StageResult::Continue, "{name}");
             assert_eq!(ctx.caller, Some(Caller::User), "{name}");
-            assert_eq!(ctx.client, Some(kind), "{name}");
         }
     }
 
@@ -252,7 +299,7 @@ mod tests {
             identity().run(&mut ctx),
             StageResult::RejectAndClose(refusal(ErrorCode::Forbidden))
         );
-        assert_eq!((ctx.caller, ctx.client), (None, None));
+        assert_eq!(ctx.caller, None);
     }
 
     #[test]
@@ -288,7 +335,7 @@ mod tests {
     fn neg_hello_of_a_remote_client_is_unsupported_and_makes_no_caller() {
         let mut ctx = hello_as("remote");
         assert_eq!(identity().run(&mut ctx), refused(ErrorCode::Unsupported));
-        assert_eq!((ctx.caller, ctx.client), (None, None));
+        assert_eq!(ctx.caller, None);
     }
 
     #[test]
@@ -390,6 +437,56 @@ mod tests {
                 "{caller:?}"
             );
         }
+    }
+
+    /// The host's `rate` stage on a clock that stands still.
+    fn rate() -> Rate {
+        let clock = Arc::new(FakeClock::new());
+        Rate::new(RateLimiter::new(RATE_PER_SEC, RATE_BURST, clock))
+    }
+
+    fn asks(rate: &Rate, caller: &Caller) -> (StageResult, Option<CallerKey>) {
+        let mut ctx = ctx(OpName::Ping, json!({}));
+        ctx.caller = Some(caller.clone());
+        (rate.run(&mut ctx), ctx.key)
+    }
+
+    #[test]
+    fn neg_rate_refuses_the_request_over_the_limit_as_rate_limited() {
+        let rate = rate();
+        for n in 1..=RATE_BURST {
+            assert_eq!(asks(&rate, &Caller::User).0, StageResult::Continue, "{n}");
+        }
+        assert_eq!(
+            asks(&rate, &Caller::User).0,
+            refused(ErrorCode::RateLimited)
+        );
+        assert_eq!(asks(&rate, &Caller::VerifiedApp).0, StageResult::Continue);
+    }
+
+    #[test]
+    fn pos_rate_counts_each_kind_of_caller_for_its_own_key() {
+        let id = || AgentId::from_bytes([0x11; 8]);
+        let agent = Caller::Agent {
+            id: id(),
+            role: AgentRole::Agent,
+        };
+        for (caller, key) in [
+            (Caller::User, CallerKey::User),
+            (Caller::VerifiedApp, CallerKey::App),
+            (agent, CallerKey::Agent(id())),
+            (Caller::Hook { agent: id() }, CallerKey::Hook(id())),
+            (Caller::OutsideAgent, CallerKey::Outside),
+        ] {
+            assert_eq!(asks(&rate(), &caller).1, Some(key), "{caller:?}");
+        }
+    }
+
+    #[test]
+    fn neg_rate_without_a_caller_fails_closed() {
+        let mut ctx = ctx(OpName::Ping, json!({}));
+        assert_eq!(rate().run(&mut ctx), refused(ErrorCode::Internal));
+        assert_eq!(ctx.key, None);
     }
 
     #[test]

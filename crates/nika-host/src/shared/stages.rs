@@ -1,5 +1,5 @@
-//! The stages that need no feature: `decode`, `version`, `rate` and `args`. The stages that need
-//! to know who the caller is, `identity` and `caps`, belong to the `sessions` feature.
+//! The stages that need no feature: `decode`, `version` and `args`. The stages that need to know
+//! who the caller is, `identity`, `caps` and `rate`, belong to the `sessions` feature.
 
 use std::sync::Arc;
 
@@ -119,20 +119,6 @@ impl Stage for Version {
     }
 }
 
-/// Where the limit on how often a caller may ask goes. It lets every request through: the limit
-/// is not written yet.
-pub(crate) struct Rate;
-
-impl Stage for Rate {
-    fn name(&self) -> &'static str {
-        "rate"
-    }
-
-    fn run(&self, _: &mut RequestCtx) -> StageResult {
-        StageResult::Continue
-    }
-}
-
 /// Runs the argument check of the op, which comes with the op in the table.
 pub(crate) struct Args {
     table: Arc<OpTable>,
@@ -185,14 +171,6 @@ mod tests {
 
     fn invalid() -> ErrorBody {
         refusal(ErrorCode::Invalid)
-    }
-
-    #[test]
-    fn pos_rate_lets_every_request_through() {
-        for frame in [r#"{"v":1,"id":7,"op":"ping","args":{}}"#, ""] {
-            let mut ctx = ctx_of(frame);
-            assert_eq!(Rate.run(&mut ctx), StageResult::Continue, "{frame}");
-        }
     }
 
     #[test]

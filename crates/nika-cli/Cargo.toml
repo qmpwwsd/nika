@@ -40,5 +40,9 @@ required-features = ["test-fakes"]
 name = "host"
 required-features = ["test-fakes"]
 
+[[test]]
+name = "limits"
+required-features = ["test-fakes"]
+
 [lints]
 workspace = true

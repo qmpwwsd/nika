@@ -120,9 +120,9 @@ pub fn parent(pid: u32) -> Result<(u32, ProcStart), ProcError> {
 /// - macOS and Windows: the clock is the calendar (UTC wall) clock. When it is set back, a process
 ///   that started within the step before the change seems to start in the future, and is refused
 ///   until it is restarted (it fails closed). A walk up a process tree also refuses a parent that
-///   seems younger than its child, on the same clock: so a process whose ancestor started before a
-///   backward step, while its descendant started after it, is refused until that ancestor is
-///   restarted, and so is everything else below that ancestor.
+///   seems younger than its child, on the same clock: an older ancestor locks out a descendant
+///   only when the ancestor's stamp is the later one, which takes a start within the backward
+///   step before the change. That descendant is then refused until the ancestor is restarted.
 /// - Linux: the clock counts in ticks of 10 ms, so a process that takes a reused id within the
 ///   tick the connection was accepted in passes.
 /// - A start at or before the moment a connection was accepted shows that the id was not reused

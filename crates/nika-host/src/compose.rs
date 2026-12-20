@@ -13,24 +13,34 @@ use std::time::{Duration, Instant};
 use nika_kernel::proto::{HostInfo, PROTO, Proto};
 use nika_platform::channel::{Listener, ServerCheck};
 use nika_platform::private_fs::FsError;
-use nika_platform::procinfo::own_exe_realpath;
+use nika_platform::procinfo::{executable, own_exe_realpath};
 use nika_platform::user::{Owner, current_owner};
 
 use crate::features::host::{self, HostService};
-use crate::features::sessions::{Caps, Identity, NoAgents, OsPeerIdentity, Sessions};
+use crate::features::sessions::{Caps, Identity, NoAgents, OsPeerIdentity, Rate, Sessions};
+use crate::shared::clock::{Clock, SystemClock};
 use crate::shared::idle::IdleClock;
 use crate::shared::instance::{Change, Instance, NoticeSink, Terms};
+use crate::shared::limiter::{RATE_BURST, RATE_PER_SEC, RateLimiter};
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::Pipeline;
-use crate::shared::server::{Connection, ConnectionWatch, Server, StopHook};
-use crate::shared::stages::{Args, Decode, Rate, Version};
+use crate::shared::server::{
+    AppCheck, Connection, ConnectionWatch, Server, ServerLimits, StopHook,
+};
+use crate::shared::stages::{Args, Decode, Version};
 use crate::{HostConfig, HostError, RunOutcome};
 
 /// Serves the clients that come in on `listener`, for ever, on the calling thread. Only
 /// connections of `owner` are served; any other is dropped unread.
 pub(crate) fn serve(listener: &Listener, owner: &Owner) -> Infallible {
     // No configuration comes this way, so no client is the verified app.
-    assemble(owner.clone(), PROTO, os_identity(None)).serve(listener)
+    assemble(
+        owner.clone(),
+        PROTO,
+        os_identity(None),
+        Arc::new(SystemClock),
+    )
+    .serve(listener)
 }
 
 /// What wakes the host's main thread.
@@ -59,8 +69,14 @@ pub(crate) fn run(config: &HostConfig, check: &dyn ServerCheck) -> Result<RunOut
     };
     let owner = current_owner().map_err(FsError::from)?;
     let identity = os_identity(config.app_exe.clone());
+    let limits = ServerLimits {
+        idle_close: config.conn_idle,
+        ..ServerLimits::default()
+    };
     let server = Arc::new(
-        assemble(owner, config.proto, identity)
+        assemble(owner, config.proto, identity, Arc::new(SystemClock))
+            .limited(limits)
+            .app_peers(app_peers(config.app_exe.clone()))
             .watched(connection_events(events.clone()))
             .stopped_by(shutdown_events(events)),
     );
@@ -151,9 +167,19 @@ fn os_identity(app_exe: Option<PathBuf>) -> Identity {
     )
 }
 
+/// Whether a client's process runs `app_exe`, which is what gives it one of the app's slots. The
+/// program is read as `identity` reads it, as a real path. With no app, no client runs it.
+fn app_peers(app_exe: Option<PathBuf>) -> AppCheck {
+    Arc::new(move |pid| {
+        app_exe
+            .as_deref()
+            .is_some_and(|app| executable(pid).is_ok_and(|exe| exe == app))
+    })
+}
+
 /// The server for `owner`: the host's ops and the stages in front of them, announcing `proto`,
-/// with `identity` deciding who each connection is.
-fn assemble(owner: Owner, proto: Proto, identity: Identity) -> Server {
+/// with `identity` deciding who each connection is and the rate limit counting by `clock`.
+fn assemble(owner: Owner, proto: Proto, identity: Identity, clock: Arc<dyn Clock>) -> Server {
     let sessions = Arc::new(Sessions::new());
     let info = HostInfo {
         version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -161,7 +187,7 @@ fn assemble(owner: Owner, proto: Proto, identity: Identity) -> Server {
     };
     let service = Arc::new(HostService::new(info, Arc::clone(&sessions), proto));
     let table = Arc::new(host::register(OpTable::new(), &service));
-    let pipeline = Arc::new(pipeline(&table, &sessions, proto, identity));
+    let pipeline = Arc::new(pipeline(&table, &sessions, proto, identity, clock));
     Server::new(owner, pipeline, table)
 }
 
@@ -172,6 +198,7 @@ fn pipeline(
     sessions: &Arc<Sessions>,
     proto: Proto,
     identity: Identity,
+    clock: Arc<dyn Clock>,
 ) -> Pipeline {
     let live = Arc::clone(sessions);
     Pipeline::new(vec![
@@ -179,13 +206,16 @@ fn pipeline(
         Box::new(Version::new(proto, Box::new(move || live.agent_count()))),
         Box::new(identity),
         Box::new(Caps),
-        Box::new(Rate),
+        Box::new(Rate::new(RateLimiter::new(RATE_PER_SEC, RATE_BURST, clock))),
         Box::new(Args::new(Arc::clone(table))),
     ])
 }
 
 #[cfg(test)]
 mod hello_tests;
+
+#[cfg(test)]
+mod limits_tests;
 
 #[cfg(test)]
 mod tests {
@@ -245,9 +275,26 @@ mod tests {
     }
 
     #[test]
+    fn pos_the_process_that_runs_the_app_is_an_app_peer() {
+        let own = own_exe_realpath().unwrap();
+        assert!(app_peers(Some(own))(std::process::id()));
+    }
+
+    #[test]
+    fn neg_no_peer_is_an_app_peer_without_an_app_or_with_another_program() {
+        let temp = TempDir::new().unwrap();
+        assert!(!app_peers(None)(std::process::id()));
+        assert!(!app_peers(Some(temp.path().join(APP_NAME)))(
+            std::process::id()
+        ));
+        assert!(!app_peers(Some(own_exe_realpath().unwrap()))(0));
+    }
+
+    #[test]
     fn pos_a_shutdown_ends_the_wait_while_a_client_is_connected() {
         let (events, inbox) = mpsc::channel();
-        let server = Arc::new(assemble(Owner::Uid(1000), PROTO, os_identity(None)));
+        let clock = Arc::new(SystemClock);
+        let server = Arc::new(assemble(Owner::Uid(1000), PROTO, os_identity(None), clock));
         events.send(Event::Connection(Connection::Opened)).unwrap();
         events.send(Event::Shutdown).unwrap();
         // Read only by a wait that went past the shutdown; it ends that wait with another outcome.
@@ -260,7 +307,12 @@ mod tests {
 
     #[test]
     fn pos_stage_order() {
-        let server = assemble(Owner::Uid(1000), PROTO, os_identity(None));
+        let server = assemble(
+            Owner::Uid(1000),
+            PROTO,
+            os_identity(None),
+            Arc::new(SystemClock),
+        );
         assert_eq!(
             server.stage_names(),
             ["decode", "version", "identity", "caps", "rate", "args"]

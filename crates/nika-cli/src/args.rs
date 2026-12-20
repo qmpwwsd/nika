@@ -13,6 +13,9 @@ const IDLE_EXIT: Duration = Duration::from_secs(60);
 /// How often the host looks whether its lock and its socket are still at their paths.
 const INODE_CHECK_EVERY: Duration = Duration::from_secs(5);
 
+/// How long a connection that is not the app's may send nothing before the host closes it.
+const CONN_IDLE: Duration = Duration::from_secs(60);
+
 /// The host's timing, protocol and desktop app. Only a test build can change them from the command
 /// line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +25,8 @@ pub(crate) struct Timing {
     pub(crate) proto: Proto,
     /// A test's stand-in for the desktop app; `None` leaves the installed one.
     pub(crate) app_exe: Option<PathBuf>,
+    /// How long a connection that is not the app's may send nothing.
+    pub(crate) conn_idle: Duration,
 }
 
 impl Default for Timing {
@@ -31,6 +36,7 @@ impl Default for Timing {
             inode_check_every: INODE_CHECK_EVERY,
             proto: PROTO,
             app_exe: None,
+            conn_idle: CONN_IDLE,
         }
     }
 }
@@ -92,6 +98,7 @@ mod tests {
             inode_check_every: Duration::from_secs(5),
             proto: Proto(1, 0),
             app_exe: None,
+            conn_idle: Duration::from_secs(60),
         };
         assert_eq!(parse(&words(&["_host"])), Some(Command::Host(timing)));
     }

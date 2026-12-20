@@ -10,7 +10,7 @@ mod infra;
 #[cfg(test)]
 pub(crate) use crate::shared::caller::AgentRole;
 pub(crate) use crate::shared::caller::Caller;
-pub(crate) use app::{Caps, Identity, Sessions};
+pub(crate) use app::{Caps, Identity, Rate, Sessions};
 pub(crate) use domain::identity::NoAgents;
 #[cfg(test)]
 pub(crate) use domain::identity::{AgentLookup, ChainResult, PeerFacts};

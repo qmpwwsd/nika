@@ -118,7 +118,7 @@ impl Connection {
             Some(PathBuf::from(APP)),
         );
         Self {
-            pipeline: pipeline(&table, &sessions, PROTO, identity),
+            pipeline: pipeline(&table, &sessions, PROTO, identity, Arc::new(SystemClock)),
             table,
             peers,
             ctx: RequestCtx::new(ConnInfo::test()),

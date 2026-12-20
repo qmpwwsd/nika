@@ -36,6 +36,9 @@ pub struct HostConfig {
     /// [`default_app_exe`], which only tests replace. `None` when no app is installed, and then no
     /// client is the verified app.
     pub app_exe: Option<PathBuf>,
+    /// How long a connection may send nothing before the host closes it, unless it is the
+    /// verified app's. [`serve`] takes 60 seconds.
+    pub conn_idle: Duration,
 }
 
 /// The desktop app that belongs to this program: the real path of `nika-app` (`nika-app.exe` on
