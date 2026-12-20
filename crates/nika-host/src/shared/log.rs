@@ -3,9 +3,17 @@
 //! token, card text, deny message, attachment name or typed text can reach the file (S22).
 //!
 //! The log never stops the host: a line that cannot be written or rotated is dropped. Only a log
-//! that cannot be opened at start is an error ([`HostError::Log`](crate::HostError::Log)).
+//! that cannot be opened at start is an error ([`HostError::Log`](crate::HostError::Log)), and not
+//! even that when the host has failed to harden itself and tries to write why: it then gives the
+//! error of the hardening, with or without the line.
+//!
+//! Every constant text in a line goes through one function that writes each byte outside
+//! `[A-Za-z0-9._-]` as `_`, so a field is always one word. The events that a client can cause as
+//! often as it likes (a refused connection, a forbidden op) carry `suppressed=<n>`, the number of
+//! events of their kind that were left out of the log since the previous line of that kind (see
+//! `shared::throttle`).
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -40,10 +48,18 @@ pub(crate) enum LogEvent {
     Started { version: &'static str, pid: u32 },
     /// The watcher took `what` again: `"socket"` or `"lock"`.
     Rebound { what: &'static str },
-    /// A connection was refused.
-    ConnRefused { reason: &'static str },
-    /// A caller was not allowed the op it asked for.
-    Forbidden { op: OpName, caller: &'static str },
+    /// A connection was refused. `suppressed` counts the refusals of the same kind that the host
+    /// dropped from the log since its previous line (see `shared::throttle`).
+    ConnRefused {
+        reason: &'static str,
+        suppressed: u64,
+    },
+    /// A caller was not allowed the op it asked for. `suppressed` is as for `ConnRefused`.
+    Forbidden {
+        op: OpName,
+        caller: &'static str,
+        suppressed: u64,
+    },
     /// An agent started.
     AgentStarted {
         id: AgentId,
@@ -64,6 +80,8 @@ pub(crate) enum LogEvent {
     },
     /// A notice: on Linux, Yama is off (0) or absent, so it keeps no process of the user out.
     YamaOff,
+    /// The host could not harden itself and gives up, with the OS error code when it has one.
+    HardeningFailed { code: Option<i32> },
 }
 
 impl LogEvent {
@@ -79,12 +97,27 @@ impl fmt::Display for LogEvent {
     /// number that is absent is `none`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Started { version, pid } => write!(f, "started version={version} pid={pid}"),
-            Self::Rebound { what } => write!(f, "rebound what={what}"),
-            Self::ConnRefused { reason } => write!(f, "conn_refused reason={reason}"),
-            Self::Forbidden { op, caller } => {
-                write!(f, "forbidden op={} caller={caller}", op.as_str())
+            Self::Started { version, pid } => {
+                write!(f, "started version={} pid={pid}", Word(version))
             }
+            Self::Rebound { what } => write!(f, "rebound what={}", Word(what)),
+            Self::ConnRefused { reason, suppressed } => {
+                write!(
+                    f,
+                    "conn_refused reason={} suppressed={suppressed}",
+                    Word(reason)
+                )
+            }
+            Self::Forbidden {
+                op,
+                caller,
+                suppressed,
+            } => write!(
+                f,
+                "forbidden op={} caller={} suppressed={suppressed}",
+                op.as_str(),
+                Word(caller)
+            ),
             Self::AgentStarted {
                 id,
                 project,
@@ -103,17 +136,41 @@ impl fmt::Display for LogEvent {
                 or_none(f, *code)
             }
             Self::HookRefused { status, reason } => {
-                write!(f, "hook_refused status={status} reason={reason}")
+                write!(f, "hook_refused status={status} reason={}", Word(reason))
             }
             Self::HoldReleased { agent, why } => {
-                write!(f, "hold_released agent={} why={why}", agent.as_str())
+                write!(
+                    f,
+                    "hold_released agent={} why={}",
+                    agent.as_str(),
+                    Word(why)
+                )
             }
             Self::Hardening { policy, yama } => {
-                write!(f, "hardening policy={policy} yama=")?;
+                write!(f, "hardening policy={} yama=", Word(policy))?;
                 or_none(f, *yama)
             }
             Self::YamaOff => f.write_str("yama_off"),
+            Self::HardeningFailed { code } => {
+                f.write_str("hardening_failed code=")?;
+                or_none(f, *code)
+            }
         }
+    }
+}
+
+/// Constant text as one word of a line: each byte outside `[A-Za-z0-9._-]` is written as `_`, so
+/// a space, an equals sign or a line break in a field can neither split it nor fake another field
+/// (S22). Every `&'static str` field of a [`LogEvent`] goes through it when the line is made.
+struct Word(&'static str);
+
+impl fmt::Display for Word {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.0.bytes() {
+            let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-');
+            f.write_char(if safe { char::from(byte) } else { '_' })?;
+        }
+        Ok(())
     }
 }
 
@@ -318,15 +375,19 @@ mod tests {
             ),
             (rebound(), "rebound what=socket"),
             (
-                LogEvent::ConnRefused { reason: "limit" },
-                "conn_refused reason=limit",
+                LogEvent::ConnRefused {
+                    reason: "limit",
+                    suppressed: 0,
+                },
+                "conn_refused reason=limit suppressed=0",
             ),
             (
                 LogEvent::Forbidden {
                     op: OpName::AgentSpawn,
                     caller: "agent",
+                    suppressed: 999,
                 },
-                "forbidden op=agent.spawn caller=agent",
+                "forbidden op=agent.spawn caller=agent suppressed=999",
             ),
             (
                 LogEvent::Hardening {
@@ -343,6 +404,14 @@ mod tests {
                 "hardening policy=none yama=none",
             ),
             (LogEvent::YamaOff, "yama_off"),
+            (
+                LogEvent::HardeningFailed { code: Some(5) },
+                "hardening_failed code=5",
+            ),
+            (
+                LogEvent::HardeningFailed { code: None },
+                "hardening_failed code=none",
+            ),
         ]
     }
 
@@ -473,11 +542,15 @@ mod tests {
                 LogEvent::Rebound { what } => {
                     let _: &'static str = what;
                 }
-                LogEvent::ConnRefused { reason } => {
-                    let _: &'static str = reason;
+                LogEvent::ConnRefused { reason, suppressed } => {
+                    let _: (&'static str, u64) = (reason, suppressed);
                 }
-                LogEvent::Forbidden { op, caller } => {
-                    let _: (OpName, &'static str) = (op, caller);
+                LogEvent::Forbidden {
+                    op,
+                    caller,
+                    suppressed,
+                } => {
+                    let _: (OpName, &'static str, u64) = (op, caller, suppressed);
                 }
                 LogEvent::AgentStarted {
                     id,
@@ -500,11 +573,71 @@ mod tests {
                     let _: (&'static str, Option<u8>) = (policy, yama);
                 }
                 LogEvent::YamaOff => {}
+                LogEvent::HardeningFailed { code } => {
+                    let _: Option<i32> = code;
+                }
             }
         }
         for (event, _) in every_event() {
             fields(event);
         }
+    }
+
+    /// The `&'static str` field of each event that has one, set to `text`, with the line it gives.
+    fn events_with_text(text: &'static str) -> Vec<LogEvent> {
+        vec![
+            LogEvent::Started {
+                version: text,
+                pid: 1,
+            },
+            LogEvent::Rebound { what: text },
+            LogEvent::ConnRefused {
+                reason: text,
+                suppressed: 0,
+            },
+            LogEvent::Forbidden {
+                op: OpName::AgentSpawn,
+                caller: text,
+                suppressed: 0,
+            },
+            LogEvent::HookRefused {
+                status: 401,
+                reason: text,
+            },
+            LogEvent::HoldReleased {
+                agent: agent_id(),
+                why: text,
+            },
+            LogEvent::Hardening {
+                policy: text,
+                yama: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn neg_text_with_a_space_or_an_equals_sign_cannot_split_or_fake_a_field() {
+        for (text, safe) in [("a b", "a_b"), ("k=v", "k_v"), ("x\ny", "x_y")] {
+            for event in events_with_text(text) {
+                let line = event.to_string();
+                assert!(line.contains(safe), "{line:?}");
+                assert!(!line.contains(text), "{line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn pos_text_of_letters_digits_dot_underscore_and_hyphen_is_written_as_it_is() {
+        for event in events_with_text("windows-dacl_1.2") {
+            assert!(event.to_string().contains("windows-dacl_1.2"));
+        }
+    }
+
+    #[test]
+    fn neg_each_byte_outside_the_safe_set_becomes_one_underscore() {
+        // `é` is two bytes in UTF-8, so it gives two underscores.
+        let event = LogEvent::Rebound { what: "é\t\"" };
+        assert_eq!(event.to_string(), "rebound what=____");
     }
 
     #[test]

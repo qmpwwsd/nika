@@ -22,30 +22,60 @@ mod windows;
 pub enum HardeningPolicy {
     /// Nothing.
     None,
-    /// Denies the user, on this process, the rights to use its memory, to copy its handles and to
-    /// start threads in it. Windows only.
+    /// Denies the user, on this process, the rights to use its memory (operate on it, read it,
+    /// write it), to copy its handles, to start threads in it and to create a process from it as
+    /// its parent. Windows only.
     WindowsDacl,
 }
 
-/// Why this process could not be hardened. It holds no text of the OS.
+/// Why this process could not be hardened. It holds no text of the OS: the kind of the error and
+/// its number, which is enough to find the cause and cannot carry a path or a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HardeningError {
     /// The policy is not one of this OS.
     Unsupported,
     /// The OS refused a step.
-    Os(io::ErrorKind),
+    Os {
+        /// What kind of error it was.
+        kind: io::ErrorKind,
+        /// The error number the OS gave (`raw_os_error`), when there is one. A number is not
+        /// there when the failure was made by nika's own check, not by a call of the OS.
+        code: Option<i32>,
+    },
 }
 
 impl fmt::Display for HardeningError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unsupported => f.write_str("this system has no such hardening"),
-            Self::Os(kind) => write!(f, "the system would not harden the process: {kind}"),
+            Self::Os { kind, code: None } => {
+                write!(f, "the system would not harden the process: {kind}")
+            }
+            Self::Os {
+                kind,
+                code: Some(code),
+            } => write!(
+                f,
+                "the system would not harden the process: {kind} (code {code})"
+            ),
         }
     }
 }
 
 impl std::error::Error for HardeningError {}
+
+/// The error a failed step gives: its kind and its number, and nothing of the text of `error`.
+///
+/// On Windows the number is a Win32 error code. The steps that go through the `windows` crate
+/// give one too: that crate hands an error of the Win32 facility back as its Win32 code, and any
+/// other `HRESULT` as it is.
+#[cfg(any(windows, test))]
+fn os_error(error: &io::Error) -> HardeningError {
+    HardeningError::Os {
+        kind: error.kind(),
+        code: error.raw_os_error(),
+    }
+}
 
 /// Applies `policy` to this process. It is for the whole process and nothing in nika takes it
 /// back, so a test applies it to a process of its own.
@@ -53,7 +83,7 @@ impl std::error::Error for HardeningError {}
 /// [`HardeningPolicy::WindowsDacl`] is a speed bump, not a boundary: the user owns the process and
 /// may rewrite its DACL again.
 ///
-/// Two ways in stay open, whatever the policy (ADR 0023 records them):
+/// Two ways in stay open, whatever the policy (E1.4 Task 11 records them in ADR 0023):
 ///
 /// - Windows: a handle opened before this call keeps its rights. `nika status` starts the host, so
 ///   a program of the user can start it that way and open it first.
@@ -69,9 +99,7 @@ pub fn harden_host(policy: HardeningPolicy) -> Result<(), HardeningError> {
     match policy {
         HardeningPolicy::None => Ok(()),
         #[cfg(windows)]
-        HardeningPolicy::WindowsDacl => {
-            windows::deny_user().map_err(|e| HardeningError::Os(e.kind()))
-        }
+        HardeningPolicy::WindowsDacl => windows::deny_user().map_err(|e| os_error(&e)),
         #[cfg(not(windows))]
         HardeningPolicy::WindowsDacl => Err(HardeningError::Unsupported),
     }
@@ -89,5 +117,57 @@ pub fn yama_ptrace_scope() -> Option<u8> {
     #[cfg(not(target_os = "linux"))]
     {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pos_a_failed_step_keeps_its_kind_and_its_number() {
+        let error = io::Error::from_raw_os_error(5);
+
+        assert_eq!(
+            os_error(&error),
+            HardeningError::Os {
+                kind: error.kind(),
+                code: Some(5)
+            }
+        );
+    }
+
+    #[test]
+    fn neg_an_error_that_no_call_made_has_a_kind_and_no_number() {
+        let error = io::Error::other("the process has no DACL");
+
+        assert_eq!(
+            os_error(&error),
+            HardeningError::Os {
+                kind: io::ErrorKind::Other,
+                code: None
+            }
+        );
+    }
+
+    #[test]
+    fn pos_the_message_names_the_kind_and_the_number_and_nothing_of_the_os() {
+        let with = HardeningError::Os {
+            kind: io::ErrorKind::PermissionDenied,
+            code: Some(5),
+        };
+        let without = HardeningError::Os {
+            kind: io::ErrorKind::PermissionDenied,
+            code: None,
+        };
+
+        assert_eq!(
+            with.to_string(),
+            "the system would not harden the process: permission denied (code 5)"
+        );
+        assert_eq!(
+            without.to_string(),
+            "the system would not harden the process: permission denied"
+        );
     }
 }

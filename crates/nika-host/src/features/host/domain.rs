@@ -21,15 +21,29 @@ pub(crate) trait Hardening {
     ///
     /// [`HardeningError`] when it cannot, and then the host must stop.
     fn apply(&self) -> Result<(), HardeningError>;
+
+    /// The name of the policy this port applies, as a word for the log: `none` or
+    /// `windows-dacl`. It does not harden anything.
+    fn policy(&self) -> &'static str;
 }
 
-/// Why the host process could not be hardened. It holds no text of the OS.
+/// Why the host process could not be hardened: the kind of the error and its number, and no text
+/// of the OS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HardeningError(pub(crate) io::ErrorKind);
+pub struct HardeningError {
+    /// What kind of error it was.
+    pub(crate) kind: io::ErrorKind,
+    /// The number the OS gave, when there is one.
+    pub(crate) code: Option<i32>,
+}
 
 impl fmt::Display for HardeningError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the host process could not be hardened: {}", self.0)
+        write!(f, "the host process could not be hardened: {}", self.kind)?;
+        match self.code {
+            Some(code) => write!(f, " (code {code})"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -111,6 +125,27 @@ mod tests {
             version: "1.0.0-dev.1".to_owned(),
             pid: 4242,
         }
+    }
+
+    #[test]
+    fn pos_the_hardening_error_names_the_kind_and_the_number_and_no_text_of_the_os() {
+        let with = HardeningError {
+            kind: io::ErrorKind::PermissionDenied,
+            code: Some(5),
+        };
+        let without = HardeningError {
+            kind: io::ErrorKind::PermissionDenied,
+            code: None,
+        };
+
+        assert_eq!(
+            with.to_string(),
+            "the host process could not be hardened: permission denied (code 5)"
+        );
+        assert_eq!(
+            without.to_string(),
+            "the host process could not be hardened: permission denied"
+        );
     }
 
     fn row() -> AgentRow {

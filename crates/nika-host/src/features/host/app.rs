@@ -86,6 +86,10 @@ mod tests {
             self.calls.borrow_mut().push("harden");
             self.result
         }
+
+        fn policy(&self) -> &'static str {
+            "recording"
+        }
     }
 
     /// Runs [`harden_then`] with a port that answers `result` and a listener that records itself,
@@ -114,7 +118,10 @@ mod tests {
 
     #[test]
     fn neg_hardening_error_stops_the_host_before_bind() {
-        let refused = HardeningError(io::ErrorKind::PermissionDenied);
+        let refused = HardeningError {
+            kind: io::ErrorKind::PermissionDenied,
+            code: Some(5),
+        };
         let (calls, outcome) = run_both(Err(refused));
         assert_eq!(calls, ["harden"]);
         assert_eq!(outcome, Err(refused));

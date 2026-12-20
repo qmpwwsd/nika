@@ -102,12 +102,13 @@ fn neg_s3_descendant_cannot_take_fds_or_memory() {
 
 /// The rights the DACL denies, as the probe ids of the Windows prober.
 #[cfg(windows)]
-const DENIED_RIGHTS: [&str; 5] = [
+const DENIED_RIGHTS: [&str; 6] = [
     "vm-operation",
     "vm-read",
     "vm-write",
     "dup-handle",
     "create-thread",
+    "create-process",
 ];
 
 #[cfg(windows)]
@@ -486,75 +487,9 @@ mod probes {
 #[cfg(test)]
 #[cfg(windows)]
 mod probes {
-    use ::windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, LUID};
-    use ::windows::Win32::Security::{
-        AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME,
-        SE_PRIVILEGE_REMOVED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
-    };
-    use ::windows::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_ACCESS_RIGHTS,
-        PROCESS_CREATE_THREAD, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
-    };
-    use ::windows::core::{Owned, PCWSTR};
-
+    /// Asks for `id` on `pid` with the prober that `nika-cli`'s tests use too. The helper process
+    /// that calls this loses its debug privilege.
     pub(crate) fn run(id: &str, pid: u32, _fd: i32) -> String {
-        drop_debug_privilege();
-        let right: PROCESS_ACCESS_RIGHTS = match id {
-            "vm-operation" => PROCESS_VM_OPERATION,
-            "vm-read" => PROCESS_VM_READ,
-            "vm-write" => PROCESS_VM_WRITE,
-            "dup-handle" => PROCESS_DUP_HANDLE,
-            "create-thread" => PROCESS_CREATE_THREAD,
-            "query-limited" => PROCESS_QUERY_LIMITED_INFORMATION,
-            other => panic!("unknown probe {other}"),
-        };
-        open(right, pid)
-    }
-
-    /// Takes the debug privilege out of this process's token. A token with it enabled opens any
-    /// process, whatever the DACL says, and the elevated shell of a CI runner may hand it down.
-    #[allow(
-        unsafe_code,
-        reason = "the privilege is removed from the process token through Win32 calls"
-    )]
-    fn drop_debug_privilege() {
-        let mut luid = LUID::default();
-        // SAFETY: a null system name, a constant privilege name and a live out pointer.
-        unsafe { LookupPrivilegeValueW(PCWSTR::null(), SE_DEBUG_NAME, &raw mut luid) }.unwrap();
-        let mut token = HANDLE::default();
-        // SAFETY: the pseudo handle needs no closing and `token` is a live out pointer.
-        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &raw mut token) }
-            .unwrap();
-        // SAFETY: the handle is new and owned only here; `Owned` closes it.
-        let token = unsafe { Owned::new(token) };
-        let removed = TOKEN_PRIVILEGES {
-            PrivilegeCount: 1,
-            Privileges: [LUID_AND_ATTRIBUTES {
-                Luid: luid,
-                Attributes: SE_PRIVILEGE_REMOVED,
-            }],
-        };
-        // SAFETY: `token` is open for adjusting, `removed` outlives the call and no previous
-        // state is asked for. The call succeeds also for a token without the privilege.
-        unsafe { AdjustTokenPrivileges(*token, false, Some(&raw const removed), 0, None, None) }
-            .unwrap();
-    }
-
-    #[allow(
-        unsafe_code,
-        reason = "OpenProcess takes plain values and returns a handle that is closed at once"
-    )]
-    fn open(right: PROCESS_ACCESS_RIGHTS, pid: u32) -> String {
-        // SAFETY: `OpenProcess` takes plain values and returns a new handle or an error.
-        match unsafe { OpenProcess(right, false, pid) } {
-            Ok(handle) => {
-                // SAFETY: the handle is new and owned only here; `Owned` closes it.
-                drop(unsafe { Owned::new(handle) });
-                "ok".to_owned()
-            }
-            Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => "denied".to_owned(),
-            Err(e) => format!("error{:#010x}", e.code().0),
-        }
+        nika_platform::testing::windows::probe_process(id, pid)
     }
 }

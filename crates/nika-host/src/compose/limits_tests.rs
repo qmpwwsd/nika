@@ -4,8 +4,8 @@
 
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,7 @@ use nika_platform::testing::TempDir;
 use nika_platform::user::current_owner;
 use serde_json::{Value, from_slice, json, to_vec};
 
+use super::tests::{log_events, temp_paths};
 use super::*;
 use crate::features::sessions::{AgentLookup, AgentRole, ChainResult, FakePeerIdentity, PeerFacts};
 use crate::shared::clock::{Clock, FakeClock};
@@ -96,6 +97,20 @@ impl Host {
 
     /// The same host, counting its rate limit by the time of `clock`.
     fn clocked(facts: Vec<PeerFacts>, limits: ServerLimits, clock: Arc<dyn Clock>) -> Self {
+        Self::built(facts, limits, clock, Arc::new(|_| {}))
+    }
+
+    /// The same host, telling `refusals` of what it refuses.
+    fn logged(facts: Vec<PeerFacts>, limits: ServerLimits, refusals: RefusalSink) -> Self {
+        Self::built(facts, limits, Arc::new(SystemClock), refusals)
+    }
+
+    fn built(
+        facts: Vec<PeerFacts>,
+        limits: ServerLimits,
+        clock: Arc<dyn Clock>,
+        refusals: RefusalSink,
+    ) -> Self {
         let tmp = TempDir::new().unwrap();
         let owner = current_owner().unwrap();
         #[cfg(unix)]
@@ -129,7 +144,8 @@ impl Host {
                 let app = peer_runs_app.load(Ordering::SeqCst);
                 count.fetch_add(1, Ordering::SeqCst);
                 app
-            }));
+            }))
+            .refusing_to(refusals);
         let listener = Listener::bind(&endpoint).unwrap();
         thread::spawn(move || server.serve(&listener));
         Self {
@@ -357,4 +373,150 @@ fn neg_the_host_refuses_a_caller_over_its_rate() {
     clock.advance(Duration::from_millis(20));
     assert!(is_ok(&client.send(OpName::Ping, json!({}))));
     assert!(is_rate_limited(&client.send(OpName::Ping, json!({}))));
+}
+
+/// A sink that notes each refusal it is told of.
+fn recording() -> (Arc<Mutex<Vec<Refused>>>, RefusalSink) {
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let note = Arc::clone(&told);
+    let sink: RefusalSink = Arc::new(move |refused| note.lock().unwrap().push(refused));
+    (told, sink)
+}
+
+/// The refusals noted so far.
+fn told(told: &Mutex<Vec<Refused>>) -> Vec<Refused> {
+    told.lock().unwrap().clone()
+}
+
+const LIMIT: Refused = Refused::Connection { reason: "limit" };
+
+/// Two connection slots of the host are the app's, so three threads leave one for the rest.
+fn one_ordinary_slot() -> ServerLimits {
+    ServerLimits {
+        max_threads: 3,
+        ..ServerLimits::default()
+    }
+}
+
+#[test]
+fn pos_a_real_refusal_writes_a_conn_refused_line() {
+    let tmp = TempDir::new().unwrap();
+    let paths = temp_paths(&tmp);
+    let log = Arc::new(HostLog::open(&paths).unwrap());
+    let sink = refusal_log(log, Arc::new(SystemClock));
+    let host = Host::logged(vec![user()], one_ordinary_slot(), sink);
+    let _served = host.welcomed("cli");
+
+    let mut refused = host.connect();
+
+    assert_eq!(refused.hello("cli"), no_slot(1, 1));
+    assert_eq!(
+        log_events(&paths),
+        ["conn_refused reason=limit suppressed=0"]
+    );
+}
+
+#[test]
+fn pos_a_connection_with_no_slot_or_no_thread_is_refused_for_the_limit() {
+    let (noted, sink) = recording();
+    let limits = ServerLimits {
+        // The two clients that get no slot wait for the third, which gets no thread.
+        refusal_wait: Duration::from_secs(600),
+        ..one_ordinary_slot()
+    };
+    let host = Host::logged(vec![user()], limits, sink);
+    let _served = host.welcomed("cli");
+    let _waiting = [host.connect(), host.connect()];
+    host.wait_until_asked(3);
+
+    let mut no_thread = host.connect();
+
+    assert!(no_thread.closed());
+    assert_eq!(told(&noted), [LIMIT; 3]);
+}
+
+#[test]
+fn pos_an_agents_third_connection_is_refused_for_the_limit() {
+    let (noted, sink) = recording();
+    let host = Host::logged(vec![agent(1); 3], ServerLimits::default(), sink);
+    let _first = host.welcomed("cli");
+    let _hook = host.welcomed("hook");
+    assert_eq!(told(&noted), []);
+
+    let mut third = host.connect();
+
+    assert_eq!(third.hello("cli"), no_slot(2, 2));
+    assert_eq!(told(&noted), [LIMIT]);
+}
+
+#[test]
+fn pos_a_hello_of_another_protocol_is_refused_for_it() {
+    let (noted, sink) = recording();
+    let host = Host::logged(vec![user()], ServerLimits::default(), sink);
+    let mut client = host.connect();
+
+    let args = json!({"proto": [99, 0], "client": "cli", "version": "1.0.0-dev.1"});
+    let answer = client.send(OpName::Hello, args);
+
+    assert!(matches!(answer, Answer::Err { .. }), "{answer:?}");
+    assert_eq!(told(&noted), [Refused::Connection { reason: "proto" }]);
+}
+
+#[test]
+fn pos_a_forbidden_op_writes_a_forbidden_line() {
+    let tmp = TempDir::new().unwrap();
+    let paths = temp_paths(&tmp);
+    let log = Arc::new(HostLog::open(&paths).unwrap());
+    let host = Host::logged(
+        vec![user()],
+        ServerLimits::default(),
+        refusal_log(log, Arc::new(SystemClock)),
+    );
+    let mut client = host.welcomed("cli");
+
+    let answer = client.send(OpName::Shutdown, json!({"end_agents": false}));
+
+    assert!(matches!(answer, Answer::Err { err, .. } if err.code == ErrorCode::Forbidden));
+    assert_eq!(
+        log_events(&paths),
+        ["forbidden op=shutdown caller=user suppressed=0"]
+    );
+}
+
+#[test]
+fn pos_a_hello_that_is_forbidden_names_no_caller() {
+    let (noted, sink) = recording();
+    let dead = PeerFacts {
+        alive: false,
+        start: None,
+        chain: ChainResult::Unresolved,
+        ..user()
+    };
+    let host = Host::logged(vec![dead], ServerLimits::default(), sink);
+
+    let answer = host.connect().hello("cli");
+
+    assert!(matches!(answer, Answer::Err { err, .. } if err.code == ErrorCode::Forbidden));
+    assert_eq!(
+        told(&noted),
+        [Refused::Forbidden {
+            op: OpName::Hello,
+            caller: "none"
+        }]
+    );
+}
+
+#[test]
+fn neg_requests_that_are_served_or_refused_for_another_reason_are_not_logged() {
+    let (noted, sink) = recording();
+    let host = Host::logged(vec![user()], ServerLimits::default(), sink);
+    let mut client = host.welcomed("cli");
+    assert!(is_ok(&client.send(OpName::Ping, json!({}))));
+    assert!(is_ok(&client.send(OpName::Status, json!({}))));
+
+    // Arguments of the wrong shape are `invalid`, not `forbidden`.
+    let answer = client.send(OpName::Ping, json!({"extra": 1}));
+
+    assert!(matches!(answer, Answer::Err { err, .. } if err.code == ErrorCode::Invalid));
+    assert_eq!(told(&noted), []);
 }

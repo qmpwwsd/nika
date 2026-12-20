@@ -13,11 +13,14 @@ use std::time::{Duration, Instant};
 use nika_kernel::proto::{HostInfo, PROTO, Proto};
 use nika_platform::channel::{Listener, ServerCheck};
 use nika_platform::hardening::{HardeningPolicy, yama_ptrace_scope};
+use nika_platform::paths::Paths;
 use nika_platform::private_fs::FsError;
 use nika_platform::procinfo::{executable, own_exe_realpath};
 use nika_platform::user::{Owner, current_owner};
 
-use crate::features::host::{self, Hardening, HostService, PlatformHardening, harden_then};
+use crate::features::host::{
+    self, Hardening, HardeningError, HostService, PlatformHardening, harden_then,
+};
 use crate::features::sessions::{Caps, Identity, NoAgents, OsPeerIdentity, Rate, Sessions};
 use crate::shared::clock::{Clock, SystemClock};
 use crate::shared::idle::IdleClock;
@@ -27,9 +30,10 @@ use crate::shared::log::{HostLog, LogEvent};
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::Pipeline;
 use crate::shared::server::{
-    AppCheck, Connection, ConnectionWatch, Server, ServerLimits, StopHook,
+    AppCheck, Connection, ConnectionWatch, RefusalSink, Refused, Server, ServerLimits, StopHook,
 };
 use crate::shared::stages::{Args, Decode, Version};
+use crate::shared::throttle::Throttle;
 use crate::{HostConfig, HostError, RunOutcome};
 
 /// Serves the clients that come in on `listener`, for ever, on the calling thread. Only
@@ -69,18 +73,38 @@ pub(crate) fn run(config: &HostConfig, check: &dyn ServerCheck) -> Result<RunOut
 }
 
 /// [`run`] with the hardening the caller gives. It comes first (S3): the sooner the process is
-/// closed to the user's other programs the better, and a host that cannot be hardened makes,
-/// claims and binds nothing.
+/// closed to the user's other programs the better, and a host that cannot be hardened claims and
+/// binds nothing. It leaves one trace: a `hardening_failed` line in the log (Ruling F1), so the
+/// folder of the logs and `host.log` are all it may make. A log that cannot be opened for that
+/// does not change the error.
 fn run_with(
     config: &HostConfig,
     check: &dyn ServerCheck,
     hardening: &dyn Hardening,
 ) -> Result<RunOutcome, HostError> {
-    harden_then(hardening, || claim_and_serve(config, check))
+    let policy = hardening.policy();
+    harden_then(hardening, || claim_and_serve(config, check, policy)).inspect_err(|error| {
+        // Only the hardening gives this error: what comes after it is not this one.
+        if let HostError::Hardening(failure) = error {
+            log_hardening_failed(&config.paths, *failure);
+        }
+    })
 }
 
-/// Takes the host's place, which binds the listener, and serves until the run ends.
-fn claim_and_serve(config: &HostConfig, check: &dyn ServerCheck) -> Result<RunOutcome, HostError> {
+/// Writes why the host could not harden itself, as well as it can: no log, no line.
+fn log_hardening_failed(paths: &Paths, failure: HardeningError) {
+    if let Ok(log) = HostLog::open(paths) {
+        log.write(LogEvent::HardeningFailed { code: failure.code });
+    }
+}
+
+/// Takes the host's place, which binds the listener, and serves until the run ends. `policy` is
+/// the name of the hardening that was applied.
+fn claim_and_serve(
+    config: &HostConfig,
+    check: &dyn ServerCheck,
+    policy: &'static str,
+) -> Result<RunOutcome, HostError> {
     let (events, inbox) = mpsc::channel();
     let terms = Terms {
         proto: config.proto,
@@ -100,19 +124,26 @@ fn claim_and_serve(config: &HostConfig, check: &dyn ServerCheck) -> Result<RunOu
     let Some(instance) = claim else {
         return Ok(RunOutcome::AnotherHostRunning);
     };
-    log_hardening(&log, POLICY, cfg!(target_os = "linux"), yama_ptrace_scope());
+    // Only the winner of the claim says it started, and it says so before anything else.
+    log.write(LogEvent::Started {
+        version: env!("CARGO_PKG_VERSION"),
+        pid: std::process::id(),
+    });
+    log_hardening(&log, policy, cfg!(target_os = "linux"), yama_ptrace_scope());
     let owner = current_owner().map_err(FsError::from)?;
     let identity = os_identity(config.app_exe.clone());
     let limits = ServerLimits {
         idle_close: config.conn_idle,
         ..ServerLimits::default()
     };
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let server = Arc::new(
-        assemble(owner, config.proto, identity, Arc::new(SystemClock))
+        assemble(owner, config.proto, identity, Arc::clone(&clock))
             .limited(limits)
             .app_peers(app_peers(config.app_exe.clone()))
             .watched(connection_events(events.clone()))
-            .stopped_by(shutdown_events(events)),
+            .stopped_by(shutdown_events(events))
+            .refusing_to(refusal_log(log, clock)),
     );
     accept(&server, instance.listener())?;
     // `instance` is dropped on the way out, which removes what is still the host's own.
@@ -124,13 +155,33 @@ fn notice_log(log: Arc<HostLog>) -> NoticeSink {
     Arc::new(move |Notice::Rebound { what }| log.write(LogEvent::Rebound { what }))
 }
 
+/// The sink that writes what the server refuses to the log. A client can cause these as often as
+/// it likes, so each kind writes at most one line in each `LOG_WINDOW` of 10 seconds, and the line
+/// says how many of its kind were left out since the one before (see `shared::throttle`).
+fn refusal_log(log: Arc<HostLog>, clock: Arc<dyn Clock>) -> RefusalSink {
+    let connections = Throttle::new(Arc::clone(&clock));
+    let forbidden = Throttle::new(clock);
+    Arc::new(move |refused| match refused {
+        Refused::Connection { reason } => {
+            if let Some(suppressed) = connections.admit() {
+                log.write(LogEvent::ConnRefused { reason, suppressed });
+            }
+        }
+        Refused::Forbidden { op, caller } => {
+            if let Some(suppressed) = forbidden.admit() {
+                log.write(LogEvent::Forbidden {
+                    op,
+                    caller,
+                    suppressed,
+                });
+            }
+        }
+    })
+}
+
 /// Writes what the host did to its own process, and the Yama setting. On Linux, where Yama is what
 /// keeps the user's other programs out, a setting of 0 or no Yama also gets a notice line.
-fn log_hardening(log: &HostLog, policy: HardeningPolicy, linux: bool, yama: Option<u8>) {
-    let policy = match policy {
-        HardeningPolicy::None => "none",
-        HardeningPolicy::WindowsDacl => "windows-dacl",
-    };
+fn log_hardening(log: &HostLog, policy: &'static str, linux: bool, yama: Option<u8>) {
     log.write(LogEvent::Hardening { policy, yama });
     if linux && matches!(yama, None | Some(0)) {
         log.write(LogEvent::YamaOff);
@@ -270,6 +321,9 @@ mod hello_tests;
 mod limits_tests;
 
 #[cfg(test)]
+mod log_tests;
+
+#[cfg(test)]
 mod tests {
     use std::cell::Cell;
     use std::fs;
@@ -277,15 +331,13 @@ mod tests {
 
     use nika_kernel::ops::OpName;
     use nika_platform::channel::{Endpoint, FakeServerCheck};
-    use nika_platform::paths::Paths;
     use nika_platform::private_fs::ensure_private_dir;
     use nika_platform::testing::TempDir;
 
     use super::*;
-    use crate::features::host::HardeningError;
 
     /// Folders of a host inside `temp`.
-    fn temp_paths(temp: &TempDir) -> Paths {
+    pub(super) fn temp_paths(temp: &TempDir) -> Paths {
         let state = temp.path().join("s");
         Paths {
             config: temp.path().join("c"),
@@ -295,7 +347,7 @@ mod tests {
     }
 
     /// A host inside `temp` that leaves after a moment with no client.
-    fn temp_config(temp: &TempDir) -> HostConfig {
+    pub(super) fn temp_config(temp: &TempDir) -> HostConfig {
         let paths = temp_paths(temp);
         let endpoint = if cfg!(windows) {
             let name = temp.path().file_name().unwrap().to_string_lossy();
@@ -315,7 +367,7 @@ mod tests {
     }
 
     /// A check for which no other host runs.
-    fn no_other_host() -> FakeServerCheck {
+    pub(super) fn no_other_host() -> FakeServerCheck {
         FakeServerCheck {
             allowed: Vec::new(),
         }
@@ -324,14 +376,14 @@ mod tests {
     /// A hardening port that answers `result` and notes whether the host's run folder, which the
     /// claim makes, was there when it was applied. A test never applies the real one: it would
     /// harden the test process.
-    struct FakeHardening {
+    pub(super) struct FakeHardening {
         run: PathBuf,
         result: Result<(), HardeningError>,
-        claimed_first: Cell<Option<bool>>,
+        pub(super) claimed_first: Cell<Option<bool>>,
     }
 
     impl FakeHardening {
-        fn new(config: &HostConfig, result: Result<(), HardeningError>) -> Self {
+        pub(super) fn new(config: &HostConfig, result: Result<(), HardeningError>) -> Self {
             Self {
                 run: config.paths.run.clone(),
                 result,
@@ -345,18 +397,31 @@ mod tests {
             self.claimed_first.set(Some(self.run.exists()));
             self.result
         }
+
+        fn policy(&self) -> &'static str {
+            "test-policy"
+        }
     }
 
     /// The events of the host's log, without their times.
-    fn log_events(paths: &Paths) -> Vec<String> {
+    pub(super) fn log_events(paths: &Paths) -> Vec<String> {
         let text = fs::read_to_string(paths.state.join("logs").join("host.log")).unwrap();
         text.lines()
             .filter_map(|line| Some(line.split_once(' ')?.1.to_owned()))
             .collect()
     }
 
+    /// The line the winner of the claim logs first.
+    pub(super) fn started_line() -> String {
+        format!(
+            "started version={} pid={}",
+            env!("CARGO_PKG_VERSION"),
+            std::process::id()
+        )
+    }
+
     #[test]
-    fn pos_a_run_hardens_the_host_before_it_claims_and_logs_it() {
+    fn pos_a_run_hardens_the_host_before_it_claims_and_logs_it_after_started() {
         let temp = TempDir::new().unwrap();
         let config = temp_config(&temp);
         let hardening = FakeHardening::new(&config, Ok(()));
@@ -365,25 +430,39 @@ mod tests {
 
         assert!(matches!(outcome, Ok(RunOutcome::Exited)), "{outcome:?}");
         assert_eq!(hardening.claimed_first.get(), Some(false));
-        let policy = if cfg!(windows) {
-            "windows-dacl"
-        } else {
-            "none"
-        };
+        // The policy is the one the port applied, whatever this OS would pick.
         let yama = yama_ptrace_scope();
         let value = yama.map_or_else(|| "none".to_owned(), |v| v.to_string());
-        let mut expected = vec![format!("hardening policy={policy} yama={value}")];
+        let mut expected = vec![
+            started_line(),
+            format!("hardening policy=test-policy yama={value}"),
+        ];
         if cfg!(target_os = "linux") && matches!(yama, None | Some(0)) {
             expected.push("yama_off".to_owned());
         }
         assert_eq!(log_events(&config.paths), expected);
     }
 
+    /// The names in `dir`, sorted.
+    pub(super) fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Ruling F1: a host that cannot harden itself leaves its reason in `host.log`, and makes the
+    /// logs folder and that file and nothing else: no run folder, lock, socket or `host.json`.
     #[test]
-    fn neg_a_run_that_cannot_harden_makes_and_claims_nothing() {
+    fn neg_a_run_that_cannot_harden_claims_nothing_and_leaves_only_its_trace() {
         let temp = TempDir::new().unwrap();
         let config = temp_config(&temp);
-        let refused = HardeningError(io::ErrorKind::PermissionDenied);
+        let refused = HardeningError {
+            kind: io::ErrorKind::PermissionDenied,
+            code: Some(5),
+        };
         let hardening = FakeHardening::new(&config, Err(refused));
 
         let outcome = run_with(&config, &no_other_host(), &hardening);
@@ -393,11 +472,17 @@ mod tests {
             "{outcome:?}"
         );
         assert!(!config.paths.run.exists(), "nothing was claimed");
-        assert!(!config.paths.state.exists(), "nothing was made");
+        assert_eq!(names_in(&config.paths.state), ["logs"]);
+        assert_eq!(
+            names_in(&config.paths.state.join("logs")),
+            ["host.log"],
+            "only the log was made"
+        );
+        assert_eq!(log_events(&config.paths), ["hardening_failed code=5"]);
     }
 
     #[test]
-    fn neg_a_host_that_loses_the_claim_logs_no_hardening() {
+    fn neg_a_host_that_loses_the_claim_logs_neither_started_nor_hardening() {
         let temp = TempDir::new().unwrap();
         let config = temp_config(&temp);
         let terms = Terms {
@@ -432,7 +517,7 @@ mod tests {
             let paths = temp_paths(&temp);
             let log = HostLog::open(&paths).unwrap();
 
-            log_hardening(&log, HardeningPolicy::None, true, yama);
+            log_hardening(&log, "none", true, yama);
 
             let hardening = format!("hardening policy=none yama={value}");
             assert_eq!(log_events(&paths), [hardening, "yama_off".to_owned()]);
@@ -442,20 +527,10 @@ mod tests {
     #[test]
     fn neg_no_notice_where_yama_guards_or_is_not_what_guards() {
         for (policy, linux, yama, line) in [
+            ("none", true, Some(1), "hardening policy=none yama=1"),
+            ("none", false, None, "hardening policy=none yama=none"),
             (
-                HardeningPolicy::None,
-                true,
-                Some(1),
-                "hardening policy=none yama=1",
-            ),
-            (
-                HardeningPolicy::None,
-                false,
-                None,
-                "hardening policy=none yama=none",
-            ),
-            (
-                HardeningPolicy::WindowsDacl,
+                "windows-dacl",
                 false,
                 None,
                 "hardening policy=windows-dacl yama=none",

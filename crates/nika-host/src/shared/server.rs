@@ -8,7 +8,8 @@
 //! counts, and a stop hook once it has answered a `shutdown` that was allowed.
 //!
 //! It holds its clients to the limits of S7 ([`ServerLimits`]): at most 32 connection threads,
-//! two of them kept for the app (34 for a moment, so that refusals cannot take the app's two);
+//! two of them kept for the app (up to 34 while refusals run, so that refusals cannot take the
+//! app's two);
 //! two connections for an agent and its hooks together; and an idle close for every connection
 //! that is not the app's. A client with no slot is told `conflict` `limit`, and one for which
 //! there is not even a thread is closed unread.
@@ -28,12 +29,13 @@ use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
 use nika_kernel::frame::{read_frame, write_frame};
 use nika_kernel::ids::AgentId;
 use nika_kernel::ops::OpName;
-use nika_kernel::proto::Answer;
+use nika_kernel::proto::{Answer, PROTO_REASON};
 use nika_platform::channel::{Accepted, ChannelError, Conn, Listener};
 use nika_platform::user::Owner;
 use serde_json::{Value, from_slice, json};
 
 use crate::DEFAULT_CONN_IDLE;
+use crate::shared::caller::Caller;
 use crate::shared::limiter::CallerKey;
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::{ConnInfo, Pipeline, PipelineOutcome, RequestCtx, refusal};
@@ -143,14 +145,17 @@ impl Slots {
         })
     }
 
-    /// The place of a new connection. `is_app` is asked only when the answer can matter.
+    /// The place of a new connection. `is_app` is asked on every accept that is not already full,
+    /// that is, unless every thread is taken and the app's slots are held too: then the client is
+    /// closed unread, whoever it is.
     ///
     /// The app takes one of its own slots first, also when threads that refuse others have filled
     /// the limit, and an ordinary one when both are taken. Anyone else takes an ordinary one.
     /// With none left the client is refused, and telling it that takes a thread of its own.
     fn admit(self: &Arc<Self>, is_app: impl FnOnce() -> bool) -> Admission {
-        // Read the client's program outside the lock, and only when it can matter: with every
-        // thread taken, only for a slot of the app's that is free.
+        // Read the client's program outside the lock. It is read on every accept that is not
+        // already full: only a host with every thread and the app's slots taken closes the client
+        // without reading it.
         {
             let held = self.lock();
             if self.busy(&held) && held.reserved >= self.limits.app_reserved {
@@ -264,6 +269,36 @@ pub(crate) type StopHook = Arc<dyn Fn() + Send + Sync>;
 /// slot. It does not make it the app: `hello` decides who a connection is.
 pub(crate) type AppCheck = Arc<dyn Fn(u32) -> bool + Send + Sync>;
 
+/// What the server refused, for the host's log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// A connection that was not served: `reason` is the constant reason of its refusal, for
+    /// example `limit`.
+    Connection {
+        /// The refusal's constant reason.
+        reason: &'static str,
+    },
+    /// A request that was answered `forbidden`.
+    Forbidden {
+        /// The op that was asked.
+        op: OpName,
+        /// A word for the caller the host took the client for, `none` before an accepted `hello`.
+        caller: &'static str,
+    },
+}
+
+/// Told of every connection the server refuses and of every request it answers `forbidden`, before
+/// the client can see the answer. It may be called from every thread at once.
+pub(crate) type RefusalSink = Arc<dyn Fn(Refused) + Send + Sync>;
+
+/// The `reason` of the `conflict` that refuses a connection for want of a slot.
+const LIMIT_REASON: &str = ConflictReason::Limit.as_str();
+
+/// A connection refused for the limit: no slot, no thread, or no place left in its agent's count.
+const LIMIT_REFUSED: Refused = Refused::Connection {
+    reason: LIMIT_REASON,
+};
+
 /// What a connection thread needs, shared by all of them.
 pub(crate) struct Server {
     owner: Owner,
@@ -273,6 +308,7 @@ pub(crate) struct Server {
     stop: StopHook,
     slots: Arc<Slots>,
     is_app: AppCheck,
+    refusals: RefusalSink,
 }
 
 impl Server {
@@ -287,7 +323,14 @@ impl Server {
             stop: Arc::new(|| {}),
             slots: Slots::new(ServerLimits::default()),
             is_app: Arc::new(|_| false),
+            refusals: Arc::new(|_| {}),
         }
+    }
+
+    /// Tells `refusals` of every refusal from now on.
+    pub(crate) fn refusing_to(mut self, refusals: RefusalSink) -> Self {
+        self.refusals = refusals;
+        self
     }
 
     /// Holds the connections to `limits` instead of the standard ones.
@@ -341,6 +384,7 @@ impl Server {
         match self.slots.admit(|| (self.is_app)(pid)) {
             Admission::Serve(slot) => self.serve_one(accepted, slot),
             Admission::Refuse { slot, running, max } => {
+                (self.refusals)(LIMIT_REFUSED);
                 let err = too_many_connections(running, max);
                 let wait = self.slots.limits.refusal_wait;
                 let mut conn = accepted.conn;
@@ -350,7 +394,8 @@ impl Server {
                     drop(conn);
                 });
             }
-            Admission::Full => {}
+            // No thread for it either: the limit is what refuses it, with no answer to give.
+            Admission::Full => (self.refusals)(LIMIT_REFUSED),
         }
     }
 
@@ -367,8 +412,9 @@ impl Server {
         let table = Arc::clone(&self.table);
         let stop = Arc::clone(&self.stop);
         let slots = Arc::clone(&self.slots);
+        let refusals = Arc::clone(&self.refusals);
         self.on_thread(move || {
-            connection(&mut conn, info, &pipeline, &table, &stop, &slots);
+            connection(&mut conn, info, &pipeline, &table, &stop, &refusals, &slots);
             // The slot is given back before the client can see the end.
             drop(slot);
             drop(conn);
@@ -413,12 +459,16 @@ impl Drop for Open {
 /// A frame error ends it, whatever the error: after a short or failed read the stream is in the
 /// middle of a frame and is not read on, and a frame over the limit is not answered. A read that
 /// waits longer than the idle limit is such an error.
+///
+/// `refusals` is told of each refusal before the client can see its answer: an answer of
+/// `forbidden`, a `hello` of another protocol, and a connection that is over its agent's limit.
 fn connection(
     conn: &mut Conn,
     info: ConnInfo,
     pipeline: &Pipeline,
     table: &OpTable,
     stop: &StopHook,
+    refusals: &RefusalSink,
     slots: &Arc<Slots>,
 ) {
     // Every connection may be closed for being quiet until a `hello` makes it the app's. One
@@ -447,6 +497,9 @@ fn connection(
                 }
             }
         }
+        if let Some(refused) = refusal_of(&ctx, &answer, !keep_open) {
+            refusals(refused);
+        }
         // An answer that ends the connection is sent first; one that cannot be sent ends it too.
         let sent = send(conn, &answer);
         // The host stops after its answer is written, and also when it could not be written: the
@@ -460,6 +513,33 @@ fn connection(
         }
     }
     drop(agent_slot);
+}
+
+/// The refusal that the log is told of when the connection of `ctx` is about to get `answer`, and
+/// `closes` says whether it ends after it: a request answered `forbidden`, whatever stage said
+/// so, a `hello` of another protocol (the stage that refuses it closes the connection) and a
+/// `hello` that is accepted but has no place left in its agent's count (which `welcome` turns
+/// into the same `conflict` `limit` that a client with no slot gets).
+///
+/// The caller is the one the connection has, or `none` when it has none: a `hello` that is refused
+/// leaves the connection without one.
+fn refusal_of(ctx: &RequestCtx, answer: &Answer, closes: bool) -> Option<Refused> {
+    let Answer::Err { err, .. } = answer else {
+        return None;
+    };
+    match (err.code, err.reason.as_deref()) {
+        (ErrorCode::Forbidden, _) => Some(Refused::Forbidden {
+            op: ctx.op?,
+            caller: ctx.caller.as_ref().map_or("none", Caller::log_name),
+        }),
+        (ErrorCode::Unsupported, Some(PROTO_REASON)) if closes => Some(Refused::Connection {
+            reason: PROTO_REASON,
+        }),
+        (ErrorCode::Conflict, Some(reason)) if closes && reason == LIMIT_REASON => {
+            Some(LIMIT_REFUSED)
+        }
+        _ => None,
+    }
 }
 
 /// What an accepted `hello` changes for its connection, which the limits count for `key`: the
@@ -527,7 +607,7 @@ fn request_id(frame: &[u8]) -> u32 {
 fn too_many_connections(running: u32, max: u32) -> ErrorBody {
     ErrorBody {
         code: ErrorCode::Conflict,
-        reason: Some(ConflictReason::Limit.as_str().to_owned()),
+        reason: Some(LIMIT_REASON.to_owned()),
         detail: Some(json!({"scope": "connections", "running": running, "max": max})),
     }
 }

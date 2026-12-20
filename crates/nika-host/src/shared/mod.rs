@@ -11,3 +11,4 @@ pub(crate) mod optable;
 pub(crate) mod pipeline;
 pub(crate) mod server;
 pub(crate) mod stages;
+pub(crate) mod throttle;

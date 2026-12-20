@@ -102,6 +102,12 @@ fn neg_the_33rd_connection_is_closed_unread() -> TestResult {
     assert_eq!(read_frame(&mut extra), Err(FrameError::Closed));
     let answer = call(&mut held[31], OpName::Ping, json!({}))?;
     assert!(matches!(answer, Answer::Ok { .. }), "{answer:?}");
+    // The refusal is in the log of the real binary, with the reason the server gives.
+    let log = sandbox.state_dir().join("logs").join("host.log");
+    wait_until(DEADLINE, || {
+        Ok(std::fs::read_to_string(&log)
+            .is_ok_and(|text| text.contains(" conn_refused reason=limit suppressed=0\n")))
+    })?;
     Ok(())
 }
 

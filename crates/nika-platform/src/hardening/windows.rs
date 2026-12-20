@@ -1,9 +1,12 @@
 //! Windows: a DACL on the host's own process, so that another program of the same user cannot open
-//! it to read or write its memory, copy its handles or start a thread in it.
+//! it to operate on, read or write its memory, copy its handles, start a thread in it or create a
+//! process from it (`PROCESS_VM_OPERATION`, `PROCESS_VM_READ`, `PROCESS_VM_WRITE`,
+//! `PROCESS_DUP_HANDLE`, `PROCESS_CREATE_THREAD` and `PROCESS_CREATE_PROCESS`).
 //!
-//! This is a speed bump, not a boundary: the user owns the process, and the owner of an object may
-//! always rewrite its DACL (`WRITE_DAC`), so a program of the user can take the entry out again
-//! and then open the process. It stops the plain `OpenProcess` that asks for those rights.
+//! This is a speed bump, not a boundary: the user owns the process, and the owner of an object
+//! keeps an implicit `WRITE_DAC` while no OWNER RIGHTS entry is in its DACL, so a program of the
+//! user can take the entry out again and then open the process. It stops the plain `OpenProcess`
+//! that asks for those rights. The other ways round the DACL are listed for ADR 0023.
 //!
 //! This module compiles on every CI run but its tests run only on Windows.
 
@@ -19,8 +22,8 @@ use ::windows::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE, PSECURITY_DESCRIPTOR, PSID,
 };
 use ::windows::Win32::System::Threading::{
-    GetCurrentProcess, PROCESS_CREATE_THREAD, PROCESS_DUP_HANDLE, PROCESS_VM_OPERATION,
-    PROCESS_VM_READ, PROCESS_VM_WRITE,
+    GetCurrentProcess, PROCESS_CREATE_PROCESS, PROCESS_CREATE_THREAD, PROCESS_DUP_HANDLE,
+    PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
 };
 use ::windows::core::{Owned, PWSTR};
 
@@ -33,7 +36,8 @@ const DENIED: u32 = PROCESS_VM_OPERATION.0
     | PROCESS_VM_READ.0
     | PROCESS_VM_WRITE.0
     | PROCESS_DUP_HANDLE.0
-    | PROCESS_CREATE_THREAD.0;
+    | PROCESS_CREATE_THREAD.0
+    | PROCESS_CREATE_PROCESS.0;
 
 /// Denies the user of this process [`DENIED`] on this process.
 pub(super) fn deny_user() -> io::Result<()> {
@@ -93,6 +97,13 @@ fn add_deny_entry(user: PSID) -> io::Result<()> {
     let status =
         unsafe { SetEntriesInAclW(Some(&[deny]), Some(old.cast_const()), &raw mut merged) };
     check(status)?;
+    // Nothing may be set from a null ACL: `SetSecurityInfo` would take it as a DACL that grants
+    // everyone everything. No unit test reaches this: a deny entry put in front of an ACL that is
+    // not null (checked above) always gives an ACL, so only a broken `SetEntriesInAclW` that
+    // reports success with no result gets here.
+    if merged.is_null() {
+        return Err(io::Error::other("no ACL was made"));
+    }
     // SAFETY: on success `merged` is an ACL allocated with `LocalAlloc` that only this owns.
     let _merged = unsafe { Owned::new(HLOCAL(merged.cast())) };
     // SAFETY: the pseudo handle has `WRITE_DAC`, and `merged` is a valid ACL that outlives the

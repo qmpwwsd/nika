@@ -92,6 +92,12 @@ fn neg_forbidden_shutdown_leaves_the_host_running() -> TestResult {
     hello_as(&mut next, ClientKind::Cli)?;
     assert_eq!(next.call(OpName::Ping, json!({}))?, json!({}));
     assert!(host.running()?);
+    // The host wrote the refusal down before it answered, in the log of the real binary.
+    let log = fs::read_to_string(sandbox.state_dir().join("logs").join("host.log"))?;
+    assert!(
+        log.contains(" forbidden op=shutdown caller=user suppressed=0\n"),
+        "{log}"
+    );
     Ok(())
 }
 

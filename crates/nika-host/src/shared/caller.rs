@@ -56,6 +56,22 @@ impl Caller {
             Self::OutsideAgent => CallerKind::OutsideAgent,
         }
     }
+
+    /// A word for the log: more exact than [`kind`](Self::kind), which tells a hook from its agent
+    /// and the app from the user to nobody.
+    pub(crate) const fn log_name(&self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::VerifiedApp => "app",
+            Self::Agent { role, .. } => match role {
+                AgentRole::Orchestrator => "orchestrator",
+                AgentRole::SubOrchestrator => "sub-orchestrator",
+                AgentRole::Agent => "agent",
+            },
+            Self::Hook { .. } => "hook",
+            Self::OutsideAgent => "outside-agent",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -88,6 +104,32 @@ mod tests {
         ] {
             assert_eq!(caller.kind(), kind, "{caller:?}");
         }
+    }
+
+    #[test]
+    fn pos_every_caller_has_its_own_word_for_the_log() {
+        let hook = Caller::Hook {
+            agent: AgentId::from_bytes([0x11; 8]),
+        };
+        let words = [
+            (Caller::User, "user"),
+            (Caller::VerifiedApp, "app"),
+            (agent(AgentRole::Orchestrator), "orchestrator"),
+            (agent(AgentRole::SubOrchestrator), "sub-orchestrator"),
+            (agent(AgentRole::Agent), "agent"),
+            (hook, "hook"),
+            (Caller::OutsideAgent, "outside-agent"),
+        ];
+        for (caller, word) in &words {
+            assert_eq!(caller.log_name(), *word, "{caller:?}");
+        }
+        // No two callers share one, and each is safe as it stands in a line.
+        let seen: std::collections::HashSet<&str> = words.iter().map(|(_, word)| *word).collect();
+        assert_eq!(seen.len(), words.len());
+        assert!(
+            seen.iter()
+                .all(|word| word.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'))
+        );
     }
 
     #[test]

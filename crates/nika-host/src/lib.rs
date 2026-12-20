@@ -126,8 +126,10 @@ impl From<HardeningError> for HostError {
 ///
 /// # Errors
 ///
-/// [`HostError`] when the process cannot be hardened (nothing is then made or bound), or when the
-/// claim cannot be made or can no longer be held.
+/// [`HostError`] when the process cannot be hardened (nothing is then claimed or bound: the host
+/// makes only the folder of the logs and `host.log`, with one `hardening_failed` line in it, and
+/// gives the same error if even that log cannot be opened), or when the claim cannot be made or
+/// can no longer be held.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "the host owns its configuration and its check"

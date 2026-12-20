@@ -34,7 +34,8 @@ libc.workspace = true
 # channel/windows.rs makes and joins the named pipe (Win32_System_Pipes), does its overlapped I/O
 # (Win32_System_IO), waits on events and reads a peer's process token (Win32_System_Threading) and
 # gives the pipe its user-only security attributes (Win32_Security). hardening/windows.rs reads,
-# merges and sets the DACL of the process (Win32_Security_Authorization), and tests/hardening.rs
-# opens a process with each denied right (Win32_System_Threading).
+# merges and sets the DACL of the process (Win32_Security_Authorization), and testing/windows.rs
+# (the prober of the hardening tests, here and in nika-cli) opens a process with each denied right
+# (Win32_System_Threading).
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
