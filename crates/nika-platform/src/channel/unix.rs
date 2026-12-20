@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use super::{Accepted, ChannelError, Conn as PublicConn, PeerCred};
 use crate::private_fs::{FileId, file_identity};
+use crate::procinfo::clock_now;
 use crate::user::Owner;
 
 /// The mode of the socket file.
@@ -47,10 +48,12 @@ impl Listener {
                 Err(e) => return Err(e.into()),
             }
         };
+        let at = clock_now();
         let (pid, owner) = peer_of(&stream)?;
         Ok(Accepted {
             conn: PublicConn(Conn(stream)),
             peer: PeerCred { pid, owner },
+            at,
         })
     }
 

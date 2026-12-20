@@ -17,6 +17,9 @@ use std::time::Duration;
 #[cfg(windows)]
 use crate::private_fs::write_private_atomic;
 use crate::private_fs::{FileId, FsError, read_private_bounded};
+use crate::procinfo::ProcStart;
+#[cfg(windows)]
+use crate::procinfo::ProcessHandle;
 #[cfg(windows)]
 use crate::rand::random_bytes;
 use crate::user::Owner;
@@ -138,6 +141,14 @@ pub struct Accepted {
     pub conn: Conn,
     /// The client.
     pub peer: PeerCred,
+    /// When the connection was accepted, on the clock of
+    /// [`procinfo::start_time`](crate::procinfo::start_time). A process that started after this
+    /// moment is not the one that connected.
+    pub at: ProcStart,
+    /// The client's process, opened right after the accept. While it is open Windows does not
+    /// give `peer.pid` to another process, so the id can be opened again.
+    #[cfg(windows)]
+    pub process: ProcessHandle,
 }
 
 /// Serves one endpoint.

@@ -1,5 +1,5 @@
 //! The stages that need no feature: `decode`, `version` and `args`. The stages that need to know
-//! who the caller is, `identity` and `caps`, belong to the `sessions` feature.
+//! who the caller is, `identity`, `caps` and `rate`, belong to the `sessions` feature.
 
 use std::sync::Arc;
 
@@ -158,7 +158,7 @@ mod tests {
     use crate::shared::pipeline::ConnInfo;
 
     fn ctx_of(frame: &str) -> RequestCtx {
-        let mut ctx = RequestCtx::new(ConnInfo { peer_pid: 1 });
+        let mut ctx = RequestCtx::new(ConnInfo::test());
         ctx.begin(frame.as_bytes().to_vec());
         ctx
     }

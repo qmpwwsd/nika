@@ -45,13 +45,13 @@ use ::windows::Win32::System::Pipes::{
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
 };
 use ::windows::Win32::System::Threading::{
-    CreateEventW, INFINITE, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-    WaitForSingleObject,
+    CreateEventW, INFINITE, OpenProcessToken, WaitForSingleObject,
 };
 use ::windows::core::PCWSTR;
 
 use super::{Accepted, ChannelError, Conn as PublicConn, PeerCred, wait_millis};
 use crate::private_fs::{user_only_acl, with_sid};
+use crate::procinfo::{ProcError, ProcessHandle, clock_now};
 use crate::user::{Owner, win};
 
 /// Every pipe name starts with this, so a name can never reach a file.
@@ -142,6 +142,7 @@ impl Listener {
             self.recycle(instance);
             return Err(e.into());
         }
+        let at = clock_now();
         // The next instance exists before this call returns, so the name is never free between
         // two clients. When it cannot be made, this client is let go and its instance waits
         // again: the name stays served.
@@ -155,10 +156,12 @@ impl Listener {
         // A client whose process cannot be read is dropped here, the connection with it; the
         // listener is untouched.
         let conn = Conn::new(instance);
-        let (pid, owner) = conn.peer(client_pid)?;
+        let (pid, process, owner) = conn.peer(client_pid)?;
         Ok(Accepted {
             conn: PublicConn(conn),
             peer: PeerCred { pid, owner },
+            at,
+            process,
         })
     }
 
@@ -236,18 +239,24 @@ impl Conn {
     }
 
     pub(super) fn server_peer(&self) -> Result<(u32, Owner), ChannelError> {
-        self.peer(server_pid)
+        self.peer(server_pid).map(|(pid, _, owner)| (pid, owner))
     }
 
-    /// The process `pid_of` names on this handle, and its user.
-    fn peer(&self, pid_of: fn(HANDLE) -> io::Result<u32>) -> Result<(u32, Owner), ChannelError> {
+    /// The process `pid_of` names on this handle, a handle to it, and its user, both read from
+    /// that one handle.
+    fn peer(
+        &self,
+        pid_of: fn(HANDLE) -> io::Result<u32>,
+    ) -> Result<(u32, ProcessHandle, Owner), ChannelError> {
         let peer = |e: io::Error| ChannelError::Peer(e.kind());
         let pid = pid_of(raw(&self.handle)).map_err(peer)?;
         // A pid of 0 names no process.
         if pid == 0 {
             return Err(ChannelError::Peer(io::ErrorKind::InvalidData));
         }
-        Ok((pid, owner_of_process(pid).map_err(peer)?))
+        let process = ProcessHandle::open(pid).map_err(|e| ChannelError::Peer(kind_of(e)))?;
+        let owner = owner_of_process(&process).map_err(peer)?;
+        Ok((pid, process, owner))
     }
 
     pub(super) fn try_clone(&self) -> io::Result<Self> {
@@ -629,17 +638,24 @@ fn server_pid(pipe: HANDLE) -> io::Result<u32> {
     Ok(pid)
 }
 
-/// The user the process `pid` runs as, read from its token.
+/// What a failed process lookup is as an error of the channel.
+fn kind_of(e: ProcError) -> io::ErrorKind {
+    match e {
+        ProcError::Gone => io::ErrorKind::NotFound,
+        ProcError::Denied => io::ErrorKind::PermissionDenied,
+        ProcError::Unreadable => io::ErrorKind::Other,
+    }
+}
+
+/// The user `process` runs as, read from its token.
 #[allow(
     unsafe_code,
-    reason = "the process and its token are opened and owned through Win32 calls"
+    reason = "the token of a process is opened and owned through Win32 calls"
 )]
-fn owner_of_process(pid: u32) -> io::Result<Owner> {
-    // SAFETY: no pointer is passed.
-    let process = own(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }?);
+fn owner_of_process(process: &ProcessHandle) -> io::Result<Owner> {
     let mut token = HANDLE::default();
     // SAFETY: `process` is open for the call, and `token` is a live out pointer.
-    unsafe { OpenProcessToken(raw(&process), TOKEN_QUERY, &raw mut token) }?;
+    unsafe { OpenProcessToken(process.raw(), TOKEN_QUERY, &raw mut token) }?;
     let token = own(token);
     win::sid_of_token(raw(&token), win::Which::User).map(Owner::Sid)
 }

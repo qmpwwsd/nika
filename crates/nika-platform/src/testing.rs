@@ -1,4 +1,8 @@
-//! Test folders for every crate (test builds only): one short, private folder per test.
+//! Test folders for every crate (test builds only): one short, private folder per test. On Windows
+//! also the prober of the hardening tests.
+
+#[cfg(windows)]
+pub mod windows;
 
 use std::io;
 use std::path::{Path, PathBuf};

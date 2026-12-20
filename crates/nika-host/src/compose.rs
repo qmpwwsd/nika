@@ -3,6 +3,8 @@
 //! stages there are and in what order.
 
 use std::convert::Infallible;
+use std::env::consts::EXE_SUFFIX;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
@@ -10,50 +12,196 @@ use std::time::{Duration, Instant};
 
 use nika_kernel::proto::{HostInfo, PROTO, Proto};
 use nika_platform::channel::{Listener, ServerCheck};
+use nika_platform::hardening::{HardeningPolicy, yama_ptrace_scope};
+use nika_platform::paths::Paths;
 use nika_platform::private_fs::FsError;
+use nika_platform::procinfo::{executable, own_exe_realpath};
 use nika_platform::user::{Owner, current_owner};
 
-use crate::features::host::{self, HostService};
-use crate::features::sessions::{Caps, Identity, Sessions};
+use crate::features::host::{
+    self, Hardening, HardeningError, HostService, PlatformHardening, harden_then,
+};
+use crate::features::sessions::{Caps, Identity, NoAgents, OsPeerIdentity, Rate, Sessions};
+use crate::shared::clock::{Clock, SystemClock};
 use crate::shared::idle::IdleClock;
-use crate::shared::instance::{Change, Instance, NoticeSink, Terms};
+use crate::shared::instance::{Change, Instance, Notice, NoticeSink, Terms};
+use crate::shared::limiter::{RATE_BURST, RATE_PER_SEC, RateLimiter};
+use crate::shared::log::{HostLog, LogEvent};
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::Pipeline;
-use crate::shared::server::{Connection, ConnectionWatch, Server};
+use crate::shared::server::{
+    AppCheck, Connection, ConnectionWatch, RefusalSink, Refused, Server, ServerLimits, StopHook,
+};
 use crate::shared::stages::{Args, Decode, Version};
+use crate::shared::throttle::Throttle;
 use crate::{HostConfig, HostError, RunOutcome};
 
 /// Serves the clients that come in on `listener`, for ever, on the calling thread. Only
 /// connections of `owner` are served; any other is dropped unread.
 pub(crate) fn serve(listener: &Listener, owner: &Owner) -> Infallible {
-    assemble(owner.clone(), PROTO).serve(listener)
+    // No configuration comes this way, so no client is the verified app.
+    assemble(
+        owner.clone(),
+        PROTO,
+        os_identity(None),
+        Arc::new(SystemClock),
+    )
+    .serve(listener)
 }
 
 /// What wakes the host's main thread.
 enum Event {
     Connection(Connection),
     Claim(Change),
+    /// The host was asked to stop, and has answered.
+    Shutdown,
 }
 
-/// Runs a host until it has idled for its limit or gives way.
+/// What the host does to its own process (S3): the DACL on Windows. Linux keeps the host dumpable
+/// and relies on Yama (owner's pick L2); macOS has nothing until the binaries are signed.
+const POLICY: HardeningPolicy = if cfg!(windows) {
+    HardeningPolicy::WindowsDacl
+} else {
+    HardeningPolicy::None
+};
+
+/// Runs a host until it has idled for its limit, is shut down or gives way. The caller ends its
+/// process on return: that closes the connections that are still open and ends the thread that
+/// accepts.
 pub(crate) fn run(config: &HostConfig, check: &dyn ServerCheck) -> Result<RunOutcome, HostError> {
+    run_with(config, check, &PlatformHardening(POLICY))
+}
+
+/// [`run`] with the hardening the caller gives. It comes first (S3): the sooner the process is
+/// closed to the user's other programs the better, and a host that cannot be hardened claims and
+/// binds nothing. It leaves one trace: a `hardening_failed` line in the log (Ruling F1), so the
+/// folder of the logs and `host.log` are all it may make. A log that cannot be opened for that
+/// does not change the error.
+fn run_with(
+    config: &HostConfig,
+    check: &dyn ServerCheck,
+    hardening: &dyn Hardening,
+) -> Result<RunOutcome, HostError> {
+    let policy = hardening.policy();
+    harden_then(hardening, || claim_and_serve(config, check, policy)).inspect_err(|error| {
+        // Only the hardening gives this error: what comes after it is not this one.
+        if let HostError::Hardening(failure) = error {
+            log_hardening_failed(&config.paths, *failure);
+        }
+    })
+}
+
+/// Writes why the host could not harden itself, as well as it can: no log, no line.
+fn log_hardening_failed(paths: &Paths, failure: HardeningError) {
+    if let Ok(log) = HostLog::open(paths) {
+        log.write(LogEvent::HardeningFailed { code: failure.code });
+    }
+}
+
+/// Takes the host's place, which binds the listener, and serves until the run ends. `policy` is
+/// the name of the hardening that was applied.
+fn claim_and_serve(
+    config: &HostConfig,
+    check: &dyn ServerCheck,
+    policy: &'static str,
+) -> Result<RunOutcome, HostError> {
     let (events, inbox) = mpsc::channel();
     let terms = Terms {
         proto: config.proto,
         check_every: config.inode_check_every,
         changes: claim_events(&events),
     };
-    // E1.3 logs these notices.
-    let silent: NoticeSink = Arc::new(|_| {});
-    let claim = Instance::claim(&config.paths, &config.endpoint, check, silent, terms)?;
+    // Opened before the claim, so that a log that cannot be used stops the host before it takes
+    // its place. A host that loses the claim writes nothing.
+    let log = Arc::new(HostLog::open(&config.paths).map_err(HostError::Log)?);
+    let claim = Instance::claim(
+        &config.paths,
+        &config.endpoint,
+        check,
+        notice_log(Arc::clone(&log)),
+        terms,
+    )?;
     let Some(instance) = claim else {
         return Ok(RunOutcome::AnotherHostRunning);
     };
+    // Only the winner of the claim says it started, and it says so before anything else.
+    log.write(LogEvent::Started {
+        version: env!("CARGO_PKG_VERSION"),
+        pid: std::process::id(),
+    });
+    log_hardening(&log, policy, cfg!(target_os = "linux"), yama_ptrace_scope());
     let owner = current_owner().map_err(FsError::from)?;
-    let server = Arc::new(assemble(owner, config.proto).watched(connection_events(events)));
+    let identity = os_identity(config.app_exe.clone());
+    let limits = ServerLimits {
+        idle_close: config.conn_idle,
+        ..ServerLimits::default()
+    };
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let server = Arc::new(
+        assemble(owner, config.proto, identity, Arc::clone(&clock))
+            .limited(limits)
+            .app_peers(app_peers(config.app_exe.clone()))
+            .watched(connection_events(events.clone()))
+            .stopped_by(shutdown_events(events))
+            .refusing_to(refusal_log(log, clock)),
+    );
     accept(&server, instance.listener())?;
     // `instance` is dropped on the way out, which removes what is still the host's own.
     wait(&inbox, &server, config.idle_exit)
+}
+
+/// Writes each notice of the claim's watcher to the log.
+fn notice_log(log: Arc<HostLog>) -> NoticeSink {
+    Arc::new(move |Notice::Rebound { what }| log.write(LogEvent::Rebound { what }))
+}
+
+/// The sink that writes what the server refuses to the log. A client can cause these as often as
+/// it likes, so each kind writes at most one line in each `LOG_WINDOW` of 10 seconds, and the line
+/// says how many of its kind were left out since the one before (see `shared::throttle`).
+fn refusal_log(log: Arc<HostLog>, clock: Arc<dyn Clock>) -> RefusalSink {
+    let connections = Throttle::new(Arc::clone(&clock));
+    let forbidden = Throttle::new(clock);
+    Arc::new(move |refused| match refused {
+        Refused::Connection { reason } => {
+            if let Some(suppressed) = connections.admit() {
+                log.write(LogEvent::ConnRefused { reason, suppressed });
+            }
+        }
+        Refused::Forbidden { op, caller } => {
+            if let Some(suppressed) = forbidden.admit() {
+                log.write(LogEvent::Forbidden {
+                    op,
+                    caller,
+                    suppressed,
+                });
+            }
+        }
+    })
+}
+
+/// Writes what the host did to its own process, and the Yama setting. On Linux, where Yama is what
+/// keeps the user's other programs out, a setting of 0 or no Yama also gets a notice line.
+fn log_hardening(log: &HostLog, policy: &'static str, linux: bool, yama: Option<u8>) {
+    log.write(LogEvent::Hardening { policy, yama });
+    if linux && matches!(yama, None | Some(0)) {
+        log.write(LogEvent::YamaOff);
+    }
+}
+
+/// What [`crate::default_app_exe`] gives.
+pub(crate) fn default_app_exe() -> Option<PathBuf> {
+    resolved_app(&own_exe_realpath().ok()?)
+}
+
+/// Where the desktop app is installed for a host that runs the program `host_exe`: next to it.
+fn app_beside(host_exe: &Path) -> PathBuf {
+    host_exe.with_file_name(format!("nika-app{EXE_SUFFIX}"))
+}
+
+/// The real path of the app next to `host_exe`, resolved as the host's own path is, so it compares
+/// equal with the program the OS names for a client. `None` when it does not resolve.
+fn resolved_app(host_exe: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(app_beside(host_exe)).ok()
 }
 
 /// Sends what the claim's watcher says to the main thread. A send can only fail after `run` has
@@ -68,6 +216,11 @@ fn connection_events(events: Sender<Event>) -> ConnectionWatch {
     Arc::new(move |change| drop(events.send(Event::Connection(change))))
 }
 
+/// Sends the server's call to stop to the main thread.
+fn shutdown_events(events: Sender<Event>) -> StopHook {
+    Arc::new(move || drop(events.send(Event::Shutdown)))
+}
+
 /// Serves `listener` on a thread of its own, which ends with the process.
 fn accept(server: &Arc<Server>, listener: Arc<Listener>) -> Result<(), HostError> {
     let server = Arc::clone(server);
@@ -79,8 +232,8 @@ fn accept(server: &Arc<Server>, listener: Arc<Listener>) -> Result<(), HostError
     Ok(())
 }
 
-/// Waits until no connection has been open for `limit`, or until the claim ends. A listener the
-/// watcher binds again is served like the first.
+/// Waits until no connection has been open for `limit`, until a shutdown or until the claim ends.
+/// A listener the watcher binds again is served like the first.
 fn wait(
     inbox: &Receiver<Event>,
     server: &Arc<Server>,
@@ -98,14 +251,38 @@ fn wait(
             Ok(Event::Claim(Change::Rebound(listener))) => accept(server, listener)?,
             Ok(Event::Claim(Change::Replaced)) => return Ok(RunOutcome::AnotherHostRunning),
             Ok(Event::Claim(Change::Failed(error))) => return Err(error),
-            // The limit passed. The channel cannot close: the server holds a sender.
-            Err(_) => return Ok(RunOutcome::Exited),
+            // A `shutdown`, or the limit passed: the channel cannot close, the server holds a
+            // sender.
+            Ok(Event::Shutdown) | Err(_) => return Ok(RunOutcome::Exited),
         }
     }
 }
 
-/// The server for `owner`: the host's ops and the stages in front of them, announcing `proto`.
-fn assemble(owner: Owner, proto: Proto) -> Server {
+/// The `identity` stage that reads this machine's processes and takes `app_exe` for the desktop
+/// app. The host starts no agent yet, so there is no agent to know and no root process: E1.4
+/// passes its agent table and its roots here.
+fn os_identity(app_exe: Option<PathBuf>) -> Identity {
+    Identity::new(
+        Arc::new(OsPeerIdentity::default()),
+        Arc::new(NoAgents),
+        Box::new(Vec::new),
+        app_exe,
+    )
+}
+
+/// Whether a client's process runs `app_exe`, which is what gives it one of the app's slots. The
+/// program is read as `identity` reads it, as a real path. With no app, no client runs it.
+fn app_peers(app_exe: Option<PathBuf>) -> AppCheck {
+    Arc::new(move |pid| {
+        app_exe
+            .as_deref()
+            .is_some_and(|app| executable(pid).is_ok_and(|exe| exe == app))
+    })
+}
+
+/// The server for `owner`: the host's ops and the stages in front of them, announcing `proto`,
+/// with `identity` deciding who each connection is and the rate limit counting by `clock`.
+fn assemble(owner: Owner, proto: Proto, identity: Identity, clock: Arc<dyn Clock>) -> Server {
     let sessions = Arc::new(Sessions::new());
     let info = HostInfo {
         version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -113,36 +290,387 @@ fn assemble(owner: Owner, proto: Proto) -> Server {
     };
     let service = Arc::new(HostService::new(info, Arc::clone(&sessions), proto));
     let table = Arc::new(host::register(OpTable::new(), &service));
-    let pipeline = Arc::new(pipeline(&table, &sessions, proto));
+    let pipeline = Arc::new(pipeline(&table, &sessions, proto, identity, clock));
     Server::new(owner, pipeline, table)
 }
 
 /// The stages, in the fixed order of the spec's chain: decode, protocol version, caller identity,
-/// role cap, argument check. The frame size is checked before the pipeline, and E1.3 puts the
-/// rate limit between the cap and the argument check.
-fn pipeline(table: &Arc<OpTable>, sessions: &Arc<Sessions>, proto: Proto) -> Pipeline {
+/// role cap, rate limit, argument check. The frame size is checked before the pipeline.
+fn pipeline(
+    table: &Arc<OpTable>,
+    sessions: &Arc<Sessions>,
+    proto: Proto,
+    identity: Identity,
+    clock: Arc<dyn Clock>,
+) -> Pipeline {
     let live = Arc::clone(sessions);
     Pipeline::new(vec![
         Box::new(Decode::new(table.ops())),
         Box::new(Version::new(proto, Box::new(move || live.agent_count()))),
-        Box::new(Identity),
+        Box::new(identity),
         Box::new(Caps),
+        Box::new(Rate::new(RateLimiter::new(RATE_PER_SEC, RATE_BURST, clock))),
         Box::new(Args::new(Arc::clone(table))),
     ])
 }
 
 #[cfg(test)]
+mod hello_tests;
+
+#[cfg(test)]
+mod limits_tests;
+
+#[cfg(test)]
+mod log_tests;
+
+#[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::fs;
+    use std::io;
+
     use nika_kernel::ops::OpName;
+    use nika_platform::channel::{Endpoint, FakeServerCheck};
+    use nika_platform::private_fs::ensure_private_dir;
+    use nika_platform::testing::TempDir;
 
     use super::*;
 
+    /// Folders of a host inside `temp`.
+    pub(super) fn temp_paths(temp: &TempDir) -> Paths {
+        let state = temp.path().join("s");
+        Paths {
+            config: temp.path().join("c"),
+            run: state.join("run"),
+            state,
+        }
+    }
+
+    /// A host inside `temp` that leaves after a moment with no client.
+    pub(super) fn temp_config(temp: &TempDir) -> HostConfig {
+        let paths = temp_paths(temp);
+        let endpoint = if cfg!(windows) {
+            let name = temp.path().file_name().unwrap().to_string_lossy();
+            Endpoint::Pipe(format!(r"\\.\pipe\nika-test-compose-{name}"))
+        } else {
+            Endpoint::Unix(paths.run.join("host.sock"))
+        };
+        HostConfig {
+            paths,
+            endpoint,
+            idle_exit: Duration::from_millis(100),
+            inode_check_every: Duration::from_secs(60),
+            proto: PROTO,
+            app_exe: None,
+            conn_idle: Duration::from_secs(60),
+        }
+    }
+
+    /// A check for which no other host runs.
+    pub(super) fn no_other_host() -> FakeServerCheck {
+        FakeServerCheck {
+            allowed: Vec::new(),
+        }
+    }
+
+    /// A hardening port that answers `result` and notes whether the host's run folder, which the
+    /// claim makes, was there when it was applied. A test never applies the real one: it would
+    /// harden the test process.
+    pub(super) struct FakeHardening {
+        run: PathBuf,
+        result: Result<(), HardeningError>,
+        pub(super) claimed_first: Cell<Option<bool>>,
+    }
+
+    impl FakeHardening {
+        pub(super) fn new(config: &HostConfig, result: Result<(), HardeningError>) -> Self {
+            Self {
+                run: config.paths.run.clone(),
+                result,
+                claimed_first: Cell::new(None),
+            }
+        }
+    }
+
+    impl Hardening for FakeHardening {
+        fn apply(&self) -> Result<(), HardeningError> {
+            self.claimed_first.set(Some(self.run.exists()));
+            self.result
+        }
+
+        fn policy(&self) -> &'static str {
+            "test-policy"
+        }
+    }
+
+    /// The events of the host's log, without their times.
+    pub(super) fn log_events(paths: &Paths) -> Vec<String> {
+        let text = fs::read_to_string(paths.state.join("logs").join("host.log")).unwrap();
+        text.lines()
+            .filter_map(|line| Some(line.split_once(' ')?.1.to_owned()))
+            .collect()
+    }
+
+    /// The line the winner of the claim logs first.
+    pub(super) fn started_line() -> String {
+        format!(
+            "started version={} pid={}",
+            env!("CARGO_PKG_VERSION"),
+            std::process::id()
+        )
+    }
+
     #[test]
-    fn pos_stage_order_is_fixed() {
-        let server = assemble(Owner::Uid(1000), PROTO);
+    fn pos_a_run_hardens_the_host_before_it_claims_and_logs_it_after_started() {
+        let temp = TempDir::new().unwrap();
+        let config = temp_config(&temp);
+        let hardening = FakeHardening::new(&config, Ok(()));
+
+        let outcome = run_with(&config, &no_other_host(), &hardening);
+
+        assert!(matches!(outcome, Ok(RunOutcome::Exited)), "{outcome:?}");
+        assert_eq!(hardening.claimed_first.get(), Some(false));
+        // The policy is the one the port applied, whatever this OS would pick.
+        let yama = yama_ptrace_scope();
+        let value = yama.map_or_else(|| "none".to_owned(), |v| v.to_string());
+        let mut expected = vec![
+            started_line(),
+            format!("hardening policy=test-policy yama={value}"),
+        ];
+        if cfg!(target_os = "linux") && matches!(yama, None | Some(0)) {
+            expected.push("yama_off".to_owned());
+        }
+        assert_eq!(log_events(&config.paths), expected);
+    }
+
+    /// The names in `dir`, sorted.
+    pub(super) fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Ruling F1: a host that cannot harden itself leaves its reason in `host.log`, and makes the
+    /// logs folder and that file and nothing else: no run folder, lock, socket or `host.json`.
+    #[test]
+    fn neg_a_run_that_cannot_harden_claims_nothing_and_leaves_only_its_trace() {
+        let temp = TempDir::new().unwrap();
+        let config = temp_config(&temp);
+        let refused = HardeningError {
+            kind: io::ErrorKind::PermissionDenied,
+            code: Some(5),
+        };
+        let hardening = FakeHardening::new(&config, Err(refused));
+
+        let outcome = run_with(&config, &no_other_host(), &hardening);
+
+        assert!(
+            matches!(outcome, Err(HostError::Hardening(e)) if e == refused),
+            "{outcome:?}"
+        );
+        assert!(!config.paths.run.exists(), "nothing was claimed");
+        assert_eq!(names_in(&config.paths.state), ["logs"]);
+        assert_eq!(
+            names_in(&config.paths.state.join("logs")),
+            ["host.log"],
+            "only the log was made"
+        );
+        assert_eq!(log_events(&config.paths), ["hardening_failed code=5"]);
+    }
+
+    #[test]
+    fn neg_a_host_that_loses_the_claim_logs_neither_started_nor_hardening() {
+        let temp = TempDir::new().unwrap();
+        let config = temp_config(&temp);
+        let terms = Terms {
+            proto: PROTO,
+            check_every: config.inode_check_every,
+            changes: Box::new(|_| {}),
+        };
+        let first = Instance::claim(
+            &config.paths,
+            &config.endpoint,
+            &no_other_host(),
+            Arc::new(|_| {}),
+            terms,
+        );
+        let first = first.unwrap().expect("the first host takes the place");
+        let hardening = FakeHardening::new(&config, Ok(()));
+
+        let outcome = run_with(&config, &no_other_host(), &hardening);
+
+        assert!(
+            matches!(outcome, Ok(RunOutcome::AnotherHostRunning)),
+            "{outcome:?}"
+        );
+        assert_eq!(log_events(&config.paths), Vec::<String>::new());
+        drop(first);
+    }
+
+    #[test]
+    fn pos_a_linux_host_that_yama_does_not_guard_gets_a_notice() {
+        for (yama, value) in [(None, "none"), (Some(0), "0")] {
+            let temp = TempDir::new().unwrap();
+            let paths = temp_paths(&temp);
+            let log = HostLog::open(&paths).unwrap();
+
+            log_hardening(&log, "none", true, yama);
+
+            let hardening = format!("hardening policy=none yama={value}");
+            assert_eq!(log_events(&paths), [hardening, "yama_off".to_owned()]);
+        }
+    }
+
+    #[test]
+    fn neg_no_notice_where_yama_guards_or_is_not_what_guards() {
+        for (policy, linux, yama, line) in [
+            ("none", true, Some(1), "hardening policy=none yama=1"),
+            ("none", false, None, "hardening policy=none yama=none"),
+            (
+                "windows-dacl",
+                false,
+                None,
+                "hardening policy=windows-dacl yama=none",
+            ),
+        ] {
+            let temp = TempDir::new().unwrap();
+            let paths = temp_paths(&temp);
+            let log = HostLog::open(&paths).unwrap();
+
+            log_hardening(&log, policy, linux, yama);
+
+            assert_eq!(log_events(&paths), [line]);
+        }
+    }
+
+    #[test]
+    fn pos_a_notice_of_the_claim_is_written_to_the_log() {
+        let temp = TempDir::new().unwrap();
+        let paths = temp_paths(&temp);
+        let sink = notice_log(Arc::new(HostLog::open(&paths).unwrap()));
+
+        sink(Notice::Rebound { what: "lock" });
+        sink(Notice::Rebound { what: "socket" });
+
+        let text = fs::read_to_string(paths.state.join("logs").join("host.log")).unwrap();
+        let events: Vec<&str> = text
+            .lines()
+            .filter_map(|line| Some(line.split_once(' ')?.1))
+            .collect();
+        assert_eq!(events, ["rebound what=lock", "rebound what=socket"]);
+    }
+
+    #[test]
+    fn neg_a_host_whose_log_cannot_be_opened_does_not_claim_its_place() {
+        let temp = TempDir::new().unwrap();
+        let config = temp_config(&temp);
+        let paths = &config.paths;
+        let owner = current_owner().unwrap();
+        let logs = paths.state.join("logs");
+        ensure_private_dir(&paths.state, &owner).unwrap();
+        ensure_private_dir(&logs, &owner).unwrap();
+        fs::create_dir(logs.join("host.log")).unwrap();
+        let hardening = FakeHardening::new(&config, Ok(()));
+
+        let outcome = run_with(&config, &no_other_host(), &hardening);
+
+        assert!(matches!(outcome, Err(HostError::Log(_))), "{outcome:?}");
+        assert!(!paths.run.exists(), "nothing was claimed");
+    }
+
+    /// The app's file name on this OS.
+    const APP_NAME: &str = if cfg!(windows) {
+        "nika-app.exe"
+    } else {
+        "nika-app"
+    };
+
+    #[test]
+    fn pos_the_app_is_named_next_to_the_host_binary() {
+        let host = Path::new("/opt/nika/bin/nika");
+        assert_eq!(app_beside(host), Path::new("/opt/nika/bin").join(APP_NAME));
+    }
+
+    #[test]
+    fn pos_default_app_exe_is_the_sibling_of_the_host_binary() {
+        let temp = TempDir::new().unwrap();
+        let app = temp.path().join(APP_NAME);
+        fs::write(&app, "").unwrap();
+
+        let found = resolved_app(&temp.path().join("nika"));
+
+        assert_eq!(found, Some(fs::canonicalize(&app).unwrap()));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pos_a_linked_app_is_named_by_its_real_path() {
+        let temp = TempDir::new().unwrap();
+        let installed = temp.path().join("installed");
+        fs::write(&installed, "").unwrap();
+        std::os::unix::fs::symlink(&installed, temp.path().join(APP_NAME)).unwrap();
+
+        let found = resolved_app(&temp.path().join("nika"));
+
+        assert_eq!(found, Some(fs::canonicalize(&installed).unwrap()));
+    }
+
+    #[test]
+    fn neg_default_app_exe_is_none_when_the_sibling_is_missing() {
+        let temp = TempDir::new().unwrap();
+        let host = temp.path().join("nika");
+        fs::write(&host, "").unwrap();
+        // Another name next to the host is not the app.
+        fs::write(temp.path().join("nika-app-old"), "").unwrap();
+
+        assert_eq!(resolved_app(&host), None);
+    }
+
+    #[test]
+    fn pos_the_process_that_runs_the_app_is_an_app_peer() {
+        let own = own_exe_realpath().unwrap();
+        assert!(app_peers(Some(own))(std::process::id()));
+    }
+
+    #[test]
+    fn neg_no_peer_is_an_app_peer_without_an_app_or_with_another_program() {
+        let temp = TempDir::new().unwrap();
+        assert!(!app_peers(None)(std::process::id()));
+        assert!(!app_peers(Some(temp.path().join(APP_NAME)))(
+            std::process::id()
+        ));
+        assert!(!app_peers(Some(own_exe_realpath().unwrap()))(0));
+    }
+
+    #[test]
+    fn pos_a_shutdown_ends_the_wait_while_a_client_is_connected() {
+        let (events, inbox) = mpsc::channel();
+        let clock = Arc::new(SystemClock);
+        let server = Arc::new(assemble(Owner::Uid(1000), PROTO, os_identity(None), clock));
+        events.send(Event::Connection(Connection::Opened)).unwrap();
+        events.send(Event::Shutdown).unwrap();
+        // Read only by a wait that went past the shutdown; it ends that wait with another outcome.
+        events.send(Event::Claim(Change::Replaced)).unwrap();
+
+        let outcome = wait(&inbox, &server, Duration::from_secs(60));
+
+        assert!(matches!(outcome, Ok(RunOutcome::Exited)), "{outcome:?}");
+    }
+
+    #[test]
+    fn pos_stage_order() {
+        let server = assemble(
+            Owner::Uid(1000),
+            PROTO,
+            os_identity(None),
+            Arc::new(SystemClock),
+        );
         assert_eq!(
             server.stage_names(),
-            ["decode", "version", "identity", "caps", "args"]
+            ["decode", "version", "identity", "caps", "rate", "args"]
         );
     }
 

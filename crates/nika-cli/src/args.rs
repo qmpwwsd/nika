@@ -2,8 +2,10 @@
 //! parts of nika start.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::time::Duration;
 
+use nika_host::DEFAULT_CONN_IDLE;
 use nika_kernel::proto::{PROTO, Proto};
 
 /// How long the host stays up with no connection open.
@@ -12,12 +14,17 @@ const IDLE_EXIT: Duration = Duration::from_secs(60);
 /// How often the host looks whether its lock and its socket are still at their paths.
 const INODE_CHECK_EVERY: Duration = Duration::from_secs(5);
 
-/// The host's timing and protocol. Only a test build can change them from the command line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The host's timing, protocol and desktop app. Only a test build can change them from the command
+/// line.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Timing {
     pub(crate) idle_exit: Duration,
     pub(crate) inode_check_every: Duration,
     pub(crate) proto: Proto,
+    /// A test's stand-in for the desktop app; `None` leaves the installed one.
+    pub(crate) app_exe: Option<PathBuf>,
+    /// How long a connection that is not the app's may send nothing.
+    pub(crate) conn_idle: Duration,
 }
 
 impl Default for Timing {
@@ -26,12 +33,14 @@ impl Default for Timing {
             idle_exit: IDLE_EXIT,
             inode_check_every: INODE_CHECK_EVERY,
             proto: PROTO,
+            app_exe: None,
+            conn_idle: DEFAULT_CONN_IDLE,
         }
     }
 }
 
 /// What the command line asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
     /// List the commands.
     Help,
@@ -86,6 +95,8 @@ mod tests {
             idle_exit: Duration::from_secs(60),
             inode_check_every: Duration::from_secs(5),
             proto: Proto(1, 0),
+            app_exe: None,
+            conn_idle: Duration::from_secs(60),
         };
         assert_eq!(parse(&words(&["_host"])), Some(Command::Host(timing)));
     }

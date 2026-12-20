@@ -8,6 +8,7 @@ mod shared;
 use std::convert::Infallible;
 use std::fmt;
 use std::io;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use nika_kernel::proto::Proto;
@@ -15,6 +16,12 @@ use nika_platform::channel::{Endpoint, Listener, ServerCheck};
 use nika_platform::paths::{Paths, PathsError};
 use nika_platform::private_fs::FsError;
 use nika_platform::user::Owner;
+
+pub use features::host::HardeningError;
+
+/// How long a connection that is not the verified app's may send nothing before the host closes
+/// it, unless the host is given another time.
+pub const DEFAULT_CONN_IDLE: Duration = Duration::from_secs(60);
 
 /// What a host runs with.
 #[derive(Debug, Clone)]
@@ -31,12 +38,29 @@ pub struct HostConfig {
     /// The protocol the host announces in `hello` and in `host.json`. Only tests give another
     /// than [`PROTO`](nika_kernel::proto::PROTO).
     pub proto: Proto,
+    /// The program a client has to run to be the verified app, as a real path:
+    /// [`default_app_exe`], which only tests replace. `None` when no app is installed, and then no
+    /// client is the verified app.
+    pub app_exe: Option<PathBuf>,
+    /// How long a connection may send nothing before the host closes it, unless it is the
+    /// verified app's. [`serve`] takes [`DEFAULT_CONN_IDLE`].
+    pub conn_idle: Duration,
+}
+
+/// The desktop app that belongs to this program: the real path of `nika-app` (`nika-app.exe` on
+/// Windows) in the folder of the program's own real path.
+///
+/// `None` when no such file resolves, as in an install of the command line alone, or when the
+/// program's own path cannot be read.
+#[must_use]
+pub fn default_app_exe() -> Option<PathBuf> {
+    compose::default_app_exe()
 }
 
 /// How a [`run`] that worked ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunOutcome {
-    /// The host stayed idle for its limit and left.
+    /// The host stayed idle for its limit, or the app shut it down, and left.
     Exited,
     /// Another host has the place: this one never served, or gave way.
     AnotherHostRunning,
@@ -51,6 +75,10 @@ pub enum HostError {
     Fs(FsError),
     /// The channel could not be bound or served.
     Channel(io::ErrorKind),
+    /// The log could not be opened.
+    Log(FsError),
+    /// The host process could not be hardened, so nothing was claimed or bound.
+    Hardening(HardeningError),
 }
 
 impl fmt::Display for HostError {
@@ -59,6 +87,8 @@ impl fmt::Display for HostError {
             Self::Paths(error) => write!(f, "{error}"),
             Self::Fs(error) => write!(f, "{error}"),
             Self::Channel(kind) => write!(f, "channel error: {kind}"),
+            Self::Log(error) => write!(f, "log error: {error}"),
+            Self::Hardening(error) => write!(f, "{error}"),
         }
     }
 }
@@ -77,18 +107,29 @@ impl From<FsError> for HostError {
     }
 }
 
-/// Runs a host, on the calling thread, until it has idled for [`HostConfig::idle_exit`] or has to
-/// give way.
+impl From<HardeningError> for HostError {
+    fn from(error: HardeningError) -> Self {
+        Self::Hardening(error)
+    }
+}
+
+/// Runs a host, on the calling thread, until it has idled for [`HostConfig::idle_exit`], the
+/// verified app has shut it down or it has to give way.
 ///
-/// The host claims its state folder first (private folders, `host.lock`, a `host.json` that names
-/// no live host, `check` deciding that), listens, writes `host.json`, and serves as [`serve`]
-/// does. It takes again a lock or a socket that was moved away. On the way out it removes its
-/// socket and its `host.json`. It never ends the process: that is the caller's job, and the
-/// threads that still wait for clients end with it.
+/// The host first hardens its own process (S3, `nika_platform::hardening`). It then claims its
+/// state folder (private folders, `host.lock`, a `host.json` that names no live host, `check`
+/// deciding that), listens, writes `host.json`, and serves as [`serve`] does. It takes again a
+/// lock or a socket that was moved away. An allowed `shutdown` is answered first and then ends the
+/// run, whoever is still connected. On the way out it removes its socket and its `host.json`. It
+/// never ends the process: that is the caller's job, and the threads that still wait for clients
+/// end with it, as do the connections that are still open.
 ///
 /// # Errors
 ///
-/// [`HostError`] when the claim cannot be made, or can no longer be held.
+/// [`HostError`] when the process cannot be hardened (nothing is then claimed or bound: the host
+/// makes only the folder of the logs and `host.log`, with one `hardening_failed` line in it, and
+/// gives the same error if even that log cannot be opened), or when the claim cannot be made or
+/// can no longer be held.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "the host owns its configuration and its check"

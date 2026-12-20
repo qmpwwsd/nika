@@ -8,8 +8,8 @@ use std::thread;
 use std::time::Duration;
 
 #[cfg(unix)]
-use common::{DEADLINE, HostProcess};
-use common::{Sandbox, TestResult, hello, wait_until};
+use common::HostProcess;
+use common::{DEADLINE, Sandbox, TestResult, hello, wait_until};
 use nika_kernel::client::ClientError;
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{PROTO, Proto};
@@ -193,6 +193,77 @@ fn neg_socket_swap_is_rebound_within_the_check_period() -> TestResult {
     Ok(())
 }
 
+/// Unix only: a named pipe has no file that could be moved away. The host's log is where the notice
+/// of the rebind goes, in a private folder and file of the state folder.
+#[cfg(unix)]
+#[test]
+fn pos_rebind_notice_is_logged() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new()?;
+    let mut host = sandbox.host(r#"{"idle_ms":3000,"inode_ms":100}"#)?;
+    sandbox.wait_for(&mut host)?;
+    fs::rename(
+        sandbox.run_dir().join("host.sock"),
+        sandbox.run_dir().join("host.sock.old"),
+    )?;
+    let logs = sandbox.state_dir().join("logs");
+    let log = logs.join("host.log");
+    wait_until(Duration::from_secs(2), || {
+        Ok(fs::read_to_string(&log).is_ok_and(|text| text.contains(" rebound what=socket\n")))
+    })?;
+    assert_eq!(fs::metadata(&logs)?.permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::metadata(&log)?.permissions().mode() & 0o777, 0o600);
+    host.exits_cleanly()
+}
+
+/// The events of the host's log so far, each with its time cut off.
+fn logged_events(sandbox: &Sandbox) -> Vec<String> {
+    let log = sandbox.state_dir().join("logs").join("host.log");
+    fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_once(' ').map(|(_, event)| event.to_owned()))
+        .collect()
+}
+
+/// The policy a real host applies to itself is the one its log names: the DACL on Windows, none
+/// elsewhere (the Linux line goes on with the Yama scope, so only the start of it is compared).
+/// `started` comes first, and only the host that won the claim writes either line.
+#[test]
+fn pos_the_log_of_a_real_host_names_its_pid_and_the_policy_it_applied() -> TestResult {
+    let policy = if cfg!(windows) {
+        "windows-dacl"
+    } else {
+        "none"
+    };
+    let sandbox = Sandbox::new()?;
+    let mut host = sandbox.host(r#"{"idle_ms":3000}"#)?;
+    sandbox.wait_for(&mut host)?;
+    let hardening = format!("hardening policy={policy} ");
+    wait_until(DEADLINE, || {
+        Ok(logged_events(&sandbox)
+            .iter()
+            .any(|event| event.starts_with(&hardening)))
+    })?;
+
+    let events = logged_events(&sandbox);
+    let started = format!(
+        "started version={} pid={}",
+        env!("CARGO_PKG_VERSION"),
+        host.pid()
+    );
+    let started_at = events.iter().position(|event| *event == started);
+    let hardening_at = events
+        .iter()
+        .position(|event| event.starts_with(&hardening));
+    assert!(
+        started_at.is_some() && started_at < hardening_at,
+        "started, then hardening: {events:?}"
+    );
+    host.exits_cleanly()
+}
+
 #[test]
 fn neg_lock_swap_is_relocked() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -351,5 +422,67 @@ fn neg_other_arguments_are_a_usage_error_and_create_nothing() -> TestResult {
         assert_eq!(stderr.lines().count(), 1, "{args:?}: {stderr}");
     }
     assert!(!sandbox.state_dir().exists());
+    Ok(())
+}
+
+/// Set only by the test that runs this binary as the prober: the pid of the host to ask.
+#[cfg(windows)]
+const PROBE_PID_VAR: &str = "NIKA_TEST_PROBE_PID";
+
+/// Windows only: the DACL a real `_host` puts on itself keeps a process of the same user out of
+/// its memory. The prober is a copy of this test binary in its own process, which takes the debug
+/// privilege out of its token for good (so nothing but the DACL decides) and asks for
+/// `PROCESS_VM_READ` on the host and, as a control, on itself.
+#[cfg(windows)]
+#[test]
+fn neg_s3_a_process_without_the_debug_privilege_cannot_read_the_memory_of_a_real_host() -> TestResult
+{
+    let sandbox = Sandbox::new()?;
+    let mut host = sandbox.host(r#"{"idle_ms":3000}"#)?;
+    sandbox.wait_for(&mut host)?;
+    let mut prober = std::process::Command::new(std::env::current_exe()?);
+    prober
+        .args([
+            "--ignored",
+            "--exact",
+            "helper_probes_the_host",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env(PROBE_PID_VAR, host.pid().to_string());
+    // A Windows process started with no environment at all may fail to load its libraries.
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        prober.env("SystemRoot", root);
+    }
+
+    let ran = prober.output()?;
+
+    // The words too: a helper that no test name matches exits 0 without having done anything.
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(
+        ran.status.success() && said.contains("probe host=denied own=ok"),
+        "{}: {said}{}",
+        ran.status,
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    host.exits_cleanly()
+}
+
+/// The prober of the test above. It does nothing when no pid is given.
+#[cfg(windows)]
+#[test]
+#[ignore = "helper process of neg_s3_a_process_without_the_debug_privilege_cannot_read_the_memory_of_a_real_host, which starts it"]
+fn helper_probes_the_host() -> TestResult {
+    use std::io::{self, Write};
+
+    use nika_platform::testing::windows::probe_process;
+
+    let Some(pid) = std::env::var_os(PROBE_PID_VAR) else {
+        return Ok(());
+    };
+    let pid: u32 = pid.into_string().map_err(|_| "not a pid")?.parse()?;
+    let host = probe_process("vm-read", pid);
+    let own = probe_process("vm-read", std::process::id());
+    writeln!(io::stdout(), "probe host={host} own={own}")?;
     Ok(())
 }

@@ -81,7 +81,7 @@ fn caller(ctx: &RequestCtx) -> Result<&Caller, ErrorBody> {
 }
 
 fn hello(service: &HostService, ctx: &RequestCtx) -> Result<Value, ErrorBody> {
-    encode(&service.hello(caller(ctx)?))
+    encode(&service.hello(caller(ctx)?, ctx.label.clone()))
 }
 
 fn status(service: &HostService, ctx: &RequestCtx) -> Result<Value, ErrorBody> {
@@ -115,7 +115,7 @@ mod tests {
     }
 
     fn ctx(op: OpName, args: Value, caller: Option<Caller>) -> RequestCtx {
-        let mut ctx = RequestCtx::new(ConnInfo { peer_pid: 1 });
+        let mut ctx = RequestCtx::new(ConnInfo::test());
         ctx.begin(Vec::new());
         ctx.op = Some(op);
         ctx.req = Some(Request::new(1, op.as_str(), args));

@@ -4,10 +4,16 @@
 //! this facade is where the other features name them.
 
 mod app;
+mod domain;
+mod infra;
 
-#[allow(
-    unused_imports,
-    reason = "the facade is where `Caller` and `AgentRole` are named; E1.2 uses only `Caller`"
-)]
-pub(crate) use crate::shared::caller::{AgentRole, Caller};
-pub(crate) use app::{Caps, Identity, Sessions};
+#[cfg(test)]
+pub(crate) use crate::shared::caller::AgentRole;
+pub(crate) use crate::shared::caller::Caller;
+pub(crate) use app::{Caps, Identity, Rate, Sessions};
+pub(crate) use domain::identity::NoAgents;
+#[cfg(test)]
+pub(crate) use domain::identity::{AgentLookup, ChainResult, PeerFacts};
+#[cfg(test)]
+pub(crate) use infra::fake::FakePeerIdentity;
+pub(crate) use infra::peer::OsPeerIdentity;

@@ -161,6 +161,41 @@ pub(super) fn open_for_read(path: &Path, owner: &Owner) -> Result<(File, u64), F
     Ok((file, meta.len()))
 }
 
+/// Opens the file at `path` to append to it (creating it with mode 0600) without following a link
+/// and without blocking on a FIFO, checks the handle (a regular file with one link, owned by
+/// `owner`) and makes its mode 0600 through it.
+pub(super) fn open_for_append(path: &Path, owner: &Owner) -> Result<File, FsError> {
+    let file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(FILE_MODE)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| append_open_error(path, &e))?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(FsError::NotRegular);
+    }
+    check_owner(meta.uid(), owner)?;
+    // The umask can only remove bits from the mode above, and an older file may be looser.
+    if meta.mode() & MODE_BITS != FILE_MODE {
+        file.set_permissions(Permissions::from_mode(FILE_MODE))?;
+    }
+    Ok(file)
+}
+
+/// What a refused open to append means: a folder, a FIFO or a socket at `path` is not a regular
+/// file (the open for writing fails on them with its own error), anything else is read as for any
+/// file. This only picks which refusal is reported.
+fn append_open_error(path: &Path, e: &io::Error) -> FsError {
+    let special = fs::symlink_metadata(path).is_ok_and(|m| !m.is_file() && !m.is_symlink());
+    if special {
+        FsError::NotRegular
+    } else {
+        file_open_error(path, e)
+    }
+}
+
 /// The identity of whatever is at `path`: refused when it is a link, which is not followed.
 pub(super) fn identity_of_path(path: &Path) -> Result<FileId, FsError> {
     let meta = fs::symlink_metadata(path)?;

@@ -15,8 +15,26 @@ pub(crate) type ArgCheck = fn(&Value) -> Result<(), ErrorBody>;
 /// Runs an op for the request in `ctx` and returns the `data` of the answer.
 pub(crate) type Handler = Box<dyn Fn(&RequestCtx) -> Result<Value, ErrorBody> + Send + Sync>;
 
+/// What the host is to do about an op, beyond checking its arguments and running it.
+pub(crate) struct OpRule {
+    /// The op.
+    pub(crate) op: OpName,
+    /// Whether the client's process is to be read again before the op runs, rather than taken as
+    /// it was at `hello`. No op of E1 asks for it.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "E4 and E6 set it for some ops and read it; no op of E1 asks for it"
+        )
+    )]
+    pub(crate) recheck_peer: bool,
+}
+
 /// One op of the table.
 pub(crate) struct Entry {
+    /// Its rule.
+    pub(crate) rule: OpRule,
     /// Its argument check, run by the `args` stage.
     pub(crate) check: ArgCheck,
     /// Its handler, run after every stage.
@@ -26,7 +44,7 @@ pub(crate) struct Entry {
 /// The ops the host serves, in the order they were added.
 #[derive(Default)]
 pub(crate) struct OpTable {
-    entries: Vec<(OpName, Entry)>,
+    entries: Vec<Entry>,
 }
 
 impl OpTable {
@@ -37,21 +55,23 @@ impl OpTable {
 
     /// Adds `op`; an op that was already there is replaced.
     pub(crate) fn with(mut self, op: OpName, check: ArgCheck, run: Handler) -> Self {
-        self.entries.retain(|(known, _)| *known != op);
-        self.entries.push((op, Entry { check, run }));
+        let rule = OpRule {
+            op,
+            recheck_peer: false,
+        };
+        self.entries.retain(|entry| entry.rule.op != op);
+        self.entries.push(Entry { rule, check, run });
         self
     }
 
     /// The entry of `op`, when the host serves it.
     pub(crate) fn get(&self, op: OpName) -> Option<&Entry> {
-        self.entries
-            .iter()
-            .find_map(|(known, entry)| (*known == op).then_some(entry))
+        self.entries.iter().find(|entry| entry.rule.op == op)
     }
 
     /// The ops the host serves.
     pub(crate) fn ops(&self) -> Vec<OpName> {
-        self.entries.iter().map(|(op, _)| *op).collect()
+        self.entries.iter().map(|entry| entry.rule.op).collect()
     }
 }
 
@@ -88,8 +108,22 @@ mod tests {
         let table = OpTable::new().with(OpName::Ping, no_args, answering("pong"));
         let entry = table.get(OpName::Ping).unwrap();
         assert_eq!((entry.check)(&json!({})), Ok(()));
-        let ctx = RequestCtx::new(ConnInfo { peer_pid: 1 });
+        let ctx = RequestCtx::new(ConnInfo::test());
         assert_eq!((entry.run)(&ctx), Ok(json!("pong")));
+    }
+
+    #[test]
+    fn pos_the_rule_of_an_entry_names_its_op() {
+        let table = OpTable::new()
+            .with(OpName::Ping, any_args, answering("p"))
+            .with(OpName::Status, any_args, answering("s"));
+        assert_eq!(table.get(OpName::Status).unwrap().rule.op, OpName::Status);
+    }
+
+    #[test]
+    fn neg_an_op_does_not_ask_for_its_client_to_be_read_again() {
+        let table = OpTable::new().with(OpName::Shutdown, any_args, answering("s"));
+        assert!(!table.get(OpName::Shutdown).unwrap().rule.recheck_peer);
     }
 
     #[test]
@@ -115,7 +149,7 @@ mod tests {
             .with(OpName::Ping, no_args, answering("second"));
         assert_eq!(table.ops(), [OpName::Ping]);
         let entry = table.get(OpName::Ping).unwrap();
-        let ctx = RequestCtx::new(ConnInfo { peer_pid: 1 });
+        let ctx = RequestCtx::new(ConnInfo::test());
         assert_eq!((entry.run)(&ctx), Ok(json!("second")));
         assert!((entry.check)(&json!({"x": 1})).is_err());
     }

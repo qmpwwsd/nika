@@ -29,11 +29,19 @@ serde_json.workspace = true
 nika-platform = { workspace = true, features = ["test-fakes"] }
 
 [[test]]
+name = "app_check"
+required-features = ["test-fakes"]
+
+[[test]]
 name = "cli"
 required-features = ["test-fakes"]
 
 [[test]]
 name = "host"
+required-features = ["test-fakes"]
+
+[[test]]
+name = "limits"
 required-features = ["test-fakes"]
 
 [lints]
