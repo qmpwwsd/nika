@@ -78,6 +78,10 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 [[package]]
 name = "fake-claude"
 version = "1.0.0-dev.1"
+dependencies = [
+ "serde_json",
+ "sha2",
+]
 
 [[package]]
 name = "filedescriptor"
@@ -152,6 +156,7 @@ version = "1.0.0-dev.1"
 name = "nika-cli"
 version = "1.0.0-dev.1"
 dependencies = [
+ "fake-claude",
  "nika-host",
  "nika-kernel",
  "nika-platform",

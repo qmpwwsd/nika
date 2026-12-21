@@ -101,6 +101,29 @@ fn neg_crate_without_a_root_is_reported() {
 }
 
 #[test]
+fn pos_only_nika_cli_may_depend_on_fake_claude() {
+    let optional = "[dependencies]\nfake-claude = { workspace = true, optional = true }\n";
+    let manifest = |krate: &str| format!("crates/{krate}/Cargo.toml");
+    let cli = format!("{LINTS}{optional}");
+    let v = check(&[(&manifest("nika-cli"), &cli)]).unwrap();
+    assert!(v.is_empty(), "{v:#?}");
+    // `fake-claude` itself depends on no internal crate, and no other crate may depend on it.
+    for krate in ["nika-host", "nika-kernel", "nika-platform", "nika-app"] {
+        let file = manifest(krate);
+        let v = check(&[(&file, &cli)]).unwrap();
+        assert_eq!(spots(&v), [spot(&file, 4, "crate-edges")], "{krate}");
+        assert_eq!(
+            v[0].detail,
+            format!("`{krate}` must not depend on `fake-claude`")
+        );
+    }
+    let fake = format!("{LINTS}[dependencies]\nnika-kernel.workspace = true\n");
+    let file = manifest("fake-claude");
+    let v = check(&[(&file, &fake)]).unwrap();
+    assert_eq!(spots(&v), [spot(&file, 4, "crate-edges")]);
+}
+
+#[test]
 fn pos_binary_crate_root_counts() {
     let root = "//! x\n#![forbid(unsafe_code)]\n";
     let v = check(&[("crates/nika-cli/src/main.rs", root)]).unwrap();

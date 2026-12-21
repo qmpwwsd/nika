@@ -63,7 +63,10 @@ const EDGES: [(&str, &[&str]); 8] = [
         "nika-host",
         &["nika-kernel", "nika-screen", "nika-platform", "nika-claude"],
     ),
-    ("nika-cli", &["nika-kernel", "nika-platform", "nika-host"]),
+    (
+        "nika-cli",
+        &["nika-kernel", "nika-platform", "nika-host", "fake-claude"],
+    ),
     ("nika-app", &["nika-kernel", "nika-platform"]),
     ("fake-claude", &[]),
 ];
