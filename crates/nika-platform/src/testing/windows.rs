@@ -9,6 +9,8 @@
 //! - [`ParentChild`] starts a child that names another process as its parent.
 //! - [`measure_token_default_dacl`] applies the token default DACL upgrade to its own process and
 //!   says what still works. The upgrade is built for this and for nothing else.
+//! - [`trace_second_pass`] hardens its own process, then says what each step of a second
+//!   `harden_host` finds, step by step and thread by thread.
 
 use std::ffi::c_void;
 use std::io::{self, Read, Write};
@@ -53,7 +55,11 @@ use ::windows::Win32::System::Threading::{
 };
 use ::windows::core::{Owned, PCWSTR, PWSTR};
 
-use crate::hardening::windows::{own_thread_ids, restrict_new_threads};
+use crate::hardening::windows::{
+    Object, dacl_words, holds_now, own_thread_ids, restrict_new_threads, rewrite_thread,
+    write_process,
+};
+use crate::hardening::{HardeningError, HardeningPolicy, harden_host};
 use crate::process::windows::{Started, start_suspended};
 
 /// How many debug events [`attach`] continues at most before it lets go. An attach queues a few
@@ -516,6 +522,90 @@ pub fn measure_token_default_dacl(full: bool) -> String {
     ];
     fields.extend(new_thread_fields());
     fields.join(" ")
+}
+
+/// Hardens this process with `harden_host`, then says what each step of a second call finds, as
+/// one line of `key=word` fields with no spaces inside a value:
+///
+/// - `first` and `second`: the answer of the first and of the second `harden_host`: `ok`,
+///   `denied` or `error0x…`;
+/// - `threads`: how many threads this process has after the first call;
+/// - `process-dacl`: the DACL of the process, one entry each, joined by commas: `D` (deny) or `A`
+///   (allow), the rights in hexadecimal, and for whom (`user`, `system`, `owner-rights` or
+///   `other`, never a SID);
+/// - `process-held`: `yes` when the process has the DACL `harden_host` sets, `no`, or
+///   `unreadable0x…`;
+/// - `process-write`: the answer of the write of that DACL through the pseudo handle;
+/// - `t<id>` for each thread (`t<id>*` for the calling one): `held` as for the process, `wd`,
+///   `rc` and `ctx`, the answers of opening it for `WRITE_DAC | READ_CONTROL`, for `READ_CONTROL`
+///   and for `THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME`, and `write`, the answer of the write
+///   of its DACL;
+/// - `thread-dacl`: the DACL of the calling thread.
+///
+/// It measures and never fails. Call it only in a helper process that no other test shares, on a
+/// thread that is not the first one, as the host's tests do.
+#[must_use]
+pub fn trace_second_pass() -> String {
+    let mut fields = vec![format!("first={}", hardening_word(one_pass()))];
+    let me = current_thread_id();
+    let ids = own_thread_ids().unwrap_or_else(|e| {
+        fields.push(format!(
+            "threads-error{:#010x}",
+            e.raw_os_error().unwrap_or(0)
+        ));
+        Vec::new()
+    });
+    fields.push(format!("threads={}", ids.len()));
+    fields.push(format!("process-dacl={}", dacl_words(Object::Process)));
+    fields.push(format!(
+        "process-held={}",
+        held_word(&holds_now(Object::Process))
+    ));
+    fields.push(format!("process-write={}", word_of(write_process())));
+    let set_dac = THREAD_ACCESS_RIGHTS(WRITE_DAC.0 | READ_CONTROL.0);
+    let read = THREAD_ACCESS_RIGHTS(READ_CONTROL.0);
+    let context = THREAD_ACCESS_RIGHTS(THREAD_SET_CONTEXT.0 | THREAD_SUSPEND_RESUME.0);
+    for id in ids {
+        let mark = if id == me { "*" } else { "" };
+        fields.push(format!(
+            "t{id}{mark}=held:{},wd:{},rc:{},ctx:{},write:{}",
+            held_word(&holds_now(Object::Thread(id))),
+            open_thread(set_dac, id),
+            open_thread(read, id),
+            open_thread(context, id),
+            word_of(rewrite_thread(id)),
+        ));
+    }
+    fields.push(format!("thread-dacl={}", dacl_words(Object::Thread(me))));
+    fields.push(format!("second={}", hardening_word(one_pass())));
+    fields.join(" ")
+}
+
+/// One call of `harden_host` with the policy of Windows.
+fn one_pass() -> Result<(), HardeningError> {
+    harden_host(HardeningPolicy::WindowsDacl)
+}
+
+/// A word for the answer of `harden_host`: `ok`, `denied` or `error0x…`.
+fn hardening_word(result: Result<(), HardeningError>) -> String {
+    match result {
+        Ok(()) => "ok".to_owned(),
+        Err(HardeningError::Os {
+            kind: io::ErrorKind::PermissionDenied,
+            ..
+        }) => "denied".to_owned(),
+        Err(HardeningError::Os { code, .. }) => format!("error{:#010x}", code.unwrap_or(0)),
+        Err(HardeningError::Unsupported) => "unsupported".to_owned(),
+    }
+}
+
+/// A word for whether an object has the DACL: `yes`, `no` or `unreadable0x…`.
+fn held_word(result: &io::Result<bool>) -> String {
+    match result {
+        Ok(true) => "yes".to_owned(),
+        Ok(false) => "no".to_owned(),
+        Err(e) => format!("unreadable{:#010x}", e.raw_os_error().unwrap_or(0)),
+    }
 }
 
 /// A word for the result of a step: `ok`, `denied` or `error0x…`.
