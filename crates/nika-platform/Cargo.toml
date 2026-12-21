@@ -22,6 +22,11 @@ required-features = ["test-fakes"]
 name = "pty"
 required-features = ["test-fakes"]
 
+# tests/pin.rs takes its folders from `testing` too.
+[[test]]
+name = "pin"
+required-features = ["test-fakes"]
+
 [dependencies]
 getrandom.workspace = true
 nika-kernel.workspace = true
