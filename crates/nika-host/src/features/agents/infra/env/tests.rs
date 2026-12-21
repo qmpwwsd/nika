@@ -453,18 +453,52 @@ fn neg_agent_bin_folder_that_holds_the_separator_is_refused() {
 }
 
 #[test]
-fn neg_agent_bin_folder_that_holds_a_character_no_path_entry_can_have_is_refused_on_every_os() {
-    // The platform's own separator and the double quote, for each platform, whatever OS this runs
-    // on: the answer is the code's, not `join_paths`', which refuses another character per OS
-    // (a colon on Unix, only a quote on Windows, where a `;` entry is quoted and accepted).
+fn neg_a_folder_that_holds_the_separator_or_a_quote_cannot_be_one_path_entry() {
+    // The decision itself, on literal paths of each platform, so that it is the same on every host
+    // OS: `is_absolute` and `join_paths` are the host's and play no part here. `join_paths` refuses
+    // another character per OS (a colon on Unix, only a quote on Windows, where a `;` entry is
+    // quoted and accepted), which is why the answer is not left to it.
     let cases = [
-        (Platform::Unix, ':'),
-        (Platform::Unix, '"'),
-        (Platform::Windows, ';'),
-        (Platform::Windows, '"'),
+        (Platform::Unix, "/srv/run:bin"),
+        (Platform::Unix, "/srv/run\"bin"),
+        (Platform::Windows, "C:\\srv\\run;bin"),
+        (Platform::Windows, "C:\\srv\\run\"bin"),
     ];
+    for (platform, folder) in cases {
+        assert!(
+            platform.cannot_be_one_path_entry(Path::new(folder)),
+            "{platform:?} {folder:?}"
+        );
+    }
+}
+
+#[test]
+fn pos_a_semicolon_is_part_of_a_unix_path_entry_and_a_drive_colon_of_a_windows_one() {
+    // Not over-broad: the separator is the colon on Unix and the semicolon on Windows.
+    let cases = [
+        (Platform::Unix, "/srv/run/bin"),
+        (Platform::Unix, "/srv/run/bin;other"),
+        (Platform::Windows, "C:\\srv\\run\\bin"),
+    ];
+    for (platform, folder) in cases {
+        assert!(
+            !platform.cannot_be_one_path_entry(Path::new(folder)),
+            "{platform:?} {folder:?}"
+        );
+    }
+}
+
+#[test]
+fn neg_agent_bin_folder_with_such_a_character_gives_no_env() {
+    // End to end through `agent_env_on`, on a folder that is absolute on this OS, so that only the
+    // character can be what is refused.
+    let mut cases = vec![(Platform::Windows, ';'), (Platform::Windows, '"')];
+    if cfg!(unix) {
+        // Only on a Unix host: a Windows host's absolute folder holds a drive colon, which is
+        // what Unix refuses. The decision for these is tested directly above.
+        cases.extend([(Platform::Unix, ':'), (Platform::Unix, '"')]);
+    }
     for (platform, character) in cases {
-        // Absolute, so that only the character can be what is refused.
         let folder = format!("{}{character}other", bin_dir().display());
         assert!(Path::new(&folder).is_absolute());
         let base = vec![(OsString::from("PATH"), os_paths(&["/usr/bin"]))];
@@ -476,13 +510,18 @@ fn neg_agent_bin_folder_that_holds_a_character_no_path_entry_can_have_is_refused
     }
 }
 
+#[cfg(unix)]
 #[test]
-fn pos_a_semicolon_is_part_of_a_unix_path_entry() {
-    // Not over-broad: on Unix the separator is the colon, and a folder name may hold a semicolon.
+fn pos_a_semicolon_in_the_agent_bin_folder_is_one_unix_path_entry() {
+    // End to end, Unix hosts only (the folder is absolute there, and holds no colon).
     let folder = format!("{};other", bin_dir().display());
     let base = vec![(OsString::from("PATH"), os_paths(&["/usr/bin"]))];
     let env = agent_env_on(Platform::Unix, base, Path::new(&folder)).unwrap();
     assert_eq!(names(&env), ["PATH"]);
+    assert_eq!(
+        path_entries(&env),
+        [PathBuf::from(&folder), PathBuf::from("/usr/bin")]
+    );
 }
 
 #[test]
@@ -509,10 +548,15 @@ fn pos_windows_replaces_a_path_entry_of_any_case_and_unix_does_not() {
     let windows = agent_env_on(Platform::Windows, base(), &bin_dir()).unwrap();
     assert_eq!(names(&windows), ["PATH", "HOME"]);
     assert_eq!(path_entries(&windows), [bin_dir(), PathBuf::from("/tools")]);
-    // On Unix `Path` is another variable: it stays, and a `PATH` is added.
-    let unix = agent_env_on(Platform::Unix, base(), &bin_dir()).unwrap();
-    assert_eq!(names(&unix), ["Path", "HOME", "PATH"]);
-    assert_eq!(path_entries(&unix), [bin_dir()]);
+    // On Unix `Path` is another variable: it stays, and a `PATH` is added. Only on a Unix host: a
+    // Windows host's absolute folder holds a drive colon, which Unix refuses as an entry (the
+    // decision is tested directly above), so this half cannot run there.
+    #[cfg(unix)]
+    {
+        let unix = agent_env_on(Platform::Unix, base(), &bin_dir()).unwrap();
+        assert_eq!(names(&unix), ["Path", "HOME", "PATH"]);
+        assert_eq!(path_entries(&unix), [bin_dir()]);
+    }
 }
 
 #[test]
