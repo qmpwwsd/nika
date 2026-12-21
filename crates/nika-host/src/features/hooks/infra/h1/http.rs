@@ -8,6 +8,8 @@
 //! 400), `Transfer-Encoding` (400) and the size (413). The body is read only after all of them, and
 //! then checked by [`parse_hook`].
 
+use std::fmt;
+
 use nika_claude::hook::{ClaudeHook, HookEventName, HookParseError, parse_hook};
 use nika_kernel::ids::AgentId;
 
@@ -44,7 +46,10 @@ pub(super) fn head_end(buf: &[u8], from: usize) -> Option<usize> {
 }
 
 /// The headers whose names the checks look at, each as it was written.
-#[derive(Debug, Default)]
+///
+/// `Debug` is written by hand: the token is a secret (S22), and a derived `Debug` would print it
+/// the first time anyone formats a head into a log line or an error.
+#[derive(Default)]
 struct Headers {
     host: Option<String>,
     content_type: Option<String>,
@@ -53,6 +58,29 @@ struct Headers {
     transfer_encoding: Option<String>,
     origin: bool,
     sec_fetch: bool,
+}
+
+impl fmt::Debug for Headers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Headers")
+            .field("host", &self.host)
+            .field("content_type", &self.content_type)
+            .field("content_length", &self.content_length)
+            .field("token", &Redacted(self.token.is_some()))
+            .field("transfer_encoding", &self.transfer_encoding)
+            .field("origin", &self.origin)
+            .field("sec_fetch", &self.sec_fetch)
+            .finish()
+    }
+}
+
+/// A secret value in a `Debug` text: whether it is there, never what it is.
+struct Redacted(bool);
+
+impl fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0 { "<set>" } else { "<none>" })
+    }
 }
 
 /// A head that was read: the request line's parts and the headers that matter.

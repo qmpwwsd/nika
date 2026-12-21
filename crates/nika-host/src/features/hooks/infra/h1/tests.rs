@@ -4,6 +4,7 @@
 //! tested with a clock that stands still.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -42,6 +43,8 @@ struct Rig {
     handle: H1Handle,
     port: u16,
     tokens: Arc<Mutex<HashMap<String, AgentId>>>,
+    /// How many times a worker has asked the table about a token, counted before it looks.
+    auth_calls: Arc<AtomicUsize>,
     seen: Arc<Mutex<Vec<Seen>>>,
     held: Arc<Mutex<Vec<Sender<HookReply>>>>,
     refused: Arc<Mutex<Vec<(u16, &'static str)>>>,
@@ -57,7 +60,12 @@ fn rig_with(limits: H1Limits) -> Rig {
     let tokens: Arc<Mutex<HashMap<String, AgentId>>> =
         Arc::new(Mutex::new((1..=20).map(|n| (token(n), agent(n))).collect()));
     let known = Arc::clone(&tokens);
-    let auth: HookAuth = Arc::new(move |presented: &str| lock(&known).get(presented).cloned());
+    let auth_calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&auth_calls);
+    let auth: HookAuth = Arc::new(move |presented: &str| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        lock(&known).get(presented).cloned()
+    });
     let (sink, calls) = mpsc::channel();
     let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
     let held: Arc<Mutex<Vec<Sender<HookReply>>>> = Arc::default();
@@ -78,6 +86,7 @@ fn rig_with(limits: H1Limits) -> Rig {
         handle,
         port,
         tokens,
+        auth_calls,
         seen,
         held,
         refused,
@@ -286,6 +295,85 @@ fn neg_h1_any_origin_or_sec_fetch_is_403() {
         );
         lock(&rig.refused).clear();
     }
+}
+
+/// An agent that no table knows: every check before the token passes or fails by itself.
+const UNKNOWN: u8 = 99;
+
+#[test]
+fn neg_h1_a_foreign_host_is_refused_as_host_before_the_token_is_looked_at() {
+    let rig = rig();
+    let foreign = format!("127.0.0.2:{}", rig.port);
+    rig.assert_refused(
+        &rig.hook("Stop", UNKNOWN).set("Host", &foreign),
+        403,
+        "host",
+    );
+}
+
+#[test]
+fn neg_h1_an_origin_or_sec_fetch_header_is_refused_before_the_token_is_looked_at() {
+    let rig = rig();
+    let origin = format!("http://127.0.0.1:{}", rig.port);
+    rig.assert_refused(
+        &rig.hook("Stop", UNKNOWN).header("Origin", &origin),
+        403,
+        "origin",
+    );
+    lock(&rig.refused).clear();
+    rig.assert_refused(
+        &rig.hook("Stop", UNKNOWN)
+            .header("Sec-Fetch-Site", "same-origin"),
+        403,
+        "sec-fetch",
+    );
+}
+
+#[test]
+fn neg_h1_an_unknown_token_is_refused_as_token_before_the_content_type_is_looked_at() {
+    let rig = rig();
+    rig.assert_refused(
+        &rig.hook("Stop", UNKNOWN).set("Content-Type", "text/plain"),
+        403,
+        "token",
+    );
+}
+
+#[test]
+fn neg_h1_an_unknown_token_is_refused_at_once_without_waiting_for_the_body() {
+    let rig = rig();
+    // The head promises 100 bytes and none come: a listener that read the body before it looked at
+    // the token would wait for them until its body deadline.
+    let request = rig
+        .hook("Stop", UNKNOWN)
+        .body(b"")
+        .set("Content-Length", "100");
+    let sent = Instant::now();
+
+    rig.assert_refused(&request, 403, "token");
+
+    assert!(
+        sent.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        sent.elapsed()
+    );
+}
+
+#[test]
+fn neg_s22_the_token_of_a_parsed_head_is_not_in_its_debug_text() {
+    let secret = token(7);
+    let head = format!(
+        "POST /hook/Stop HTTP/1.1\r\nHost: 127.0.0.1:1\r\nX-Nika-Hook: {secret}\r\n\
+Content-Type: application/json\r\nContent-Length: 2"
+    );
+    let parsed = http::parse_head(head.as_bytes(), 32).unwrap();
+    let without = http::parse_head(b"POST /hook/Stop HTTP/1.1\r\nHost: 127.0.0.1:1", 32).unwrap();
+
+    let text = format!("{parsed:?}");
+
+    assert!(!text.contains(&secret), "{text}");
+    assert!(text.contains("token: <set>"), "{text}");
+    assert!(format!("{without:?}").contains("token: <none>"));
 }
 
 #[test]
@@ -586,10 +674,12 @@ fn neg_h1_a_client_that_closes_in_the_middle_is_closed_on_silently() {
 #[test]
 fn neg_s7_slow_client_is_cut_at_2_s() {
     let rig = rig();
+    // Taken before the connect, which is where the server's own time starts: a test thread that
+    // is paused afterwards can only make `took` longer, never shorter than the limit.
+    let started = Instant::now();
     let mut client = rig.client();
     // Half a request line, and then nothing.
     client.send(b"POST /ho");
-    let started = Instant::now();
 
     let reply = client.read_reply(Duration::from_secs(5));
 
@@ -608,8 +698,9 @@ fn neg_s7_drip_fed_headers_are_cut_at_the_header_deadline_not_per_byte() {
         ..H1Limits::default()
     };
     let rig = rig_with(limits);
-    let mut client = rig.client();
+    // Taken before the connect (see `neg_s7_slow_client_is_cut_at_2_s`).
     let started = Instant::now();
+    let mut client = rig.client();
     let mut closed = false;
     // One byte every 100 ms, each well inside the limit: a timeout per read would never fire.
     while !closed && started.elapsed() < Duration::from_secs(4) {
@@ -632,10 +723,12 @@ fn neg_s7_slow_body_is_cut() {
     };
     let rig = rig_with(limits);
     let request = rig.hook("Stop", 1).set("Content-Length", "100");
+    // Taken before the head goes out, which is where the server's body time starts (see
+    // `neg_s7_slow_client_is_cut_at_2_s`).
+    let started = Instant::now();
     let mut client = rig.client();
     client.send(&request.bytes());
     client.send(b"{\"hook_event");
-    let started = Instant::now();
 
     let reply = client.read_reply(Duration::from_secs(5));
 
@@ -730,17 +823,26 @@ fn neg_h1_a_full_queue_closes_the_connection_with_no_answer_and_logs_busy() {
         ..H1Limits::default()
     };
     let rig = rig_with(limits);
-    // The worker waits for the head of the first, and the queue holds the second.
-    let _worker = rig.client();
-    thread::sleep(Duration::from_millis(150));
+    // Hold the table's lock, so the one worker stops inside the check of the first request's
+    // token. That is a state the test can see (the count of asks), where "the worker waits for a
+    // head" is not.
+    let gate = lock(&rig.tokens);
+    let mut worker = rig.client();
+    worker.send(&rig.hook("Stop", 1).bytes());
+    rig.wait_until(|rig| rig.auth_calls.load(Ordering::SeqCst) == 1);
+    // The worker is taken, so the second connection waits in the queue. The accept thread takes
+    // connections in the order they came, so the third finds the queue full.
     let _queued = rig.client();
-    thread::sleep(Duration::from_millis(150));
-
     let mut turned_away = rig.client();
-    let reply = turned_away.read_reply(Duration::from_secs(2));
+
+    let reply = turned_away.read_reply(Duration::from_secs(5));
 
     assert!(reply.closed);
     assert_eq!(reply.bytes, b"");
+    rig.wait_until(|rig| rig.refused() == [(503, "busy")]);
+    // The first request was not touched: it finishes once the worker may go on.
+    drop(gate);
+    assert_eq!(worker.read_reply(Duration::from_secs(5)).bytes, OK);
     assert_eq!(rig.refused(), [(503, "busy")]);
 }
 

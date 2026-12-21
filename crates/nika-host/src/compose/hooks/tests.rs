@@ -8,10 +8,16 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use nika_kernel::client::{ClientError, HostClient};
+use nika_kernel::error::ErrorCode;
 use nika_kernel::ids::{AgentId, AgentName, AgentToken, HookToken, ModelId, ProjectKey, SessionId};
-use nika_kernel::proto::AgentStatus;
+use nika_kernel::ops::OpName;
+use nika_kernel::proto::{AgentStatus, ClientKind, HelloArgs, PROTO};
+use nika_platform::channel::{Conn, Endpoint};
 use nika_platform::paths::Paths;
+use nika_platform::procinfo::own_exe_realpath;
 use nika_platform::testing::TempDir;
+use serde_json::json;
 
 use super::*;
 use crate::RunOutcome;
@@ -406,18 +412,48 @@ fn neg_a_host_that_loses_the_claim_never_binds_the_hook_listener() {
     drop(first);
 }
 
-/// The whole run: the host's own `run` ends by idling out while an agent's permission request is
-/// held, and the request is answered `{}` by the exit, long before its own timeout.
+/// Connects to the host's socket as it comes up and says hello as the desktop app, which is this
+/// test's own program (`app_exe`).
+fn connect_as_app(endpoint: &Endpoint) -> HostClient<Conn> {
+    let deadline = Instant::now() + WAIT;
+    let conn = loop {
+        match Conn::connect(endpoint) {
+            Ok(conn) => break conn,
+            Err(error) => {
+                assert!(Instant::now() < deadline, "never connected: {error}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    };
+    conn.set_read_timeout(Some(WAIT)).unwrap();
+    let mut app = HostClient::new(conn);
+    app.hello(&HelloArgs {
+        proto: PROTO,
+        client: ClientKind::App,
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        agent_token: None,
+    })
+    .unwrap();
+    app
+}
+
+/// The whole run, ended the one way that may end it while an agent runs (spec 3.1: a host idles
+/// out only with no agent, no client and no schedule): the app asks `shutdown` with
+/// `end_agents`. A plain `shutdown` is refused while the agent lives. The agent's permission
+/// request is held when the host leaves, and the exit answers it `{}` at once, long before its
+/// own timeout, and logs why.
 #[test]
-fn pos_s7_a_host_that_exits_answers_the_held_permission_request_with_empty_json() {
+fn pos_shutdown_with_end_agents_releases_holds_and_stops() {
     let temp = TempDir::new().unwrap();
     let mut config = temp_config(&temp);
-    // Long enough to connect and hold, short enough for a test.
-    config.idle_exit = Duration::from_secs(3);
+    // Far above this test: only `shutdown` may end the host.
+    config.idle_exit = Duration::from_secs(60);
+    config.app_exe = Some(own_exe_realpath().unwrap());
+    let endpoint = config.endpoint.clone();
+    let paths = config.paths.clone();
     let sessions = Arc::new(Sessions::new());
     sessions.insert(record(1, 0)).unwrap();
     let (bound, port) = mpsc::channel();
-    let paths = config.paths.clone();
     let running = Arc::clone(&sessions);
     let host = thread::spawn(move || {
         claim_and_serve_with(&config, &no_other_host(), "test-policy", &running, &|| {
@@ -429,16 +465,48 @@ fn pos_s7_a_host_that_exits_answers_the_held_permission_request_with_empty_json(
     let port = port
         .recv_timeout(WAIT)
         .expect("the host bound its listener");
+    // Two permission requests of the same agent: the table keeps one open and refuses the other
+    // as a second hold. Two workers take them, so the test cannot know which one is which; the
+    // refusal in the log tells it that one of them is parked, without a sleep.
     let started = Instant::now();
-    let mut client = Client::connect(port);
-    client.send(&Request::hook(port, "PermissionRequest", &token(1)).bytes());
+    let mut one = Client::connect(port);
+    one.send(&Request::hook(port, "PermissionRequest", &token(1)).bytes());
+    let mut other = Client::connect(port);
+    other.send(&Request::hook(port, "PermissionRequest", &token(1)).bytes());
+    wait_until(
+        "one of the two requests was refused as a second hold",
+        || {
+            log_events(&paths)
+                .iter()
+                .any(|line| line.starts_with("hook_refused status=409 reason=second-hold"))
+        },
+    );
+    let mut app = connect_as_app(&endpoint);
 
-    let reply = client.read_reply(WAIT);
+    let refused = app.call(OpName::Shutdown, json!({"end_agents": false}));
 
-    assert_eq!(reply.status(), Some(200));
-    assert_eq!(reply.body(), EMPTY);
-    // Answered by the exit (about 3 s of idle), not by the hold's own timeout (10 minutes).
-    assert!(started.elapsed() < Duration::from_secs(9));
+    // The agent lives and `end_agents` is off: the host stays, and the hold stays.
+    match refused {
+        Err(ClientError::Remote(body)) => {
+            assert_eq!(body.code, ErrorCode::Conflict);
+            assert_eq!(body.reason.as_deref(), Some("not-idle"));
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(!host.is_finished());
+    assert!(!log_events(&paths).contains(&released(1, "host-exit")));
+
+    let ended = app.call(OpName::Shutdown, json!({"end_agents": true}));
+
+    assert_eq!(ended.unwrap(), json!({}));
+    // Both read `{}` with 200: the refused one at once, the held one only now, from the exit.
+    for client in [&mut one, &mut other] {
+        let reply = client.read_reply(WAIT);
+        assert_eq!(reply.status(), Some(200));
+        assert_eq!(reply.body(), EMPTY);
+    }
+    // Answered by the exit, not by the hold's own timeout (10 minutes) or the idle limit (60 s).
+    assert!(started.elapsed() < Duration::from_secs(30));
     let outcome = host.join().unwrap();
     assert!(matches!(outcome, Ok(RunOutcome::Exited)), "{outcome:?}");
     assert!(
