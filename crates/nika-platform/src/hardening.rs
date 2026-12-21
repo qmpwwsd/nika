@@ -18,6 +18,10 @@ mod linux;
 // (`process::windows`), and the tests of Windows ask it for thread ids (`testing::windows`).
 #[cfg(windows)]
 pub(crate) mod windows;
+// What a DACL says is read from the bytes of its ACL by a pure function, which is built for the
+// tests of every OS and for Windows.
+#[cfg(any(windows, test))]
+mod dacl;
 
 /// What [`harden_host`] does to this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,8 +92,10 @@ fn os_error(error: &io::Error) -> HardeningError {
 /// [`HardeningPolicy::WindowsDacl`] is a speed bump, not a boundary. It sets the DACL that the
 /// start of the host (`spawn_detached`) gave the process and its first thread from the first
 /// instruction, on the process and on every thread that exists now, so a host that was started
-/// some other way gets it here, and one that was started by `spawn_detached` gets the same DACL
-/// again. It takes the owner's implicit right to rewrite the DACL away, so a program of the user
+/// some other way gets it here, and one that was started by `spawn_detached` has the same DACL
+/// already: an object that has it is left as it is (the DACL takes `WRITE_DAC` from the user, so
+/// writing it again may be refused), which makes a second call `Ok` and changes nothing. It takes
+/// the owner's implicit right to rewrite the DACL away, so a program of the user
 /// can no longer undo it with its own rights; a privilege in the caller's token that skips the
 /// DACL (the debug privilege, which the tests remove from their prober) still can.
 ///

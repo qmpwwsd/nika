@@ -14,6 +14,10 @@
 //! `granted` is an `ok` answer of the prober and `refused` an `access denied`; any other answer is
 //! written as `unreadable`, with a `note` line that holds it, and fails the test. For the pipe
 //! measures of the token's default DACL `granted` means that the pipe still works.
+//!
+//! A line `note <name> <text>` is a fact that is not a probe: a measure that is read by a person
+//! (`second-pass`, which names the step of a second `harden_host` and the thread it concerns), or
+//! the reason a helper could not start (`holder-failed`).
 
 use nika_platform::channel::{ServerCheck, SiblingExeCheck, connect_checked};
 #[cfg(not(windows))]
@@ -333,6 +337,22 @@ fn spike_token_default_dacl_for_new_threads() {
     }
 }
 
+/// Measures what each step of a second `harden_host` finds, in a helper that runs the way H does
+/// (on a thread libtest made, not the first one). The line has the answer of the first call and of
+/// the second, the DACL of the process, and for the process and for every thread whether it has the
+/// DACL already, what opening it for `WRITE_DAC`, `READ_CONTROL` and the two denied rights gives,
+/// and what writing its DACL again gives. `pos_hardening_twice_gives_the_same_host` asserts the
+/// result; this prints the reason, so a failure there is read from here and not guessed. Never
+/// fails: it measures.
+#[cfg(windows)]
+#[test]
+fn spike_second_pass_trace() {
+    let answer = Helper::run_role("second-pass");
+    for field in answer.split(' ').filter(|field| !field.is_empty()) {
+        harness::note("second-pass", field);
+    }
+}
+
 /// R5, measured and not asserted: a child of an agent starts a process with
 /// `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` naming a process outside the agent's job. `granted`
 /// below means that the new process is not in the job, which is an identity residual for ADR 0023
@@ -430,6 +450,19 @@ mod harness {
         pub(crate) fn holder(policy: &str, env: &[(&str, &str)]) -> Self {
             let mut host = Self::spawn(&format!("holder:{policy}"), env);
             let ready = host.line();
+            if let Some(failed) = ready.strip_prefix("FAILED ") {
+                let (why, trace) = failed.split_once(" | ").unwrap_or((failed, ""));
+                #[cfg(windows)]
+                {
+                    note("holder-failed", why);
+                    for field in trace.split(' ').filter(|field| !field.is_empty()) {
+                        note("holder-failed", field);
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = trace;
+                panic!("the holder could not apply its policy {policy}: {why}");
+            }
             let fields: Vec<&str> = ready.split(' ').collect();
             let ["READY", pid, fd] = fields.as_slice() else {
                 panic!("unreadable READY line: {ready}");
@@ -572,6 +605,11 @@ mod harness {
                 nika_platform::testing::windows::measure_token_default_dacl(*variant == "full")
             )),
             #[cfg(windows)]
+            ["second-pass"] => say(&format!(
+                "RESULT {}",
+                nika_platform::testing::windows::trace_second_pass()
+            )),
+            #[cfg(windows)]
             ["parent-attr", outside] => parent_attr_main(outside.parse().unwrap()),
             _ => panic!("unknown role {role}"),
         }
@@ -595,23 +633,34 @@ mod harness {
         }
     }
 
-    /// Applies the policy `policy` to this process, as H does before it announces itself.
-    fn apply_policy(policy: &str) {
+    /// Applies the policy `policy` to this process, as H does before it announces itself. The
+    /// error names the pass that failed, so a test log tells a first call from a second.
+    fn apply_policy(policy: &str) -> Result<(), String> {
         let (policy, times) = match policy {
             "none" => (HardeningPolicy::None, 1),
             "dacl" => (HardeningPolicy::WindowsDacl, 1),
             "dacl-twice" => (HardeningPolicy::WindowsDacl, 2),
             other => panic!("unknown policy {other}"),
         };
-        for _ in 0..times {
-            harden_host(policy).unwrap();
+        for pass in 1..=times {
+            harden_host(policy).map_err(|e| format!("pass {pass} of {times}: {e:?}"))?;
         }
+        Ok(())
     }
 
     /// H: applies the policy before it announces itself, holds a descriptor open and runs the
-    /// commands the test sends, until its stdin closes.
+    /// commands the test sends, until its stdin closes. A policy that fails is answered with one
+    /// `FAILED` line and, on Windows, the trace of a second call, so the test log says which
+    /// step it was.
     fn holder_main(policy: &str) {
-        apply_policy(policy);
+        if let Err(why) = apply_policy(policy) {
+            #[cfg(windows)]
+            let trace = nika_platform::testing::windows::trace_second_pass();
+            #[cfg(not(windows))]
+            let trace = String::new();
+            say(&format!("FAILED {why} | {trace}"));
+            return;
+        }
         #[cfg(windows)]
         let mut threads = threads::Threads::at_ready();
         let (reader, _writer) = io::pipe().unwrap();

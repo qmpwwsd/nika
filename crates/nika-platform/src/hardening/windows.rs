@@ -8,8 +8,10 @@
 //!   process and its first thread have it from the first instruction and no handle opened in
 //!   between keeps a right (S3, Task 13);
 //! - [`deny_user`], which the host calls on itself, sets the same DACL on the process and on every
-//!   thread that exists then. It is the same descriptor, so a host started the first way gets the
-//!   same DACL twice.
+//!   thread that exists then. It is the same descriptor, so a host started the first way has the
+//!   same DACL already. An object that has it is not written again: the DACL takes `WRITE_DAC` from
+//!   the user, so the write may be refused, and what the DACL says is read back and compared
+//!   instead (`holds`).
 //!
 //! This is a speed bump, not a boundary. The user owns the process, and the owner of an object has
 //! an implicit `READ_CONTROL | WRITE_DAC` unless an OWNER RIGHTS entry is in its DACL. The DACL
@@ -24,15 +26,16 @@
 use std::io;
 use std::mem::size_of;
 use std::ptr;
+use std::slice;
 
 use ::windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_SUCCESS, HANDLE,
-    HLOCAL, WIN32_ERROR,
+    HLOCAL, LocalFree, WIN32_ERROR,
 };
 use ::windows::Win32::Security::Authorization::{
-    ACCESS_MODE, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE,
-    SE_KERNEL_OBJECT, SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_USER,
-    TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_TYPE, TRUSTEE_W,
+    ACCESS_MODE, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo,
+    NO_MULTIPLE_TRUSTEE, SE_KERNEL_OBJECT, SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID,
+    TRUSTEE_IS_USER, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_TYPE, TRUSTEE_W,
 };
 use ::windows::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, InitializeSecurityDescriptor, NO_INHERITANCE,
@@ -44,14 +47,15 @@ use ::windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use ::windows::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, OpenThread, PROCESS_ALL_ACCESS,
-    PROCESS_CREATE_PROCESS, PROCESS_CREATE_THREAD, PROCESS_DUP_HANDLE,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SUSPEND_RESUME, PROCESS_VM_OPERATION,
-    PROCESS_VM_READ, PROCESS_VM_WRITE, THREAD_ACCESS_RIGHTS, THREAD_ALL_ACCESS,
-    THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_CONTEXT, THREAD_SUSPEND_RESUME,
+    GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, OpenProcess, OpenThread,
+    PROCESS_ACCESS_RIGHTS, PROCESS_ALL_ACCESS, PROCESS_CREATE_PROCESS, PROCESS_CREATE_THREAD,
+    PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SUSPEND_RESUME,
+    PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE, THREAD_ACCESS_RIGHTS,
+    THREAD_ALL_ACCESS, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_CONTEXT, THREAD_SUSPEND_RESUME,
 };
 use ::windows::core::{Owned, PWSTR};
 
+use super::dacl::{self, Ace};
 use crate::private_fs::with_sid;
 use crate::user::win;
 
@@ -254,17 +258,137 @@ fn entry(mode: ACCESS_MODE, rights: u32, sid: PSID, kind: TRUSTEE_TYPE) -> EXPLI
 
 /// Denies the user of this process the rights of [`Target::Process`] on this process, and the
 /// rights of [`Target::Thread`] on every thread of it that exists now. The same DACL as the one the
-/// start gave, so a second call changes nothing.
+/// start gave, so a second call changes nothing: an object that has the DACL already is left as it
+/// is (see [`holds`]), because the DACL takes `WRITE_DAC` from the user and setting it again may be
+/// refused.
 ///
 /// A thread made after the call has the token's default DACL, which this does not touch.
 pub(super) fn deny_user() -> io::Result<()> {
     let process = Descriptor::new(Target::Process)?;
-    set_dacl(current_process(), &process)?;
+    if !holds(Object::Process, &process) {
+        set_dacl(current_process(), &process)?;
+    }
     let thread = Descriptor::new(Target::Thread)?;
     for id in own_thread_ids()? {
         harden_thread(id, &thread)?;
     }
     Ok(())
+}
+
+/// An object of this process whose DACL is read.
+#[derive(Clone, Copy)]
+pub(crate) enum Object {
+    /// This process.
+    Process,
+    /// The thread with this id.
+    Thread(u32),
+}
+
+impl Object {
+    /// The kind of descriptor the DACL of this object is made by.
+    #[cfg(any(test, feature = "test-fakes"))]
+    const fn target(self) -> Target {
+        match self {
+            Self::Process => Target::Process,
+            Self::Thread(_) => Target::Thread,
+        }
+    }
+}
+
+/// Whether `object` has the DACL `descriptor` holds already, by what its entries say (the same
+/// entries in the same order; the flags of an entry say what a child object inherits, which a
+/// process or a thread has none of). That is the state a second [`deny_user`] finds, and the state
+/// of a host that was started with the descriptor of the start path. The DACL takes `WRITE_DAC`
+/// from the user, so there is nothing to set and the attempt would be refused.
+///
+/// Any step that fails (no handle with `READ_CONTROL`, an ACL that is not read) answers `false`,
+/// which leaves the object to the write that always followed.
+fn holds(object: Object, descriptor: &Descriptor) -> bool {
+    matches!(compare(object, descriptor), Ok(true))
+}
+
+/// What [`holds`] decides, with the error of the step that failed.
+fn compare(object: Object, descriptor: &Descriptor) -> io::Result<bool> {
+    let want = entries_of(descriptor.dacl())
+        .ok_or_else(|| io::Error::other("the descriptor holds no list of entries"))?;
+    Ok(read_dacl(object)? == want)
+}
+
+/// The entries of the DACL of `object`. The DACL is read through a new handle opened for
+/// `READ_CONTROL`, which the user's entry grants, and not through the pseudo handle of the
+/// current thread or process, whose rights are not told here.
+#[allow(
+    unsafe_code,
+    reason = "the DACL is read through a Win32 call that allocates a descriptor, freed here"
+)]
+fn read_dacl(object: Object) -> io::Result<Vec<Ace>> {
+    let handle = open_to_read(object)?;
+    let mut acl: *mut ACL = ptr::null_mut();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: the handle is open for `READ_CONTROL` and stays open for the call, and both out
+    // pointers are live.
+    let status = unsafe {
+        GetSecurityInfo(
+            *handle,
+            SE_KERNEL_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&raw mut acl),
+            None,
+            Some(&raw mut descriptor),
+        )
+    };
+    check(status)?;
+    // `acl` points into `descriptor`, so it is read before the descriptor is freed.
+    let entries = entries_of(acl);
+    // SAFETY: the descriptor was allocated by the call above and is freed only here. A failed
+    // free leaks one small block, so the result is dropped.
+    let _ = unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
+    entries.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the DACL is no list of allow and deny entries",
+        )
+    })
+}
+
+/// A new handle to `object` that is open for `READ_CONTROL`.
+#[allow(
+    unsafe_code,
+    reason = "the object is opened with a Win32 call and the handle is closed by its owner"
+)]
+fn open_to_read(object: Object) -> io::Result<Owned<HANDLE>> {
+    // SAFETY: both calls take plain values and give a new handle or an error.
+    let handle = unsafe {
+        match object {
+            Object::Process => OpenProcess(
+                PROCESS_ACCESS_RIGHTS(READ_CONTROL.0),
+                false,
+                std::process::id(),
+            ),
+            Object::Thread(id) => OpenThread(THREAD_ACCESS_RIGHTS(READ_CONTROL.0), false, id),
+        }
+    }?;
+    // SAFETY: the handle is new and owned only here; `Owned` closes it.
+    Ok(unsafe { Owned::new(handle) })
+}
+
+/// The entries of the ACL at `acl`, or `None` for no ACL (a null pointer means that the object has
+/// no DACL, which lets everyone in) and for one that holds an entry other than allow and deny.
+/// The ACL must be one that the system made or gave for an object, and it must outlive the call.
+#[allow(
+    unsafe_code,
+    reason = "the bytes of an ACL are read through the size its own header holds"
+)]
+fn entries_of(acl: *const ACL) -> Option<Vec<Ace>> {
+    if acl.is_null() {
+        return None;
+    }
+    // SAFETY: `acl` points at an ACL that is valid for as many bytes as its header says (the
+    // system made it, or gave it for an object) and that stays alive for this read.
+    let bytes = unsafe { slice::from_raw_parts(acl.cast::<u8>(), usize::from((*acl).AclSize)) };
+    dacl::parse(bytes)
 }
 
 /// The pseudo handle of this process: it has every right and needs no closing.
@@ -299,6 +423,15 @@ fn set_dacl(handle: HANDLE, descriptor: &Descriptor) -> io::Result<()> {
     check(status)
 }
 
+/// Gives thread `id` of this process the thread DACL `descriptor` holds. A thread that has it
+/// already is left as it is ([`holds`]); the rest are written ([`write_thread`]).
+fn harden_thread(id: u32, descriptor: &Descriptor) -> io::Result<()> {
+    if holds(Object::Thread(id), descriptor) {
+        return Ok(());
+    }
+    write_thread(id, descriptor)
+}
+
 /// Sets the thread DACL on thread `id` of this process.
 ///
 /// A thread that ended since the snapshot is not a failure. A thread that refuses `WRITE_DAC` is
@@ -309,7 +442,7 @@ fn set_dacl(handle: HANDLE, descriptor: &Descriptor) -> io::Result<()> {
     unsafe_code,
     reason = "a thread is opened, its DACL set and its handle closed through Win32 calls"
 )]
-fn harden_thread(id: u32, descriptor: &Descriptor) -> io::Result<()> {
+fn write_thread(id: u32, descriptor: &Descriptor) -> io::Result<()> {
     // SAFETY: the call takes plain values.
     if id == unsafe { GetCurrentThreadId() } {
         // SAFETY: the pseudo handle of this thread has every right and needs no closing.
@@ -377,6 +510,62 @@ pub(crate) fn own_thread_ids() -> io::Result<Vec<u32>> {
             Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => return Ok(ids),
             Err(e) => return Err(e.into()),
         }
+    }
+}
+
+/// Whether `object` has the DACL that [`deny_user`] sets on it, or the error of the step that could
+/// not tell. For the trace of the tests, which prints what each step of a second call finds.
+#[cfg(any(test, feature = "test-fakes"))]
+pub(crate) fn holds_now(object: Object) -> io::Result<bool> {
+    compare(object, &Descriptor::new(object.target())?)
+}
+
+/// What [`deny_user`] does to this process when it does not look first: the write of the process
+/// DACL through the pseudo handle. For the trace of the tests.
+#[cfg(any(test, feature = "test-fakes"))]
+pub(crate) fn write_process() -> io::Result<()> {
+    set_dacl(current_process(), &Descriptor::new(Target::Process)?)
+}
+
+/// What [`deny_user`] does to thread `id` when it does not look first: [`write_thread`]. For the
+/// trace of the tests.
+#[cfg(any(test, feature = "test-fakes"))]
+pub(crate) fn rewrite_thread(id: u32) -> io::Result<()> {
+    write_thread(id, &Descriptor::new(Target::Thread)?)
+}
+
+/// The DACL of `object` in words, one entry each, joined by commas: `D` or `A` (deny or allow),
+/// the rights in hexadecimal, and who it is for (`user`, `system`, `owner-rights` or `other`, never
+/// a SID). Or `unreadable` and the error number. For the trace of the tests.
+#[cfg(any(test, feature = "test-fakes"))]
+pub(crate) fn dacl_words(object: Object) -> String {
+    match read_dacl(object) {
+        Ok(entries) => {
+            let user = win::token_user_sid().unwrap_or_default();
+            let words: Vec<String> = entries
+                .iter()
+                .map(|ace| {
+                    let kind = if ace.kind == dacl::DENIED { 'D' } else { 'A' };
+                    let sid = win::sid_to_string(PSID(ace.sid.as_ptr().cast_mut().cast()))
+                        .unwrap_or_default();
+                    let whose = if sid == user {
+                        "user"
+                    } else if sid == SYSTEM_SID {
+                        "system"
+                    } else if sid == OWNER_RIGHTS_SID {
+                        "owner-rights"
+                    } else {
+                        "other"
+                    };
+                    format!("{kind}:{:#010x}:{whose}", ace.mask)
+                })
+                .collect();
+            words.join(",")
+        }
+        Err(e) => match e.raw_os_error() {
+            Some(code) => format!("unreadable{code:#010x}"),
+            None => "unreadable-not-an-acl".to_owned(),
+        },
     }
 }
 
