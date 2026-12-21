@@ -5,7 +5,9 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use nika_host::{DEFAULT_CONN_IDLE, DEFAULT_HOLD_TIMEOUT};
+use nika_host::{DEFAULT_CONN_IDLE, DEFAULT_HOLD_TIMEOUT, Transport};
+#[cfg(feature = "test-fakes")]
+use nika_kernel::ids::ProjectKey;
 use nika_kernel::proto::{PROTO, Proto};
 
 /// How long the host stays up with no connection open.
@@ -27,6 +29,11 @@ pub(crate) struct Timing {
     pub(crate) conn_idle: Duration,
     /// How long the host keeps a permission request of an agent before it lets it go with `{}`.
     pub(crate) hold_timeout: Duration,
+    /// How Claude reaches the host with its hooks.
+    pub(crate) transport: Transport,
+    /// The projects a test gives the host, each with its key and its folder.
+    #[cfg(feature = "test-fakes")]
+    pub(crate) projects: Vec<(ProjectKey, PathBuf)>,
 }
 
 impl Default for Timing {
@@ -38,6 +45,9 @@ impl Default for Timing {
             app_exe: None,
             conn_idle: DEFAULT_CONN_IDLE,
             hold_timeout: DEFAULT_HOLD_TIMEOUT,
+            transport: Transport::H1,
+            #[cfg(feature = "test-fakes")]
+            projects: Vec::new(),
         }
     }
 }
@@ -101,6 +111,9 @@ mod tests {
             app_exe: None,
             conn_idle: Duration::from_secs(60),
             hold_timeout: Duration::from_secs(600),
+            transport: Transport::H1,
+            #[cfg(feature = "test-fakes")]
+            projects: Vec::new(),
         };
         assert_eq!(parse(&words(&["_host"])), Some(Command::Host(timing)));
     }

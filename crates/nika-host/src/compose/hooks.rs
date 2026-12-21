@@ -5,20 +5,22 @@
 //! waits on a host that has gone.
 
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use crate::HostError;
+use crate::features::agents::HookTargets;
 use crate::features::hooks::{
     ChannelIngress, H1Handle, H1Limits, H1Listener, H1Wiring, HookAuth, HookLog, HookRefusals,
     HookRouter, Parker,
 };
-use crate::features::sessions::{ClaudeRuntime, Sessions};
+use crate::features::sessions::{ClaudeRuntime, ExitObserver, HookTarget, Sessions};
 use crate::shared::clock::Clock;
 use crate::shared::log::{HostLog, LogEvent};
 use crate::shared::throttle::Throttle;
+use crate::{HostError, Transport};
 
 /// The most the exit waits for the parker thread to write the answers it still has. A bound, not a
 /// pause: the wait ends when the last answer is written.
@@ -26,6 +28,25 @@ const DRAIN: Duration = Duration::from_secs(3);
 
 /// How often the ticker lets go the holds that have run out.
 const TICK: Duration = Duration::from_secs(1);
+
+/// Where the hooks of the agents the host starts go: a value of the transport and the port, which
+/// the spawner asks with the path of the `nika` it found.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct HookWiring {
+    transport: Transport,
+    port: u16,
+}
+
+impl HookTargets for HookWiring {
+    fn target(&self, nika: &Path) -> HookTarget {
+        match self.transport {
+            Transport::H1 => HookTarget::Http { port: self.port },
+            Transport::H2 => HookTarget::Command {
+                nika: nika.to_path_buf(),
+            },
+        }
+    }
+}
 
 /// The listener and the router of a running host.
 pub(super) struct Hooks {
@@ -100,12 +121,23 @@ impl Hooks {
     }
 
     /// The port that hooks are posted to, `127.0.0.1:<port>`.
-    #[allow(
-        dead_code,
-        reason = "Task 6 builds the hook URLs of the agents it starts from it"
-    )]
     pub(super) fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Where the hooks of an agent go when the host uses `transport`: the listener's port for H1,
+    /// the host's own `nika` for H2. The value holds no reference to the listener, so the host
+    /// keeps the listener where it can close it.
+    pub(super) fn wiring(&self, transport: Transport) -> HookWiring {
+        HookWiring {
+            transport,
+            port: self.port(),
+        }
+    }
+
+    /// Told when an agent's process is gone: it lets go the agent's held permission request.
+    pub(super) fn exit(&self) -> Arc<dyn ExitObserver> {
+        Arc::clone(&self.router) as Arc<dyn ExitObserver>
     }
 
     /// Stops new hooks, lets go every hold with `{}` and waits for the answers to be written, for

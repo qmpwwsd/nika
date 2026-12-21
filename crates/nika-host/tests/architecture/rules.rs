@@ -53,6 +53,9 @@ const TEST_HOOK: &str = "test-config";
 /// The attribute that keeps a module out of a release build.
 const FAKES_GATE: &str = r#"#[cfg(feature = "test-fakes")]"#;
 
+/// The name of the modules that hold the adapters only a test build has.
+const FAKES_MODULE: &str = "fakes";
+
 /// The internal crates each crate may depend on (E1 overview, "Crates and their internal edges").
 const EDGES: [(&str, &[&str]); 8] = [
     ("nika-kernel", &[]),
@@ -467,7 +470,9 @@ fn crate_edges(root: &Path, crates: &[String]) -> Vec<Violation> {
 }
 
 /// The text of the test hook, comments included, only below a module declared behind
-/// [`FAKES_GATE`]: a release build then holds no trace of the hook.
+/// [`FAKES_GATE`]: a release build then holds no trace of the hook. And every `mod fakes;` stands
+/// behind the same gate, so the adapters that only a test build has are never compiled into a
+/// release build.
 fn test_fakes_only(root: &Path, sources: &[Source]) -> Vec<Violation> {
     let mut out = Vec::new();
     for source in sources.iter().filter(|s| !is_gated(root, sources, s)) {
@@ -476,6 +481,22 @@ fn test_fakes_only(root: &Path, sources: &[Source]) -> Vec<Violation> {
         for (n, _) in named.filter(|(_, line)| line.contains(TEST_HOOK)) {
             let detail = "the test hook outside a `test-fakes` module";
             out.push(violation(&source.file, n + 1, "test-fakes-only", detail));
+        }
+    }
+    out.extend(ungated_fakes_modules(root, sources));
+    out
+}
+
+/// Each `mod fakes;` that [`FAKES_GATE`] does not stand on.
+fn ungated_fakes_modules(root: &Path, sources: &[Source]) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for parent in sources {
+        let open = declarations_at(root, parent, FAKES_MODULE)
+            .into_iter()
+            .filter(|(_, gated)| !gated);
+        for (i, _) in open {
+            let detail = "a `fakes` module that is not behind the `test-fakes` gate";
+            out.push(violation(&parent.file, i + 1, "test-fakes-only", detail));
         }
     }
     out
@@ -497,6 +518,14 @@ fn is_gated(root: &Path, sources: &[Source], source: &Source) -> bool {
 
 /// One entry for each `mod name;` of `parent`: whether [`FAKES_GATE`] stands on it.
 fn declarations(root: &Path, parent: &Source, name: &str) -> Vec<bool> {
+    declarations_at(root, parent, name)
+        .into_iter()
+        .map(|(_, gated)| gated)
+        .collect()
+}
+
+/// [`declarations`] with the index (from 0) of the line that declares each module.
+fn declarations_at(root: &Path, parent: &Source, name: &str) -> Vec<(usize, bool)> {
     let text = fs::read_to_string(root.join(&parent.file)).unwrap_or_default();
     let raw: Vec<&str> = text.lines().map(str::trim).collect();
     let code: Vec<&str> = parent.code.lines().map(str::trim).collect();
@@ -505,9 +534,10 @@ fn declarations(root: &Path, parent: &Source, name: &str) -> Vec<bool> {
         .filter(|&i| declares(code[i], name))
         .map(|i| {
             let above = (0..i).rev().take_while(|&j| is_attribute(j));
-            std::iter::once(i)
+            let gated = std::iter::once(i)
                 .chain(above)
-                .any(|j| raw.get(j).is_some_and(|line| line.starts_with(FAKES_GATE)))
+                .any(|j| raw.get(j).is_some_and(|line| line.starts_with(FAKES_GATE)));
+            (i, gated)
         })
         .collect()
 }

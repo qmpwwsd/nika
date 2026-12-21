@@ -54,6 +54,9 @@ fn host(timing: Timing, check: SiblingExeCheck) -> Result<RunOutcome, HostError>
         app_exe: timing.app_exe.or_else(default_app_exe),
         conn_idle: timing.conn_idle,
         hold_timeout: timing.hold_timeout,
+        transport: timing.transport,
+        #[cfg(feature = "test-fakes")]
+        seed_projects: timing.projects,
     };
     run_host(config, Box::new(check))
 }

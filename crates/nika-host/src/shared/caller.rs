@@ -6,14 +6,18 @@ use nika_kernel::proto::CallerKind;
 
 /// The part an agent plays in its project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "E1.4's agent table is what names a role; until then only tests do"
-)]
 pub(crate) enum AgentRole {
     /// A project's main orchestrator.
+    #[allow(
+        dead_code,
+        reason = "`agent.spawn` starts plain agents only in E1; an orchestrator role is made by a later epic, and only tests make it yet"
+    )]
     Orchestrator,
     /// An orchestrator started by an orchestrator.
+    #[allow(
+        dead_code,
+        reason = "`agent.spawn` starts plain agents only in E1; an orchestrator role is made by a later epic, and only tests make it yet"
+    )]
     SubOrchestrator,
     /// An agent that does the work.
     Agent,

@@ -26,6 +26,10 @@ use crate::shared::caller::{AgentRole, Caller};
 use crate::shared::limiter::{CallerKey, RateLimiter};
 use crate::shared::pipeline::{ConnInfo, RequestCtx, Stage, StageResult, refusal};
 
+mod start;
+
+pub(crate) use start::{StartLog, StartPorts};
+
 /// The agents the host started, kept after they end so `status` can still list them.
 ///
 /// The table is shared behind an `Arc` by the pipeline, the hook router and the spawner. One lock
@@ -65,13 +69,9 @@ impl Sessions {
     }
 }
 
-/// What starting agents, hooks and the hook listener use: Task 6 inserts, sets the process and
-/// revokes, Task 7 applies the events, Task 8 looks hook tokens up and the identity stage asks
-/// for the roots.
-#[allow(
-    dead_code,
-    reason = "Tasks 6 to 8 of E1.4 call these methods; nothing outside the tests calls them yet"
-)]
+/// What starting agents, hooks and the hook listener use: the start road inserts, sets the process
+/// and revokes, the hook router applies the events, the hook listener looks hook tokens up and
+/// the identity stage asks for the roots.
 impl Sessions {
     /// Adds `record` to the table.
     ///
@@ -158,6 +158,9 @@ impl Sessions {
 
     /// Takes back both tokens of the agent `id`: from now on neither finds an agent. The agent
     /// keeps its row and its state.
+    ///
+    /// Revoking is a flag on the record, not a removal: in E1 an ended or failed agent stays in
+    /// the table, with its row and its (unusable) tokens, for as long as the host runs.
     pub(crate) fn revoke(&self, id: &AgentId) {
         if let Some(slot) = self.slots().iter_mut().find(|slot| slot.record.id == *id) {
             slot.revoked = true;
@@ -417,6 +420,9 @@ impl Stage for Caps {
 
 #[cfg(test)]
 mod runtime_tests;
+
+#[cfg(test)]
+mod start_tests;
 
 #[cfg(test)]
 mod table_tests;

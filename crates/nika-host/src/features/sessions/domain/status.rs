@@ -11,10 +11,6 @@ use nika_kernel::proto::AgentStatus;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StatusReason {
     /// The host has started the agent and no event has come yet.
-    #[allow(
-        dead_code,
-        reason = "only `AgentState::started` makes it, which Task 6 of E1.4 calls when it starts an agent"
-    )]
     Start,
     /// A hook of Claude moved it. The text is Claude's name for the event.
     Hook(&'static str),
@@ -42,10 +38,6 @@ impl StatusReason {
 /// The first seven come from Claude's hooks, which name the event they came from; `Exited` and
 /// `SpawnFailed` come from the agent's process and carry no hook name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "Task 7 of E1.4 makes the hook events and Task 6 the exit and the spawn error; only the tests make them yet"
-)]
 pub(crate) enum AgentEvent {
     /// The user, or an agent, sent a prompt (`UserPromptSubmit`).
     PromptSubmitted,
@@ -89,10 +81,6 @@ pub(crate) struct AgentState {
 
 impl AgentState {
     /// The state of an agent the host has just started: working, from `now_ms`.
-    #[allow(
-        dead_code,
-        reason = "Task 6 of E1.4 gives it to the record of each agent it starts"
-    )]
     pub(crate) const fn started(now_ms: u64) -> Self {
         Self {
             status: AgentStatus::Working,

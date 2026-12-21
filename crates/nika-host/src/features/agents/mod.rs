@@ -1,23 +1,20 @@
-//! The `agents` feature: what an agent is started with. Task 5 gives it the path to `nika` and the
-//! env; the spawn that uses them comes with Task 6.
-#![cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Task 6 starts the agents with these; until then only tests use them"
-    )
-)]
+//! The `agents` feature: starting an agent. It finds the project's folder, `claude`, the path to
+//! `nika` and the env, and hands the launch to the agent table's start road.
 
+mod api;
+mod app;
 mod domain;
 mod infra;
 
-#[allow(
-    unused_imports,
-    reason = "Task 6 names these from the spawn; until then nothing outside the feature does"
-)]
-pub(crate) use domain::{AgentBin, AgentBinPaths, AgentEnv, BinRefused, EnvRefused};
-#[allow(
-    unused_imports,
-    reason = "Task 6 names these from the spawn; until then nothing outside the feature does"
-)]
-pub(crate) use infra::env::{BaseListEnv, RunBinNika, agent_env};
+#[cfg(test)]
+pub(crate) use api::fake::{PROJECT, spawner_over, working_spawner};
+pub(crate) use api::register;
+pub(crate) use app::{AgentSpawner, SpawnPorts};
+#[cfg(test)]
+pub(crate) use domain::fake::{RecordingPty, live_pty};
+pub(crate) use domain::{ClaudeLocator, HookTargets, ProjectDirectory};
+pub(crate) use infra::env::{PathedEnv, RunBinNika};
+#[cfg(feature = "test-fakes")]
+pub(crate) use infra::fakes::{MemoryProjects, SiblingFakeClaude};
+#[cfg(any(test, not(feature = "test-fakes")))]
+pub(crate) use infra::none::{NoClaude, NoProjects};

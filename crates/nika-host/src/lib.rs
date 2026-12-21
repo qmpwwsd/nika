@@ -11,6 +11,8 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
+#[cfg(feature = "test-fakes")]
+use nika_kernel::ids::ProjectKey;
 use nika_kernel::proto::Proto;
 use nika_platform::channel::{Endpoint, Listener, ServerCheck};
 use nika_platform::paths::{Paths, PathsError};
@@ -49,9 +51,26 @@ pub struct HostConfig {
     /// How long a connection may send nothing before the host closes it, unless it is the
     /// verified app's. [`serve`] takes [`DEFAULT_CONN_IDLE`].
     pub conn_idle: Duration,
-    /// How long a held permission request waits before the host lets it go. [`serve`] takes
-    /// [`DEFAULT_HOLD_TIMEOUT`]; only tests give a shorter time.
+    /// How long a held permission request waits before the host lets it go: [`DEFAULT_HOLD_TIMEOUT`]
+    /// unless a test gives a shorter time. [`serve`] starts no hook listener, so it holds no
+    /// request and takes no such time.
     pub hold_timeout: Duration,
+    /// How the hooks of the agents the host starts reach it.
+    pub transport: Transport,
+    /// The projects the host knows, by key, with the folder of each. Only a build for tests has
+    /// this: the host of a release build knows no project yet.
+    #[cfg(feature = "test-fakes")]
+    pub seed_projects: Vec<(ProjectKey, PathBuf)>,
+}
+
+/// How the hooks of an agent reach the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Transport {
+    /// Over HTTP to the host's listener on the loopback (`H1`).
+    #[default]
+    H1,
+    /// Through a command that runs the host's own `nika` (`H2`).
+    H2,
 }
 
 /// The desktop app that belongs to this program: the real path of `nika-app` (`nika-app.exe` on

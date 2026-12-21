@@ -39,10 +39,6 @@ const OLDER_FILES: [&str; 2] = ["host.log.1", "host.log.2"];
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 /// What the host logs. Every field is an id, a number, an enum or constant text (S22).
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "E1.4 writes the events that no code writes yet")
-)]
 pub(crate) enum LogEvent {
     /// The host started.
     Started { version: &'static str, pid: u32 },

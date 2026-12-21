@@ -4,6 +4,7 @@
 //! one throttled log line, that the ticker lets the holds go, and that leaving lets go every hold.
 
 use std::io;
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -158,6 +159,57 @@ fn pos_a_stop_posted_to_the_listener_reaches_the_agent_table() {
         (AgentStatus::Waiting, "hook:Stop".to_owned())
     );
     assert_eq!(rig.log(), Vec::<String>::new());
+}
+
+#[test]
+fn pos_h1_gives_the_hook_url_of_the_bound_port_and_h2_the_command_of_the_trusted_nika() {
+    let rig = Rig::start();
+    let nika = if cfg!(windows) {
+        PathBuf::from(r"C:\trusted\nika.exe")
+    } else {
+        PathBuf::from("/trusted/nika")
+    };
+
+    let h1 = rig.hooks.wiring(Transport::H1).target(&nika);
+    let h2 = rig.hooks.wiring(Transport::H2).target(&nika);
+
+    assert_eq!(
+        h1,
+        HookTarget::Http {
+            port: rig.hooks.port()
+        }
+    );
+    assert_eq!(h2, HookTarget::Command { nika });
+}
+
+#[test]
+fn neg_h1_names_no_program_and_h2_names_no_port() {
+    let rig = Rig::start();
+    let one = PathBuf::from("/one/nika");
+    let other = PathBuf::from("/other/nika");
+
+    let h1_one = rig.hooks.wiring(Transport::H1).target(&one);
+    let h1_other = rig.hooks.wiring(Transport::H1).target(&other);
+
+    assert_eq!(h1_one, h1_other, "H1 does not depend on the program");
+    assert!(
+        !format!("{:?}", rig.hooks.wiring(Transport::H2).target(&one))
+            .contains(&rig.hooks.port().to_string()),
+        "H2 does not name the port"
+    );
+}
+
+#[test]
+fn pos_the_exit_observer_of_the_hooks_lets_go_the_hold_of_the_agent_that_ended() {
+    let rig = Rig::start();
+    rig.add_agent(1);
+    let mut held = rig.hold(1);
+
+    rig.hooks.exit().exited(&agent(1));
+
+    let reply = held.read_reply(WAIT);
+    assert_eq!(reply.status(), Some(200));
+    assert_eq!(reply.body(), EMPTY);
 }
 
 #[test]

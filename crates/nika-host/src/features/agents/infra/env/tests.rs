@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use nika_platform::trust::Untrusted;
 
-use super::{BaseListEnv, Platform, agent_env, agent_env_on, exe_folder_paths};
-use crate::features::agents::domain::{AgentEnv, BinRefused, EnvRefused};
+use super::{BaseListEnv, PathedEnv, Platform, agent_env, agent_env_on, exe_folder_paths};
+use crate::features::agents::domain::{AgentEnv, AgentEnvBuilder, BinRefused, EnvRefused};
 
 const ACCOUNT: &str = "agent-user";
 
@@ -388,6 +388,56 @@ fn path_entries(env: &[(OsString, OsString)]) -> Vec<PathBuf> {
         .find(|(name, _)| name == "PATH")
         .expect("the env has a PATH");
     std::env::split_paths(path).collect()
+}
+
+/// A host env this OS can start a process in.
+fn this_os_host() -> Vec<(OsString, OsString)> {
+    if cfg!(windows) {
+        pairs(&[("SystemRoot", "C:\\Windows"), ("PATH", "C:\\tool")])
+    } else {
+        pairs(&[("HOME", "/srv/home"), ("PATH", "/opt/tool/bin")])
+    }
+}
+
+#[test]
+fn pos_the_pathed_env_is_the_base_list_with_the_bin_folder_first_in_path() {
+    let base = || BaseListEnv::new(Platform::current(), &this_os_host(), None).unwrap();
+
+    let built = PathedEnv::new(base()).build(&bin_dir()).unwrap();
+
+    assert_eq!(path_entries(&built).first(), Some(&bin_dir()));
+    assert_eq!(built, agent_env(base().base(), &bin_dir()).unwrap());
+}
+
+#[test]
+fn neg_the_pathed_env_refuses_a_folder_that_cannot_be_a_path_entry() {
+    let base = BaseListEnv::new(Platform::current(), &this_os_host(), None).unwrap();
+
+    assert_eq!(
+        PathedEnv::new(base).build(Path::new("relative/bin")),
+        Err(EnvRefused::PathDir)
+    );
+}
+
+#[test]
+fn neg_a_pathed_env_whose_base_could_not_be_made_refuses_every_build() {
+    let env = PathedEnv {
+        base: Err(EnvRefused::NoSystemRoot),
+    };
+
+    assert_eq!(env.build(&bin_dir()), Err(EnvRefused::NoSystemRoot));
+}
+
+#[test]
+fn pos_the_pathed_env_of_this_process_puts_the_bin_folder_first_in_path() {
+    // A process without the names of the list (a Windows one with no `SystemRoot`) is refused, and
+    // that is the other test; any other has a list.
+    let env = PathedEnv::of_process();
+
+    match env.build(&bin_dir()) {
+        Ok(built) => assert_eq!(path_entries(&built).first(), Some(&bin_dir())),
+        Err(why) => assert_eq!(why, EnvRefused::NoSystemRoot),
+    }
 }
 
 #[test]

@@ -37,13 +37,6 @@ pub(crate) struct OsPeerIdentity {
 #[cfg(windows)]
 impl OsPeerIdentity {
     /// The registry this adapter asks, for whoever starts the agents to fill.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "E1.4 starts the agents and fills the registry; until then only tests do"
-        )
-    )]
     pub(crate) fn jobs(&self) -> Arc<JobRegistry> {
         Arc::clone(&self.jobs)
     }
@@ -187,7 +180,7 @@ fn with_host_job(chain: ChainResult, host_job: impl FnOnce() -> HostJob) -> Chai
 }
 
 /// The job each agent runs in, and the host's own. Whoever starts an agent puts its job here
-/// before the host knows the agent's root (E1.4's PTY adapter): a root with no job here leaves
+/// before the host knows the agent's root (the PTY adapter does): a root with no job here leaves
 /// every client unresolved.
 #[cfg(windows)]
 #[derive(Debug, Default)]
@@ -199,13 +192,6 @@ pub(crate) struct JobRegistry {
 #[cfg(windows)]
 impl JobRegistry {
     /// Records the job `agent` runs in.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "E1.4 records each agent it starts; until then only tests do"
-        )
-    )]
     pub(crate) fn insert(&self, agent: AgentId, job: Arc<JobHandle>) {
         self.agents
             .lock()

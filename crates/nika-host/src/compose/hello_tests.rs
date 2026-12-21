@@ -349,6 +349,86 @@ fn pos_args_are_checked_for_a_caller_the_caps_allow() {
     assert_eq!(outcome, conn.refusing(ErrorCode::Invalid));
 }
 
+/// What an `agent.spawn` of the spawner of these tests takes.
+fn spawn_args() -> Value {
+    json!({
+        "project": agents::PROJECT,
+        "name": "worker",
+        "model": "claude-haiku-5-5",
+        "brief": "say hello now",
+    })
+}
+
+/// A connection to a host with the real `agent.spawn`, over a table of its own and a terminal that
+/// starts nothing and counts what it was asked to start.
+fn spawning(
+    facts: PeerFacts,
+    known: OneAgent,
+) -> (Connection, Arc<Sessions>, Arc<agents::RecordingPty>) {
+    let sessions = Arc::new(Sessions::new());
+    let pty = agents::live_pty();
+    let spawner = Arc::new(agents::working_spawner(
+        Arc::clone(&sessions),
+        Arc::clone(&pty),
+    ));
+    let conn = Connection::with_ops(vec![facts], known, |table| {
+        agents::register(table, &spawner)
+    });
+    (conn, sessions, pty)
+}
+
+#[test]
+fn neg_agent_caller_cannot_spawn_in_e1() {
+    for role in [AgentRole::Agent, AgentRole::Orchestrator] {
+        let (mut conn, sessions, pty) = spawning(agent_facts(), OneAgent::of(role));
+        conn.welcomed("cli");
+
+        let outcome = conn.send(OpName::AgentSpawn, spawn_args());
+
+        assert_eq!(outcome, conn.refusing(ErrorCode::Forbidden), "{role:?}");
+        assert_eq!(pty.spawned(), 0, "{role:?}: nothing was started");
+        assert_eq!(sessions.agent_count(), 0, "{role:?}: nothing was recorded");
+    }
+}
+
+#[test]
+fn neg_agent_spawn_of_the_default_build_is_not_found_for_any_project_and_starts_nothing() {
+    // The projects and the `claude` of a build with no test fakes: each says there is none.
+    let sessions = Arc::new(Sessions::new());
+    let pty = agents::live_pty();
+    let spawner = Arc::new(agents::spawner_over(
+        Arc::clone(&sessions),
+        Arc::clone(&pty),
+        Arc::new(agents::NoProjects),
+        Arc::new(agents::NoClaude),
+    ));
+    let mut conn = Connection::with_ops(
+        vec![user_facts()],
+        OneAgent::of(AgentRole::Agent),
+        |table| agents::register(table, &spawner),
+    );
+    conn.welcomed("cli");
+
+    let outcome = conn.send(OpName::AgentSpawn, spawn_args());
+
+    assert_eq!(outcome, conn.refusing(ErrorCode::NotFound));
+    assert_eq!(pty.spawned(), 0, "nothing was started");
+    assert_eq!(sessions.agent_count(), 0, "nothing was recorded");
+}
+
+#[test]
+fn pos_a_user_caller_spawns_through_the_real_pipeline() {
+    // The other half of `neg_agent_caller_cannot_spawn_in_e1`: the same request is taken.
+    let (mut conn, sessions, pty) = spawning(user_facts(), OneAgent::of(AgentRole::Agent));
+    conn.welcomed("cli");
+
+    let data = conn.ok(OpName::AgentSpawn, spawn_args());
+
+    assert_eq!(data["name"], "worker");
+    assert_eq!(pty.spawned(), 1);
+    assert_eq!(sessions.agent_count(), 1);
+}
+
 #[test]
 fn pos_a_client_running_the_app_may_shut_down() {
     let app = PeerFacts {

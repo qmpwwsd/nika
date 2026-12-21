@@ -101,7 +101,7 @@ mod tests {
         HookToken::from_bytes([0x55; 32]).as_str().to_owned()
     }
 
-    /// A spec for the brief `brief`, with the hook token in its env as Task 6 puts it there.
+    /// A spec for the brief `brief`, with the hook token in its env as the start road puts it there.
     fn spec(hooks: HookTarget, brief: &str) -> LaunchSpec {
         LaunchSpec::builder()
             .claude(abs("claude"))
@@ -273,5 +273,25 @@ mod tests {
             assert_eq!(raw.event, event.as_str());
             assert_eq!(raw.body, body);
         }
+    }
+
+    #[test]
+    fn pos_the_start_road_puts_the_hook_token_in_the_variable_the_settings_expand() {
+        // The settings of a launch tell Claude to send the header `${NIKA_HOOK_TOKEN}`, and the
+        // start road is a layer that may not use `nika_claude`, so it names the variable itself:
+        // the two must stay the same name, or Claude sends an empty token and every hook is refused.
+        assert_eq!(
+            crate::features::sessions::domain::start::HOOK_TOKEN_ENV,
+            nika_claude::settings::HOOK_TOKEN_ENV
+        );
+    }
+
+    #[test]
+    fn neg_the_agent_token_is_not_the_variable_of_the_hook_settings() {
+        // The agent's own token must never be what Claude sends in a hook header.
+        assert_ne!(
+            crate::features::sessions::domain::start::AGENT_TOKEN_ENV,
+            nika_claude::settings::HOOK_TOKEN_ENV
+        );
     }
 }

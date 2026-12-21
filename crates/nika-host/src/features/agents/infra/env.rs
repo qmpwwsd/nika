@@ -22,7 +22,9 @@ use nika_platform::trust::Untrusted;
 use nika_platform::trust::trusted_chain;
 use nika_platform::user::Owner;
 
-use crate::features::agents::domain::{AgentBin, AgentBinPaths, AgentEnv, BinRefused, EnvRefused};
+use crate::features::agents::domain::{
+    AgentBin, AgentBinPaths, AgentEnv, AgentEnvBuilder, BinRefused, EnvRefused,
+};
 
 /// The folder below the run folder that holds the link, and the link's name.
 #[cfg(unix)]
@@ -207,6 +209,39 @@ impl BaseListEnv {
 impl AgentEnv for BaseListEnv {
     fn base(&self) -> Vec<(OsString, OsString)> {
         self.base.clone()
+    }
+}
+
+/// The env of an agent: a base list with the folder of `nika` first in its `PATH`
+/// ([`agent_env`]). When the base list could not be made, it holds why, and every build says so.
+#[derive(Debug, Clone)]
+pub(crate) struct PathedEnv {
+    base: Result<BaseListEnv, EnvRefused>,
+}
+
+impl PathedEnv {
+    /// The env that starts from `base`.
+    #[cfg(test)]
+    pub(crate) const fn new(base: BaseListEnv) -> Self {
+        Self { base: Ok(base) }
+    }
+
+    /// The env that starts from the list of this process's own env and account. A list that
+    /// cannot be made (a Windows env without `SystemRoot`) is kept as the refusal of every build,
+    /// so the host still runs and only the start of an agent fails.
+    pub(crate) fn of_process() -> Self {
+        Self {
+            base: BaseListEnv::from_process(),
+        }
+    }
+}
+
+impl AgentEnvBuilder for PathedEnv {
+    fn build(&self, path_dir: &Path) -> Result<Vec<(OsString, OsString)>, EnvRefused> {
+        match &self.base {
+            Ok(base) => agent_env(base.base(), path_dir),
+            Err(why) => Err(why.clone()),
+        }
     }
 }
 

@@ -83,7 +83,7 @@ pub(crate) trait PeerIdentity: Send + Sync {
     fn facts(&self, accepted: &AcceptedView, roots: &[AgentRoot]) -> PeerFacts;
 }
 
-/// What the rule needs to know of the agents the host started. E1.4's table implements it.
+/// What the rule needs to know of the agents the host started. The agent table implements it.
 pub(crate) trait AgentLookup: Send + Sync {
     /// The agent `token` belongs to, compared in constant time. A token that was revoked, as when
     /// its agent ended, belongs to none.
@@ -96,7 +96,8 @@ pub(crate) trait AgentLookup: Send + Sync {
     fn label(&self, id: AgentId) -> Option<(ProjectKey, AgentName)>;
 }
 
-/// The table of a host that starts no agent, which knows none: E1.4 puts its agent table here.
+/// The table of a host that starts no agent, which knows none. `serve` and the tests use it; the
+/// host that runs agents gives its own table.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NoAgents;
 

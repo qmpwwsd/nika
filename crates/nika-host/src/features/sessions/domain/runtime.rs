@@ -162,6 +162,20 @@ impl LaunchSpecBuilder {
         self
     }
 
+    /// One more variable of the env, after the ones given so far (an env that was never given
+    /// starts with this one). A variable of the same name that is there is replaced, so a name
+    /// stays once.
+    pub(crate) fn env_var(mut self, name: &str, value: &str) -> Self {
+        let env = self.env.get_or_insert_with(Vec::new);
+        let name = OsString::from(name);
+        let value = OsString::from(value);
+        match env.iter_mut().find(|(have, _)| *have == name) {
+            Some(slot) => slot.1 = value,
+            None => env.push((name, value)),
+        }
+        self
+    }
+
     /// The spec.
     ///
     /// # Errors
@@ -283,6 +297,38 @@ mod tests {
         assert_eq!(spec.brief.as_str(), "say hello");
         assert_eq!(spec.hooks, HookTarget::Http { port: 1111 });
         assert_eq!(spec.env, [(OsString::from("PATH"), OsString::from("/bin"))]);
+    }
+
+    #[test]
+    fn pos_env_var_adds_to_the_given_env_in_order_and_starts_one_when_none_was_given() {
+        let spec = full(HookTarget::Http { port: 1 })
+            .env_var("NIKA_AGENT_TOKEN", "aa")
+            .env_var("NIKA_HOOK_TOKEN", "bb")
+            .build()
+            .unwrap();
+        let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+        assert_eq!(
+            spec.env,
+            [
+                pair("PATH", "/bin"),
+                pair("NIKA_AGENT_TOKEN", "aa"),
+                pair("NIKA_HOOK_TOKEN", "bb")
+            ]
+        );
+        let alone = LaunchSpec::builder().env_var("A", "1");
+        assert_eq!(alone.env, Some(vec![pair("A", "1")]));
+    }
+
+    #[test]
+    fn neg_env_var_of_a_name_that_is_set_replaces_it_so_a_name_stays_once() {
+        let spec = full(HookTarget::Http { port: 1 })
+            .env_var("PATH", "/other")
+            .build()
+            .unwrap();
+        assert_eq!(
+            spec.env,
+            [(OsString::from("PATH"), OsString::from("/other"))]
+        );
     }
 
     #[test]
