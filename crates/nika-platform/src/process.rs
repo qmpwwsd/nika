@@ -191,5 +191,6 @@ fn close_on_exec_above_stdio(bound: libc::c_int) {
 mod command_line;
 #[cfg(test)]
 mod tests;
+// `testing::windows` starts a suspended host through it (S3, Task 13).
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
