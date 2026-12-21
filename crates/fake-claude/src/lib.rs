@@ -18,8 +18,8 @@ mod testing;
 mod tests;
 
 use std::ffi::OsString;
-use std::io::{self, BufRead, Write};
-use std::path::Path;
+use std::io::{self, BufRead};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde_json::Value;
@@ -68,12 +68,14 @@ pub fn run() -> ExitCode {
     let cwd = match std::env::current_dir() {
         Ok(cwd) => cwd,
         Err(error) => {
-            complain(format_args!("no working folder: {error}"));
+            // With no folder there is no record to keep; only stderr can say why.
+            let mut out = Report::new(PathBuf::new(), io::sink(), io::stderr());
+            out.complain(&format!("no working folder: {error}"));
             return ExitCode::from(RECORD_FAILED);
         }
     };
     let env = |name: &str| std::env::var(name).ok();
-    let mut out = Report::new(cwd.join(OUT_FILE));
+    let mut out = Report::new(cwd.join(OUT_FILE), io::stdout(), io::stderr());
     let mut clock = RealClock::start();
     let stdin = io::stdin();
     let code = run_args(
@@ -100,7 +102,7 @@ pub(crate) fn run_args<H: Hooks>(
     let given = match args::parse(argv) {
         Ok(parsed) => parsed,
         Err(why) => {
-            complain(why);
+            out.complain(why);
             return USAGE;
         }
     };
@@ -118,13 +120,8 @@ pub(crate) fn run_args<H: Hooks>(
     match run.play(&plan) {
         Ok(code) => code,
         Err(error) => {
-            complain(format_args!("cannot write the record: {error}"));
+            out.complain(&format!("cannot write the record: {error}"));
             RECORD_FAILED
         }
     }
-}
-
-/// Says why the program stops, on stderr.
-fn complain(why: impl std::fmt::Display) {
-    let _ = writeln!(io::stderr(), "fake-claude: {why}");
 }

@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::hooks::Hooks;
 use crate::scenario::Clock;
-use crate::testing::{SESSION, TempDir, argv, full};
+use crate::testing::{Echo, Lines, SESSION, TempDir, argv, full};
 use crate::{OUT_FILE, brief_line, canary, run_args};
 
 /// The folder that the bodies name.
@@ -65,6 +66,7 @@ struct Played {
     posted: Vec<(String, Value)>,
     waits: Vec<u64>,
     lines: Vec<String>,
+    errors: Vec<String>,
 }
 
 impl Played {
@@ -88,21 +90,22 @@ fn play_argv(args: &[OsString], input: &str, reply: fn(&str) -> Option<Value>) -
         posted: Rc::clone(&posted),
         reply,
     };
-    let (mut clock, mut lines) = (Waits::default(), Vec::new());
+    let (mut clock, mut out) = (Waits::default(), Lines::default());
     let code = run_args(
         args,
         Path::new(CWD),
         &mut input.as_bytes(),
         |_settings| recorder,
         &mut clock,
-        &mut lines,
+        &mut out,
     );
     let posted = posted.borrow().clone();
     Played {
         code,
         posted,
         waits: clock.0,
-        lines,
+        lines: out.lines,
+        errors: out.errors,
     }
 }
 
@@ -294,7 +297,7 @@ fn neg_other_lines_and_bytes_do_not_end_the_session() {
     // A line that is not UTF-8 is read as text, not as the end of the input.
     let mut bytes = b"\xff\xfe\n".to_vec();
     bytes.extend_from_slice(b"/exit\n");
-    let (mut clock, mut lines) = (Waits::default(), Vec::new());
+    let (mut clock, mut out) = (Waits::default(), Lines::default());
     let posted = Posted::default();
     let recorder = Recorder {
         posted: Rc::clone(&posted),
@@ -306,7 +309,7 @@ fn neg_other_lines_and_bytes_do_not_end_the_session() {
         &mut bytes.as_slice(),
         |_| recorder,
         &mut clock,
-        &mut lines,
+        &mut out,
     );
     assert_eq!(code, 0);
     assert_eq!(posted.borrow().last().unwrap().0, "SessionEnd");
@@ -340,11 +343,16 @@ fn neg_unknown_flag_exits_2() {
     args.insert(0, OsString::from("--permission-mode"));
     let played = play_argv(&args, "/exit\n", empty);
     assert_eq!(played.code, 2);
-    // Nothing was posted or recorded.
+    // Nothing was posted or recorded; the one thing said is why.
     assert_eq!(played.events(), Vec::<&str>::new());
     assert_eq!(played.lines, Vec::<String>::new());
-    assert_eq!(play_argv(&argv(&[]), "", empty).code, 2);
-    assert_eq!(play_argv(&argv(&["--help"]), "", empty).code, 2);
+    assert_eq!(played.errors, ["unknown argument"]);
+    let none = play_argv(&argv(&[]), "", empty);
+    assert_eq!(none.code, 2);
+    assert_eq!(none.errors, ["no `--` and brief"]);
+    let help = play_argv(&argv(&["--help"]), "", empty);
+    assert_eq!(help.code, 2);
+    assert_eq!(help.errors, ["unknown argument"]);
 }
 
 #[test]
@@ -363,7 +371,8 @@ fn pos_out_file_records_each_posted_event_and_its_reply() {
         posted: Rc::clone(&posted),
         reply: answers,
     };
-    let mut report = crate::out::Report::new(file.clone());
+    let echo = Echo::default();
+    let mut report = crate::out::Report::new(file.clone(), echo.clone(), io::sink());
     let code = run_args(
         &full("{}", "say hello"),
         Path::new(CWD),
@@ -374,14 +383,14 @@ fn pos_out_file_records_each_posted_event_and_its_reply() {
     );
     assert_eq!(code, 0);
     // One line per fact, with the reply as one line of compact JSON, or `failed`.
-    assert_eq!(
-        fs::read_to_string(&file).unwrap(),
-        "posted UserPromptSubmit {}\n\
-         posted PreToolUse {}\n\
-         posted PostToolUse failed\n\
-         posted Stop {\"a\":[1,{\"b\":\"line\\nbreak\"}]}\n\
-         posted SessionEnd {}\n"
-    );
+    let lines = "posted UserPromptSubmit {}\n\
+                 posted PreToolUse {}\n\
+                 posted PostToolUse failed\n\
+                 posted Stop {\"a\":[1,{\"b\":\"line\\nbreak\"}]}\n\
+                 posted SessionEnd {}\n";
+    assert_eq!(fs::read_to_string(&file).unwrap(), lines);
+    // The same lines are on stdout.
+    assert_eq!(echo.text(), lines);
 }
 
 #[test]
@@ -391,7 +400,7 @@ fn pos_out_file_holds_the_brief_line_and_the_permission_reply() {
     }
     let dir = TempDir::new();
     let file = dir.path().join(OUT_FILE);
-    let mut report = crate::out::Report::new(file.clone());
+    let mut report = crate::out::Report::new(file.clone(), io::sink(), io::sink());
     let recorder = Recorder {
         posted: Posted::default(),
         reply: allow,
@@ -414,7 +423,7 @@ fn pos_out_file_holds_the_brief_line_and_the_permission_reply() {
         "{text}"
     );
     // Another brief's run appends to the same file.
-    let mut report = crate::out::Report::new(file.clone());
+    let mut report = crate::out::Report::new(file.clone(), io::sink(), io::sink());
     let recorder = Recorder {
         posted: Posted::default(),
         reply: empty,
@@ -443,7 +452,12 @@ fn pos_out_file_holds_the_brief_line_and_the_permission_reply() {
 #[test]
 fn neg_a_record_that_cannot_be_written_stops_the_run_with_1() {
     let dir = TempDir::new();
-    let mut report = crate::out::Report::new(dir.path().join("no folder").join(OUT_FILE));
+    let (echo, errors) = (Echo::default(), Echo::default());
+    let mut report = crate::out::Report::new(
+        dir.path().join("no folder").join(OUT_FILE),
+        echo.clone(),
+        errors.clone(),
+    );
     let recorder = Recorder {
         posted: Posted::default(),
         reply: empty,
@@ -457,6 +471,14 @@ fn neg_a_record_that_cannot_be_written_stops_the_run_with_1() {
         &mut report,
     );
     assert_eq!(code, 1);
+    // Nothing reached stdout, and stderr says why, once, in one line.
+    assert_eq!(echo.text(), "");
+    let said = errors.text();
+    assert!(
+        said.starts_with("fake-claude: cannot write the record: "),
+        "{said}"
+    );
+    assert_eq!(said.matches('\n').count(), 1, "{said}");
 }
 
 #[test]

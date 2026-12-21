@@ -37,7 +37,7 @@ private_intra_doc_links = "deny"
 
 [workspace.dependencies]
 fake-claude = { path = "crates/fake-claude" }
-getrandom ={ version = "=0.4.4", features = ["std"] }
+getrandom = { version = "=0.4.4", features = ["std"] }
 libc = "=0.2.191"
 nika-host = { path = "crates/nika-host" }
 nika-kernel = { path = "crates/nika-kernel" }
