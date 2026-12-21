@@ -224,12 +224,34 @@ fn holder(stop: &Path) -> std::process::Child {
 // ---------------------------------------------------------------------------------------------
 // What the tests share.
 
+/// What a child needs in its environment to start at all, and what every test child that does not
+/// test its own environment is given: on Windows `SystemRoot` (from this test's own environment;
+/// a process with no environment cannot be started there), on Unix `SHELL`, which the library
+/// always sets and keeps a value it is given for.
+#[cfg(windows)]
+#[allow(
+    clippy::unwrap_used,
+    reason = "a test helper: the test's own environment has SystemRoot on Windows"
+)]
+fn base_env() -> Vec<(String, String)> {
+    vec![(
+        "SystemRoot".to_owned(),
+        std::env::var("SystemRoot").unwrap(),
+    )]
+}
+
+/// What a child needs in its environment to start at all (see the Windows one).
+#[cfg(unix)]
+fn base_env() -> Vec<(String, String)> {
+    vec![("SHELL".to_owned(), "/bin/sh".to_owned())]
+}
+
 /// The command that runs the helper `helper` of this binary with `extra` as its own arguments.
 #[allow(
     clippy::unwrap_used,
     reason = "a test helper: a test binary always knows its own path"
 )]
-fn command(helper: &str, extra: &[&str], env: &[(&str, &str)], cwd: &Path) -> PtyCommand {
+fn command(helper: &str, extra: &[&str], env: &[(String, String)], cwd: &Path) -> PtyCommand {
     let mut args: Vec<OsString> = ["--ignored", "--exact", helper, "--nocapture"]
         .into_iter()
         .map(OsString::from)
@@ -246,13 +268,17 @@ fn command(helper: &str, extra: &[&str], env: &[(&str, &str)], cwd: &Path) -> Pt
     }
 }
 
-/// Starts the helper `helper` with nothing but `extra` in `cwd`.
+/// Starts the helper `helper` with nothing but `extra` in `cwd`, and the base environment.
 #[allow(
     clippy::unwrap_used,
     reason = "a test helper: a child that does not start fails the test"
 )]
 fn start(helper: &str, extra: &[&str], cwd: &Path) -> PtyChild {
-    spawn_pty(&command(helper, extra, &[], cwd), PtySize::default()).unwrap()
+    spawn_pty(
+        &command(helper, extra, &base_env(), cwd),
+        PtySize::default(),
+    )
+    .unwrap()
 }
 
 /// What the thread that reads a terminal sends: bytes, and once, why it reads no more.
@@ -288,12 +314,43 @@ struct Drain {
     ended: Ended,
     /// The files whose presence a failure message tells.
     files: Vec<PathBuf>,
+    /// Holds the reading thread back while it exists (see [`Drain::start_held`]).
+    gate: Option<mpsc::Sender<()>>,
 }
 
 impl Drain {
-    fn start(mut reader: Box<dyn Read + Send>) -> Self {
+    fn start(reader: Box<dyn Read + Send>) -> Self {
+        Self::begin(reader, None)
+    }
+
+    /// A drain whose thread reads nothing of the child's output until [`Drain::release`]. On
+    /// Windows `ConPTY` lets the child run only once the reader has answered its cursor query,
+    /// which it does as it reads: the thread reads up to that query first, and holds back after it.
+    fn start_held(reader: Box<dyn Read + Send>) -> Self {
+        let (gate, held) = mpsc::channel();
+        let mut drain = Self::begin(reader, Some(held));
+        drain.gate = Some(gate);
+        drain
+    }
+
+    /// Lets a held thread read on.
+    fn release(&mut self) {
+        self.gate = None;
+    }
+
+    fn begin(mut reader: Box<dyn Read + Send>, held: Option<Receiver<()>>) -> Self {
         let (tx, chunks) = mpsc::channel();
         thread::spawn(move || {
+            if let Some(held) = held {
+                #[cfg(windows)]
+                {
+                    if !read_up_to_query(reader.as_mut(), &tx) {
+                        return;
+                    }
+                }
+                // Returns when the gate is released, or dropped with it.
+                let _ = held.recv();
+            }
             let mut buf = [0_u8; 4096];
             let why = loop {
                 match reader.read(&mut buf) {
@@ -314,6 +371,7 @@ impl Drain {
             closed: None,
             ended: Ended::NotSeen,
             files: Vec::new(),
+            gate: None,
         }
     }
 
@@ -399,6 +457,31 @@ impl Drain {
             files.join(", ")
         )
     }
+}
+
+/// Reads from `reader` until the terminal's cursor query has gone by, sending what it reads to `tx`
+/// (Windows). `false` when the terminal ended or failed first; its end is sent then.
+#[cfg(windows)]
+fn read_up_to_query(reader: &mut dyn Read, tx: &mpsc::Sender<Chunk>) -> bool {
+    const QUERY: &[u8] = b"\x1b[6n";
+    let mut seen = Vec::new();
+    let mut buf = [0_u8; 4096];
+    while !seen.windows(QUERY.len()).any(|window| window == QUERY) {
+        let why = match reader.read(&mut buf) {
+            Ok(read) if read > 0 => {
+                seen.extend_from_slice(&buf[..read]);
+                if tx.send(Chunk::Data(buf[..read].to_vec())).is_err() {
+                    return false;
+                }
+                continue;
+            }
+            Ok(_) => "the terminal ended".to_owned(),
+            Err(error) => format!("a read of the terminal failed: {error}"),
+        };
+        let _ = tx.send(Chunk::End(why));
+        return false;
+    }
+    true
 }
 
 /// How a wait for a child ended: the child, back from the thread, and what the wait said.
@@ -537,28 +620,14 @@ fn pos_child_sees_exactly_the_given_args_env_and_cwd() {
     fs::create_dir(&work).unwrap();
     let report = temp.path().join("report.txt");
     let extra = [report.to_str().unwrap(), "two words", "ünï \"quoted\""];
-    let mut env: Vec<(String, String)> = vec![
-        ("NIKA_PTY_ONE".to_owned(), "1".to_owned()),
-        ("NIKA_PTY_TWO".to_owned(), "a b = c ünï".to_owned()),
-    ];
-    // A Windows process started with no environment at all may fail to load its libraries, so the
-    // test gives `SystemRoot` as one of its names, the way the peer tests do; the child must see
-    // these names and no other. Only CI shows whether the OS adds any.
-    #[cfg(windows)]
-    env.push((
-        "SystemRoot".to_owned(),
-        std::env::var("SystemRoot").unwrap(),
-    ));
-    // On Unix the library always sets `SHELL` and keeps a value it is given, so the host's agent
-    // environment gives it, and the child then sees exactly the given pairs.
-    #[cfg(unix)]
-    env.push(("SHELL".to_owned(), "/bin/sh".to_owned()));
+    // The base environment (`SystemRoot` on Windows, `SHELL` on Unix) is one of the names the
+    // child is given, and the child must see these names and no other. Only CI shows whether
+    // Windows adds any.
+    let mut env: Vec<(String, String)> = base_env();
+    env.push(("NIKA_PTY_ONE".to_owned(), "1".to_owned()));
+    env.push(("NIKA_PTY_TWO".to_owned(), "a b = c ünï".to_owned()));
     env.sort();
-    let given: Vec<(&str, &str)> = env
-        .iter()
-        .map(|(name, value)| (name.as_str(), value.as_str()))
-        .collect();
-    let cmd = command("pty_child_report", &extra, &given, &work);
+    let cmd = command("pty_child_report", &extra, &env, &work);
     let mut child = spawn_pty(&cmd, PtySize::default()).unwrap();
     let mut drain = Drain::start(child.take_reader()).watching(&report);
 
@@ -613,13 +682,15 @@ fn pos_output_is_readable_after_a_fast_exit() {
     let mut child = start("pty_child_output", &[done.to_str().unwrap()], temp.path());
     let reader = child.take_reader();
 
-    // The child has printed and is ending before anything reads (macOS even keeps it from
-    // ending until its output is read, so the exit itself is waited for after the read): what it
-    // printed must still be there.
+    // The child has printed and is ending before anything reads of its output (macOS even keeps
+    // it from ending until its output is read, so the exit itself is waited for after the read):
+    // what it printed must still be there. On Windows the reader must read the cursor query
+    // first, or `ConPTY` does not let the child run: the held drain does that and nothing more.
+    let mut drain = Drain::start_held(reader).watching(&done);
     let appeared = file_appears(&done);
-    let mut drain = Drain::start(reader).watching(&done);
+    drain.release();
     if !appeared {
-        // Only now is anything read, so the failure can tell what the terminal holds.
+        // Only now is the rest read, so the failure can tell what the terminal holds.
         fail(
             child,
             &mut drain,
@@ -693,13 +764,37 @@ fn pos_pid_and_start_name_the_running_child() {
 #[test]
 fn neg_missing_program_is_a_spawn_error() {
     let temp = TempDir::new().unwrap();
-    let mut cmd = command("pty_child_hold", &[], &[], temp.path());
+    let mut cmd = command("pty_child_hold", &[], &base_env(), temp.path());
     cmd.program = temp.path().join("no-such-program");
 
     assert!(matches!(
         spawn_pty(&cmd, PtySize::default()),
         Err(PtyError::Spawn(_))
     ));
+}
+
+#[test]
+fn neg_an_empty_environment_is_refused() {
+    let temp = TempDir::new().unwrap();
+    let report = temp.path().join("report.txt");
+    // A real helper that would write its file if it ran: Windows cannot start a program with no
+    // environment (CreateProcessW fails with "the parameter is incorrect"), and on Unix the
+    // library would add `SHELL` behind the host's back, so the host refuses on every OS.
+    let cmd = command(
+        "pty_child_report",
+        &[report.to_str().unwrap()],
+        &[],
+        temp.path(),
+    );
+
+    match spawn_pty(&cmd, PtySize::default()) {
+        Err(PtyError::Spawn(why)) => assert!(why.contains("environment"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        !report.exists(),
+        "a program with no environment was started"
+    );
 }
 
 #[test]
@@ -718,7 +813,7 @@ fn neg_a_relative_program_is_refused() {
         let mut cmd = command(
             "pty_child_report",
             &[report.to_str().unwrap()],
-            &[],
+            &base_env(),
             temp.path(),
         );
         cmd.program = program.clone();
@@ -751,7 +846,7 @@ fn neg_a_working_folder_that_is_not_a_folder_is_refused() {
     fs::write(&file, "").unwrap();
     // The library would start the child in the home folder instead; the host must not.
     for cwd in [temp.path().join("missing"), file] {
-        let cmd = command("pty_child_hold", &[], &[], &cwd);
+        let cmd = command("pty_child_hold", &[], &base_env(), &cwd);
         assert!(
             matches!(spawn_pty(&cmd, PtySize::default()), Err(PtyError::Cwd)),
             "{cwd:?}"
