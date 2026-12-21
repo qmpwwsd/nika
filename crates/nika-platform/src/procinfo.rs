@@ -22,6 +22,7 @@ pub use nika_kernel::proc::ProcStart;
 mod linux;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
+mod pin;
 #[cfg(windows)]
 mod windows;
 
@@ -29,6 +30,7 @@ mod windows;
 use self::linux as sys;
 #[cfg(target_os = "macos")]
 use self::macos as sys;
+pub use self::pin::PinnedPeer;
 #[cfg(windows)]
 use self::windows as sys;
 #[cfg(windows)]

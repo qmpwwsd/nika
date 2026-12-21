@@ -32,7 +32,7 @@ const PATH_UNITS: usize = 32_768;
 
 /// What an OS error of a process call says about the process. `OpenProcess` answers
 /// `ERROR_INVALID_PARAMETER` for an id that names no process.
-fn error_of(e: &::windows::core::Error) -> ProcError {
+pub(super) fn error_of(e: &::windows::core::Error) -> ProcError {
     if e.code() == ERROR_INVALID_PARAMETER.to_hresult() {
         ProcError::Gone
     } else if e.code() == ERROR_ACCESS_DENIED.to_hresult() {
@@ -79,13 +79,12 @@ fn open_running(pid: u32) -> Result<Owned<HANDLE>, ProcError> {
     }
 }
 
-/// See [`crate::procinfo::start_time`].
+/// When the process `handle` is for was created. `handle` needs the query right.
 #[allow(
     unsafe_code,
     reason = "GetProcessTimes fills four caller-owned FILETIME values"
 )]
-pub(super) fn start_time(pid: u32) -> Result<ProcStart, ProcError> {
-    let handle = open_running(pid)?;
+pub(super) fn start_of_handle(handle: HANDLE) -> Result<ProcStart, ProcError> {
     let mut created = FILETIME::default();
     let mut exited = FILETIME::default();
     let mut kernel = FILETIME::default();
@@ -94,7 +93,7 @@ pub(super) fn start_time(pid: u32) -> Result<ProcStart, ProcError> {
     // pointers are live for the call.
     unsafe {
         GetProcessTimes(
-            *handle,
+            handle,
             &raw mut created,
             &raw mut exited,
             &raw mut kernel,
@@ -105,20 +104,20 @@ pub(super) fn start_time(pid: u32) -> Result<ProcStart, ProcError> {
     Ok(ProcStart(filetime_to_u64(created)))
 }
 
-/// See [`crate::procinfo::executable`].
+/// The real path of the program the process `handle` is for runs. `handle` needs the query
+/// right.
 #[allow(
     unsafe_code,
     reason = "QueryFullProcessImageNameW fills a caller-owned UTF-16 buffer"
 )]
-pub(super) fn executable(pid: u32) -> Result<PathBuf, ProcError> {
-    let handle = open_running(pid)?;
+pub(super) fn executable_of_handle(handle: HANDLE) -> Result<PathBuf, ProcError> {
     let mut buf = vec![0_u16; PATH_UNITS];
     let mut len = u32::try_from(buf.len()).map_err(|_| ProcError::Unreadable)?;
     // SAFETY: the handle is valid and was opened with the query right; `buf` is writable for
     // `len` UTF-16 units, and `len` is a live in/out pointer.
     unsafe {
         QueryFullProcessImageNameW(
-            *handle,
+            handle,
             PROCESS_NAME_WIN32,
             PWSTR(buf.as_mut_ptr()),
             &raw mut len,
@@ -128,6 +127,18 @@ pub(super) fn executable(pid: u32) -> Result<PathBuf, ProcError> {
     let written = buf.get(..len as usize).ok_or(ProcError::Unreadable)?;
     // A path that does not resolve is a deleted program, not a missing process.
     std::fs::canonicalize(OsString::from_wide(written)).map_err(|_| ProcError::Unreadable)
+}
+
+/// See [`crate::procinfo::start_time`].
+pub(super) fn start_time(pid: u32) -> Result<ProcStart, ProcError> {
+    let handle = open_running(pid)?;
+    start_of_handle(*handle)
+}
+
+/// See [`crate::procinfo::executable`].
+pub(super) fn executable(pid: u32) -> Result<PathBuf, ProcError> {
+    let handle = open_running(pid)?;
+    executable_of_handle(*handle)
 }
 
 /// See [`crate::procinfo::clock_now`]. std reads the precise system time, on the clock of a
