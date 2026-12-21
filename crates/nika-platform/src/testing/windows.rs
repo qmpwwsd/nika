@@ -11,6 +11,8 @@
 //!   says what still works. The upgrade is built for this and for nothing else.
 //! - [`trace_second_pass`] hardens its own process, then says what each step of a second
 //!   `harden_host` finds, step by step and thread by thread.
+//! - [`harden_beside_foreign_thread`] hardens its own process while one of its threads has a DACL
+//!   that `harden_host` did not set, and says what `harden_host` answered.
 
 use std::ffi::c_void;
 use std::io::{self, Read, Write};
@@ -57,7 +59,7 @@ use ::windows::core::{Owned, PCWSTR, PWSTR};
 
 use crate::hardening::windows::{
     Object, dacl_words, holds_now, own_thread_ids, restrict_new_threads, rewrite_thread,
-    write_process,
+    set_foreign_thread_dacl, want_words, write_process,
 };
 use crate::hardening::{HardeningError, HardeningPolicy, harden_host};
 use crate::process::windows::{Started, start_suspended};
@@ -340,6 +342,25 @@ impl EarlyHost {
     pub fn thread_id(&self) -> u32 {
         self.thread_id
     }
+
+    /// What the DACLs of this host say next to the DACL `harden_host` would set, as `key=word`
+    /// fields of one line with no spaces inside a value (the words are those of
+    /// [`trace_second_pass`]): `process-held`, `thread-held`, `process-dacl` and `thread-dacl`.
+    /// A host started with the descriptor of the start path should read `yes` twice: that is what
+    /// the first `harden_host` of a real host meets, and it is then not written again. It measures
+    /// and never fails.
+    #[must_use]
+    pub fn dacl_trace(&self) -> String {
+        let process = Object::Process(self.pid);
+        let thread = Object::Thread(self.thread_id);
+        [
+            format!("process-held={}", held_word(&holds_now(process))),
+            format!("thread-held={}", held_word(&holds_now(thread))),
+            format!("process-dacl={}", dacl_words(process)),
+            format!("thread-dacl={}", dacl_words(thread)),
+        ]
+        .join(" ")
+    }
 }
 
 impl Drop for EarlyHost {
@@ -527,27 +548,31 @@ pub fn measure_token_default_dacl(full: bool) -> String {
 /// Hardens this process with `harden_host`, then says what each step of a second call finds, as
 /// one line of `key=word` fields with no spaces inside a value:
 ///
-/// - `first` and `second`: the answer of the first and of the second `harden_host`: `ok`,
-///   `denied` or `error0x…`;
+/// - `harden-before` and `harden-after`: the answer of a `harden_host` at the start of the trace
+///   and one at its end: `ok`, `denied` or `error0x…`. In a helper that started with a failed
+///   policy (`holder-failed`) the first is a later call than the one that failed;
 /// - `threads`: how many threads this process has after the first call;
-/// - `process-dacl`: the DACL of the process, one entry each, joined by commas: `D` (deny) or `A`
-///   (allow), the rights in hexadecimal, and for whom (`user`, `system`, `owner-rights` or
-///   `other`, never a SID);
+/// - `process-want` and `thread-want`: the DACL `harden_host` sets, for a process and for a
+///   thread, one entry each, joined by semicolons: `D` (deny) or `A` (allow), the rights in
+///   hexadecimal, for whom (`user`, `system`, `owner-rights` or `other`, never a SID) and the
+///   entry's flags as `flags0x..`. A DACL the kernel gives back with a flag other than
+///   `flags0x00` is another DACL than the one `harden_host` sets;
+/// - `process-dacl`: the DACL the process has, in the same words;
 /// - `process-held`: `yes` when the process has the DACL `harden_host` sets, `no`, or
 ///   `unreadable0x…`;
 /// - `process-write`: the answer of the write of that DACL through the pseudo handle;
 /// - `t<id>` for each thread (`t<id>*` for the calling one): `held` as for the process, `wd`,
 ///   `rc` and `ctx`, the answers of opening it for `WRITE_DAC | READ_CONTROL`, for `READ_CONTROL`
-///   and for `THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME`, and `write`, the answer of the write
-///   of its DACL;
-/// - `thread-dacl`: the DACL of the calling thread.
+///   and for `THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME`, `write`, the answer of the write of
+///   its DACL, and, when `held` is not `yes`, `dacl`, the DACL the thread has.
 ///
 /// It measures and never fails. Call it only in a helper process that no other test shares, on a
 /// thread that is not the first one, as the host's tests do.
 #[must_use]
 pub fn trace_second_pass() -> String {
-    let mut fields = vec![format!("first={}", hardening_word(one_pass()))];
+    let mut fields = vec![format!("harden-before={}", hardening_word(one_pass()))];
     let me = current_thread_id();
+    let pid = std::process::id();
     let ids = own_thread_ids().unwrap_or_else(|e| {
         fields.push(format!(
             "threads-error{:#010x}",
@@ -556,29 +581,117 @@ pub fn trace_second_pass() -> String {
         Vec::new()
     });
     fields.push(format!("threads={}", ids.len()));
-    fields.push(format!("process-dacl={}", dacl_words(Object::Process)));
+    fields.push(format!("process-want={}", want_words(Object::Process(pid))));
+    fields.push(format!("thread-want={}", want_words(Object::Thread(me))));
+    fields.push(format!("process-dacl={}", dacl_words(Object::Process(pid))));
     fields.push(format!(
         "process-held={}",
-        held_word(&holds_now(Object::Process))
+        held_word(&holds_now(Object::Process(pid)))
     ));
     fields.push(format!("process-write={}", word_of(write_process())));
+    fields.extend(ids.into_iter().map(|id| thread_field(id, me)));
+    fields.push(format!("harden-after={}", hardening_word(one_pass())));
+    fields.join(" ")
+}
+
+/// Hardens this process with `harden_host` while one of its threads has a DACL that is not the one
+/// `harden_host` sets, and answers with one word: what `harden_host` said (`ok`, `denied`,
+/// `error0x…` or `unsupported`).
+///
+/// The thread is made here and sets its own DACL. With `refuse_rewrite` that DACL refuses
+/// `WRITE_DAC` and `THREAD_SET_CONTEXT` and grants `THREAD_SUSPEND_RESUME`, so nothing about the
+/// thread shows that this process hardened it, and `harden_host` must not pass it; without it the
+/// DACL can be rewritten, and `harden_host` does. A word that is none of those says the setup did
+/// not hold: `privilege-error0x…`, `spawn-error0x…`, `no-thread`, `setup-error0x…`,
+/// `setup-held-…` (the thread has the DACL `harden_host` sets, or it could not be read),
+/// `not-refusing` (the thread opens for `WRITE_DAC` when it must not), `not-rewritten`
+/// (`harden_host` said `ok` and the thread still has another DACL) and `second-pass-…` (for the
+/// thread that can be rewritten: a second `harden_host` in this process, which has no debug
+/// privilege, did not say `ok`, so a thread that was hardened was not found to be).
+///
+/// This **hardens the calling process** for good and removes its debug privilege. Call it only in
+/// a helper process that no other test shares.
+#[must_use]
+pub fn harden_beside_foreign_thread(refuse_rewrite: bool) -> String {
+    // A token with the debug privilege opens any thread whatever its DACL says, which would make
+    // the thread below writable.
+    if let Err(word) = ready() {
+        return word;
+    }
+    let (made_tx, made_rx) = mpsc::channel();
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let spawned = thread::Builder::new().spawn(move || {
+        let made =
+            set_foreign_thread_dacl(refuse_rewrite).map_err(|e| e.raw_os_error().unwrap_or(0));
+        let _ = made_tx.send((current_thread_id(), made));
+        // Held until the sender is dropped.
+        let _ = stop_rx.recv();
+    });
+    let thread = match spawned {
+        Ok(thread) => thread,
+        Err(e) => return format!("spawn-error{:#010x}", e.raw_os_error().unwrap_or(0)),
+    };
+    let word = match made_rx.recv() {
+        Ok((id, Ok(()))) => harden_with_thread(id, refuse_rewrite),
+        Ok((_, Err(code))) => format!("setup-error{code:#010x}"),
+        Err(_) => "no-thread".to_owned(),
+    };
+    drop(stop_tx);
+    let _ = thread.join();
+    word
+}
+
+/// The second half of [`harden_beside_foreign_thread`], once thread `id` has its own DACL.
+fn harden_with_thread(id: u32, refuse_rewrite: bool) -> String {
+    let object = Object::Thread(id);
+    let held = holds_now(object);
+    if !matches!(held, Ok(false)) {
+        return format!("setup-held-{}", held_word(&held));
+    }
+    let set_dac = THREAD_ACCESS_RIGHTS(WRITE_DAC.0 | READ_CONTROL.0);
+    if refuse_rewrite && open_thread(set_dac, id) != "denied" {
+        return "not-refusing".to_owned();
+    }
+    let word = hardening_word(one_pass());
+    if !refuse_rewrite && word == "ok" {
+        if !matches!(holds_now(object), Ok(true)) {
+            return "not-rewritten".to_owned();
+        }
+        // Every thread is hardened now, and this process has no debug privilege (`ready()`), so a
+        // second call reads each DACL as an unprivileged host does and must find all of them.
+        let second = hardening_word(one_pass());
+        if second != "ok" {
+            return format!("second-pass-{second}");
+        }
+    }
+    word
+}
+
+/// The field of [`trace_second_pass`] for thread `id`, `me` being the calling thread. What the
+/// thread has and what it answers to an open come before the write, which may change it.
+fn thread_field(id: u32, me: u32) -> String {
+    let object = Object::Thread(id);
+    let held = holds_now(object);
+    let has = if matches!(held, Ok(true)) {
+        String::new()
+    } else {
+        format!(",dacl:{}", dacl_words(object))
+    };
     let set_dac = THREAD_ACCESS_RIGHTS(WRITE_DAC.0 | READ_CONTROL.0);
     let read = THREAD_ACCESS_RIGHTS(READ_CONTROL.0);
     let context = THREAD_ACCESS_RIGHTS(THREAD_SET_CONTEXT.0 | THREAD_SUSPEND_RESUME.0);
-    for id in ids {
-        let mark = if id == me { "*" } else { "" };
-        fields.push(format!(
-            "t{id}{mark}=held:{},wd:{},rc:{},ctx:{},write:{}",
-            held_word(&holds_now(Object::Thread(id))),
-            open_thread(set_dac, id),
-            open_thread(read, id),
-            open_thread(context, id),
-            word_of(rewrite_thread(id)),
-        ));
-    }
-    fields.push(format!("thread-dacl={}", dacl_words(Object::Thread(me))));
-    fields.push(format!("second={}", hardening_word(one_pass())));
-    fields.join(" ")
+    let opens = format!(
+        "wd:{},rc:{},ctx:{}",
+        open_thread(set_dac, id),
+        open_thread(read, id),
+        open_thread(context, id)
+    );
+    let mark = if id == me { "*" } else { "" };
+    format!(
+        "t{id}{mark}=held:{},{opens},write:{}{has}",
+        held_word(&held),
+        word_of(rewrite_thread(id))
+    )
 }
 
 /// One call of `harden_host` with the policy of Windows.
