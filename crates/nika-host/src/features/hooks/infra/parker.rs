@@ -16,8 +16,10 @@ use crate::features::hooks::domain::{HookReply, ReplySink};
 /// How long a worker waits for the router's answer before it parks the call.
 const REPLY_WAIT: Duration = Duration::from_millis(50);
 
-/// How often the parker thread looks at the calls it keeps.
-const POLL: Duration = Duration::from_millis(50);
+/// How often the parker thread looks at the calls it keeps. Short enough that a released hold is
+/// answered well inside 100 ms on a loaded machine, long enough that a few parked calls cost
+/// next to nothing.
+const POLL: Duration = Duration::from_millis(10);
 
 /// A call that waits for its answer: the transport's way to write it, and the router's way to send
 /// it.
@@ -51,8 +53,9 @@ impl Parker {
     ///
     /// The caller waits up to 50 ms for the answer and writes it itself when it comes. When it does
     /// not (a held call), the pair is parked and the caller is free again; the parker thread
-    /// writes the answer later, at most 50 ms after the router sent it. A call whose router end
-    /// was dropped with no answer is answered [`HookReply::Empty`], so nothing waits for ever.
+    /// writes the answer later, within one poll (10 ms) of the router sending it. A call whose
+    /// router end was dropped with no answer is answered [`HookReply::Empty`], so nothing waits for
+    /// ever.
     pub(crate) fn answer(&self, sink: Box<dyn ReplySink>, answer: Receiver<HookReply>) {
         match answer.recv_timeout(REPLY_WAIT) {
             Ok(reply) => sink.send(reply),
