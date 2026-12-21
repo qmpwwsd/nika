@@ -6,41 +6,212 @@
 //! and `rate` counts it for the caller.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use nika_kernel::error::ErrorCode;
-use nika_kernel::ids::{AgentName, AgentToken, ProjectKey};
+use nika_kernel::error::{ConflictReason, ErrorCode};
+use nika_kernel::ids::{AgentId, AgentName, AgentToken, ProjectKey};
 use nika_kernel::ops::OpName;
+use nika_kernel::proc::ProcStart;
 use nika_kernel::proto::{AgentRow, ClientKind, HelloArgs};
 use serde_json::from_value;
 
+use crate::features::sessions::domain::agent::AgentRecord;
 use crate::features::sessions::domain::caps;
 use crate::features::sessions::domain::identity::{
     AcceptedView, AgentLookup, AgentRoot, IdentityError, PeerIdentity, resolve_caller,
 };
-use crate::shared::caller::Caller;
+use crate::features::sessions::domain::status::{AgentEvent, AgentState, next_state};
+use crate::shared::caller::{AgentRole, Caller};
 use crate::shared::limiter::{CallerKey, RateLimiter};
 use crate::shared::pipeline::{ConnInfo, RequestCtx, Stage, StageResult, refusal};
 
-/// The agents the host knows. The table is empty until E1.4 starts agents.
+/// The agents the host started, kept after they end so `status` can still list them.
+///
+/// The table is shared behind an `Arc` by the pipeline, the hook router and the spawner. One lock
+/// guards it, and no method holds the lock while it calls out of the table.
+///
+/// A token finds an agent only while the agent is live and its tokens were not taken back with
+/// [`revoke`](Self::revoke): an agent that ended has no token that works, whether or not anyone
+/// revoked it.
 pub(crate) struct Sessions {
-    table: Vec<AgentRow>,
+    slots: Mutex<Vec<Slot>>,
+}
+
+/// An agent of the table, and whether its tokens were taken back.
+struct Slot {
+    record: AgentRecord,
+    revoked: bool,
+}
+
+impl Slot {
+    /// Whether the tokens still prove the agent: it runs and they were not taken back.
+    const fn trusts_tokens(&self) -> bool {
+        self.record.is_live() && !self.revoked
+    }
 }
 
 impl Sessions {
     /// A host that knows no agent.
     pub(crate) const fn new() -> Self {
-        Self { table: Vec::new() }
+        Self {
+            slots: Mutex::new(Vec::new()),
+        }
     }
 
-    /// The agents `caller` may see. E1.4 narrows this by who is asking.
-    pub(crate) fn rows(&self, _caller: &Caller) -> Vec<AgentRow> {
-        self.table.clone()
+    fn slots(&self) -> MutexGuard<'_, Vec<Slot>> {
+        // A panic of another thread leaves the table whole: no method stops half way.
+        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What starting agents, hooks and the hook listener use: Task 6 inserts, sets the process and
+/// revokes, Task 7 applies the events, Task 8 looks hook tokens up and the identity stage asks
+/// for the roots.
+#[allow(
+    dead_code,
+    reason = "Tasks 6 to 8 of E1.4 call these methods; nothing outside the tests calls them yet"
+)]
+impl Sessions {
+    /// Adds `record` to the table.
+    ///
+    /// # Errors
+    ///
+    /// [`ConflictReason::NameTaken`] when a live agent of the same project has the same name, and
+    /// when the table knows the id already, which would be a mistake of the caller.
+    pub(crate) fn insert(&self, record: AgentRecord) -> Result<(), ConflictReason> {
+        let mut slots = self.slots();
+        let taken = slots.iter().any(|slot| {
+            let known = &slot.record;
+            known.id == record.id
+                || (known.is_live() && known.project == record.project && known.name == record.name)
+        });
+        if taken {
+            return Err(ConflictReason::NameTaken);
+        }
+        slots.push(Slot {
+            record,
+            revoked: false,
+        });
+        Ok(())
     }
 
-    /// How many agents the host runs.
+    /// Lets `event` happen to the agent `id` at `now_ms` and gives its new state; `None` when the
+    /// table does not know the agent. `hook` is Claude's name for the event, when a hook brought
+    /// it (see [`next_state`]).
+    pub(crate) fn apply(
+        &self,
+        id: &AgentId,
+        event: AgentEvent,
+        hook: Option<&'static str>,
+        now_ms: u64,
+    ) -> Option<AgentState> {
+        let mut slots = self.slots();
+        let record = &mut slots.iter_mut().find(|slot| slot.record.id == *id)?.record;
+        record.state = next_state(&record.state, &event, hook, now_ms);
+        Some(record.state.clone())
+    }
+
+    /// Notes the root process of the agent `id`, once the host has started it. `false` when the
+    /// table does not know the agent.
+    pub(crate) fn set_process(&self, id: &AgentId, pid: u32, start: ProcStart) -> bool {
+        let mut slots = self.slots();
+        let Some(slot) = slots.iter_mut().find(|slot| slot.record.id == *id) else {
+            return false;
+        };
+        slot.record.process = Some((pid, start));
+        true
+    }
+
+    /// Takes back both tokens of the agent `id`: from now on neither finds an agent. The agent
+    /// keeps its row and its state.
+    pub(crate) fn revoke(&self, id: &AgentId) {
+        if let Some(slot) = self.slots().iter_mut().find(|slot| slot.record.id == *id) {
+            slot.revoked = true;
+        }
+    }
+
+    /// The agent whose hook token is `token`, compared in constant time.
+    pub(crate) fn by_hook_token(&self, token: &str) -> Option<AgentId> {
+        self.find_by_token(|record| record.hook_token.ct_eq(token))
+    }
+
+    /// The root processes of the live agents that have one.
+    pub(crate) fn roots(&self) -> Vec<AgentRoot> {
+        let slots = self.slots();
+        slots
+            .iter()
+            .filter(|slot| slot.record.is_live())
+            .filter_map(|slot| {
+                let (pid, start) = slot.record.process?;
+                Some(AgentRoot {
+                    id: slot.record.id.clone(),
+                    pid,
+                    start,
+                })
+            })
+            .collect()
+    }
+}
+
+impl Sessions {
+    /// The agent among those whose tokens still count for which `matches` holds.
+    ///
+    /// Every such agent is compared, also after a match, so the time does not tell which agent
+    /// the token belongs to, or whether it belongs to one.
+    fn find_by_token(&self, matches: impl Fn(&AgentRecord) -> bool) -> Option<AgentId> {
+        let slots = self.slots();
+        let mut found = None;
+        for slot in slots.iter().filter(|slot| slot.trusts_tokens()) {
+            if matches(&slot.record) {
+                found = Some(slot.record.id.clone());
+            }
+        }
+        found
+    }
+
+    /// The agents `caller` may see, ended and failed ones included: the user and the app see all
+    /// of them, an agent only itself, and an outside agent or a hook none.
+    pub(crate) fn rows(&self, caller: &Caller) -> Vec<AgentRow> {
+        let slots = self.slots();
+        let records = slots.iter().map(|slot| &slot.record);
+        match caller {
+            Caller::User | Caller::VerifiedApp => records.map(AgentRecord::row).collect(),
+            Caller::Agent { id, .. } => records
+                .filter(|record| record.id == *id)
+                .map(AgentRecord::row)
+                .collect(),
+            Caller::Hook { .. } | Caller::OutsideAgent => Vec::new(),
+        }
+    }
+
+    /// How many agents run: those that are Working or Waiting.
     pub(crate) fn agent_count(&self) -> u32 {
-        u32::try_from(self.table.len()).unwrap_or(u32::MAX)
+        let live = self
+            .slots()
+            .iter()
+            .filter(|slot| slot.record.is_live())
+            .count();
+        u32::try_from(live).unwrap_or(u32::MAX)
+    }
+}
+
+impl AgentLookup for Sessions {
+    fn by_token(&self, token: &str) -> Option<AgentId> {
+        self.find_by_token(|record| record.agent_token.ct_eq(token))
+    }
+
+    fn role(&self, id: AgentId) -> Option<AgentRole> {
+        let slots = self.slots();
+        slots
+            .iter()
+            .find(|slot| slot.record.id == id)
+            .map(|slot| slot.record.role)
+    }
+
+    fn label(&self, id: AgentId) -> Option<(ProjectKey, AgentName)> {
+        let slots = self.slots();
+        let record = &slots.iter().find(|slot| slot.record.id == id)?.record;
+        Some((record.project.clone(), record.name.clone()))
     }
 }
 
@@ -209,6 +380,9 @@ impl Stage for Caps {
         }
     }
 }
+
+#[cfg(test)]
+mod table_tests;
 
 #[cfg(test)]
 mod tests {

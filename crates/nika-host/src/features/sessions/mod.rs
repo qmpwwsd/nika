@@ -11,9 +11,19 @@ mod infra;
 pub(crate) use crate::shared::caller::AgentRole;
 pub(crate) use crate::shared::caller::Caller;
 pub(crate) use app::{Caps, Identity, Rate, Sessions};
+#[allow(
+    unused_imports,
+    reason = "Tasks 6 and 7 of E1.4 build the records and the events from the spawner and the hook router"
+)]
+pub(crate) use domain::agent::AgentRecord;
 pub(crate) use domain::identity::NoAgents;
 #[cfg(test)]
 pub(crate) use domain::identity::{AgentLookup, ChainResult, PeerFacts};
+#[allow(
+    unused_imports,
+    reason = "Tasks 6 and 7 of E1.4 build the records and the events from the spawner and the hook router"
+)]
+pub(crate) use domain::status::{AgentEvent, AgentState, StatusReason};
 #[cfg(test)]
 pub(crate) use infra::fake::FakePeerIdentity;
 pub(crate) use infra::peer::OsPeerIdentity;
