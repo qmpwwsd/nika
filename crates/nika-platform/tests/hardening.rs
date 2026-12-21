@@ -8,6 +8,12 @@
 //!
 //! The Linux test checks the owner's pick L2: H stays dumpable and Yama stops the descendant. The
 //! Linux and Windows tests run only on those systems (CI).
+//!
+//! The Windows tests write one line for each probe straight to the stdout handle (which the test
+//! runner does not capture, so a passing run shows it too): `probe <name> <right> granted|refused`.
+//! `granted` is an `ok` answer of the prober and `refused` an `access denied`; any other answer is
+//! written as `unreadable`, with a `note` line that holds it, and fails the test. For the pipe
+//! measures of the token's default DACL `granted` means that the pipe still works.
 
 use nika_platform::channel::{ServerCheck, SiblingExeCheck, connect_checked};
 #[cfg(not(windows))]
@@ -18,6 +24,8 @@ use nika_platform::testing::TempDir;
 use nika_platform::user::current_owner;
 
 use harness::Helper;
+#[cfg(windows)]
+use harness::{check, check_host, check_process, check_thread, report};
 
 /// Entry point of the helper processes. A plain test run has no role and returns at once.
 #[test]
@@ -141,6 +149,221 @@ fn pos_hardened_host_exe_is_still_readable() {
     assert_eq!(exe, Ok(own_exe_realpath().unwrap()));
 }
 
+/// The rights the descriptor adds to the six of `DENIED_RIGHTS`: suspend and resume (R2), and
+/// `WRITE_DAC` and `WRITE_OWNER`, which the owner's implicit rights and the user's entry would
+/// otherwise leave (R4).
+#[cfg(windows)]
+const ADDED_RIGHTS: [&str; 3] = ["suspend-resume", "write-dac", "write-owner"];
+
+/// What a client of the host reads it with (S10): the host must stay open for these.
+#[cfg(windows)]
+const KEPT_RIGHTS: [&str; 2] = ["query-limited", "synchronize"];
+
+/// The rights on a thread of the host that a same-user process must not get (R3).
+#[cfg(windows)]
+const DENIED_THREAD_RIGHTS: [&str; 3] = [
+    "thread-set-context",
+    "thread-suspend-resume",
+    "thread-write-dac",
+];
+
+/// Every right of the host's process that must be refused.
+#[cfg(windows)]
+fn all_denied() -> Vec<&'static str> {
+    DENIED_RIGHTS.into_iter().chain(ADDED_RIGHTS).collect()
+}
+
+/// Item 4: a handle opened before `harden_host` runs. The host is started suspended through the
+/// descriptor of the start path (a test-only start that is never resumed), so not one instruction
+/// of it has run when the prober asks.
+#[cfg(windows)]
+#[test]
+fn neg_early_handle_before_hardening_is_refused() {
+    use nika_platform::testing::windows::EarlyHost;
+
+    // The control: the same start with no descriptor leaves every right open, so a refusal below
+    // comes from the descriptor.
+    let open = EarlyHost::start(false).unwrap();
+    check_process("early-no-descriptor", open.pid(), &all_denied(), "ok");
+    let thread = (open.pid(), open.thread_id());
+    check_thread("early-no-descriptor", thread, &DENIED_THREAD_RIGHTS, "ok");
+    drop(open);
+
+    let early = EarlyHost::start(true).unwrap();
+    check_process("early", early.pid(), &all_denied(), "denied");
+    check_process("early", early.pid(), &KEPT_RIGHTS, "ok");
+    let thread = (early.pid(), early.thread_id());
+    check_thread("early", thread, &DENIED_THREAD_RIGHTS, "denied");
+    check_thread("early", thread, &["thread-query-limited"], "ok");
+}
+
+/// R4: the owner's implicit `READ_CONTROL | WRITE_DAC` is what lets a program of the user rewrite
+/// the DACL, so an OWNER RIGHTS entry that grants the two query and wait rights only takes it away.
+#[cfg(windows)]
+#[test]
+fn neg_write_dac_is_refused() {
+    let mut open = Helper::holder("none", &[]);
+    check_host("no-policy", &mut open, &["write-dac"], "ok");
+
+    let mut host = Helper::holder("dacl", &[]);
+    check_host("host", &mut host, &["write-dac"], "denied");
+    // Measured only: the user's entry grants `READ_CONTROL`, so the DACL can still be read.
+    report("host", "read-control", &host.probe("read-control"));
+}
+
+/// R2: no suspending the host, and no debugger attached to it. The control attaches to a host with
+/// no policy and lets go again at once.
+#[cfg(windows)]
+#[test]
+fn neg_suspend_resume_and_debug_attach_are_refused() {
+    let rights = ["suspend-resume", "all-access", "debug-attach"];
+    let mut open = Helper::holder("none", &[]);
+    check_host("no-policy", &mut open, &rights, "ok");
+
+    let mut host = Helper::holder("dacl", &[]);
+    check_host("host", &mut host, &rights, "denied");
+}
+
+/// R3, the threads of the host. A thread that existed when `harden_host` ran has its own DACL set
+/// by it. A thread made later takes the token's default DACL, which this build does not set (see
+/// `spike_token_default_dacl_for_new_threads`), so its answer is measured and not asserted. The
+/// initial thread of a started host is in `neg_early_handle_before_hardening_is_refused`.
+#[cfg(windows)]
+#[test]
+fn neg_thread_set_context_and_suspend_are_refused() {
+    let mut open = Helper::holder("none", &[]);
+    for class in ["existing", "new"] {
+        let name = format!("no-policy-{class}");
+        for right in DENIED_THREAD_RIGHTS {
+            check(&name, right, &open.probe_thread(right, class), "ok");
+        }
+    }
+
+    let mut host = Helper::holder("dacl", &[]);
+    for right in DENIED_THREAD_RIGHTS {
+        check(
+            "host-existing",
+            right,
+            &host.probe_thread(right, "existing"),
+            "denied",
+        );
+    }
+    let kept = host.probe_thread("thread-query-limited", "existing");
+    check("host-existing", "thread-query-limited", &kept, "ok");
+    for right in DENIED_THREAD_RIGHTS {
+        report("host-new", right, &host.probe_thread(right, "new"));
+    }
+}
+
+/// `PROCESS_CREATE_PROCESS` is what a child needs to name the host as its parent, and
+/// `WRITE_OWNER` is what makes the user the owner of what it owns.
+#[cfg(windows)]
+#[test]
+fn neg_create_process_and_write_owner_are_refused() {
+    let rights = ["create-process", "write-owner"];
+    let mut open = Helper::holder("none", &[]);
+    check_host("no-policy", &mut open, &rights, "ok");
+
+    let mut host = Helper::holder("dacl", &[]);
+    check_host("host", &mut host, &rights, "denied");
+}
+
+/// Every upgrade keeps what a client of the host reads it with (S10): its start time, its program
+/// and whether it still runs (`PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE`), and the sibling
+/// check that connects to it.
+#[cfg(windows)]
+#[test]
+fn pos_client_live_host_check_still_reads_the_host() {
+    let temp = TempDir::new().unwrap();
+    let endpoint = harness::endpoint_in(&temp);
+    let mut host = Helper::holder("dacl", &[]);
+    host.listen(&endpoint);
+    check_host("host", &mut host, &KEPT_RIGHTS, "ok");
+    // Measured only: no client step reads the DACL.
+    report("host", "read-control", &host.probe("read-control"));
+
+    let start = start_time(host.pid).unwrap();
+    let exe = own_exe_realpath().unwrap();
+    assert_eq!(
+        nika_platform::procinfo::executable(host.pid),
+        Ok(exe.clone())
+    );
+    let check = SiblingExeCheck::new(exe);
+    assert_eq!(check.is_live_host(host.pid, start), Ok(true));
+    let me = current_owner().unwrap();
+    drop(connect_checked(&endpoint, &me, &check).unwrap());
+}
+
+/// `harden_host` runs again in a host that already has the descriptor from its start (the real
+/// host gets it at creation and from `harden_host`), so a second call must change nothing.
+#[cfg(windows)]
+#[test]
+fn pos_hardening_twice_gives_the_same_host() {
+    let mut host = Helper::holder("dacl-twice", &[]);
+    check_host("twice", &mut host, &all_denied(), "denied");
+    check_host("twice", &mut host, &KEPT_RIGHTS, "ok");
+    for right in DENIED_THREAD_RIGHTS {
+        check(
+            "twice-existing",
+            right,
+            &host.probe_thread(right, "existing"),
+            "denied",
+        );
+    }
+}
+
+/// Measures the token's default DACL as the way to protect threads made after `harden_host`: a
+/// helper process (not a host) sets it, and then makes a thread, a pipe, a named pipe and a child.
+/// The default DACL is what every object made without a descriptor gets, in the host and in every
+/// agent, which copies the token. A deny of a thread right is a deny of another right on a pipe
+/// (`THREAD_SUSPEND_RESUME` is `FILE_WRITE_DATA`), so the pipe lines are the ones to read: for them
+/// `granted` means that the pipe still works. Never fails: it measures.
+#[cfg(windows)]
+#[test]
+fn spike_token_default_dacl_for_new_threads() {
+    for variant in ["narrow", "full"] {
+        let name = format!("token-default-{variant}");
+        let answer = Helper::run_role(&format!("token-default:{variant}"));
+        for field in answer.split(' ') {
+            match field.split_once('=') {
+                Some((right, word)) => report(&name, right, word),
+                None => harness::note(&name, field),
+            }
+        }
+    }
+}
+
+/// R5, measured and not asserted: a child of an agent starts a process with
+/// `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` naming a process outside the agent's job. `granted`
+/// below means that the new process is not in the job, which is an identity residual for ADR 0023
+/// (E6 S16 owns the fix).
+#[cfg(windows)]
+#[test]
+fn spike_parent_attribute_moves_a_child_out_of_its_job() {
+    use nika_platform::procinfo::{JobHandle, ProcessHandle};
+
+    let name = "parent-attribute";
+    let job = JobHandle::create().unwrap();
+    let mut agent = Helper::spawn(&format!("parent-attr:{}", std::process::id()), &[]);
+    assert_eq!(agent.line(), "READY");
+    if let Err(e) = job.assign(&agent.process_handle()) {
+        harness::note(name, &format!("the agent could not be put in a job: {e}"));
+        return;
+    }
+    agent.send("go");
+    let answer = agent.line();
+    let child = answer
+        .strip_prefix("RESULT ")
+        .and_then(|pid| pid.parse::<u32>().ok());
+    let Some(child) = child.and_then(|pid| ProcessHandle::open(pid).ok()) else {
+        harness::note(name, &format!("no child to ask about: {answer}"));
+        return;
+    };
+    let inside = job.contains(&child).unwrap();
+    report(name, "escape-job", if inside { "denied" } else { "ok" });
+    agent.send("done");
+}
+
 #[cfg(test)]
 mod harness {
     use std::io::{self, BufRead, BufReader, Write};
@@ -216,7 +439,8 @@ mod harness {
             host
         }
 
-        fn spawn(role: &str, env: &[(&str, &str)]) -> Self {
+        /// Starts the helper `role` and does not read anything from it.
+        pub(crate) fn spawn(role: &str, env: &[(&str, &str)]) -> Self {
             let exe = std::env::current_exe().unwrap();
             let mut command = Command::new(exe);
             command.args(["--exact", "hardening_child", "--nocapture"]);
@@ -255,10 +479,37 @@ mod harness {
         }
 
         /// The next answer line; a closed pipe or a timeout is a failure, never an answer.
-        fn line(&self) -> String {
+        pub(crate) fn line(&self) -> String {
             self.lines
                 .recv_timeout(WAIT)
                 .unwrap_or_else(|e| panic!("no line from a helper: {e}"))
+        }
+
+        /// Writes one line to the helper's stdin.
+        #[cfg(windows)]
+        pub(crate) fn send(&mut self, command: &str) {
+            let stdin = self.stdin.as_mut().unwrap();
+            writeln!(stdin, "{command}").unwrap();
+            stdin.flush().unwrap();
+        }
+
+        /// The answer of the helper `role` that answers once: the text after `RESULT `.
+        #[cfg(windows)]
+        pub(crate) fn run_role(role: &str) -> String {
+            let helper = Self::spawn(role, &[]);
+            let line = helper.line();
+            let Some(result) = line.strip_prefix("RESULT ") else {
+                panic!("unreadable answer: {line}");
+            };
+            result.to_owned()
+        }
+
+        /// A second handle to the helper's process, which a job accepts.
+        #[cfg(windows)]
+        pub(crate) fn process_handle(&self) -> nika_platform::procinfo::ProcessHandle {
+            use std::os::windows::io::AsHandle;
+
+            nika_platform::procinfo::ProcessHandle::duplicate(self.child.as_handle()).unwrap()
         }
 
         /// Sends `command` to H and gives its `RESULT`.
@@ -287,6 +538,13 @@ mod harness {
         pub(crate) fn probe(&mut self, id: &str) -> String {
             self.ask(&format!("probe {id}"))
         }
+
+        /// What a child of H finds with the thread probe `id` on the threads of `class`:
+        /// `existing` (every thread H had when it announced itself) or `new` (one made after).
+        #[cfg(windows)]
+        pub(crate) fn probe_thread(&mut self, id: &str, class: &str) -> String {
+            self.ask(&format!("probe-thread {id} {class}"))
+        }
     }
 
     impl Drop for Helper {
@@ -308,19 +566,54 @@ mod harness {
                 "RESULT {}",
                 probes::run(id, pid.parse().unwrap(), fd.parse().unwrap())
             )),
+            #[cfg(windows)]
+            ["token-default", variant] => say(&format!(
+                "RESULT {}",
+                nika_platform::testing::windows::measure_token_default_dacl(*variant == "full")
+            )),
+            #[cfg(windows)]
+            ["parent-attr", outside] => parent_attr_main(outside.parse().unwrap()),
             _ => panic!("unknown role {role}"),
+        }
+    }
+
+    /// The agent of the parent-attribute spike: told to go, it starts a child that names a process
+    /// outside its job as its parent, says the child's pid and ends the child when told to.
+    #[cfg(windows)]
+    fn parent_attr_main(outside: u32) {
+        use nika_platform::testing::windows::ParentChild;
+
+        say("READY");
+        let mut lines = io::stdin().lock().lines();
+        let _go = lines.next();
+        match ParentChild::start(outside) {
+            Ok(child) => {
+                say(&format!("RESULT {}", child.pid()));
+                let _done = lines.next();
+            }
+            Err(e) => say(&format!("RESULT error{:?}", e.raw_os_error())),
+        }
+    }
+
+    /// Applies the policy `policy` to this process, as H does before it announces itself.
+    fn apply_policy(policy: &str) {
+        let (policy, times) = match policy {
+            "none" => (HardeningPolicy::None, 1),
+            "dacl" => (HardeningPolicy::WindowsDacl, 1),
+            "dacl-twice" => (HardeningPolicy::WindowsDacl, 2),
+            other => panic!("unknown policy {other}"),
+        };
+        for _ in 0..times {
+            harden_host(policy).unwrap();
         }
     }
 
     /// H: applies the policy before it announces itself, holds a descriptor open and runs the
     /// commands the test sends, until its stdin closes.
     fn holder_main(policy: &str) {
-        let policy = match policy {
-            "none" => HardeningPolicy::None,
-            "dacl" => HardeningPolicy::WindowsDacl,
-            other => panic!("unknown policy {other}"),
-        };
-        harden_host(policy).unwrap();
+        apply_policy(policy);
+        #[cfg(windows)]
+        let mut threads = threads::Threads::at_ready();
         let (reader, _writer) = io::pipe().unwrap();
         #[cfg(unix)]
         let fd = std::os::fd::AsRawFd::as_raw_fd(&reader);
@@ -340,6 +633,11 @@ mod harness {
                 let prober = Helper::spawn(&role, &[]);
                 let answer = prober.line();
                 say(&answer);
+            } else if let Some(spec) = line.strip_prefix("probe-thread ") {
+                #[cfg(windows)]
+                say(&format!("RESULT {}", threads.probe(spec)));
+                #[cfg(not(windows))]
+                panic!("no thread probes on this system: {spec}");
             } else {
                 panic!("unknown command {line}");
             }
@@ -367,6 +665,149 @@ mod harness {
     )]
     fn say(line: &str) {
         println!("{MARK}{line}");
+    }
+
+    /// The threads of H: those it had when it announced itself, and one it makes later.
+    #[cfg(windows)]
+    mod threads {
+        use std::sync::mpsc;
+        use std::thread;
+
+        use nika_platform::testing::windows::{current_thread_id, thread_ids};
+
+        use super::Helper;
+
+        pub(super) struct Threads {
+            existing: Vec<u32>,
+            new: Option<u32>,
+        }
+
+        impl Threads {
+            /// Takes the threads that exist now, which is after the policy was applied.
+            pub(super) fn at_ready() -> Self {
+                Self {
+                    existing: thread_ids().unwrap(),
+                    new: None,
+                }
+            }
+
+            /// `spec` is `<probe id> <class>`. The answer is one word: for `existing` the word every
+            /// thread that is still there gave, or `mixed-` and the words.
+            pub(super) fn probe(&mut self, spec: &str) -> String {
+                let Some((id, class)) = spec.split_once(' ') else {
+                    panic!("unreadable thread probe {spec}");
+                };
+                let tids = match class {
+                    "existing" => self.existing.clone(),
+                    "new" => vec![self.new_thread()],
+                    other => panic!("unknown thread class {other}"),
+                };
+                let words: Vec<String> = tids.iter().map(|tid| run_prober(id, *tid)).collect();
+                aggregate(&words)
+            }
+
+            /// A thread made after the policy was applied, made once and kept until H ends.
+            fn new_thread(&mut self) -> u32 {
+                *self.new.get_or_insert_with(|| {
+                    let (tx, rx) = mpsc::channel();
+                    thread::spawn(move || {
+                        tx.send(current_thread_id()).unwrap();
+                        loop {
+                            thread::park();
+                        }
+                    });
+                    rx.recv().unwrap()
+                })
+            }
+        }
+
+        /// What a child of H finds with the thread probe `id` on thread `tid` of H.
+        fn run_prober(id: &str, tid: u32) -> String {
+            let role = format!("prober:{id}:{}:{tid}", std::process::id());
+            let line = Helper::spawn(&role, &[]).line();
+            line.strip_prefix("RESULT ").unwrap().to_owned()
+        }
+
+        /// One word for the answers: a thread that ended meanwhile (`gone`) says nothing.
+        fn aggregate(words: &[String]) -> String {
+            let live: Vec<&String> = words.iter().filter(|w| w.as_str() != "gone").collect();
+            let Some(first) = live.first() else {
+                return "no-threads".to_owned();
+            };
+            if live.iter().all(|w| w == first) {
+                (*first).clone()
+            } else {
+                let all: Vec<&str> = live.iter().map(|w| w.as_str()).collect();
+                format!("mixed-{}", all.join(","))
+            }
+        }
+    }
+
+    /// Writes the line of a probe straight to the stdout handle, which the test runner does not
+    /// capture, so a passing run shows it: `probe <name> <right> granted|refused`. An answer other
+    /// than `ok` and `denied` is `unreadable`, with a `note` line that holds it.
+    #[cfg(windows)]
+    pub(crate) fn report(name: &str, right: &str, word: &str) {
+        let verdict = match word {
+            "ok" => "granted",
+            "denied" => "refused",
+            _ => "unreadable",
+        };
+        let mut out = io::stdout().lock();
+        writeln!(out, "probe {name} {right} {verdict}").unwrap();
+        if verdict == "unreadable" {
+            writeln!(out, "note {name} {right} answer={word}").unwrap();
+        }
+    }
+
+    /// Writes a `note` line: something that is not a probe.
+    #[cfg(windows)]
+    pub(crate) fn note(name: &str, text: &str) {
+        writeln!(io::stdout().lock(), "note {name} {text}").unwrap();
+    }
+
+    /// Reports the probe and fails unless the answer is `want`.
+    #[cfg(windows)]
+    pub(crate) fn check(name: &str, right: &str, got: &str, want: &str) {
+        report(name, right, got);
+        assert_eq!(got, want, "{name} {right}");
+    }
+
+    /// Each of `rights` on process `pid`, asked by a process that is no child of it.
+    #[cfg(windows)]
+    pub(crate) fn check_process(name: &str, pid: u32, rights: &[&str], want: &str) {
+        for right in rights {
+            let got = probe_pid(right, pid, 0);
+            check(name, right, &got, want);
+        }
+    }
+
+    /// Each of `rights` on thread `tid` of process `pid`, as `(pid, tid)`.
+    #[cfg(windows)]
+    pub(crate) fn check_thread(name: &str, (pid, tid): (u32, u32), rights: &[&str], want: &str) {
+        for right in rights {
+            let got = probe_pid(right, pid, i32::try_from(tid).unwrap());
+            check(name, right, &got, want);
+        }
+    }
+
+    /// Each of `rights` on the holder `host`, asked by a child of it.
+    #[cfg(windows)]
+    pub(crate) fn check_host(name: &str, host: &mut Helper, rights: &[&str], want: &str) {
+        for right in rights {
+            let got = host.probe(right);
+            check(name, right, &got, want);
+        }
+    }
+
+    /// What a fresh prober finds with `id` on `pid` (and thread `n` for a thread probe).
+    #[cfg(windows)]
+    fn probe_pid(id: &str, pid: u32, n: i32) -> String {
+        let line = Helper::spawn(&format!("prober:{id}:{pid}:{n}"), &[]).line();
+        let Some(word) = line.strip_prefix("RESULT ") else {
+            panic!("unreadable answer: {line}");
+        };
+        word.to_owned()
     }
 }
 
@@ -487,9 +928,14 @@ mod probes {
 #[cfg(test)]
 #[cfg(windows)]
 mod probes {
-    /// Asks for `id` on `pid` with the prober that `nika-cli`'s tests use too. The helper process
-    /// that calls this loses its debug privilege.
-    pub(crate) fn run(id: &str, pid: u32, _fd: i32) -> String {
-        nika_platform::testing::windows::probe_process(id, pid)
+    /// Asks for `id` on `pid` with the prober that `nika-cli`'s tests use too, or, for a thread
+    /// probe, for `id` on the thread `n`. The helper process that calls this loses its debug
+    /// privilege.
+    pub(crate) fn run(id: &str, pid: u32, n: i32) -> String {
+        if id.starts_with("thread-") {
+            nika_platform::testing::windows::probe_thread(id, u32::try_from(n).unwrap())
+        } else {
+            nika_platform::testing::windows::probe_process(id, pid)
+        }
     }
 }
