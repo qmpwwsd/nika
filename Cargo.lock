@@ -151,6 +151,10 @@ version = "1.0.0-dev.1"
 [[package]]
 name = "nika-claude"
 version = "1.0.0-dev.1"
+dependencies = [
+ "nika-kernel",
+ "serde_json",
+]
 
 [[package]]
 name = "nika-cli"
@@ -168,6 +172,7 @@ dependencies = [
 name = "nika-host"
 version = "1.0.0-dev.1"
 dependencies = [
+ "nika-claude",
  "nika-kernel",
  "nika-platform",
  "serde",

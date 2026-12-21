@@ -12,7 +12,7 @@ use nika_kernel::error::{ConflictReason, ErrorCode};
 use nika_kernel::ids::{AgentId, AgentName, AgentToken, ProjectKey};
 use nika_kernel::ops::OpName;
 use nika_kernel::proc::ProcStart;
-use nika_kernel::proto::{AgentRow, ClientKind, HelloArgs};
+use nika_kernel::proto::{AgentRow, AgentStatus, ClientKind, HelloArgs};
 use serde_json::from_value;
 
 use crate::features::sessions::domain::agent::AgentRecord;
@@ -20,6 +20,7 @@ use crate::features::sessions::domain::caps;
 use crate::features::sessions::domain::identity::{
     AcceptedView, AgentLookup, AgentRoot, IdentityError, PeerIdentity, resolve_caller,
 };
+use crate::features::sessions::domain::runtime::{AgentRuntime, HookOutcome, RawHook};
 use crate::features::sessions::domain::status::{AgentEvent, AgentState, next_state};
 use crate::shared::caller::{AgentRole, Caller};
 use crate::shared::limiter::{CallerKey, RateLimiter};
@@ -109,6 +110,39 @@ impl Sessions {
         let record = &mut slots.iter_mut().find(|slot| slot.record.id == *id)?.record;
         record.state = next_state(&record.state, &event, hook, now_ms);
         Some(record.state.clone())
+    }
+
+    /// What a hook of the agent `id` does to the table, at `now_ms`.
+    ///
+    /// `runtime` says what the hook means; the event is then applied with Claude's name for it as
+    /// the reason (see [`apply`](Self::apply)). The outcome is [`HookOutcome::Hold`] for a
+    /// permission request of a running agent, which the caller keeps open, and
+    /// [`HookOutcome::Ignored`] when nothing was applied: the runtime has no meaning for the
+    /// event, the table does not know the agent, or the agent has ended or failed, so a late hook
+    /// changes nothing and holds nothing.
+    pub(crate) fn on_hook(
+        &self,
+        id: &AgentId,
+        raw: &RawHook,
+        runtime: &dyn AgentRuntime,
+        now_ms: u64,
+    ) -> HookOutcome {
+        let Some(event) = runtime.map_hook(raw) else {
+            return HookOutcome::Ignored;
+        };
+        let Some(state) = self.apply(id, event, Some(raw.event), now_ms) else {
+            return HookOutcome::Ignored;
+        };
+        // A hook never ends an agent, so a state that is not running was not running before, and
+        // `apply` left it as it was.
+        if !matches!(state.status, AgentStatus::Working | AgentStatus::Waiting) {
+            return HookOutcome::Ignored;
+        }
+        if event == AgentEvent::PermissionAsked {
+            HookOutcome::Hold
+        } else {
+            HookOutcome::Applied
+        }
     }
 
     /// Notes the root process of the agent `id`, once the host has started it. `false` when the
@@ -380,6 +414,9 @@ impl Stage for Caps {
         }
     }
 }
+
+#[cfg(test)]
+mod runtime_tests;
 
 #[cfg(test)]
 mod table_tests;

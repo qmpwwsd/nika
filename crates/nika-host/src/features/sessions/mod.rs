@@ -21,9 +21,21 @@ pub(crate) use domain::identity::NoAgents;
 pub(crate) use domain::identity::{AgentLookup, ChainResult, PeerFacts};
 #[allow(
     unused_imports,
+    reason = "Task 6 of E1.4 builds specs and plans from the spawner, and Task 7 feeds hooks to the table"
+)]
+pub(crate) use domain::runtime::{
+    AgentRuntime, HookOutcome, HookTarget, LaunchPlan, LaunchSpec, LaunchSpecError, RawHook,
+};
+#[allow(
+    unused_imports,
     reason = "Tasks 6 and 7 of E1.4 build the records and the events from the spawner and the hook router"
 )]
 pub(crate) use domain::status::{AgentEvent, AgentState, StatusReason};
+#[allow(
+    unused_imports,
+    reason = "Task 6 of E1.4 starts agents through the runtime; until then nothing outside the feature names it"
+)]
+pub(crate) use infra::claude::ClaudeRuntime;
 #[cfg(test)]
 pub(crate) use infra::fake::FakePeerIdentity;
 pub(crate) use infra::peer::OsPeerIdentity;
