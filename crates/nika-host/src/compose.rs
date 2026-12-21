@@ -144,6 +144,26 @@ fn claim_and_serve_with(
     sessions: &Arc<Sessions>,
     bind: &dyn Fn() -> io::Result<H1Listener>,
 ) -> Result<RunOutcome, HostError> {
+    claim_and_serve_over(config, check, policy, sessions, bind, &agent_identity)
+}
+
+/// Makes the `identity` stage of a host from what reads its processes, its agent table and the
+/// desktop app's program.
+type MakeIdentity<'a> =
+    &'a dyn Fn(&Arc<OsPeerIdentity>, &Arc<Sessions>, Option<PathBuf>) -> Identity;
+
+/// [`claim_and_serve_with`] with `make_identity` making the `identity` stage. It is called after
+/// the host's job is made (the peer check reads it), so it takes what reads the processes and not
+/// a stage made before. Only a test passes another: a client in the host's own process is in the
+/// host's job on Windows, which the real check refuses, and production has no such client.
+fn claim_and_serve_over(
+    config: &HostConfig,
+    check: &dyn ServerCheck,
+    policy: &'static str,
+    sessions: &Arc<Sessions>,
+    bind: &dyn Fn() -> io::Result<H1Listener>,
+    make_identity: MakeIdentity<'_>,
+) -> Result<RunOutcome, HostError> {
     let (events, inbox) = mpsc::channel();
     // Opened before the claim, so that a log that cannot be used stops the host before it takes
     // its place. A host that loses the claim writes nothing.
@@ -153,7 +173,7 @@ fn claim_and_serve_with(
     };
     let owner = current_owner().map_err(FsError::from)?;
     let peers = os_peers();
-    let identity = agent_identity(&peers, sessions, config.app_exe.clone());
+    let identity = make_identity(&peers, sessions, config.app_exe.clone());
     let limits = ServerLimits {
         idle_close: config.conn_idle,
         ..ServerLimits::default()

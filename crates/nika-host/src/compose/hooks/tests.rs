@@ -13,6 +13,7 @@ use nika_kernel::client::{ClientError, HostClient};
 use nika_kernel::error::ErrorCode;
 use nika_kernel::ids::{AgentId, AgentName, AgentToken, HookToken, ModelId, ProjectKey, SessionId};
 use nika_kernel::ops::OpName;
+use nika_kernel::proc::ProcStart;
 use nika_kernel::proto::{AgentStatus, ClientKind, HelloArgs, PROTO};
 use nika_platform::channel::{Conn, Endpoint};
 use nika_platform::paths::Paths;
@@ -21,14 +22,17 @@ use nika_platform::testing::TempDir;
 use serde_json::json;
 
 use super::*;
-use crate::RunOutcome;
-use crate::compose::claim_and_serve_with;
 use crate::compose::tests::{log_events, no_other_host, started_line, temp_config, temp_paths};
+use crate::compose::{claim_and_serve_over, claim_and_serve_with};
 use crate::features::hooks::HOLD_TIMEOUT;
 use crate::features::hooks::h1_client::{Client, Reply, Request};
-use crate::features::sessions::{AgentRecord, AgentRole, AgentState, Caller};
+use crate::features::sessions::{
+    AgentRecord, AgentRole, AgentState, Caller, ChainResult, FakePeerIdentity, Identity, NoAgents,
+    OsPeerIdentity, PeerFacts,
+};
 use crate::shared::clock::{FakeClock, SystemClock};
 use crate::shared::throttle::LOG_WINDOW;
+use crate::{HostConfig, RunOutcome};
 
 /// How long a test waits for something that must happen before it fails instead of hanging.
 const WAIT: Duration = Duration::from_secs(10);
@@ -489,11 +493,68 @@ fn connect_as_app(endpoint: &Endpoint) -> HostClient<Conn> {
     app
 }
 
+/// The `identity` stage of a host whose one client is the verified app, whatever the OS says of
+/// the client's process: the facts are those of a live root process that runs `app_exe`. The test's
+/// client is in the host's own process, which on Windows is inside the host's job, and the real
+/// check refuses such a client (a real app is another program). The real check of the app is
+/// tested apart: `pos_the_process_that_runs_the_app_is_an_app_peer` and the tests of the CLI that
+/// run the host as a program of its own.
+fn app_identity(
+    _peers: &Arc<OsPeerIdentity>,
+    _sessions: &Arc<Sessions>,
+    app_exe: Option<PathBuf>,
+) -> Identity {
+    let facts = PeerFacts {
+        pid: 4242,
+        alive: true,
+        start: Some(ProcStart(10)),
+        accepted_at: ProcStart(20),
+        chain: ChainResult::Root,
+        outside_claude: false,
+        exe: app_exe.clone(),
+    };
+    Identity::new(
+        Arc::new(FakePeerIdentity::sequence(vec![facts])),
+        Arc::new(NoAgents),
+        Box::new(Vec::new),
+        app_exe,
+    )
+}
+
+/// A host that runs `config` over `sessions` on a thread of its own, with the app told by
+/// `app_identity`, and the port its hook listener bound.
+fn start_host(
+    config: HostConfig,
+    sessions: &Arc<Sessions>,
+) -> (thread::JoinHandle<Result<RunOutcome, HostError>>, u16) {
+    let (bound, port) = mpsc::channel();
+    let running = Arc::clone(sessions);
+    let host = thread::spawn(move || {
+        claim_and_serve_over(
+            &config,
+            &no_other_host(),
+            "test-policy",
+            &running,
+            &|| {
+                let listener = H1Listener::bind()?;
+                let _ = bound.send(listener.port());
+                Ok(listener)
+            },
+            &app_identity,
+        )
+    });
+    let port = port
+        .recv_timeout(WAIT)
+        .expect("the host bound its listener");
+    (host, port)
+}
+
 /// The whole run, ended the one way that may end it while an agent runs (spec 3.1: a host idles
 /// out only with no agent, no client and no schedule): the app asks `shutdown` with
 /// `end_agents`. A plain `shutdown` is refused while the agent lives. The agent's permission
 /// request is held when the host leaves, and the exit answers it `{}` at once, long before its
-/// own timeout, and logs why.
+/// own timeout, and logs why. The app is told by the fake identity (`app_identity`), so the test
+/// is the same on every OS; the rest of the run is real.
 #[test]
 fn pos_shutdown_with_end_agents_releases_holds_and_stops() {
     let temp = TempDir::new().unwrap();
@@ -505,18 +566,7 @@ fn pos_shutdown_with_end_agents_releases_holds_and_stops() {
     let paths = config.paths.clone();
     let sessions = Arc::new(Sessions::new());
     sessions.insert(record(1, 0)).unwrap();
-    let (bound, port) = mpsc::channel();
-    let running = Arc::clone(&sessions);
-    let host = thread::spawn(move || {
-        claim_and_serve_with(&config, &no_other_host(), "test-policy", &running, &|| {
-            let listener = H1Listener::bind()?;
-            let _ = bound.send(listener.port());
-            Ok(listener)
-        })
-    });
-    let port = port
-        .recv_timeout(WAIT)
-        .expect("the host bound its listener");
+    let (host, port) = start_host(config, &sessions);
     // Two permission requests of the same agent: the table keeps one open and refuses the other
     // as a second hold. Two workers take them, so the test cannot know which one is which; the
     // refusal in the log tells it that one of them is parked, without a sleep.
