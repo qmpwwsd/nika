@@ -15,4 +15,5 @@ pub mod rand;
 pub mod sha;
 #[cfg(any(test, feature = "test-fakes"))]
 pub mod testing;
+pub mod trust;
 pub mod user;

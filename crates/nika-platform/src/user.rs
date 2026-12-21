@@ -28,6 +28,81 @@ pub fn current_owner() -> Result<Owner, io::Error> {
     }
 }
 
+/// The account name the passwd database gives the real user id of this process: what `USER` and
+/// `LOGNAME` have to say to match this user.
+///
+/// `None` when the database has no entry for the id, the name is empty or is not UTF-8, or the
+/// lookup fails: a name that cannot be read is a name that cannot vouch for anything.
+#[cfg(unix)]
+#[must_use]
+pub fn account_name() -> Option<String> {
+    name_of(real_uid(), PASSWD_BUF_START)
+}
+
+/// The size the buffer of a passwd lookup starts with.
+#[cfg(unix)]
+const PASSWD_BUF_START: usize = 1024;
+
+/// The size the buffer of a passwd lookup may grow to: far more than any entry needs.
+#[cfg(unix)]
+const PASSWD_BUF_MAX: usize = 1 << 20;
+
+/// The real user id: who started this process, as opposed to the effective id it acts as.
+#[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "std has no call for the real user id, which names the account in the passwd database"
+)]
+fn real_uid() -> libc::uid_t {
+    // SAFETY: `getuid` takes no arguments, touches no memory of ours and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+/// The name of user `uid` in the passwd database, looked up with a buffer that starts at `start`
+/// bytes and doubles while the system says it is too small, up to [`PASSWD_BUF_MAX`].
+#[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "getpwuid_r fills a caller-owned passwd record and buffer, then read through the record"
+)]
+fn name_of(uid: libc::uid_t, start: usize) -> Option<String> {
+    use std::ffi::CStr;
+    use std::mem::MaybeUninit;
+
+    let mut len = start.max(1);
+    loop {
+        let mut buf: Vec<libc::c_char> = vec![0; len];
+        let mut record = MaybeUninit::<libc::passwd>::uninit();
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: `record` and `found` are live out pointers, and `buf` is writable for the
+        // `len` bytes given; the call keeps none of them after it returns.
+        let code = unsafe {
+            libc::getpwuid_r(
+                uid,
+                record.as_mut_ptr(),
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut found,
+            )
+        };
+        if code == libc::ERANGE && len < PASSWD_BUF_MAX {
+            len = len.saturating_mul(2).min(PASSWD_BUF_MAX);
+            continue;
+        }
+        if code != 0 || found.is_null() {
+            return None;
+        }
+        // SAFETY: the call succeeded and found an entry, so `record` is filled and its `pw_name`
+        // points to a NUL-terminated string inside `buf`, which is alive and unchanged here.
+        let name = unsafe { CStr::from_ptr((*record.as_ptr()).pw_name) };
+        return name
+            .to_str()
+            .ok()
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+    }
+}
+
 /// The effective user id: the owner of every file this process creates.
 #[cfg(unix)]
 #[allow(
@@ -177,6 +252,29 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         let uid = std::fs::metadata(&file).unwrap().uid();
         assert_eq!(current_owner().unwrap(), Owner::Uid(uid));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pos_account_name_is_the_name_of_the_user_id_of_this_process() {
+        let name = super::account_name().expect("the account has a passwd entry");
+        assert!(!name.is_empty() && !name.contains('\0'), "{name:?}");
+        assert_eq!(super::account_name().as_deref(), Some(name.as_str()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pos_account_name_is_found_with_a_buffer_that_starts_too_small() {
+        let name = super::account_name().expect("the account has a passwd entry");
+        // One byte is far too small for any entry: the lookup grows its buffer until it fits.
+        assert_eq!(super::name_of(super::real_uid(), 1), Some(name));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn neg_user_id_without_an_entry_has_no_name() {
+        // `(uid_t)-1` is the "no user" value; no database holds an entry for it.
+        assert_eq!(super::name_of(u32::MAX, super::PASSWD_BUF_START), None);
     }
 
     #[cfg(windows)]

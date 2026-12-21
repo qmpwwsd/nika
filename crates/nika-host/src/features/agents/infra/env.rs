@@ -1,0 +1,391 @@
+//! The adapters of the two ports of `domain`: the link to `nika` an agent runs ([`RunBinNika`],
+//! S12) and the env it starts in ([`BaseListEnv`], 10.3 Q1), with the function that puts the
+//! agent's folder first in its `PATH` ([`agent_env`]).
+
+use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
+use std::fs;
+#[cfg(unix)]
+use std::io;
+use std::iter;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+use nika_platform::paths::Paths;
+#[cfg(unix)]
+use nika_platform::private_fs::{FsError, ensure_private_dir};
+#[cfg(unix)]
+use nika_platform::rand::random_bytes;
+use nika_platform::trust::Untrusted;
+#[cfg(unix)]
+use nika_platform::trust::trusted_chain;
+use nika_platform::user::Owner;
+
+use crate::features::agents::domain::{AgentBin, AgentBinPaths, AgentEnv, BinRefused, EnvRefused};
+
+/// The folder below the run folder that holds the link, and the link's name.
+#[cfg(unix)]
+const BIN_DIR: &str = "bin";
+
+/// The name of the link, which is what an agent runs.
+#[cfg(unix)]
+const LINK_NAME: &str = "nika";
+
+/// The variable that names the folders programs are looked for in.
+const PATH: &str = "PATH";
+
+/// The names of the Unix list (10.3 Q1) and nika's own path names, in the order they are given.
+/// `USER` and `LOGNAME` pass only when they are the account's name, `SHELL` is always there and
+/// `TERM` is always nika's own value; the others pass as the host has them.
+const UNIX_NAMES: [&str; 15] = [
+    PATH,
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "TERM",
+    "CLAUDE_CONFIG_DIR",
+    "NIKA_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR",
+];
+
+/// The names of the Windows list, the E6 starting list of 10.3 Q1, then Claude's folder and
+/// nika's own path names: the ones a Windows program needs to start and to find the user's
+/// folders.
+const WINDOWS_NAMES: [&str; 16] = [
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "ComSpec",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "USERNAME",
+    PATH,
+    "CLAUDE_CONFIG_DIR",
+    "NIKA_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+];
+
+/// The `TERM` an agent's terminal has: the one the PTY emulates.
+const TERM_VALUE: &str = "xterm-256color";
+
+/// The `SHELL` of an agent when the host has none.
+const DEFAULT_SHELL: &str = "/bin/sh";
+
+/// The variable that must be in a Windows env: a process started without it fails (os error 87).
+const SYSTEM_ROOT: &str = "SystemRoot";
+
+/// The OS family an env list is built for. [`Platform::current`] is the one this program runs on;
+/// the other is only named by tests, so every OS can test both lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Platform {
+    /// Unix: names are exact.
+    Unix,
+    /// Windows: names are compared without case (`Path` and `PATH` are one name).
+    Windows,
+}
+
+impl Platform {
+    /// The platform this program was built for.
+    pub(crate) const fn current() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Unix
+        }
+    }
+
+    /// The names of this platform's list.
+    fn names(self) -> &'static [&'static str] {
+        match self {
+            Self::Unix => &UNIX_NAMES,
+            Self::Windows => &WINDOWS_NAMES,
+        }
+    }
+
+    /// Whether `have`, a name of the host's env, is the variable `want`.
+    fn is_name(self, have: &OsStr, want: &str) -> bool {
+        match self {
+            Self::Unix => have == OsStr::new(want),
+            Self::Windows => have.eq_ignore_ascii_case(want),
+        }
+    }
+}
+
+/// The env an agent starts in, built from the host's own (10.3 Q1).
+#[derive(Debug, Clone)]
+pub(crate) struct BaseListEnv {
+    base: Vec<(OsString, OsString)>,
+}
+
+impl BaseListEnv {
+    /// Builds the list for `platform` from the host's env `host`, which the caller reads once.
+    /// `account` is the name of the user the host runs as (Unix), which `USER` and `LOGNAME` must
+    /// equal to be passed; the host's value is never replaced by it.
+    ///
+    /// # Errors
+    ///
+    /// [`EnvRefused::NoSystemRoot`] for a Windows env without a `SystemRoot`: a process started
+    /// without it fails, so no list is made.
+    pub(crate) fn new(
+        platform: Platform,
+        host: &[(OsString, OsString)],
+        account: Option<&str>,
+    ) -> Result<Self, EnvRefused> {
+        let mut base = Vec::new();
+        for name in platform.names() {
+            let from_host = host
+                .iter()
+                .find(|(have, _)| platform.is_name(have, name))
+                .map(|(_, value)| value);
+            let value = match *name {
+                "USER" | "LOGNAME" => from_host
+                    .filter(|value| is_account(value, account))
+                    .cloned(),
+                "SHELL" => Some(
+                    from_host
+                        .filter(|value| !value.is_empty())
+                        .cloned()
+                        .unwrap_or_else(|| OsString::from(DEFAULT_SHELL)),
+                ),
+                "TERM" => Some(OsString::from(TERM_VALUE)),
+                _ => from_host.cloned(),
+            };
+            base.extend(value.map(|value| (OsString::from(*name), value)));
+        }
+        let has_system_root = base
+            .iter()
+            .any(|(name, value)| name == SYSTEM_ROOT && !value.is_empty());
+        if platform == Platform::Windows && !has_system_root {
+            return Err(EnvRefused::NoSystemRoot);
+        }
+        Ok(Self { base })
+    }
+
+    /// The list of this process's env and account: what the host runs with.
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new).
+    pub(crate) fn from_process() -> Result<Self, EnvRefused> {
+        let host: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        #[cfg(unix)]
+        let account = nika_platform::user::account_name();
+        #[cfg(not(unix))]
+        let account: Option<String> = None;
+        Self::new(Platform::current(), &host, account.as_deref())
+    }
+}
+
+impl AgentEnv for BaseListEnv {
+    fn base(&self) -> Vec<(OsString, OsString)> {
+        self.base.clone()
+    }
+}
+
+/// `value` is the name of the account: not empty, and the same as `account`, which is known.
+fn is_account(value: &OsStr, account: Option<&str>) -> bool {
+    account.is_some_and(|account| !account.is_empty() && value == OsStr::new(account))
+}
+
+/// `base` with `PATH` set to `path_dir` first, then the entries of the base's own `PATH`, joined
+/// with the OS's separator. An empty entry, which means the current folder (the project's), is
+/// not kept. A base without `PATH` gets one that is `path_dir` alone. Everything else stays as it
+/// is, in its place.
+///
+/// # Errors
+///
+/// [`EnvRefused::PathDir`] when `path_dir` is empty, is not an absolute path (a `PATH` entry that
+/// is relative is looked up in the current folder) or holds the separator, so that it cannot be
+/// one entry. Nothing is sent then, and never a `PATH` without the folder.
+pub(crate) fn agent_env(
+    base: Vec<(OsString, OsString)>,
+    path_dir: &Path,
+) -> Result<Vec<(OsString, OsString)>, EnvRefused> {
+    agent_env_on(Platform::current(), base, path_dir)
+}
+
+/// [`agent_env`] for `platform`: it decides which names are `PATH`.
+pub(crate) fn agent_env_on(
+    platform: Platform,
+    base: Vec<(OsString, OsString)>,
+    path_dir: &Path,
+) -> Result<Vec<(OsString, OsString)>, EnvRefused> {
+    if !path_dir.is_absolute() {
+        return Err(EnvRefused::PathDir);
+    }
+    let own = base
+        .iter()
+        .find(|(name, _)| platform.is_name(name, PATH))
+        .map(|(_, value)| value);
+    let kept = own
+        .into_iter()
+        .flat_map(|value| std::env::split_paths(value))
+        .filter(|entry| !entry.as_os_str().is_empty());
+    let entries: Vec<PathBuf> = iter::once(path_dir.to_path_buf()).chain(kept).collect();
+    let joined = std::env::join_paths(entries).map_err(|_| EnvRefused::PathDir)?;
+
+    // `PATH` takes the place of the base's first, and a second one (another case on Windows) goes.
+    let mut env = Vec::with_capacity(base.len() + 1);
+    let mut set = false;
+    for (name, value) in base {
+        if !platform.is_name(&name, PATH) {
+            env.push((name, value));
+        } else if !set {
+            env.push((OsString::from(PATH), joined.clone()));
+            set = true;
+        }
+    }
+    if !set {
+        env.push((OsString::from(PATH), joined));
+    }
+    Ok(env)
+}
+
+/// The check of the chain above a path, which tests replace.
+#[cfg(unix)]
+type TrustCheck = fn(&Path, &Owner) -> Result<(), Untrusted>;
+
+/// The adapter of [`AgentBin`] (S12). Unix: `<state>/run/bin/nika` is a link to the program of
+/// this host, in a folder of its own, and an agent gets that folder first in its `PATH`. The
+/// program and the folder must have a trusted chain, else no path is given and the spawn is
+/// refused. Windows: the program itself, where it is.
+#[derive(Debug)]
+pub(crate) struct RunBinNika {
+    /// nika's folders: the folder of the link is below `run`.
+    #[cfg(unix)]
+    paths: Paths,
+    /// The real path of the program this host runs.
+    own_exe: PathBuf,
+    /// The user the host runs as.
+    #[cfg(unix)]
+    owner: Owner,
+    /// What decides whether a chain is trusted.
+    #[cfg(unix)]
+    trust: TrustCheck,
+}
+
+impl RunBinNika {
+    /// `own_exe` is the real path of the program this host runs; `owner` is the user it runs as.
+    pub(crate) fn new(paths: Paths, own_exe: PathBuf, owner: Owner) -> Self {
+        #[cfg(unix)]
+        {
+            Self {
+                paths,
+                own_exe,
+                owner,
+                trust: trusted_chain,
+            }
+        }
+        #[cfg(windows)]
+        {
+            // Windows has no link and no check yet (S11 is E2): only the program's own path.
+            let _ = (paths, owner);
+            Self { own_exe }
+        }
+    }
+
+    /// The same adapter with another check of the chain, for tests.
+    #[cfg(all(unix, test))]
+    pub(crate) fn with_trust(self, trust: TrustCheck) -> Self {
+        Self { trust, ..self }
+    }
+
+    /// Checks the program and the folder, then makes the link point to the program.
+    #[cfg(unix)]
+    fn link_paths(&self) -> Result<AgentBinPaths, BinRefused> {
+        (self.trust)(&self.own_exe, &self.owner)?;
+        let path_dir = self.paths.run.join(BIN_DIR);
+        ensure_private_dir(&path_dir, &self.owner).map_err(|error| refusal_of(error, &path_dir))?;
+        // The folder is checked, not the link: the link's real path is the program's again.
+        (self.trust)(&path_dir, &self.owner)?;
+        let nika = path_dir.join(LINK_NAME);
+        point_link_to(&nika, &self.own_exe)?;
+        Ok(AgentBinPaths { path_dir, nika })
+    }
+}
+
+impl AgentBin for RunBinNika {
+    fn paths(&self) -> Result<AgentBinPaths, BinRefused> {
+        #[cfg(unix)]
+        {
+            self.link_paths()
+        }
+        #[cfg(windows)]
+        {
+            exe_folder_paths(&self.own_exe)
+        }
+    }
+}
+
+/// The paths where there is no link: the folder of the program and the program itself.
+#[cfg(any(windows, test))]
+fn exe_folder_paths(own_exe: &Path) -> Result<AgentBinPaths, BinRefused> {
+    let folder = own_exe
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .ok_or_else(|| BinRefused::Untrusted(own_exe.to_path_buf()))?;
+    Ok(AgentBinPaths {
+        path_dir: folder.to_path_buf(),
+        nika: own_exe.to_path_buf(),
+    })
+}
+
+impl From<Untrusted> for BinRefused {
+    fn from(untrusted: Untrusted) -> Self {
+        match untrusted {
+            Untrusted::Folder(folder) => Self::Untrusted(folder),
+            Untrusted::NotChecked => Self::NotChecked,
+        }
+    }
+}
+
+/// What a refusal of the private folder `folder` means: a folder that is not the user's own or
+/// not a folder is untrusted, anything else is an error of the OS.
+#[cfg(unix)]
+fn refusal_of(error: FsError, folder: &Path) -> BinRefused {
+    match error {
+        FsError::Link | FsError::ForeignOwner | FsError::NotADir | FsError::NotRegular => {
+            BinRefused::Untrusted(folder.to_path_buf())
+        }
+        FsError::Io(kind) => BinRefused::Io(kind),
+        FsError::TooLarge | FsError::Exists => BinRefused::Io(io::ErrorKind::Other),
+    }
+}
+
+/// Makes `link` a symbolic link to `target`: left as it is when it already points there, else a
+/// new link is made beside it under a name of its own and renamed over it, so a spawn that runs
+/// at the same time never finds the link missing. A folder in its place stays, and the refusal
+/// is the OS's.
+#[cfg(unix)]
+fn point_link_to(link: &Path, target: &Path) -> Result<(), BinRefused> {
+    if fs::read_link(link).is_ok_and(|current| current == target) {
+        return Ok(());
+    }
+    let suffix = random_bytes::<8>().map_err(|error| BinRefused::Io(error.kind()))?;
+    let temp = link.with_file_name(format!(
+        ".{LINK_NAME}.{:016x}.tmp",
+        u64::from_be_bytes(suffix)
+    ));
+    symlink(target, &temp).map_err(|error| BinRefused::Io(error.kind()))?;
+    fs::rename(&temp, link).map_err(|error| {
+        // A temp link left behind would be a second entry of the folder.
+        let _ = fs::remove_file(&temp);
+        BinRefused::Io(error.kind())
+    })
+}
+
+#[cfg(test)]
+mod tests;

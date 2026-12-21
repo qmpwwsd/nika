@@ -1,5 +1,6 @@
 //! The features of the host. A feature uses only the ones before it in the architecture table,
 //! and only through their facades.
 
+pub(crate) mod agents;
 pub(crate) mod host;
 pub(crate) mod sessions;
