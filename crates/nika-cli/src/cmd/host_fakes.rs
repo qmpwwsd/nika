@@ -24,6 +24,8 @@ struct TestConfig {
     /// How long a connection that is not the app's may send nothing: not `idle_ms`, which is the
     /// host's own idle exit.
     conn_idle_ms: Option<u64>,
+    /// How long the host keeps a permission request of an agent before it lets it go with `{}`.
+    hold_ms: Option<u64>,
 }
 
 /// The base name of the pipe in a test build: one for each state folder. The release name is one
@@ -53,6 +55,9 @@ pub(crate) fn parse(rest: &[OsString]) -> Option<Timing> {
         conn_idle: config
             .conn_idle_ms
             .map_or(own.conn_idle, Duration::from_millis),
+        hold_timeout: config
+            .hold_ms
+            .map_or(own.hold_timeout, Duration::from_millis),
     })
 }
 
@@ -76,6 +81,7 @@ mod tests {
             proto: Proto(2, 0),
             app_exe: None,
             conn_idle: Timing::default().conn_idle,
+            hold_timeout: Timing::default().hold_timeout,
         };
         assert_eq!(timing, Some(wanted));
     }
@@ -85,6 +91,30 @@ mod tests {
         let timing = parse(&words(&["--test-config", r#"{"conn_idle_ms": 200}"#])).unwrap();
         assert_eq!(timing.conn_idle, Duration::from_millis(200));
         assert_eq!(timing.idle_exit, Timing::default().idle_exit);
+    }
+
+    #[test]
+    fn pos_test_config_hold_ms_is_used_and_leaves_the_hosts_other_times() {
+        let timing = parse(&words(&["--test-config", r#"{"hold_ms": 300}"#])).unwrap();
+        assert_eq!(timing.hold_timeout, Duration::from_millis(300));
+        assert_eq!(timing.conn_idle, Timing::default().conn_idle);
+        assert_eq!(timing.idle_exit, Timing::default().idle_exit);
+        assert_eq!(
+            Timing::default().hold_timeout,
+            nika_host::DEFAULT_HOLD_TIMEOUT
+        );
+    }
+
+    #[test]
+    fn neg_test_config_hold_ms_that_is_not_a_whole_number_of_ms_is_refused() {
+        for json in [
+            r#"{"hold_ms": -1}"#,
+            r#"{"hold_ms": 1.5}"#,
+            r#"{"hold_ms": "300"}"#,
+            r#"{"hold_ms": null, "hold_s": 1}"#,
+        ] {
+            assert_eq!(parse(&words(&["--test-config", json])), None, "{json}");
+        }
     }
 
     #[test]

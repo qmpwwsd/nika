@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use nika_host::DEFAULT_CONN_IDLE;
+use nika_host::{DEFAULT_CONN_IDLE, DEFAULT_HOLD_TIMEOUT};
 use nika_kernel::proto::{PROTO, Proto};
 
 /// How long the host stays up with no connection open.
@@ -25,6 +25,8 @@ pub(crate) struct Timing {
     pub(crate) app_exe: Option<PathBuf>,
     /// How long a connection that is not the app's may send nothing.
     pub(crate) conn_idle: Duration,
+    /// How long the host keeps a permission request of an agent before it lets it go with `{}`.
+    pub(crate) hold_timeout: Duration,
 }
 
 impl Default for Timing {
@@ -35,6 +37,7 @@ impl Default for Timing {
             proto: PROTO,
             app_exe: None,
             conn_idle: DEFAULT_CONN_IDLE,
+            hold_timeout: DEFAULT_HOLD_TIMEOUT,
         }
     }
 }
@@ -97,6 +100,7 @@ mod tests {
             proto: Proto(1, 0),
             app_exe: None,
             conn_idle: Duration::from_secs(60),
+            hold_timeout: Duration::from_secs(600),
         };
         assert_eq!(parse(&words(&["_host"])), Some(Command::Host(timing)));
     }

@@ -22,6 +22,7 @@ use nika_platform::pty::host_job;
 use nika_platform::pty::host_job_kill_on_close;
 use nika_platform::user::{Owner, current_owner};
 
+use crate::features::hooks::H1Listener;
 use crate::features::host::{
     self, Hardening, HardeningError, HostService, PlatformHardening, harden_then,
 };
@@ -39,6 +40,10 @@ use crate::shared::server::{
 use crate::shared::stages::{Args, Decode, Version};
 use crate::shared::throttle::Throttle;
 use crate::{HostConfig, HostError, RunOutcome};
+
+mod hooks;
+
+use hooks::Hooks;
 
 /// Serves the clients that come in on `listener`, for ever, on the calling thread. Only
 /// connections of `owner` are served; any other is dropped unread.
@@ -109,6 +114,24 @@ fn claim_and_serve(
     check: &dyn ServerCheck,
     policy: &'static str,
 ) -> Result<RunOutcome, HostError> {
+    claim_and_serve_with(
+        config,
+        check,
+        policy,
+        &Arc::new(Sessions::new()),
+        &H1Listener::bind,
+    )
+}
+
+/// [`claim_and_serve`] over the agent table `sessions` and with `bind` making the hook listener:
+/// the two things a test of the host's whole run has to hold on to.
+fn claim_and_serve_with(
+    config: &HostConfig,
+    check: &dyn ServerCheck,
+    policy: &'static str,
+    sessions: &Arc<Sessions>,
+    bind: &dyn Fn() -> io::Result<H1Listener>,
+) -> Result<RunOutcome, HostError> {
     let (events, inbox) = mpsc::channel();
     let terms = Terms {
         proto: config.proto,
@@ -145,8 +168,18 @@ fn claim_and_serve(
         ..ServerLimits::default()
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    // Bound after the claim, so a host that loses it binds nothing. Declared after `instance`, so
+    // every way out of here (the outcome, a `?`) drops it first: the holds are let go with `{}`
+    // while the host's own files are still in place, and before the process ends.
+    let _hooks = Hooks::start(
+        Arc::clone(sessions),
+        Arc::clone(&clock),
+        Arc::clone(&log),
+        config.hold_timeout,
+        bind(),
+    )?;
     let server = Arc::new(
-        assemble(owner, config.proto, identity, Arc::clone(&clock))
+        assemble_over(sessions, owner, config.proto, identity, Arc::clone(&clock))
             .limited(limits)
             .app_peers(app_peers(config.app_exe.clone()))
             .watched(connection_events(events.clone()))
@@ -308,14 +341,24 @@ fn app_peers(app_exe: Option<PathBuf>) -> AppCheck {
 /// The server for `owner`: the host's ops and the stages in front of them, announcing `proto`,
 /// with `identity` deciding who each connection is and the rate limit counting by `clock`.
 fn assemble(owner: Owner, proto: Proto, identity: Identity, clock: Arc<dyn Clock>) -> Server {
-    let sessions = Arc::new(Sessions::new());
+    assemble_over(&Arc::new(Sessions::new()), owner, proto, identity, clock)
+}
+
+/// [`assemble`] over the agent table `sessions`, which the host's hook listener shares.
+fn assemble_over(
+    sessions: &Arc<Sessions>,
+    owner: Owner,
+    proto: Proto,
+    identity: Identity,
+    clock: Arc<dyn Clock>,
+) -> Server {
     let info = HostInfo {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         pid: std::process::id(),
     };
-    let service = Arc::new(HostService::new(info, Arc::clone(&sessions), proto));
+    let service = Arc::new(HostService::new(info, Arc::clone(sessions), proto));
     let table = Arc::new(host::register(OpTable::new(), &service));
-    let pipeline = Arc::new(pipeline(&table, &sessions, proto, identity, clock));
+    let pipeline = Arc::new(pipeline(&table, sessions, proto, identity, clock));
     Server::new(owner, pipeline, table)
 }
 
@@ -388,6 +431,7 @@ mod tests {
             proto: PROTO,
             app_exe: None,
             conn_idle: Duration::from_secs(60),
+            hold_timeout: crate::DEFAULT_HOLD_TIMEOUT,
         }
     }
 

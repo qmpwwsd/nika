@@ -52,6 +52,7 @@ fn host() -> Host {
         Arc::new(ClaudeRuntime),
         clock,
         Arc::new(|_| {}),
+        Arc::new(|_, _| {}),
         HOLD_TIMEOUT,
     );
     let (ingress, transport) = ChannelIngress::new();

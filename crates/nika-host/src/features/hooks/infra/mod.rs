@@ -3,5 +3,6 @@
 
 #[cfg(test)]
 pub(crate) mod fake;
+pub(crate) mod h1;
 pub(crate) mod ingress;
 pub(crate) mod parker;

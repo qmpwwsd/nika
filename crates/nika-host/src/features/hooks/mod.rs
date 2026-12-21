@@ -11,9 +11,19 @@ mod domain;
 mod infra;
 
 pub(crate) use app::{HookLog, HookRouter};
-pub(crate) use domain::{HOLD_TIMEOUT, HookCall, HookIngress, HookReply, ReplySink};
+pub(crate) use domain::{HOLD_TIMEOUT, HookRefusals};
+#[allow(
+    unused_imports,
+    reason = "the call types of the router: the second transport (Task 9) feeds it through them; the feature's own tests use them until then"
+)]
+pub(crate) use domain::{HookCall, HookIngress, HookReply, ReplySink};
+pub(crate) use infra::h1::{H1Handle, H1Limits, H1Listener, H1Wiring, HookAuth};
 pub(crate) use infra::ingress::ChannelIngress;
 pub(crate) use infra::parker::Parker;
+
+/// The raw TCP client of the listener's tests, for the tests of the host that wires it.
+#[cfg(test)]
+pub(crate) use infra::h1::testing as h1_client;
 
 #[cfg(test)]
 mod tests;

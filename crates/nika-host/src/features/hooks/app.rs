@@ -9,16 +9,21 @@
 //! then falls back to its own dialog.
 //!
 //! One lock guards the holds. It is never held while the table, the log or a transport is called.
+//!
+//! [`release_all`](HookRouter::release_all) also closes the router: from then on a permission
+//! request is answered `Empty` at once and never held, so a call that races the host's exit cannot
+//! be left open after the last release.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use nika_kernel::ids::AgentId;
 
-use crate::features::hooks::domain::{HookCall, HookIngress, HookReply};
+use crate::features::hooks::domain::{HookCall, HookIngress, HookRefusals, HookReply};
 use crate::features::sessions::{AgentRuntime, ExitObserver, HookOutcome, RawHook, Sessions};
 use crate::shared::clock::Clock;
 use crate::shared::log::LogEvent;
@@ -41,6 +46,14 @@ struct Hold {
     since: Instant,
 }
 
+/// Why a permission request is not kept.
+enum TurnedAway {
+    /// The agent holds a call already: refused, and reported.
+    SecondHold,
+    /// The host is leaving: answered `Empty`, and nothing to report.
+    Closed,
+}
+
 /// Routes hooks to the agent table and holds permission requests.
 ///
 /// It is shared behind an `Arc` by the router thread, the ticker, the exit road and the shutdown.
@@ -49,18 +62,23 @@ pub(crate) struct HookRouter {
     runtime: Arc<dyn AgentRuntime>,
     clock: Arc<dyn Clock>,
     log: HookLog,
+    refusals: HookRefusals,
     hold_timeout: Duration,
     holds: Mutex<HashMap<AgentId, Hold>>,
+    /// Set by `release_all`, under the lock of `holds`, and read under it when a hold is made.
+    closed: AtomicBool,
 }
 
 impl HookRouter {
     /// A router for the agents of `sessions`, which `runtime` tells what a hook means. A hold ends
     /// after `hold_timeout` on `clock`; the time a status changed is the clock's wall-clock time.
+    /// A refused call is reported to `refusals`, the host's one throttled sink for every refusal.
     pub(crate) fn new(
         sessions: Arc<Sessions>,
         runtime: Arc<dyn AgentRuntime>,
         clock: Arc<dyn Clock>,
         log: HookLog,
+        refusals: HookRefusals,
         hold_timeout: Duration,
     ) -> Self {
         Self {
@@ -68,8 +86,10 @@ impl HookRouter {
             runtime,
             clock,
             log,
+            refusals,
             hold_timeout,
             holds: Mutex::new(HashMap::new()),
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -108,22 +128,31 @@ impl HookRouter {
         }
     }
 
-    /// Keeps `reply` as the hold of `agent`, or refuses it when the agent has one already.
+    /// Keeps `reply` as the hold of `agent`, refuses it when the agent has one already, or lets it
+    /// go when the router is closed.
     fn hold(&self, agent: AgentId, reply: Sender<HookReply>) {
         let since = self.clock.now();
-        let refused = match self.holds().entry(agent) {
-            Entry::Vacant(slot) => {
-                slot.insert(Hold { reply, since });
-                None
+        let turned_away = {
+            let mut holds = self.holds();
+            if self.closed.load(Ordering::Acquire) {
+                Some((TurnedAway::Closed, reply))
+            } else {
+                match holds.entry(agent) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(Hold { reply, since });
+                        None
+                    }
+                    Entry::Occupied(_) => Some((TurnedAway::SecondHold, reply)),
+                }
             }
-            Entry::Occupied(_) => Some(reply),
         };
-        if let Some(reply) = refused {
-            answer(&reply, HookReply::Refused(SECOND_HOLD));
-            (self.log)(LogEvent::HookRefused {
-                status: CONFLICT,
-                reason: SECOND_HOLD,
-            });
+        match turned_away {
+            None => {}
+            Some((TurnedAway::Closed, reply)) => answer(&reply, HookReply::Empty),
+            Some((TurnedAway::SecondHold, reply)) => {
+                answer(&reply, HookReply::Refused(SECOND_HOLD));
+                (self.refusals)(CONFLICT, SECOND_HOLD);
+            }
         }
     }
 
@@ -146,10 +175,23 @@ impl HookRouter {
         self.release(held, "agent-exit");
     }
 
-    /// Lets go every hold, answering each `Empty`. The host calls it before it exits.
+    /// Lets go every hold, answering each `Empty`, and closes the router: a permission request that
+    /// comes after this is answered `Empty` at once and not held. The host calls it before it exits.
     pub(crate) fn release_all(&self) {
-        let all = self.holds().drain().collect();
+        let all = {
+            let mut holds = self.holds();
+            // Closed in the same lock hold as the drain, so no hold slips in between the two.
+            self.closed.store(true, Ordering::Release);
+            holds.drain().collect()
+        };
         self.release(all, "host-exit");
+    }
+
+    /// How many calls the router keeps open: a test of the code that wires the router waits for
+    /// this before it acts, instead of sleeping.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.holds().len()
     }
 
     /// Answers `held` `Empty` and logs each, with `why`. The holds are out of the map already, so

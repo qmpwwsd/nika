@@ -55,6 +55,8 @@ struct Rig {
     clock: Arc<FakeClock>,
     /// The text of each event the router logged, as the log writes it after the time.
     events: Arc<Mutex<Vec<String>>>,
+    /// Each refusal the router reported to its refusals sink, as `(status, reason)`.
+    refusals: Arc<Mutex<Vec<(u16, &'static str)>>>,
 }
 
 fn rig() -> Rig {
@@ -66,11 +68,18 @@ fn rig() -> Rig {
         let mut lines = seen.lock().unwrap_or_else(PoisonError::into_inner);
         lines.push(event.to_string());
     });
+    let refusals: Arc<Mutex<Vec<(u16, &'static str)>>> = Arc::default();
+    let refused = Arc::clone(&refusals);
+    let sink: HookRefusals = Arc::new(move |status, reason| {
+        let mut all = refused.lock().unwrap_or_else(PoisonError::into_inner);
+        all.push((status, reason));
+    });
     let router = Arc::new(HookRouter::new(
         Arc::clone(&sessions),
         Arc::new(FakeRuntime),
         Arc::clone(&clock) as Arc<dyn Clock>,
         log,
+        sink,
         HOLD_TIMEOUT,
     ));
     Rig {
@@ -78,6 +87,7 @@ fn rig() -> Rig {
         sessions,
         clock,
         events,
+        refusals,
     }
 }
 
@@ -126,6 +136,14 @@ impl Rig {
     /// The events logged so far, oldest first; a test sorts them when the order is not the point.
     fn log_lines(&self) -> Vec<String> {
         self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The refusals the router has reported so far, oldest first.
+    fn refused(&self) -> Vec<(u16, &'static str)> {
+        self.refusals
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -233,10 +251,9 @@ fn neg_s7_second_hold_of_one_agent_is_answered_at_once() {
     assert_eq!(second.try_recv(), Ok(HookReply::Refused("second-hold")));
     assert_eq!(first.try_recv(), Err(TryRecvError::Empty));
     assert_eq!(rig.held(), 1);
-    assert_eq!(
-        rig.log_lines(),
-        ["hook_refused status=409 reason=second-hold"]
-    );
+    // The refusal goes to the host's one throttled sink, not straight to the log.
+    assert_eq!(rig.refused(), [(409, "second-hold")]);
+    assert_eq!(rig.log_lines(), Vec::<String>::new());
     // The first is the one that stays held, and a release still answers it.
     rig.router.release_agent(&id(1));
     assert_eq!(first.try_recv(), Ok(HookReply::Empty));
@@ -342,6 +359,47 @@ fn pos_release_all_answers_every_hold() {
             released(3, "host-exit")
         ]
     );
+}
+
+#[test]
+fn neg_s7_a_permission_request_after_release_all_is_answered_empty_and_not_held() {
+    let rig = rig();
+    rig.add_agent(1);
+    rig.router.release_all();
+
+    // The host is leaving: a late request is let go at once, so nothing waits on a dead process.
+    let late = rig.deliver(1, "PermissionRequest");
+
+    assert_eq!(late.try_recv(), Ok(HookReply::Empty));
+    assert_eq!(rig.held(), 0);
+    assert_eq!(rig.log_lines(), Vec::<String>::new());
+    assert_eq!(rig.refused(), []);
+}
+
+#[test]
+fn pos_a_closed_router_still_applies_the_hooks_that_are_not_held() {
+    let rig = rig();
+    rig.add_agent(1);
+    rig.clock.advance(Duration::from_secs(1));
+    rig.router.release_all();
+
+    let answer = rig.deliver(1, "Stop");
+
+    assert_eq!(answer.try_recv(), Ok(HookReply::Empty));
+    assert_eq!(rig.row(1).status, AgentStatus::Waiting);
+}
+
+#[test]
+fn pos_release_all_twice_releases_each_hold_once() {
+    let rig = rig();
+    rig.add_agent(1);
+    let held = rig.deliver(1, "PermissionRequest");
+
+    rig.router.release_all();
+    rig.router.release_all();
+
+    assert_eq!(held.try_recv(), Ok(HookReply::Empty));
+    assert_eq!(rig.log_lines(), [released(1, "host-exit")]);
 }
 
 #[test]

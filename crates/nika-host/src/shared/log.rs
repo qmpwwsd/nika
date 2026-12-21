@@ -69,8 +69,13 @@ pub(crate) enum LogEvent {
     },
     /// An agent ended, with its exit code when it has one.
     AgentEnded { id: AgentId, code: Option<i32> },
-    /// A hook call was refused with this status.
-    HookRefused { status: u16, reason: &'static str },
+    /// A hook call was refused with this status, for this constant reason; `suppressed` counts the
+    /// refusals the throttle left out since the last line.
+    HookRefused {
+        status: u16,
+        reason: &'static str,
+        suppressed: u64,
+    },
     /// A held hook call of `agent` was let go.
     HoldReleased { agent: AgentId, why: &'static str },
     /// The hardening the host applied, and Linux's Yama ptrace scope.
@@ -95,6 +100,10 @@ impl LogEvent {
 impl fmt::Display for LogEvent {
     /// The event's name in snake case and its fields as `key=value`, in the order declared. A
     /// number that is absent is `none`.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm for each event: a line's shape is read in this one place"
+    )]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Started { version, pid } => {
@@ -135,8 +144,16 @@ impl fmt::Display for LogEvent {
                 write!(f, "agent_ended id={} code=", id.as_str())?;
                 or_none(f, *code)
             }
-            Self::HookRefused { status, reason } => {
-                write!(f, "hook_refused status={status} reason={}", Word(reason))
+            Self::HookRefused {
+                status,
+                reason,
+                suppressed,
+            } => {
+                write!(
+                    f,
+                    "hook_refused status={status} reason={} suppressed={suppressed}",
+                    Word(reason)
+                )
             }
             Self::HoldReleased { agent, why } => {
                 write!(
@@ -439,10 +456,11 @@ mod tests {
             ),
             (
                 LogEvent::HookRefused {
-                    status: 401,
+                    status: 403,
                     reason: "token",
+                    suppressed: 3,
                 },
-                "hook_refused status=401 reason=token",
+                "hook_refused status=403 reason=token suppressed=3",
             ),
             (
                 LogEvent::HoldReleased {
@@ -563,8 +581,12 @@ mod tests {
                 LogEvent::AgentEnded { id, code } => {
                     let _: (AgentId, Option<i32>) = (id, code);
                 }
-                LogEvent::HookRefused { status, reason } => {
-                    let _: (u16, &'static str) = (status, reason);
+                LogEvent::HookRefused {
+                    status,
+                    reason,
+                    suppressed,
+                } => {
+                    let _: (u16, &'static str, u64) = (status, reason, suppressed);
                 }
                 LogEvent::HoldReleased { agent, why } => {
                     let _: (AgentId, &'static str) = (agent, why);
@@ -601,8 +623,9 @@ mod tests {
                 suppressed: 0,
             },
             LogEvent::HookRefused {
-                status: 401,
+                status: 403,
                 reason: text,
+                suppressed: 0,
             },
             LogEvent::HoldReleased {
                 agent: agent_id(),

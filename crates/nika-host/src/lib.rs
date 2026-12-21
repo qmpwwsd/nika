@@ -23,6 +23,10 @@ pub use features::host::HardeningError;
 /// it, unless the host is given another time.
 pub const DEFAULT_CONN_IDLE: Duration = Duration::from_secs(60);
 
+/// How long a held permission request waits before the host lets it go with an empty answer,
+/// unless the host is given another time: what Claude itself waits for the hook (spec 3.7).
+pub const DEFAULT_HOLD_TIMEOUT: Duration = features::hooks::HOLD_TIMEOUT;
+
 /// What a host runs with.
 #[derive(Debug, Clone)]
 pub struct HostConfig {
@@ -45,6 +49,9 @@ pub struct HostConfig {
     /// How long a connection may send nothing before the host closes it, unless it is the
     /// verified app's. [`serve`] takes [`DEFAULT_CONN_IDLE`].
     pub conn_idle: Duration,
+    /// How long a held permission request waits before the host lets it go. [`serve`] takes
+    /// [`DEFAULT_HOLD_TIMEOUT`]; only tests give a shorter time.
+    pub hold_timeout: Duration,
 }
 
 /// The desktop app that belongs to this program: the real path of `nika-app` (`nika-app.exe` on
@@ -79,6 +86,9 @@ pub enum HostError {
     Log(FsError),
     /// The host process could not be hardened, so nothing was claimed or bound.
     Hardening(HardeningError),
+    /// The hook listener could not be bound or started. The host does not serve then: an agent
+    /// would be given hook URLs for a port that nobody listens on.
+    Hooks(io::ErrorKind),
 }
 
 impl fmt::Display for HostError {
@@ -89,6 +99,7 @@ impl fmt::Display for HostError {
             Self::Channel(kind) => write!(f, "channel error: {kind}"),
             Self::Log(error) => write!(f, "log error: {error}"),
             Self::Hardening(error) => write!(f, "{error}"),
+            Self::Hooks(kind) => write!(f, "hook listener error: {kind}"),
         }
     }
 }

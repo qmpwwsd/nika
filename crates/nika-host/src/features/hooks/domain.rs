@@ -1,6 +1,7 @@
 //! What a hook call is, and how a transport hears its answer: plain values and the two small
 //! traits that the transports and the router meet at. No I/O.
 
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -10,6 +11,12 @@ use serde_json::Value;
 /// How long a held permission request waits before the router lets it go with an empty answer
 /// (spec 3.7). Claude then falls back to its own dialog.
 pub(crate) const HOLD_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Where a refused hook call is reported: its HTTP-style status and a constant reason word, never
+/// a header value, a path, a token or a body. The host builds one sink for every refusal, so the
+/// throttle that keeps a flood of refusals out of the log is shared by the transport and the
+/// router.
+pub(crate) type HookRefusals = Arc<dyn Fn(u16, &'static str) + Send + Sync>;
 
 /// One hook that Claude posted, as a transport hands it to the router.
 ///
