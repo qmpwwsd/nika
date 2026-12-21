@@ -178,11 +178,26 @@ pub(crate) fn reply_from(output: &str) -> Option<Value> {
     serde_json::from_str(text).ok()
 }
 
-/// The most of a program's output that is read.
+/// The most output that a program may write: more is a failed hook.
 const MAX_OUTPUT: u64 = 1 << 20;
 
+/// All of `source` as text: `None` when it holds more than `cap` bytes, is not UTF-8 or cannot be
+/// read. A source is read only to `cap` and one byte more, so one that never ends is cut there.
+fn read_capped(source: impl Read, cap: u64) -> Option<String> {
+    let mut bytes = Vec::new();
+    source
+        .take(cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if u64::try_from(bytes.len()).ok()? > cap {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 /// Runs `program` with `args` (no shell), `body` on its stdin, and returns its stdout when it
-/// exits with 0 within `timeout`. A program that runs longer is killed.
+/// exits with 0 within `timeout` and wrote at most [`MAX_OUTPUT`] bytes of text. A program that
+/// runs longer, or has no usable output, is killed.
 pub(crate) fn run_program(
     program: &str,
     args: &[&str],
@@ -206,12 +221,17 @@ pub(crate) fn run_program(
     });
     let (sender, receiver) = mpsc::channel();
     let reader = thread::spawn(move || {
-        let mut text = String::new();
-        let read = stdout.take(MAX_OUTPUT).read_to_string(&mut text);
-        let _ = sender.send(read.ok().map(|_| text));
+        let _ = sender.send(read_capped(stdout, MAX_OUTPUT));
     });
     let deadline = Instant::now() + timeout;
     let text = receiver.recv_timeout(timeout).ok().flatten();
+    // With no usable output there is nothing to wait for: a program that still runs is killed now,
+    // as one that is blocked writing more than the cap would otherwise be until the timeout.
+    let deadline = if text.is_some() {
+        deadline
+    } else {
+        Instant::now()
+    };
     let succeeded = exited_in_time(&mut child, deadline);
     // The program is gone, so both threads end.
     let _ = writer.join();
@@ -238,14 +258,16 @@ fn exited_in_time(child: &mut Child, deadline: Instant) -> bool {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::io::Read;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
     use std::path::{Path, PathBuf};
+    use std::thread;
     use std::time::{Duration, Instant};
 
     use serde_json::{Value, json};
 
-    use super::{FromSettings, Hooks, expand, reply_from, run_program};
-    use crate::testing::{TempDir, serve};
+    use super::{FromSettings, Hooks, expand, read_capped, reply_from, run_program, timeout_of};
+    use crate::testing::{TempDir, read_request, serve};
 
     /// The environment of the tests: the token that a header may name and a variable that it may
     /// not.
@@ -443,8 +465,9 @@ mod tests {
 
     /// The program of the command-hook tests, which runs this test binary again. Without the marker
     /// in its argv it does nothing; with it, it does what its first word asks:
-    /// `record <file> <args…>` writes its args and stdin to `<file>`, `fail` makes the test fail
-    /// (a non-zero exit) and `sleep` waits.
+    /// `record <file> <args…>` writes its args and stdin to `<file>`, `say <file> <text>` prints
+    /// `<text>` on a line of its own, `flood` prints 2 MiB and then waits for a reader that never
+    /// comes, `sleep` waits, and anything else makes the test fail (a non-zero exit).
     #[test]
     fn helper_for_command_hooks() {
         let argv: Vec<String> = std::env::args().collect();
@@ -457,6 +480,10 @@ mod tests {
             "record" => {
                 let seen = json!({"args": &argv[at + 3..], "stdin": stdin});
                 fs::write(&argv[at + 2], seen.to_string()).unwrap();
+            }
+            "say" => println!("\n{}", argv[at + 3]),
+            "flood" => {
+                let _ = std::io::stdout().lock().write_all(&vec![b'x'; 2 << 20]);
             }
             "sleep" => std::thread::sleep(Duration::from_secs(30)),
             _ => panic!("the helper was asked to fail"),
@@ -503,12 +530,13 @@ mod tests {
         let rest = ["a b", "$HOME", risky.as_str(), "'q' \"d\"", "é", "*"];
         let args = helper_args("record", &seen, &rest);
         let text = "{\"session_id\":\"s\"}";
-        run_program(
+        let output = run_program(
             &program.to_string_lossy(),
             &as_strs(&args),
             text,
             Duration::from_secs(60),
         );
+        assert!(output.is_some(), "the helper did not exit with 0");
         let seen: Value = serde_json::from_str(&fs::read_to_string(seen).unwrap()).unwrap();
         assert_eq!(seen["args"], json!(rest));
         assert_eq!(seen["stdin"], text);
@@ -516,7 +544,29 @@ mod tests {
     }
 
     #[test]
-    fn pos_command_hook_comes_from_the_settings_with_its_args_and_timeout() {
+    fn pos_command_hook_stdout_is_what_run_program_returns_and_its_json_line_is_the_reply() {
+        let dir = TempDir::new();
+        let program = helper_in(&dir.spaced());
+        let reply = "{\"hookSpecificOutput\":{\"decision\":{\"behavior\":\"allow\"}}}";
+        let args = helper_args("say", &dir.path().join("unused"), &[reply]);
+        let output = run_program(
+            &program.to_string_lossy(),
+            &as_strs(&args),
+            "{}",
+            Duration::from_secs(60),
+        )
+        .expect("the helper exits with 0 and prints");
+        // libtest prints its own lines around the helper's, so the reply is one line of the output.
+        assert!(output.contains(&format!("\n{reply}\n")), "{output}");
+        let line = output.lines().find(|l| l.starts_with('{')).unwrap();
+        assert_eq!(
+            reply_from(line),
+            Some(json!({"hookSpecificOutput": {"decision": {"behavior": "allow"}}}))
+        );
+    }
+
+    #[test]
+    fn pos_command_hook_comes_from_the_settings_with_its_args() {
         let dir = TempDir::new();
         let program = helper_in(&dir.spaced());
         let seen = dir.path().join("seen.json");
@@ -536,6 +586,129 @@ mod tests {
         let seen: Value = serde_json::from_str(&fs::read_to_string(seen).unwrap()).unwrap();
         assert_eq!(seen["args"], json!(["Stop"]));
         assert_eq!(seen["stdin"], body().to_string());
+    }
+
+    #[test]
+    fn neg_command_hook_timeout_comes_from_the_settings() {
+        let dir = TempDir::new();
+        let program = helper_in(&dir.spaced());
+        let args = helper_args("sleep", &dir.path().join("unused"), &[]);
+        let settings = json!({"hooks": {"Stop": [{"hooks": [{
+            "type": "command",
+            "command": program.to_string_lossy(),
+            "args": args,
+            "timeout": 0.5
+        }]}]}});
+        // The helper sleeps for 30 s and the default is 60 s: only the handler's own `timeout`,
+        // read as seconds with a fraction, ends this early.
+        let began = Instant::now();
+        let reply = FromSettings::new(settings, &env).post("Stop", &body());
+        assert_eq!(reply, None);
+        assert!(began.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn neg_http_hook_timeout_comes_from_the_settings() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // A server that reads the request and never answers.
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            let mut rest = Vec::new();
+            let _ = stream.read_to_end(&mut rest);
+        });
+        let mut settings = http_settings(port);
+        settings["hooks"]["Stop"][0]["hooks"][0]["timeout"] = json!(0.3);
+        let began = Instant::now();
+        let reply = FromSettings::new(settings, &env).post("Stop", &body());
+        assert_eq!(reply, None);
+        // The default is 60 s.
+        assert!(began.elapsed() < Duration::from_secs(20));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn pos_timeout_is_in_seconds_fractions_allowed_with_a_default_and_a_cap() {
+        let of = |timeout: Value| timeout_of(&json!({"type": "http", "timeout": timeout}));
+        assert_eq!(
+            timeout_of(&json!({"type": "http"})),
+            Duration::from_secs(60)
+        );
+        assert_eq!(of(json!(5)), Duration::from_secs(5));
+        // The hold of a PermissionRequest that the host asks for.
+        assert_eq!(of(json!(600)), Duration::from_secs(600));
+        assert_eq!(of(json!(0.25)), Duration::from_millis(250));
+        assert_eq!(of(json!(3600)), Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn neg_timeout_over_the_cap_is_the_cap_and_one_that_is_no_number_of_seconds_is_the_default() {
+        let of = |timeout: Value| timeout_of(&json!({"timeout": timeout}));
+        for over in [json!(3601), json!(86_400), json!(1e300), json!(u64::MAX)] {
+            assert_eq!(of(over.clone()), Duration::from_secs(3600), "{over}");
+        }
+        for unusable in [
+            json!(0),
+            json!(0.0),
+            json!(-1),
+            json!(-0.5),
+            json!("5"),
+            json!(null),
+            json!(true),
+            json!([5]),
+        ] {
+            assert_eq!(of(unusable.clone()), Duration::from_secs(60), "{unusable}");
+        }
+    }
+
+    #[test]
+    fn pos_output_up_to_the_cap_is_read_as_text() {
+        assert_eq!(read_capped("".as_bytes(), 4), Some(String::new()));
+        assert_eq!(read_capped("abc".as_bytes(), 4), Some("abc".to_owned()));
+        // Exactly the cap, which is bytes and not characters.
+        assert_eq!(read_capped("abcd".as_bytes(), 4), Some("abcd".to_owned()));
+        assert_eq!(read_capped("éé".as_bytes(), 4), Some("éé".to_owned()));
+    }
+
+    /// A reader that fails at once.
+    struct Broken;
+
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn neg_output_over_the_cap_or_not_text_or_unreadable_is_no_output() {
+        // One byte over the cap is already too much, and the rest of a reader is not read.
+        assert_eq!(read_capped("abcde".as_bytes(), 4), None);
+        assert_eq!(read_capped(std::io::repeat(b'x'), 4), None);
+        assert_eq!(read_capped(&[0xff, 0xfe][..], 4), None);
+        assert_eq!(read_capped(Broken, 4), None);
+    }
+
+    #[test]
+    fn neg_command_hook_output_over_the_cap_is_a_failure_and_ends_the_program_at_once() {
+        let dir = TempDir::new();
+        let program = helper_in(&dir.spaced());
+        let args = helper_args("flood", &dir.path().join("unused"), &[]);
+        // The helper prints 2 MiB and then blocks on the full pipe; the cap is 1 MiB. With a long
+        // timeout, only an output that is judged at the cap ends this early.
+        let began = Instant::now();
+        let output = run_program(
+            &program.to_string_lossy(),
+            &as_strs(&args),
+            "{}",
+            Duration::from_secs(60),
+        );
+        assert_eq!(output, None);
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            began.elapsed()
+        );
     }
 
     #[test]

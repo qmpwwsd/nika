@@ -1,14 +1,15 @@
-//! One HTTP/1.1 request by hand over `std::net::TcpStream`: a JSON POST to a loopback address,
-//! `Content-Length`, `Connection: close`, and the body of a 2xx reply. Nothing else of HTTP is
-//! needed to play claude's http hooks, and no HTTP client crate may enter the lock (S21).
+//! One HTTP/1.1 request by hand over `std::net::TcpStream`: a JSON POST to a loopback IP address
+//! (a name is never looked up), `Content-Length`, `Connection: close`, and the body of a 2xx
+//! reply. Nothing else of HTTP is needed to play claude's http hooks, and no HTTP client crate may
+//! enter the lock (S21).
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::time::Duration;
 
 /// One POST to make.
 pub(crate) struct Post<'a> {
-    /// `http://<loopback host>[:port]/<path>`; any other URL is refused.
+    /// `http://<loopback IP address>[:port]/<path>`; any other URL is refused, a name included.
     pub(crate) url: &'a str,
     /// Extra headers, already expanded.
     pub(crate) headers: &'a [(String, String)],
@@ -18,8 +19,8 @@ pub(crate) struct Post<'a> {
     pub(crate) timeout: Duration,
 }
 
-/// Sends the request and returns the body of a 2xx reply: `None` for a URL that is not a loopback
-/// `http://` one, a header that could split the request, a refused connection, a timeout, a reply
+/// Sends the request and returns the body of a 2xx reply: `None` for a URL that is not an
+/// `http://` one with a loopback IP address, a header that could split the request, a refused connection, a timeout, a reply
 /// that is not 2xx, chunked or not UTF-8.
 pub(crate) fn post(request: &Post<'_>) -> Option<String> {
     let target = Target::parse(request.url)?;
@@ -92,23 +93,17 @@ fn split_authority(authority: &str) -> Option<(&str, u16)> {
     }
 }
 
-/// A connection to the first loopback address that answers. Only an IP address or `localhost` is
-/// resolved, so a hook can never make the program look a name up or reach another machine.
+/// The address of the target: only a loopback IP address written out (`127.0.0.1`, `[::1]`) has
+/// one. A name is never looked up, `localhost` included, so a hook can neither make the program
+/// ask a resolver nor reach another machine.
+fn loopback_addr(target: &Target) -> Option<SocketAddr> {
+    let ip = target.host.parse::<IpAddr>().ok()?;
+    ip.is_loopback().then(|| SocketAddr::new(ip, target.port))
+}
+
+/// A connection to the target's loopback address.
 fn connect(target: &Target, timeout: Duration) -> Option<TcpStream> {
-    let addrs: Vec<SocketAddr> = if let Ok(ip) = target.host.parse::<IpAddr>() {
-        vec![SocketAddr::new(ip, target.port)]
-    } else if target.host == "localhost" {
-        (target.host.as_str(), target.port)
-            .to_socket_addrs()
-            .ok()?
-            .collect()
-    } else {
-        return None;
-    };
-    addrs
-        .into_iter()
-        .filter(|addr| addr.ip().is_loopback())
-        .find_map(|addr| TcpStream::connect_timeout(&addr, timeout).ok())
+    TcpStream::connect_timeout(&loopback_addr(target)?, timeout).ok()
 }
 
 /// The request line and headers, with the blank line. `None` for a header that is not a plain
@@ -241,7 +236,7 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use super::{Post, post};
+    use super::{MAX_REPLY, Post, Target, loopback_addr, post};
     use crate::testing::{read_request, serve};
 
     const SECOND: Duration = Duration::from_secs(1);
@@ -391,6 +386,111 @@ mod tests {
         ] {
             assert_eq!(send(url, &[], SECOND), None, "{url}");
         }
+    }
+
+    #[test]
+    fn neg_a_name_is_never_looked_up_localhost_included() {
+        // Something listens where `localhost` would lead; a lookup would connect to it.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let began = Instant::now();
+        assert_eq!(
+            send(&format!("http://localhost:{port}/x"), &[], SECOND),
+            None
+        );
+        // It was refused at once, not after a connection that got no answer.
+        assert!(began.elapsed() < SECOND);
+        let accepted = listener.accept();
+        assert_eq!(
+            accepted.err().map(|e| e.kind()),
+            Some(std::io::ErrorKind::WouldBlock)
+        );
+    }
+
+    /// The address that a URL leads to, with no lookup and no connection.
+    fn address_of(url: &str) -> Option<std::net::SocketAddr> {
+        Target::parse(url).and_then(|target| loopback_addr(&target))
+    }
+
+    #[test]
+    fn pos_only_a_loopback_ip_literal_has_an_address() {
+        assert_eq!(
+            address_of("http://127.0.0.1:7/x"),
+            Some("127.0.0.1:7".parse().unwrap())
+        );
+        assert_eq!(
+            address_of("http://127.0.0.2/x"),
+            Some("127.0.0.2:80".parse().unwrap())
+        );
+        assert_eq!(
+            address_of("http://[::1]:7/x"),
+            Some("[::1]:7".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn neg_a_name_or_a_non_loopback_address_has_no_address() {
+        for url in [
+            "http://localhost:7/x",
+            "http://LOCALHOST:7/x",
+            "http://localhost.:7/x",
+            "http://example.test:7/x",
+            "http://192.0.2.1:7/x",
+            "http://0.0.0.0:7/x",
+            "http://[::]:7/x",
+            "http://[::ffff:127.0.0.1]:7/x",
+            "http://2130706433:7/x",
+            "http://127.1:7/x",
+            "http://:7/x",
+        ] {
+            assert_eq!(address_of(url), None, "{url}");
+        }
+    }
+
+    /// A server that answers with `reply` and does not mind that the client stops reading.
+    fn serve_whole(reply: Vec<u8>) -> (u16, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            let _ = stream.write_all(&reply);
+            let mut rest = Vec::new();
+            let _ = stream.read_to_end(&mut rest);
+        });
+        (port, handle)
+    }
+
+    /// A 200 reply of `total` bytes in all, head and body, with a body of `x`. The head names a
+    /// 7-digit length, which holds for every total the tests use.
+    fn reply_of_len(total: usize) -> Vec<u8> {
+        let head_len = "HTTP/1.1 200 OK\r\nContent-Length: \r\n\r\n".len() + 7;
+        let body = total - head_len;
+        let mut reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {body}\r\n\r\n").into_bytes();
+        reply.resize(total, b'x');
+        reply
+    }
+
+    #[test]
+    fn pos_a_reply_of_exactly_the_cap_is_read() {
+        let reply = reply_of_len(MAX_REPLY);
+        assert_eq!(reply.len(), MAX_REPLY);
+        let (port, server) = serve_whole(reply);
+        let got = send(&url(port), &[], 10 * SECOND).map(|text| text.len());
+        assert!(got.is_some_and(|len| len > MAX_REPLY - 100), "{got:?}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn neg_a_reply_over_the_cap_is_a_failure() {
+        let (port, server) = serve_whole(reply_of_len(MAX_REPLY + 1));
+        assert_eq!(send(&url(port), &[], 10 * SECOND), None);
+        server.join().unwrap();
+        // A far larger reply is a failure too, and the client does not read all of it.
+        let (port, server) = serve_whole(reply_of_len(4 * MAX_REPLY));
+        assert_eq!(send(&url(port), &[], 10 * SECOND), None);
+        server.join().unwrap();
     }
 
     #[test]
