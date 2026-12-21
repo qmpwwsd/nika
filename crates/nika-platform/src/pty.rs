@@ -6,6 +6,9 @@
 //! can be traced back to it (see `PtyChild::job`), and the host puts itself in a job that ends
 //! everything it started when it ends ([`host_job_kill_on_close`]).
 //!
+//! On Windows `ConPTY` asks the host where the cursor is when it starts, and the child waits for the
+//! answer: the reader the host gets answers it (`cursor_reply`).
+//!
 //! portable-pty cannot start a child suspended, so on Windows the child runs for a moment before
 //! it is in its job. A process it starts in that moment is in the host's job and in no agent's, and
 //! the peer check refuses it (a client in the host's job but in no agent's job is unresolved).
@@ -15,14 +18,18 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 #[cfg(windows)]
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, SlavePty, native_pty_system};
 
 #[cfg(windows)]
+use self::cursor_reply::{CursorReply, SharedWriter};
+#[cfg(windows)]
 use crate::procinfo::JobHandle;
 use crate::procinfo::{self, ProcError, ProcStart};
 
+#[cfg(any(windows, test))]
+mod cursor_reply;
 #[cfg(windows)]
 mod windows_job;
 
@@ -67,9 +74,12 @@ pub struct PtyCommand {
     pub program: PathBuf,
     /// Its arguments, each one as it is: nothing is split, quoted or expanded for it.
     pub args: Vec<OsString>,
-    /// Its whole environment: the child sees these names and no other. On Unix the terminal
-    /// library always sets `SHELL`, so a caller that wants exactly its own names gives `SHELL`
-    /// too (see [`spawn_pty`]).
+    /// Its whole environment: the child sees these names and no other. It must not be empty:
+    /// [`spawn_pty`] refuses an empty one on every OS, because Windows cannot start a program
+    /// whose environment is empty (`CreateProcessW` fails with "the parameter is incorrect"). A
+    /// caller gives the names the program needs, on Windows at least `SystemRoot`. On Unix the
+    /// terminal library always sets `SHELL`, so a caller that wants exactly its own names gives
+    /// `SHELL` too (see [`spawn_pty`]).
     pub env: Vec<(OsString, OsString)>,
     /// The folder it starts in. It must be a folder.
     pub cwd: PathBuf,
@@ -166,12 +176,20 @@ impl PtyChild {
     /// The reader itself ends only when the child is dropped, on every OS, so a reader thread
     /// ends by dropping the child once the program has ended and the thread has read what it
     /// needs: on macOS what is unread when the child is dropped is lost.
+    ///
+    /// On Windows `ConPTY` asks where the cursor is when it starts, and holds the program back
+    /// until it is told. The reader answers the first such query (`ESC [ 6 n`) with `ESC [ 1 ; 1 R`
+    /// on the terminal's input, once, as the output passes through it unchanged, the query
+    /// included: the program does not start until the reader is read. A later query is not
+    /// answered.
     pub fn take_reader(&mut self) -> Box<dyn Read + Send> {
         self.reader.take().unwrap_or_else(|| Box::new(io::empty()))
     }
 
     /// What goes to the program's input, once. An Enter is a carriage return. Dropping the writer
-    /// sends the program an end of input on Unix. A second call gives a writer that always fails
+    /// sends the program an end of input on Unix; on Windows it does not close the terminal's
+    /// input while the reader still holds it (the reader answers `ConPTY`'s cursor query on the
+    /// same input, see [`PtyChild::take_reader`]). A second call gives a writer that always fails
     /// with `BrokenPipe`.
     pub fn take_writer(&mut self) -> Box<dyn Write + Send> {
         self.writer.take().unwrap_or_else(|| Box::new(Taken))
@@ -218,25 +236,21 @@ impl Write for Taken {
 
 /// Starts `cmd` in a new terminal of `size`.
 ///
-/// The child gets the environment of `cmd` and nothing else of the host's. On Unix the child
-/// always has `SHELL`: give it, or the library sets the user's login shell.
+/// The child gets the environment of `cmd` and nothing else of the host's, and `cmd.env` must not
+/// be empty (on every OS: Windows cannot start a program with an empty environment, and the same
+/// call must mean the same everywhere). On Unix the child always has `SHELL`: give it, or the
+/// library sets the user's login shell. On Windows the program does not run until the host reads
+/// the terminal's output, because `ConPTY` waits for an answer to its cursor query, which the
+/// reader of [`PtyChild::take_reader`] gives.
 ///
 /// # Errors
 ///
-/// [`PtyError::Spawn`] when the program's path is not absolute (nothing is started then) or the
-/// program cannot be started, [`PtyError::Cwd`] when the working folder is not a folder,
-/// [`PtyError::Open`] when the terminal cannot be opened, and on Windows [`PtyError::Job`] when
-/// the program cannot be put in its job (it is ended then).
+/// [`PtyError::Spawn`] when the program's path is not absolute or the environment is empty
+/// (nothing is started then) or the program cannot be started, [`PtyError::Cwd`] when the
+/// working folder is not a folder, [`PtyError::Open`] when the terminal cannot be opened, and on
+/// Windows [`PtyError::Job`] when the program cannot be put in its job (it is ended then).
 pub fn spawn_pty(cmd: &PtyCommand, size: PtySize) -> Result<PtyChild, PtyError> {
-    if !cmd.program.is_absolute() {
-        return Err(PtyError::Spawn(format!(
-            "the program must be given as an absolute path: {}",
-            cmd.program.display()
-        )));
-    }
-    if !cmd.cwd.is_dir() {
-        return Err(PtyError::Cwd);
-    }
+    refuse_unusable(cmd)?;
     let pair = native_pty_system()
         .openpty(portable_pty::PtySize {
             rows: size.rows,
@@ -254,6 +268,8 @@ pub fn spawn_pty(cmd: &PtyCommand, size: PtySize) -> Result<PtyChild, PtyError> 
         .master
         .take_writer()
         .map_err(|e| PtyError::Open(e.to_string()))?;
+    #[cfg(windows)]
+    let (reader, writer) = share_input(reader, writer);
 
     let mut child = pair
         .slave
@@ -279,6 +295,41 @@ pub fn spawn_pty(cmd: &PtyCommand, size: PtySize) -> Result<PtyChild, PtyError> 
         #[cfg(windows)]
         job,
     })
+}
+
+/// Why `cmd` is refused before anything is made, let alone started: its program is not an absolute
+/// path, its working folder is not a folder, or its environment is empty.
+fn refuse_unusable(cmd: &PtyCommand) -> Result<(), PtyError> {
+    if !cmd.program.is_absolute() {
+        return Err(PtyError::Spawn(format!(
+            "the program must be given as an absolute path: {}",
+            cmd.program.display()
+        )));
+    }
+    if !cmd.cwd.is_dir() {
+        return Err(PtyError::Cwd);
+    }
+    if cmd.env.is_empty() {
+        return Err(PtyError::Spawn(
+            "the environment must not be empty: give the program the names it needs (on Windows, SystemRoot)"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// `ConPTY` asks where the cursor is and waits for the answer on the terminal's input: the reader
+/// answers, so the reader and the host's writer share the one input (Windows).
+#[cfg(windows)]
+fn share_input(
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+) -> (Box<dyn Read + Send>, Box<dyn Write + Send>) {
+    let shared = Arc::new(Mutex::new(writer));
+    (
+        Box::new(CursorReply::new(reader, Arc::clone(&shared))),
+        Box::new(SharedWriter::new(shared)),
+    )
 }
 
 /// What the terminal library starts: the program, its arguments, nothing of the host's environment
