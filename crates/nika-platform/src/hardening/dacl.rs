@@ -10,12 +10,19 @@ pub(super) const ALLOWED: u8 = 0;
 /// The type of an entry that denies (`ACCESS_DENIED_ACE_TYPE`).
 pub(super) const DENIED: u8 = 1;
 
-/// One entry of a DACL: what it does, to which rights, for whom. Its flags are left out: they say
-/// what a child object inherits, and a process or a thread has none.
+/// One entry of a DACL: what it does, to which rights, for whom, and with which flags.
+///
+/// The flags are part of what an entry says. `INHERIT_ONLY_ACE` (`0x08`) makes the access check
+/// skip the entry for the object it sits on (MS-DTYP 2.4.4.1), so a DACL whose entries all read
+/// the same but for that flag lets through what the same DACL without it refuses. The entries
+/// `harden_host` sets have `NO_INHERITANCE` and so flags `0`; an entry with any flag is another
+/// DACL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Ace {
     /// [`ALLOWED`] or [`DENIED`].
     pub(super) kind: u8,
+    /// The `AceFlags` byte: inheritance bits, `INHERITED_ACE` and the audit bits.
+    pub(super) flags: u8,
     /// The rights it is about.
     pub(super) mask: u32,
     /// The bytes of the SID it is for.
@@ -42,6 +49,7 @@ pub(super) fn parse(acl: &[u8]) -> Option<Vec<Ace>> {
     for _ in 0..count {
         let header = rest.get(..ACE_HEADER)?;
         let kind = header[0];
+        let flags = header[1];
         let length = usize::from(u16::from_le_bytes([header[2], header[3]]));
         if (kind != ALLOWED && kind != DENIED) || length < ACE_HEADER + SID_HEADER {
             return None;
@@ -52,6 +60,7 @@ pub(super) fn parse(acl: &[u8]) -> Option<Vec<Ace>> {
         let sid_length = SID_HEADER + 4 * usize::from(sid[1]);
         aces.push(Ace {
             kind,
+            flags,
             mask,
             sid: sid.get(..sid_length)?.to_vec(),
         });
@@ -105,9 +114,11 @@ mod tests {
         )
     }
 
+    /// An entry as `harden_host` sets it: no flags.
     fn ace(kind: u8, mask: u32, sid: &[u8]) -> Ace {
         Ace {
             kind,
+            flags: 0,
             mask,
             sid: sid.to_vec(),
         }
@@ -134,13 +145,45 @@ mod tests {
     }
 
     #[test]
-    fn pos_the_flags_of_an_entry_are_not_part_of_what_it_says() {
+    fn pos_the_flags_of_an_entry_are_read_with_it() {
         let user = sid(&[21, 1, 2, 3, 1000]);
-        let plain = acl(&[entry(DENIED, 0, 0x12, &user)]);
-        let flagged = acl(&[entry(DENIED, 0x12, 0x12, &user)]);
+        let bytes = acl(&[
+            entry(DENIED, 0, 0x12, &user),
+            entry(ALLOWED, 0x08, 0x1F, &user),
+        ]);
 
-        assert!(parse(&plain).is_some());
-        assert_eq!(parse(&plain), parse(&flagged));
+        let aces = parse(&bytes).unwrap();
+        assert_eq!(
+            aces.iter().map(|ace| ace.flags).collect::<Vec<_>>(),
+            [0, 0x08]
+        );
+    }
+
+    #[test]
+    fn neg_an_entry_with_inherit_only_is_another_dacl() {
+        // `INHERIT_ONLY_ACE`: the entry does not control access to the object it sits on, so a
+        // DACL whose OWNER RIGHTS entry has it gives the owner back `READ_CONTROL | WRITE_DAC`
+        // while every entry reads the same as the one `harden_host` sets.
+        const INHERIT_ONLY_ACE: u8 = 0x08;
+        let user = sid(&[21, 1, 2, 3, 1000]);
+        let plain = parse(&acl(&[entry(DENIED, 0, 0x12, &user)])).unwrap();
+        let inherit_only = parse(&acl(&[entry(DENIED, INHERIT_ONLY_ACE, 0x12, &user)])).unwrap();
+
+        assert_ne!(plain, inherit_only);
+    }
+
+    #[test]
+    fn neg_any_flag_of_an_entry_is_another_dacl() {
+        // Every bit an entry can carry: the four inheritance bits, `INHERITED_ACE` and the two
+        // audit bits. The entries `harden_host` sets carry none (`NO_INHERITANCE`).
+        let user = sid(&[21, 1, 2, 3, 1000]);
+        let plain = parse(&acl(&[entry(ALLOWED, 0, 0x12, &user)])).unwrap();
+
+        for bit in 0..8 {
+            let flags = 1_u8 << bit;
+            let flagged = parse(&acl(&[entry(ALLOWED, flags, 0x12, &user)])).unwrap();
+            assert_ne!(plain, flagged, "flag {flags:#04x}");
+        }
     }
 
     #[test]

@@ -265,7 +265,7 @@ fn entry(mode: ACCESS_MODE, rights: u32, sid: PSID, kind: TRUSTEE_TYPE) -> EXPLI
 /// A thread made after the call has the token's default DACL, which this does not touch.
 pub(super) fn deny_user() -> io::Result<()> {
     let process = Descriptor::new(Target::Process)?;
-    if !holds(Object::Process, &process) {
+    if !holds(Object::Process(std::process::id()), &process) {
         set_dacl(current_process(), &process)?;
     }
     let thread = Descriptor::new(Target::Thread)?;
@@ -275,11 +275,13 @@ pub(super) fn deny_user() -> io::Result<()> {
     Ok(())
 }
 
-/// An object of this process whose DACL is read.
+/// An object whose DACL is read: a process or a thread, by its id. It is this process or one of
+/// its threads when [`deny_user`] asks, and any process or thread the user may open for
+/// `READ_CONTROL` when a test asks about a host it started.
 #[derive(Clone, Copy)]
 pub(crate) enum Object {
-    /// This process.
-    Process,
+    /// The process with this id.
+    Process(u32),
     /// The thread with this id.
     Thread(u32),
 }
@@ -289,17 +291,19 @@ impl Object {
     #[cfg(any(test, feature = "test-fakes"))]
     const fn target(self) -> Target {
         match self {
-            Self::Process => Target::Process,
+            Self::Process(_) => Target::Process,
             Self::Thread(_) => Target::Thread,
         }
     }
 }
 
-/// Whether `object` has the DACL `descriptor` holds already, by what its entries say (the same
-/// entries in the same order; the flags of an entry say what a child object inherits, which a
-/// process or a thread has none of). That is the state a second [`deny_user`] finds, and the state
-/// of a host that was started with the descriptor of the start path. The DACL takes `WRITE_DAC`
-/// from the user, so there is nothing to set and the attempt would be refused.
+/// Whether `object` has the DACL `descriptor` holds already, by what its entries say: the same
+/// entries in the same order, each with the same flags. The flags count: the descriptor's entries
+/// have none (`NO_INHERITANCE`), and an entry with any flag is another DACL (`INHERIT_ONLY_ACE`
+/// makes the access check skip the entry, so the DACL would grant what this one refuses). That is
+/// the state a second [`deny_user`] finds, and the state of a host that was started with the
+/// descriptor of the start path. The DACL takes `WRITE_DAC` from the user, so there is nothing to
+/// set and the attempt would be refused.
 ///
 /// Any step that fails (no handle with `READ_CONTROL`, an ACL that is not read) answers `false`,
 /// which leaves the object to the write that always followed.
@@ -362,11 +366,7 @@ fn open_to_read(object: Object) -> io::Result<Owned<HANDLE>> {
     // SAFETY: both calls take plain values and give a new handle or an error.
     let handle = unsafe {
         match object {
-            Object::Process => OpenProcess(
-                PROCESS_ACCESS_RIGHTS(READ_CONTROL.0),
-                false,
-                std::process::id(),
-            ),
+            Object::Process(pid) => OpenProcess(PROCESS_ACCESS_RIGHTS(READ_CONTROL.0), false, pid),
             Object::Thread(id) => OpenThread(THREAD_ACCESS_RIGHTS(READ_CONTROL.0), false, id),
         }
     }?;
@@ -434,10 +434,10 @@ fn harden_thread(id: u32, descriptor: &Descriptor) -> io::Result<()> {
 
 /// Sets the thread DACL on thread `id` of this process.
 ///
-/// A thread that ended since the snapshot is not a failure. A thread that refuses `WRITE_DAC` is
-/// one that this process hardened already (the DACL it set takes the right from its owner), which
-/// is told by its refusing the two rights the DACL denies as well; one that gives either is a
-/// failure.
+/// A thread that ended since the snapshot is not a failure. Every other failure is one, a refusal
+/// of `WRITE_DAC` included, and it is the access-denied error: [`harden_thread`] has left a thread
+/// that has the DACL alone ([`holds`]), so a thread that refuses the write has another DACL, and
+/// no refusal of a right, alone or together with others, shows that this process hardened it.
 #[allow(
     unsafe_code,
     reason = "a thread is opened, its DACL set and its handle closed through Win32 calls"
@@ -459,20 +459,9 @@ fn write_thread(id: u32, descriptor: &Descriptor) -> io::Result<()> {
             set_dacl(*handle, descriptor)
         }
         Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => Ok(()),
-        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {
-            let both = THREAD_SET_CONTEXT.0 | THREAD_SUSPEND_RESUME.0;
-            // SAFETY: as for the call above.
-            match unsafe { OpenThread(THREAD_ACCESS_RIGHTS(both), false, id) } {
-                Ok(handle) => {
-                    // SAFETY: the handle is new and owned only here; `Owned` closes it.
-                    drop(unsafe { Owned::new(handle) });
-                    Err(io::Error::from_raw_os_error(
-                        ERROR_ACCESS_DENIED.0.cast_signed(),
-                    ))
-                }
-                Err(_) => Ok(()),
-            }
-        }
+        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => Err(
+            io::Error::from_raw_os_error(ERROR_ACCESS_DENIED.0.cast_signed()),
+        ),
         Err(e) => Err(e.into()),
     }
 }
@@ -534,39 +523,85 @@ pub(crate) fn rewrite_thread(id: u32) -> io::Result<()> {
     write_thread(id, &Descriptor::new(Target::Thread)?)
 }
 
-/// The DACL of `object` in words, one entry each, joined by commas: `D` or `A` (deny or allow),
-/// the rights in hexadecimal, and who it is for (`user`, `system`, `owner-rights` or `other`, never
-/// a SID). Or `unreadable` and the error number. For the trace of the tests.
+/// Gives the calling thread a DACL that is not the one [`deny_user`] sets, to see what a call of
+/// `deny_user` makes of a thread it did not harden. Both variants deny `THREAD_SET_CONTEXT` and
+/// grant `THREAD_SUSPEND_RESUME`, so the thread can be suspended.
+///
+/// - With `refuse_rewrite` the DACL also denies `WRITE_DAC` and `WRITE_OWNER` and has an OWNER
+///   RIGHTS entry, so no one can rewrite it: it refuses `WRITE_DAC` and `THREAD_SET_CONTEXT` and
+///   grants `THREAD_SUSPEND_RESUME`.
+/// - Without it the user's entry grants `WRITE_DAC`, so `deny_user` can rewrite the DACL.
+///
+/// The change cannot be taken back in the first variant. Call it from a thread of a helper process
+/// that no other test shares.
+#[cfg(any(test, feature = "test-fakes"))]
+#[allow(
+    unsafe_code,
+    reason = "the pseudo handle of the calling thread is taken through a Win32 call"
+)]
+pub(crate) fn set_foreign_thread_dacl(refuse_rewrite: bool) -> io::Result<()> {
+    let mut shape = Target::Thread.shape();
+    shape.deny = THREAD_SET_CONTEXT.0;
+    shape.owner_rights = false;
+    if refuse_rewrite {
+        shape.deny |= WRITE_DAC.0 | WRITE_OWNER.0;
+        shape.owner_rights = true;
+    }
+    let descriptor = Descriptor::of(shape)?;
+    // SAFETY: the pseudo handle of this thread has every right and needs no closing.
+    set_dacl(unsafe { GetCurrentThread() }, &descriptor)
+}
+
+/// The DACL `object` has, in words (see [`words_of`]), or `unreadable` and the error number. For
+/// the trace of the tests.
 #[cfg(any(test, feature = "test-fakes"))]
 pub(crate) fn dacl_words(object: Object) -> String {
     match read_dacl(object) {
-        Ok(entries) => {
-            let user = win::token_user_sid().unwrap_or_default();
-            let words: Vec<String> = entries
-                .iter()
-                .map(|ace| {
-                    let kind = if ace.kind == dacl::DENIED { 'D' } else { 'A' };
-                    let sid = win::sid_to_string(PSID(ace.sid.as_ptr().cast_mut().cast()))
-                        .unwrap_or_default();
-                    let whose = if sid == user {
-                        "user"
-                    } else if sid == SYSTEM_SID {
-                        "system"
-                    } else if sid == OWNER_RIGHTS_SID {
-                        "owner-rights"
-                    } else {
-                        "other"
-                    };
-                    format!("{kind}:{:#010x}:{whose}", ace.mask)
-                })
-                .collect();
-            words.join(",")
-        }
+        Ok(entries) => words_of(&entries),
         Err(e) => match e.raw_os_error() {
             Some(code) => format!("unreadable{code:#010x}"),
             None => "unreadable-not-an-acl".to_owned(),
         },
     }
+}
+
+/// The DACL [`deny_user`] would set on `object`, in words (see [`words_of`]): what the entries of
+/// the descriptor say, to put beside what the object has. For the trace of the tests.
+#[cfg(any(test, feature = "test-fakes"))]
+pub(crate) fn want_words(object: Object) -> String {
+    match Descriptor::new(object.target()) {
+        Ok(descriptor) => entries_of(descriptor.dacl())
+            .map_or_else(|| "no-entries".to_owned(), |entries| words_of(&entries)),
+        Err(e) => format!("error{:#010x}", e.raw_os_error().unwrap_or(0)),
+    }
+}
+
+/// Entries in words, one each, joined by semicolons (a comma and a space already separate other
+/// fields of the trace): `D` or `A` (deny or allow), the rights in hexadecimal, who it is for
+/// (`user`, `system`, `owner-rights` or `other`, never a SID) and the flags of the entry as
+/// `flags0x..` (`flags0x00` for every entry `harden_host` sets).
+#[cfg(any(test, feature = "test-fakes"))]
+fn words_of(entries: &[Ace]) -> String {
+    let user = win::token_user_sid().unwrap_or_default();
+    let words: Vec<String> = entries
+        .iter()
+        .map(|ace| {
+            let kind = if ace.kind == dacl::DENIED { 'D' } else { 'A' };
+            let sid =
+                win::sid_to_string(PSID(ace.sid.as_ptr().cast_mut().cast())).unwrap_or_default();
+            let whose = if sid == user {
+                "user"
+            } else if sid == SYSTEM_SID {
+                "system"
+            } else if sid == OWNER_RIGHTS_SID {
+                "owner-rights"
+            } else {
+                "other"
+            };
+            format!("{kind}:{:#010x}:{whose}:flags{:#04x}", ace.mask, ace.flags)
+        })
+        .collect();
+    words.join(";")
 }
 
 /// Makes the token default DACL of this process one that denies the user [`Target::Thread`]'s

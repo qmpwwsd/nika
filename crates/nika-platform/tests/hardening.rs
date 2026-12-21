@@ -194,6 +194,11 @@ fn neg_early_handle_before_hardening_is_refused() {
     drop(open);
 
     let early = EarlyHost::start(true).unwrap();
+    // Measured only: the DACL the start gave, beside the one `harden_host` would set. `yes` twice
+    // means that the first `harden_host` of a real host finds the DACL and does not write it.
+    for field in early.dacl_trace().split(' ') {
+        harness::note("early", field);
+    }
     check_process("early", early.pid(), &all_denied(), "denied");
     check_process("early", early.pid(), &KEPT_RIGHTS, "ok");
     let thread = (early.pid(), early.thread_id());
@@ -314,6 +319,27 @@ fn pos_hardening_twice_gives_the_same_host() {
             "denied",
         );
     }
+}
+
+/// A thread that has another DACL than the one `harden_host` sets, and that refuses a rewrite of
+/// it, is not a hardened thread: `harden_host` must fail and not pass it. The thread of the
+/// helper refuses `WRITE_DAC` and `THREAD_SET_CONTEXT` and grants `THREAD_SUSPEND_RESUME`, so
+/// neither a refusal of the rewrite nor of one of the two denied rights shows that this process
+/// set its DACL. The control has another DACL as well, but one that can be rewritten: there
+/// `harden_host` rewrites it and answers `ok`, so the refusal below comes from the thread and not
+/// from the helper.
+#[cfg(windows)]
+#[test]
+fn neg_a_thread_with_another_dacl_that_refuses_a_rewrite_fails_the_hardening() {
+    let writable = Helper::run_role("foreign-thread:writable");
+    check("foreign-thread-writable", "harden-host", &writable, "ok");
+    let refusing = Helper::run_role("foreign-thread:refusing");
+    check(
+        "foreign-thread-refusing",
+        "harden-host",
+        &refusing,
+        "denied",
+    );
 }
 
 /// Measures the token's default DACL as the way to protect threads made after `harden_host`: a
@@ -608,6 +634,13 @@ mod harness {
             ["second-pass"] => say(&format!(
                 "RESULT {}",
                 nika_platform::testing::windows::trace_second_pass()
+            )),
+            #[cfg(windows)]
+            ["foreign-thread", variant] => say(&format!(
+                "RESULT {}",
+                nika_platform::testing::windows::harden_beside_foreign_thread(
+                    *variant == "refusing"
+                )
             )),
             #[cfg(windows)]
             ["parent-attr", outside] => parent_attr_main(outside.parse().unwrap()),
