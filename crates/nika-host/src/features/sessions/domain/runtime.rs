@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
-use nika_kernel::ids::{Brief, ModelId, SessionId};
+use nika_kernel::ids::{AgentId, Brief, ModelId, SessionId};
 use serde_json::Value;
 
 use crate::features::sessions::domain::status::AgentEvent;
@@ -233,6 +233,13 @@ pub(crate) trait AgentRuntime: Send + Sync {
 
     /// What a hook means for the agent's status, or `None` when it moves nothing.
     fn map_hook(&self, ev: &RawHook) -> Option<AgentEvent>;
+}
+
+/// Told when an agent's process is gone, so that whoever keeps something open for the agent lets
+/// it go. The hook router is one: it answers the agent's held permission request.
+pub(crate) trait ExitObserver: Send + Sync {
+    /// The process of the agent `id` ended, or could not be started.
+    fn exited(&self, id: &AgentId);
 }
 
 #[cfg(test)]
