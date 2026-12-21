@@ -51,7 +51,8 @@ pub(crate) trait AgentBin {
 pub(crate) enum EnvRefused {
     /// A Windows env without `SystemRoot` cannot start a process (os error 87), so none is sent.
     NoSystemRoot,
-    /// The folder of `nika` cannot be one entry of a `PATH` (it holds the separator).
+    /// The folder of `nika` cannot be one entry of a `PATH`: it is not absolute, or it holds the
+    /// platform's separator or a double quote.
     PathDir,
 }
 

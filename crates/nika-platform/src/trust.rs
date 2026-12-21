@@ -24,11 +24,14 @@ pub enum Untrusted {
 /// to root and cannot be written by its group or by anyone else. A sticky world-writable folder
 /// such as `/tmp` is not trusted.
 ///
-/// The real path is checked: links are resolved first (`/var` is a link on macOS, and a link in
-/// the chain is only as safe as its target), so the answer holds for the entries a program
-/// started from `path` would use. The check reads the folders at one moment; a folder swapped
-/// afterwards by a program of the same user is outside what it can say (a single-user machine is
-/// assumed, rule 10).
+/// The real path is checked: links are resolved first (`/var` is a link on macOS), and the answer
+/// is about the entries of that real path only. A link in `path` is judged by its target, and the
+/// folder that holds the link is not examined, so if someone else can write there they can swap
+/// the link afterwards. Hand on the real path (`fs::canonicalize`), never the one passed in here,
+/// and a path that holds no link is the one that was judged.
+///
+/// The check reads the folders at one moment; a folder swapped afterwards by a program of the
+/// same user is outside what it can say (a single-user machine is assumed, rule 10).
 ///
 /// Windows answers [`Untrusted::NotChecked`] for every path.
 ///

@@ -122,6 +122,21 @@ impl Platform {
             Self::Windows => have.eq_ignore_ascii_case(want),
         }
     }
+
+    /// Whether `dir` cannot be one entry of this platform's `PATH`: it holds the list's separator
+    /// (a colon on Unix, a semicolon on Windows) or a double quote, which Windows quotes entries
+    /// by and no folder of nika's needs. Decided here, on every OS, and not left to
+    /// `std::env::join_paths`, which refuses a colon on Unix and only a quote on Windows (where a
+    /// semicolon is quoted and accepted, so a folder holding one would pass as a single entry).
+    fn cannot_be_one_path_entry(self, dir: &Path) -> bool {
+        let separator = match self {
+            Self::Unix => ':',
+            Self::Windows => ';',
+        };
+        // Both characters are ASCII, which a lossy conversion keeps as it is.
+        let text = dir.as_os_str().to_string_lossy();
+        text.contains(separator) || text.contains('"')
+    }
 }
 
 /// The env an agent starts in, built from the host's own (10.3 Q1).
@@ -208,8 +223,9 @@ fn is_account(value: &OsStr, account: Option<&str>) -> bool {
 /// # Errors
 ///
 /// [`EnvRefused::PathDir`] when `path_dir` is empty, is not an absolute path (a `PATH` entry that
-/// is relative is looked up in the current folder) or holds the separator, so that it cannot be
-/// one entry. Nothing is sent then, and never a `PATH` without the folder.
+/// is relative is looked up in the current folder) or holds the platform's separator or a double
+/// quote, so that it cannot be one entry. Nothing is sent then, and never a `PATH` without the
+/// folder.
 pub(crate) fn agent_env(
     base: Vec<(OsString, OsString)>,
     path_dir: &Path,
@@ -223,7 +239,7 @@ pub(crate) fn agent_env_on(
     base: Vec<(OsString, OsString)>,
     path_dir: &Path,
 ) -> Result<Vec<(OsString, OsString)>, EnvRefused> {
-    if !path_dir.is_absolute() {
+    if !path_dir.is_absolute() || platform.cannot_be_one_path_entry(path_dir) {
         return Err(EnvRefused::PathDir);
     }
     let own = base
@@ -267,7 +283,8 @@ pub(crate) struct RunBinNika {
     /// nika's folders: the folder of the link is below `run`.
     #[cfg(unix)]
     paths: Paths,
-    /// The real path of the program this host runs.
+    /// The path of the program this host runs. On Unix its real path is what is checked and
+    /// linked to, so a link here is resolved, not handed on.
     own_exe: PathBuf,
     /// The user the host runs as.
     #[cfg(unix)]
@@ -278,7 +295,7 @@ pub(crate) struct RunBinNika {
 }
 
 impl RunBinNika {
-    /// `own_exe` is the real path of the program this host runs; `owner` is the user it runs as.
+    /// `own_exe` is the path of the program this host runs; `owner` is the user it runs as.
     pub(crate) fn new(paths: Paths, own_exe: PathBuf, owner: Owner) -> Self {
         #[cfg(unix)]
         {
@@ -304,15 +321,24 @@ impl RunBinNika {
     }
 
     /// Checks the program and the folder, then makes the link point to the program.
+    ///
+    /// Both are checked and used as they are on disk (links resolved), never as given: the check
+    /// judges the real path, so a link in the given path, in a folder others can write, would be
+    /// judged by its target and could be swapped afterwards. The link points to the real program,
+    /// and the agent is handed the real folder and the link in it, so no such link is on its way.
     #[cfg(unix)]
     fn link_paths(&self) -> Result<AgentBinPaths, BinRefused> {
-        (self.trust)(&self.own_exe, &self.owner)?;
-        let path_dir = self.paths.run.join(BIN_DIR);
-        ensure_private_dir(&path_dir, &self.owner).map_err(|error| refusal_of(error, &path_dir))?;
+        // A program that does not resolve is not trusted. Nothing is made before it is checked.
+        let own_exe = fs::canonicalize(&self.own_exe)
+            .map_err(|_| BinRefused::Untrusted(self.own_exe.clone()))?;
+        (self.trust)(&own_exe, &self.owner)?;
+        let given = self.paths.run.join(BIN_DIR);
+        ensure_private_dir(&given, &self.owner).map_err(|error| refusal_of(error, &given))?;
+        let path_dir = fs::canonicalize(&given).map_err(|error| BinRefused::Io(error.kind()))?;
         // The folder is checked, not the link: the link's real path is the program's again.
         (self.trust)(&path_dir, &self.owner)?;
         let nika = path_dir.join(LINK_NAME);
-        point_link_to(&nika, &self.own_exe)?;
+        point_link_to(&nika, &own_exe)?;
         Ok(AgentBinPaths { path_dir, nika })
     }
 }

@@ -453,6 +453,39 @@ fn neg_agent_bin_folder_that_holds_the_separator_is_refused() {
 }
 
 #[test]
+fn neg_agent_bin_folder_that_holds_a_character_no_path_entry_can_have_is_refused_on_every_os() {
+    // The platform's own separator and the double quote, for each platform, whatever OS this runs
+    // on: the answer is the code's, not `join_paths`', which refuses another character per OS
+    // (a colon on Unix, only a quote on Windows, where a `;` entry is quoted and accepted).
+    let cases = [
+        (Platform::Unix, ':'),
+        (Platform::Unix, '"'),
+        (Platform::Windows, ';'),
+        (Platform::Windows, '"'),
+    ];
+    for (platform, character) in cases {
+        // Absolute, so that only the character can be what is refused.
+        let folder = format!("{}{character}other", bin_dir().display());
+        assert!(Path::new(&folder).is_absolute());
+        let base = vec![(OsString::from("PATH"), os_paths(&["/usr/bin"]))];
+        assert_eq!(
+            agent_env_on(platform, base, Path::new(&folder)),
+            Err(EnvRefused::PathDir),
+            "{platform:?} {character:?}"
+        );
+    }
+}
+
+#[test]
+fn pos_a_semicolon_is_part_of_a_unix_path_entry() {
+    // Not over-broad: on Unix the separator is the colon, and a folder name may hold a semicolon.
+    let folder = format!("{};other", bin_dir().display());
+    let base = vec![(OsString::from("PATH"), os_paths(&["/usr/bin"]))];
+    let env = agent_env_on(Platform::Unix, base, Path::new(&folder)).unwrap();
+    assert_eq!(names(&env), ["PATH"]);
+}
+
+#[test]
 fn neg_agent_bin_folder_that_is_empty_or_relative_is_refused() {
     // A relative entry of a `PATH` is looked up in the current folder, which is the project's.
     for folder in ["", "bin", "./bin", "../bin"] {
@@ -539,12 +572,16 @@ mod run_bin {
     use super::super::RunBinNika;
     use crate::features::agents::domain::{AgentBin, AgentBinPaths, BinRefused};
 
-    /// A state folder and a program in a folder of their own, in one temp folder.
+    /// A state folder and a program in a folder of their own, in one temp folder. The temp folder
+    /// is under a link on some OSes (`/var` on macOS), so the paths as given and the real ones
+    /// differ: `bin` and `own_exe` are as given, `real_bin` and `real_exe` are what is on disk.
     struct Fixture {
-        _temp: TempDir,
+        temp: TempDir,
         paths: Paths,
         own_exe: PathBuf,
+        real_exe: PathBuf,
         bin: PathBuf,
+        real_bin: PathBuf,
     }
 
     fn fixture() -> Fixture {
@@ -553,18 +590,27 @@ mod run_bin {
         fs::create_dir(&install).unwrap();
         let own_exe = install.join("nika");
         fs::write(&own_exe, b"x").unwrap();
+        let real_exe = fs::canonicalize(&own_exe).unwrap();
         let state = temp.path().join("state").join("nika");
         let run = state.join("run");
+        let real_bin = fs::canonicalize(temp.path())
+            .unwrap()
+            .join("state")
+            .join("nika")
+            .join("run")
+            .join("bin");
         let paths = Paths {
             config: temp.path().join("config").join("nika"),
             state,
             run: run.clone(),
         };
         Fixture {
-            _temp: temp,
+            temp,
             paths,
             own_exe,
+            real_exe,
             bin: run.join("bin"),
+            real_bin,
         }
     }
 
@@ -596,6 +642,15 @@ mod run_bin {
         }
     }
 
+    /// Trusts a path only when it is its own real path: it holds no link, so what is checked is
+    /// what an agent would use.
+    fn trusts_only_real_paths(path: &Path, _: &Owner) -> Result<(), Untrusted> {
+        match fs::canonicalize(path) {
+            Ok(real) if real == path => Ok(()),
+            _ => Err(Untrusted::Folder(path.to_path_buf())),
+        }
+    }
+
     fn adapter(f: &Fixture, trust: fn(&Path, &Owner) -> Result<(), Untrusted>) -> RunBinNika {
         RunBinNika::new(f.paths.clone(), f.own_exe.clone(), me()).with_trust(trust)
     }
@@ -613,13 +668,14 @@ mod run_bin {
     fn pos_run_bin_holds_one_link_to_nika() {
         let f = fixture();
         let bin = adapter(&f, trusts_everything);
+        // The agent gets the folder and the link as they are on disk, with no link in the way.
         let want = AgentBinPaths {
-            path_dir: f.bin.clone(),
-            nika: f.bin.join("nika"),
+            path_dir: f.real_bin.clone(),
+            nika: f.real_bin.join("nika"),
         };
         assert_eq!(bin.paths(), Ok(want.clone()));
         assert_eq!(entries(&f.bin), ["nika"]);
-        assert_eq!(fs::read_link(&want.nika).unwrap(), f.own_exe);
+        assert_eq!(fs::read_link(&want.nika).unwrap(), f.real_exe);
         // The folder is private to the user (rule 11).
         assert_eq!(
             fs::metadata(&f.bin).unwrap().permissions().mode() & 0o777,
@@ -628,7 +684,46 @@ mod run_bin {
         // The next spawn finds it as it is.
         assert_eq!(bin.paths(), Ok(want));
         assert_eq!(entries(&f.bin), ["nika"]);
-        assert_eq!(fs::read_link(f.bin.join("nika")).unwrap(), f.own_exe);
+        assert_eq!(fs::read_link(f.bin.join("nika")).unwrap(), f.real_exe);
+    }
+
+    #[test]
+    fn pos_paths_given_through_links_reach_the_agent_as_their_real_paths() {
+        // `run` is reached through a link and the program is a link to the real one: the check
+        // sees the real paths, the link leads to the real program and the agent is handed the
+        // real folder, so a swap of either link by someone who can write there changes nothing.
+        let f = fixture();
+        let real_run = f.temp.path().join("real-run");
+        fs::create_dir(&real_run).unwrap();
+        let run_link = f.temp.path().join("run-link");
+        symlink(&real_run, &run_link).unwrap();
+        let exe_link = f.temp.path().join("nika-link");
+        symlink(&f.own_exe, &exe_link).unwrap();
+        let paths = Paths {
+            config: f.paths.config.clone(),
+            state: f.paths.state.clone(),
+            run: run_link,
+        };
+        let bin = RunBinNika::new(paths, exe_link, me()).with_trust(trusts_only_real_paths);
+
+        let real_dir = fs::canonicalize(&real_run).unwrap().join("bin");
+        let want = AgentBinPaths {
+            path_dir: real_dir.clone(),
+            nika: real_dir.join("nika"),
+        };
+        assert_eq!(bin.paths(), Ok(want.clone()));
+        assert_eq!(fs::read_link(&want.nika).unwrap(), f.real_exe);
+        assert_eq!(entries(&real_dir), ["nika"]);
+    }
+
+    #[test]
+    fn neg_a_program_that_does_not_resolve_is_refused_before_anything_is_made() {
+        let f = fixture();
+        let missing = f.own_exe.with_file_name("gone");
+        let bin =
+            RunBinNika::new(f.paths.clone(), missing.clone(), me()).with_trust(trusts_everything);
+        assert_eq!(bin.paths(), Err(BinRefused::Untrusted(missing)));
+        assert!(!f.bin.exists());
     }
 
     #[test]
@@ -639,7 +734,7 @@ mod run_bin {
         fs::write(&stale, b"x").unwrap();
         symlink(&stale, f.bin.join("nika")).unwrap();
         assert!(adapter(&f, trusts_everything).paths().is_ok());
-        assert_eq!(fs::read_link(f.bin.join("nika")).unwrap(), f.own_exe);
+        assert_eq!(fs::read_link(f.bin.join("nika")).unwrap(), f.real_exe);
         assert_eq!(entries(&f.bin), ["nika"]);
     }
 
@@ -649,7 +744,7 @@ mod run_bin {
         fs::create_dir_all(&f.bin).unwrap();
         symlink(f.own_exe.with_file_name("gone"), f.bin.join("nika")).unwrap();
         assert!(adapter(&f, trusts_everything).paths().is_ok());
-        assert_eq!(fs::read_link(f.bin.join("nika")).unwrap(), f.own_exe);
+        assert_eq!(fs::read_link(f.bin.join("nika")).unwrap(), f.real_exe);
     }
 
     #[test]
@@ -666,7 +761,8 @@ mod run_bin {
     fn neg_untrusted_nika_folder_refuses_spawn() {
         let f = fixture();
         let refused = adapter(&f, refuses_the_bin_folder).paths();
-        assert_eq!(refused, Err(BinRefused::Untrusted(f.bin.clone())));
+        // The folder is named as it is on disk, which is what was judged.
+        assert_eq!(refused, Err(BinRefused::Untrusted(f.real_bin.clone())));
         // No link was made in a folder that cannot be trusted.
         assert_eq!(entries(&f.bin), Vec::<String>::new());
     }
@@ -675,7 +771,7 @@ mod run_bin {
     fn neg_untrusted_program_refuses_spawn_before_anything_is_made() {
         let f = fixture();
         let refused = adapter(&f, refuses_the_program).paths();
-        assert_eq!(refused, Err(BinRefused::Untrusted(f.own_exe.clone())));
+        assert_eq!(refused, Err(BinRefused::Untrusted(f.real_exe.clone())));
         assert!(!f.bin.exists());
     }
 
