@@ -19,7 +19,7 @@
 //! not it ever says `hello` (owner decision R-27). `hello` decides with the same facts.
 
 use std::convert::Infallible;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -45,6 +45,10 @@ const ACCEPT_RETRY: Duration = Duration::from_millis(50);
 
 /// How long a client that gets no slot has to send the frame that is answered.
 const REFUSAL_WAIT: Duration = Duration::from_secs(2);
+
+/// How long writing the answer of a held hook call may take in all, on either transport: the
+/// thread that writes it serves every held call.
+pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(2);
 
 /// What the connections of one host may take (S7).
 ///
@@ -326,20 +330,31 @@ impl Server {
             // The places are given back before the client can see the end.
             drop(place);
             drop(slot);
-            if let Some((id, deferred)) = parked {
-                // Parked: no thread and no place, but still an open connection until answered.
-                deferred.hand_over(Box::new(move |result| {
-                    let answer = match result {
-                        Ok(data) => Answer::Ok { id, data },
-                        Err(err) => Answer::Err { id, err },
-                    };
-                    send(&mut conn, &answer);
+            // A parked answer is written by a thread that every held call shares, so a connection
+            // with no limit on its writes is never handed to it: closed, it is answered to nobody.
+            match parked {
+                Some((id, deferred)) if conn.set_write_timeout(Some(WRITE_LIMIT)).is_ok() => {
+                    // Parked: no thread and no place, but still an open connection until answered.
+                    deferred.hand_over(Box::new(move |result| {
+                        let answer = match result {
+                            Ok(data) => Answer::Ok { id, data },
+                            Err(err) => Answer::Err { id, err },
+                        };
+                        // One limit for the whole frame. An answer it ends is lost with the
+                        // connection.
+                        let mut limited = Until {
+                            conn: &mut conn,
+                            deadline: Instant::now() + WRITE_LIMIT,
+                        };
+                        send(&mut limited, &answer);
+                        drop(conn);
+                        drop(open);
+                    }));
+                }
+                _ => {
                     drop(conn);
                     drop(open);
-                }));
-            } else {
-                drop(conn);
-                drop(open);
+                }
             }
         });
     }
@@ -492,20 +507,39 @@ fn refuse(conn: &mut Conn, err: ErrorBody, wait: Duration) {
     send(conn, &Answer::Err { id, err });
 }
 
-/// Reads a connection that has until `deadline` in all, however slowly its bytes come.
+/// Reads or writes a connection that has until `deadline` in all, however slowly its bytes come
+/// or go: each call gets only the time that is left.
 struct Until<'a> {
     conn: &'a mut Conn,
     deadline: Instant,
 }
 
-impl Read for Until<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+impl Until<'_> {
+    /// The time that is left; `TimedOut` when there is none.
+    fn left(&self) -> io::Result<Duration> {
         let left = self.deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        self.conn.set_read_timeout(Some(left))?;
+        Ok(left)
+    }
+}
+
+impl Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.conn.set_read_timeout(Some(self.left()?))?;
         self.conn.read(buf)
+    }
+}
+
+impl Write for Until<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.conn.set_write_timeout(Some(self.left()?))?;
+        self.conn.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.conn.flush()
     }
 }
 
@@ -528,7 +562,7 @@ fn too_many_connections(running: u32, max: u32) -> ErrorBody {
 }
 
 /// Writes `answer` as one frame; `false` when it could not be written.
-fn send(conn: &mut Conn, answer: &Answer) -> bool {
+fn send(conn: &mut impl Write, answer: &Answer) -> bool {
     serde_json::to_vec(answer).is_ok_and(|body| write_frame(conn, &body).is_ok())
 }
 
@@ -540,6 +574,8 @@ fn stops_the_host(op: Option<OpName>, answer: &Answer) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+
     use nika_kernel::error::ErrorCode;
     use nika_kernel::ids::AgentId;
     use nika_platform::channel::Endpoint;
@@ -573,6 +609,40 @@ mod tests {
         let listener = Listener::bind(&endpoint).unwrap();
         let conn = Conn::connect(&endpoint).unwrap();
         (listener, conn)
+    }
+
+    #[test]
+    fn neg_a_peer_that_reads_one_byte_at_a_time_does_not_stretch_the_write_limit() {
+        let temp = TempDir::new().unwrap();
+        let (listener, mut client) = a_connection(&temp);
+        let mut server = listener.accept().unwrap().conn;
+        // Each byte read wakes the writer, which a limit on each wait alone would start anew.
+        let (stop, stopped) = mpsc::channel::<()>();
+        let reader = thread::spawn(move || {
+            let mut byte = [0_u8; 1];
+            while stopped.recv_timeout(Duration::from_millis(5)) == Err(RecvTimeoutError::Timeout) {
+                if !matches!(client.read(&mut byte), Ok(1)) {
+                    break;
+                }
+            }
+        });
+        let (done, written) = mpsc::channel();
+        thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_millis(300);
+            let mut until = Until {
+                conn: &mut server,
+                deadline,
+            };
+            let _ = done.send(until.write_all(&vec![0_u8; 1 << 20]));
+        });
+
+        let result = written
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the write was stretched past its limit");
+
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        drop(stop);
+        reader.join().unwrap();
     }
 
     #[test]

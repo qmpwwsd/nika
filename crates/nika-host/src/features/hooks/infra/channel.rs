@@ -1,8 +1,9 @@
 //! The second hook transport behind the op `hook.deliver`: it checks the body with Claude's own
 //! parser, gives the call to the router and lets the parker keep a held one.
 
-use std::sync::Arc;
+use std::collections::HashSet;
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use nika_claude::hook::{HookEventName, parse_hook};
@@ -20,6 +21,7 @@ pub(crate) struct HookChannel {
     sink: Sender<HookCall>,
     parker: Parker,
     live: Arc<Live>,
+    parked: ParkedAgents,
 }
 
 impl HookChannel {
@@ -29,6 +31,7 @@ impl HookChannel {
             sink,
             parker,
             live: Arc::default(),
+            parked: Arc::default(),
         }
     }
 
@@ -52,37 +55,85 @@ impl HookRelay for HookChannel {
         let (reply, answer) = mpsc::channel();
         // A router that has gone drops the call, and with it the reply end: the answer is `{}`.
         let _ = self.sink.send(HookCall {
-            agent,
+            agent: agent.clone(),
             event,
             body,
             reply,
         });
-        match Parker::wait(answer) {
-            Ok(reply) => Relayed::Answered(reply),
-            Err(held) => {
-                let parker = self.parker.clone();
-                Relayed::Held(Box::new(move |sink| {
-                    let sink = CountedSink {
-                        sink,
-                        _counted: counted,
-                    };
-                    parker.park(Box::new(sink), held);
-                }))
-            }
-        }
+        let held = match Parker::wait(answer) {
+            Ok(reply) => return Relayed::Answered(reply),
+            Err(held) => held,
+        };
+        // Only a held call may leave its thread and give back its place (S7), and an agent has
+        // one such call at most. Any other waits where it is and stays counted: a router that is
+        // slow cannot let a caller pile up connections.
+        // The router holds no other event.
+        let mark = (event == HookEventName::PermissionRequest.as_str())
+            .then(|| ParkedMark::take(&self.parked, agent))
+            .flatten();
+        let Some(mark) = mark else {
+            return Relayed::Answered(held.recv().unwrap_or(HookReply::Empty));
+        };
+        let parker = self.parker.clone();
+        Relayed::Held(Box::new(move |sink| {
+            let sink = CountedSink {
+                sink,
+                _counted: counted,
+                _mark: mark,
+            };
+            parker.park(Box::new(sink), held);
+        }))
     }
 }
 
-/// A held call's sink, counted until its answer is written.
+/// The agents that have a parked call in a channel.
+type ParkedAgents = Arc<Mutex<HashSet<AgentId>>>;
+
+/// The mark of an agent's parked call. It goes away when it is dropped: with the call, on every
+/// road, or after its answer is written.
+struct ParkedMark {
+    parked: ParkedAgents,
+    agent: AgentId,
+}
+
+impl ParkedMark {
+    /// Marks `agent`; `None` when it is marked already.
+    fn take(parked: &ParkedAgents, agent: AgentId) -> Option<Self> {
+        let free = parked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(agent.clone());
+        free.then(|| Self {
+            parked: Arc::clone(parked),
+            agent,
+        })
+    }
+}
+
+impl Drop for ParkedMark {
+    fn drop(&mut self) {
+        self.parked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.agent);
+    }
+}
+
+/// A held call's sink, counted and marked until its answer is written.
 struct CountedSink {
     sink: Box<dyn ReplySink>,
     _counted: LiveGuard,
+    _mark: ParkedMark,
 }
 
 impl ReplySink for CountedSink {
     fn send(self: Box<Self>, reply: HookReply) {
-        // The guard is dropped after the answer is written.
-        let Self { sink, _counted } = *self;
+        // The guards are dropped after the answer is written.
+        let Self {
+            sink,
+            _counted,
+            _mark,
+        } = *self;
         sink.send(reply);
     }
 }

@@ -23,6 +23,7 @@ use super::http::{self, Admitted, HEAD_TOO_LONG, OK_RESPONSE, Refusal};
 use crate::features::hooks::domain::{HookCall, HookRefusals, HookReply, ReplySink};
 use crate::features::hooks::infra::live::{Live, LiveGuard};
 use crate::features::hooks::infra::parker::Parker;
+use crate::shared::server::WRITE_LIMIT;
 
 /// What a connection is counted as when it finds the queue full: closed at once, with no answer.
 const BUSY: (u16, &str) = (503, "busy");
@@ -59,7 +60,7 @@ impl Default for H1Limits {
             queue: 64,
             header_timeout: Duration::from_secs(2),
             body_timeout: Duration::from_secs(10),
-            write_timeout: Duration::from_secs(2),
+            write_timeout: WRITE_LIMIT,
             max_headers: 32,
             max_header_bytes: 8192,
             max_body: MAX_HOOK_BODY_BYTES,

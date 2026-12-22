@@ -7,7 +7,8 @@
 //!
 //! [`Listener`] and [`Conn`] only say who the peer is. Whether it is the user and nika is decided
 //! by the caller: a client connects through [`connect_checked`], which checks both before it
-//! hands the connection back. A read that times out is `io::ErrorKind::TimedOut` on every OS.
+//! hands the connection back. A read or a write that times out is `io::ErrorKind::TimedOut` on
+//! every OS.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -254,7 +255,7 @@ impl Conn {
             .map(|(pid, owner)| ServerPeer { pid, owner })
     }
 
-    /// Another handle to the same connection. The read timeout is shared with it.
+    /// Another handle to the same connection. The read and write timeouts are shared with it.
     ///
     /// # Errors
     ///
@@ -271,6 +272,20 @@ impl Conn {
     /// `InvalidInput` for a timeout of zero, as `std` does; otherwise the error of the OS.
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         self.0.set_read_timeout(timeout)
+    }
+
+    /// Sets how long one write waits for the peer to take bytes, for this handle and every clone
+    /// of it: `None` waits for ever. A write that waits this long fails with
+    /// `io::ErrorKind::TimedOut`.
+    ///
+    /// The limit is of one `write` call, so a caller that bounds a whole message sets the time
+    /// that is left before each call. A call with a limit may write less than it was given.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a timeout of zero, as `std` does; otherwise the error of the OS.
+    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.0.set_write_timeout(timeout)
     }
 }
 
@@ -292,12 +307,10 @@ impl Write for Conn {
 
 /// The longest wait a Win32 call takes as a number of milliseconds: one less than `INFINITE`,
 /// which is `u32::MAX` and means for ever.
-#[cfg(any(windows, test))]
 const MAX_WAIT_MS: u32 = u32::MAX - 1;
 
-/// `timeout` as the milliseconds of a Win32 wait: rounded up, never 0 (which means "do not wait"
-/// to one call and "use the default" to another), and never `INFINITE`.
-#[cfg(any(windows, test))]
+/// `timeout` as the milliseconds of a Win32 wait or a `poll`: rounded up, never 0 (which means
+/// "do not wait" to one call and "use the default" to another), and never `INFINITE`.
 fn wait_millis(timeout: Duration) -> u32 {
     let millis = timeout.as_nanos().div_ceil(1_000_000);
     u32::try_from(millis)

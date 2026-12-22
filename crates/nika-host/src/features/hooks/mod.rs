@@ -14,6 +14,9 @@ mod infra;
 pub(crate) use api::register;
 pub(crate) use app::{HookLog, HookRouter};
 pub(crate) use domain::{HOLD_TIMEOUT, HookRefusals};
+/// What a router gets and answers, for the tests of the host in which the test is the router.
+#[cfg(test)]
+pub(crate) use domain::{HookCall, HookReply};
 pub(crate) use infra::channel::HookChannel;
 pub(crate) use infra::h1::{H1Handle, H1Limits, H1Listener, H1Wiring, HookAuth};
 pub(crate) use infra::ingress::ChannelIngress;

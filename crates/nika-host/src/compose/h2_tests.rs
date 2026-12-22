@@ -9,20 +9,33 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nika_kernel::client::{ClientError, HostClient};
-use nika_kernel::error::ErrorCode;
+use nika_kernel::error::{ErrorBody, ErrorCode};
+use nika_kernel::frame::{read_frame, write_frame};
 use nika_kernel::ids::AgentToken;
 use nika_kernel::ops::OpName;
 use nika_kernel::proc::ProcStart;
-use nika_kernel::proto::{AgentStatus, ClientKind, HelloArgs, PROTO};
-use nika_platform::channel::{Conn, Endpoint};
+use nika_kernel::proto::{AgentStatus, Answer, ClientKind, HelloArgs, PROTO, Request};
+use nika_platform::channel::{Conn, Endpoint, Listener};
+#[cfg(unix)]
+use nika_platform::private_fs::ensure_private_dir;
 use nika_platform::procinfo::own_exe_realpath;
+#[cfg(windows)]
+use nika_platform::rand::random_bytes;
 use nika_platform::testing::TempDir;
+// Also on Windows: every OS has a current user.
+use nika_platform::user::{Owner, current_owner};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::hooks::tests::{agent, record, token};
 use super::tests::{log_events, no_other_host, temp_config};
 use super::*;
+use crate::features::hooks::{HookCall, HookReply, Parker};
 use crate::features::sessions::{Caller, FakePeerIdentity, Identity, OsPeerIdentity, PeerFacts};
+
+fn current_user() -> Owner {
+    current_owner().unwrap()
+}
 
 /// How long a test waits for something that must happen before it fails instead of hanging.
 const WAIT: Duration = Duration::from_secs(10);
@@ -42,6 +55,156 @@ fn facts(chain: ChainResult, exe: Option<PathBuf>) -> PeerFacts {
         chain,
         outside_claude: false,
         exe,
+    }
+}
+
+/// A connection to `endpoint`, which may not be listening yet.
+fn dial(endpoint: &Endpoint) -> Conn {
+    let deadline = Instant::now() + WAIT;
+    let conn = loop {
+        match Conn::connect(endpoint) {
+            Ok(conn) => break conn,
+            Err(error) => {
+                assert!(Instant::now() < deadline, "never connected: {error}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    };
+    conn.set_read_timeout(Some(WAIT)).unwrap();
+    conn
+}
+
+/// A connection to `endpoint` that has said hello as `client`, with the token of agent `n`.
+fn hello(endpoint: &Endpoint, client: ClientKind, n: u8) -> Result<HostClient<Conn>, ClientError> {
+    let mut conn = HostClient::new(dial(endpoint));
+    conn.hello(&HelloArgs {
+        proto: PROTO,
+        client,
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        agent_token: (client != ClientKind::App).then(|| AgentToken::from_bytes([n; 32])),
+    })?;
+    Ok(conn)
+}
+
+/// A server with agent 1 in its table and the host's ops, whose router is the test itself: every
+/// call of a hook comes out of `calls`, to be answered when the test likes, or never.
+struct Bare {
+    _temp: TempDir,
+    endpoint: Endpoint,
+    calls: Receiver<HookCall>,
+}
+
+impl Bare {
+    fn start() -> Self {
+        let temp = TempDir::new().unwrap();
+        let endpoint = temp_endpoint(&temp);
+        let listener = Listener::bind(&endpoint).unwrap();
+        let sessions = Arc::new(Sessions::new());
+        sessions.insert(record(1, 0)).unwrap();
+        let identity = Identity::new(
+            Arc::new(FakePeerIdentity::sequence(vec![of_agent(1); 1000])) as _,
+            Arc::clone(&sessions) as _,
+            Arc::new(Vec::new),
+            None,
+        );
+        let (sink, calls) = mpsc::channel();
+        let server = assemble_over(
+            &sessions,
+            current_user(),
+            PROTO,
+            identity,
+            limiter_over(Arc::new(SystemClock)),
+            None,
+            Some(HookChannel::new(sink, Parker::start().unwrap())),
+        );
+        thread::spawn(move || match server.serve(&listener) {});
+        Self {
+            _temp: temp,
+            endpoint,
+            calls,
+        }
+    }
+
+    /// A hook of agent 1, as soon as the agent has a place for one.
+    fn hook(&self) -> HostClient<Conn> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            match hello(&self.endpoint, ClientKind::Hook, 1) {
+                Ok(client) => return client,
+                Err(error) => assert!(Instant::now() < deadline, "no place: {error:?}"),
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Whether one more hook of agent 1 is served now.
+    fn has_a_place(&self) -> Result<HostClient<Conn>, ClientError> {
+        hello(&self.endpoint, ClientKind::Hook, 1)
+    }
+
+    /// The next call the router gets.
+    fn call(&self) -> HookCall {
+        self.calls.recv_timeout(WAIT).unwrap()
+    }
+}
+
+/// Longer than a call waits for its answer before it may be parked (50 ms).
+const STALL: Duration = Duration::from_millis(300);
+
+#[test]
+fn pos_a_slow_stop_keeps_its_slot_and_its_connection() {
+    let bare = Bare::start();
+    let mut slow = bare.hook();
+    let (answered, answers) = mpsc::channel();
+    let calling = thread::spawn(move || {
+        for _ in 0..2 {
+            let _ = answered.send(deliver(&mut slow, deliver_args(1, "Stop")));
+        }
+    });
+
+    let first = bare.call();
+    thread::sleep(STALL);
+    // The stalled call keeps one of the agent's two places.
+    let _other = bare.has_a_place().unwrap();
+    assert!(
+        bare.has_a_place().is_err(),
+        "the slow call gave back its place"
+    );
+    first.reply.send(HookReply::Empty).unwrap();
+    assert_eq!(answers.recv_timeout(WAIT).unwrap(), Ok(json!({})));
+
+    // The same connection goes on.
+    bare.call().reply.send(HookReply::Empty).unwrap();
+    assert_eq!(answers.recv_timeout(WAIT).unwrap(), Ok(json!({})));
+    calling.join().unwrap();
+}
+
+#[test]
+fn neg_a_second_permission_request_during_a_stall_is_not_parked() {
+    let bare = Bare::start();
+    let _first = ask_permission(bare.hook());
+    let _second = ask_permission(bare.hook());
+    let _stalled = [bare.call(), bare.call()];
+    thread::sleep(STALL);
+
+    // One call is parked and has given back its place; the other keeps the second.
+    let _third = bare.has_a_place().unwrap();
+
+    assert!(bare.has_a_place().is_err(), "both calls were parked");
+}
+
+#[test]
+fn pos_an_agent_can_be_held_again_after_its_answer() {
+    let bare = Bare::start();
+    for round in 0..2 {
+        let held = ask_permission(bare.hook());
+        let call = bare.call();
+        thread::sleep(STALL);
+        // Parked: both places of the agent are free.
+        let others = [bare.hook(), bare.hook()];
+        call.reply.send(HookReply::Empty).unwrap();
+        assert_eq!(held.recv_timeout(WAIT).unwrap(), Ok(json!({})), "{round}");
+        drop(others);
     }
 }
 
@@ -96,30 +259,17 @@ impl Host {
 
     /// A connection that has said nothing yet.
     fn connect(&self) -> HostClient<Conn> {
-        let deadline = Instant::now() + WAIT;
-        let conn = loop {
-            match Conn::connect(&self.endpoint) {
-                Ok(conn) => break conn,
-                Err(error) => {
-                    assert!(Instant::now() < deadline, "never connected: {error}");
-                    thread::sleep(Duration::from_millis(5));
-                }
-            }
-        };
-        conn.set_read_timeout(Some(WAIT)).unwrap();
-        HostClient::new(conn)
+        HostClient::new(self.dial())
+    }
+
+    /// The same connection with no client in front of it, for a test that does not read.
+    fn dial(&self) -> Conn {
+        dial(&self.endpoint)
     }
 
     /// A connection that has said hello as `client`, with the agent token of agent `n`.
     fn hello(&self, client: ClientKind, n: u8) -> Result<HostClient<Conn>, ClientError> {
-        let mut conn = self.connect();
-        conn.hello(&HelloArgs {
-            proto: PROTO,
-            client,
-            version: env!("CARGO_PKG_VERSION").to_owned(),
-            agent_token: (client != ClientKind::App).then(|| AgentToken::from_bytes([n; 32])),
-        })?;
-        Ok(conn)
+        hello(&self.endpoint, client, n)
     }
 
     /// A connection of a hook of agent 1.
@@ -158,12 +308,157 @@ fn refusal_of(result: Result<Value, ClientError>) -> (ErrorCode, Option<String>)
 
 /// Sends a `PermissionRequest` of agent 1 on a connection of its own thread, and gives where its
 /// answer comes out.
-fn ask_permission(mut client: HostClient<Conn>) -> Receiver<Result<Value, ClientError>> {
+fn ask_permission(client: HostClient<Conn>) -> Receiver<Result<Value, ClientError>> {
+    ask_permission_of(client, 1)
+}
+
+/// [`ask_permission`] of agent `n`.
+fn ask_permission_of(mut client: HostClient<Conn>, n: u8) -> Receiver<Result<Value, ClientError>> {
     let (answered, answer) = mpsc::channel();
     thread::spawn(move || {
-        let _ = answered.send(deliver(&mut client, deliver_args(1, "PermissionRequest")));
+        let _ = answered.send(deliver(&mut client, deliver_args(n, "PermissionRequest")));
     });
     answer
+}
+
+/// How many of `frames` a connection of this OS takes while its peer reads nothing, written with
+/// no limit, as the thread of a connection writes its answers.
+fn taken(frames: Vec<Vec<u8>>) -> usize {
+    let temp = TempDir::new().unwrap();
+    let endpoint = temp_endpoint(&temp);
+    let listener = Listener::bind(&endpoint).unwrap();
+    let client = Conn::connect(&endpoint).unwrap();
+    let mut server = listener.accept().unwrap().conn;
+    let (wrote, count) = mpsc::channel();
+    thread::spawn(move || {
+        for frame in frames {
+            if write_frame(&mut server, &frame).is_err() || wrote.send(()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut taken = 0;
+    while count.recv_timeout(Duration::from_millis(200)).is_ok() {
+        taken += 1;
+    }
+    drop(client);
+    taken
+}
+
+/// A place for a connection of a test's own.
+fn temp_endpoint(temp: &TempDir) -> Endpoint {
+    #[cfg(unix)]
+    {
+        let run = temp.path().join("run");
+        ensure_private_dir(&run, &current_owner().unwrap()).unwrap();
+        Endpoint::Unix(run.join("s.sock"))
+    }
+    #[cfg(windows)]
+    {
+        let _ = temp;
+        Endpoint::Pipe(format!(
+            r"\\.\pipe\nika-test-{:016x}",
+            u64::from_be_bytes(random_bytes::<8>().unwrap())
+        ))
+    }
+}
+
+fn frame_of(value: &impl Serialize) -> Vec<u8> {
+    serde_json::to_vec(value).unwrap()
+}
+
+/// The answer to a request `{"id": id}`, which names no op.
+fn invalid_answer(id: u32) -> Vec<u8> {
+    frame_of(&Answer::Err {
+        id,
+        err: ErrorBody {
+            code: ErrorCode::Invalid,
+            reason: None,
+            detail: None,
+        },
+    })
+}
+
+/// The id of the `PermissionRequest` of the client that reads nothing.
+const DEAF_ID: u32 = 2;
+
+/// How many answers to `{"id": u32::MAX}` and then to `{"id": 0}` fill a connection whose peer
+/// reads nothing so that the answer of its held call no longer fits. Worked out on connections of
+/// the test's own, because the room of a buffer differs from one OS to the next.
+fn fill() -> (usize, usize) {
+    let (long, short) = (invalid_answer(u32::MAX), invalid_answer(0));
+    let held = frame_of(&Answer::Ok {
+        id: DEAF_ID,
+        data: json!({}),
+    });
+    let all_long = taken(vec![long.clone(); 20_000]);
+    for longs in (0..=all_long).rev().take(16) {
+        let mut frames = vec![long.clone(); longs];
+        frames.extend(vec![short.clone(); 100]);
+        let shorts = taken(frames.clone()) - longs;
+        frames.truncate(longs + shorts);
+        frames.push(held.clone());
+        if taken(frames) == longs + shorts {
+            return (longs, shorts);
+        }
+    }
+    panic!("no fill leaves too little room for the held answer");
+}
+
+#[test]
+fn neg_a_parked_client_that_never_reads_does_not_hold_up_another_agents_answer() {
+    let (longs, shorts) = fill();
+    let app = facts(ChainResult::Root, Some(own_exe_realpath().unwrap()));
+    let host = Host::start(vec![of_agent(1), of_agent(1), of_agent(2), app]);
+    // Agent 1's client: a hello whose answer it reads, then nothing more is read.
+    let mut deaf = host.dial();
+    let hello = Request::new(
+        1,
+        OpName::Hello.as_str(),
+        json!(HelloArgs {
+            proto: PROTO,
+            client: ClientKind::Hook,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            agent_token: Some(AgentToken::from_bytes([1; 32])),
+        }),
+    );
+    write_frame(&mut deaf, &frame_of(&hello)).unwrap();
+    read_frame(&mut deaf).unwrap();
+    let ids = std::iter::repeat_n(u32::MAX, longs).chain(std::iter::repeat_n(0, shorts));
+    for id in ids {
+        write_frame(&mut deaf, &frame_of(&json!({"id": id}))).unwrap();
+    }
+    let permission = Request::new(
+        DEAF_ID,
+        OpName::HookDeliver.as_str(),
+        deliver_args(1, "PermissionRequest"),
+    );
+    write_frame(&mut deaf, &frame_of(&permission)).unwrap();
+    // Long enough for the call to be parked, ahead of agent 2's; a second hold of agent 1 being
+    // refused shows that the first is held.
+    thread::sleep(Duration::from_millis(300));
+    let second = deliver(&mut host.hook(), deliver_args(1, "PermissionRequest"));
+    assert_eq!(
+        refusal_of(second),
+        (ErrorCode::Conflict, Some("hook-pending".to_owned()))
+    );
+    let agent_two = host.hello(ClientKind::Hook, 2).unwrap();
+    let other = ask_permission_of(agent_two, 2);
+    thread::sleep(Duration::from_millis(300));
+    let mut app = host.hello(ClientKind::App, 0).unwrap();
+
+    let released = Instant::now();
+    let ended = app.call(OpName::Shutdown, json!({"end_agents": true}));
+
+    assert_eq!(ended.unwrap(), json!({}));
+    assert_eq!(other.recv_timeout(WAIT).unwrap(), Ok(json!({})));
+    let waited = released.elapsed();
+    // The first proves that the answer of agent 1 did not fit, the second that its limit ended it.
+    assert!(waited >= Duration::from_millis(1500), "{waited:?}");
+    assert!(waited < Duration::from_secs(3), "{waited:?}");
+    let outcome = host.running.join().unwrap();
+    assert!(matches!(outcome, Ok(RunOutcome::Exited)), "{outcome:?}");
+    drop(deaf);
 }
 
 #[test]
