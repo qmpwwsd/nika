@@ -38,7 +38,7 @@ use crate::features::sessions::{
     Caps, ClaudeRuntime, Identity, NoAgents, OsPeerIdentity, PeerIdentity, PortablePtySpawn,
     RandomMinter, Rate, Sessions, StartLog, StartPorts,
 };
-use crate::features::settings::{self, SettingsService};
+use crate::features::settings::{self, KindsFile, Lists, OsTemplates, SettingsService};
 use crate::shared::caller::ChainResult;
 use crate::shared::clock::{Clock, SystemClock};
 use crate::shared::idle::IdleClock;
@@ -198,6 +198,7 @@ fn claim_and_serve_over(
     // place may do.
     let (projects, settings) =
         config_features(&config.paths, owner.clone(), Arc::clone(&clock), &log);
+    let lists = settings_lists(&config.paths, owner.clone());
     // The one limiter of the host: the `rate` stage counts with it, and an agent that ends lets go
     // of its buckets through the exit observer.
     let limiter = limiter_over(Arc::clone(&clock));
@@ -232,7 +233,7 @@ fn claim_and_serve_over(
             config.proto,
             identity,
             limiter,
-            Extras::of_the_host(&spawner, hooks.channel(), &projects, &settings),
+            Extras::of_the_host(&spawner, hooks.channel(), &projects, &settings, &lists),
         )
         .limited(limits)
         .app_peers(app_peers(config.app_exe.clone()))
@@ -629,6 +630,12 @@ fn config_features(
     (projects, settings)
 }
 
+/// The lists of the Settings page over the files of `paths` that are `owner`'s.
+fn settings_lists(paths: &Paths, owner: Owner) -> Arc<Lists> {
+    let templates = OsTemplates::new(paths.templates_dir(), owner.clone());
+    settings::lists(templates, KindsFile::new(paths, owner))
+}
+
 /// What a host's table has beyond the ops every server answers.
 #[derive(Default)]
 struct Extras<'a> {
@@ -640,6 +647,8 @@ struct Extras<'a> {
     projects: Option<&'a Arc<Projects>>,
     /// Adds `settings.get` and `settings.set`.
     settings: Option<&'a Arc<SettingsService>>,
+    /// Adds the ops of the lists the Settings page picks from.
+    lists: Option<&'a Arc<Lists>>,
 }
 
 impl<'a> Extras<'a> {
@@ -649,12 +658,14 @@ impl<'a> Extras<'a> {
         hooks: HookChannel,
         projects: &'a Arc<Projects>,
         settings: &'a Arc<SettingsService>,
+        lists: &'a Arc<Lists>,
     ) -> Self {
         Self {
             spawner: Some(spawner),
             hooks: Some(hooks),
             projects: Some(projects),
             settings: Some(settings),
+            lists: Some(lists),
         }
     }
 }
@@ -683,6 +694,9 @@ fn op_table(sessions: &Arc<Sessions>, proto: Proto, extras: Extras<'_>) -> OpTab
     }
     if let Some(service) = extras.settings {
         ops = settings::register(ops, service);
+    }
+    if let Some(lists) = extras.lists {
+        ops = settings::register_lists(ops, lists);
     }
     ops
 }
@@ -843,6 +857,37 @@ mod tests {
             env!("CARGO_PKG_VERSION"),
             std::process::id()
         )
+    }
+
+    /// The ops of the lists.
+    const LIST_OPS: [OpName; 5] = [
+        OpName::ModelsList,
+        OpName::ModesList,
+        OpName::TemplatesList,
+        OpName::KindsList,
+        OpName::KindsSave,
+    ];
+
+    #[test]
+    fn pos_a_table_with_the_lists_has_their_ops_and_one_without_has_none() {
+        let temp = TempDir::new().unwrap();
+        let lists = settings_lists(&temp_paths(&temp), current_owner().unwrap());
+        let sessions = Arc::new(Sessions::new());
+
+        let with = op_table(
+            &sessions,
+            PROTO,
+            Extras {
+                lists: Some(&lists),
+                ..Extras::default()
+            },
+        );
+        let without = op_table(&sessions, PROTO, Extras::default());
+
+        for op in LIST_OPS {
+            assert!(with.get(op).is_some(), "{}", op.as_str());
+            assert!(without.get(op).is_none(), "{}", op.as_str());
+        }
     }
 
     #[test]

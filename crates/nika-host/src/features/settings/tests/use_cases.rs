@@ -4,9 +4,11 @@ use std::sync::Arc;
 use std::thread;
 
 use nika_kernel::error::ErrorCode;
+use nika_kernel::ids::BUILTIN_KINDS;
 use serde_json::{Map, Value, json};
 
-use crate::features::settings::app::SettingsService;
+use super::lists_of;
+use crate::features::settings::app::{SettingsService, modes_answer};
 use crate::features::settings::infra::section::SettingsSection;
 use crate::shared::clock::FakeClock;
 use crate::shared::config_fixture::ConfigDir;
@@ -19,6 +21,179 @@ fn service(dir: &ConfigDir) -> SettingsService {
 
 fn patch(value: &Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
+}
+
+#[test]
+fn pos_modes_are_the_six_in_order_without_bypass() {
+    assert_eq!(
+        modes_answer(),
+        json!({"modes": ["default", "manual", "acceptEdits", "plan", "auto", "dontAsk"]})
+    );
+}
+
+const UNUSABLE_KINDS: &str = "kinds.json could not be used; only the built-in kinds are listed \
+                              and nothing is saved until you fix or remove the file";
+
+/// The answer of `kinds.list`.
+fn kinds_listed(dir: &ConfigDir) -> Value {
+    serde_json::to_value(lists_of(dir).kinds()).unwrap()
+}
+
+fn save_kinds(dir: &ConfigDir, args: &Value) -> Result<(), ErrorCode> {
+    lists_of(dir)
+        .save_kinds(args)
+        .map(drop)
+        .map_err(|error| error.code)
+}
+
+fn one_kind() -> Value {
+    json!({"kinds": [{"name": "a1", "label": "A1", "icon": "bot", "role": "builder"}]})
+}
+
+#[test]
+fn pos_list_gives_the_seven_builtins_first() {
+    let dir = ConfigDir::new();
+
+    let answer = kinds_listed(&dir);
+
+    assert_eq!(answer["kinds"].as_array().unwrap().len(), 7);
+    assert_eq!(answer["warnings"], json!([]));
+    assert_eq!(
+        answer["kinds"][0],
+        json!({"name": "coder", "label": "Coder", "icon": "terminal", "role": "builder",
+               "builtin": true})
+    );
+    for (i, name) in BUILTIN_KINDS.iter().enumerate() {
+        assert_eq!(answer["kinds"][i]["name"], json!(name));
+    }
+}
+
+#[test]
+fn pos_save_then_list_returns_the_user_kinds_after_the_builtins() {
+    let dir = ConfigDir::new();
+    let args = json!({"kinds": [{"name": "data-analyst", "label": "Data analyst",
+                                 "icon": "activity", "role": "reasoner"}]});
+
+    save_kinds(&dir, &args).unwrap();
+
+    let kinds = kinds_listed(&dir)["kinds"].clone();
+    assert_eq!(kinds.as_array().unwrap().len(), 8);
+    assert_eq!(
+        kinds[7],
+        json!({"name": "data-analyst", "label": "Data analyst", "icon": "activity",
+               "role": "reasoner", "builtin": false})
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file = std::fs::metadata(dir.paths.kinds_file()).unwrap();
+        assert_eq!(file.permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn neg_kinds_json_garbage_lists_the_builtins_with_a_warning() {
+    for text in [
+        "",
+        "[]",
+        "{",
+        "{\"kinds\": []}",
+        "{\"version\": \"1\", \"kinds\": []}",
+        "{\"version\": 2, \"kinds\": []}",
+        "{\"version\": 1}",
+        "{\"version\": 1, \"kinds\": 3}",
+    ] {
+        let dir = ConfigDir::new();
+        std::fs::write(dir.paths.kinds_file(), text).unwrap();
+
+        let answer = kinds_listed(&dir);
+
+        assert_eq!(answer["warnings"], json!([UNUSABLE_KINDS]), "{text}");
+        assert_eq!(answer["kinds"].as_array().unwrap().len(), 7, "{text}");
+        assert_eq!(
+            save_kinds(&dir, &one_kind()),
+            Err(ErrorCode::Unavailable),
+            "{text}"
+        );
+        let after = std::fs::read_to_string(dir.paths.kinds_file()).unwrap();
+        assert_eq!(after, text);
+    }
+}
+
+/// The built-ins are listed with the warning, and a save is refused.
+fn assert_kinds_file_unusable(dir: &ConfigDir) {
+    let answer = kinds_listed(dir);
+    assert_eq!(answer["warnings"], json!([UNUSABLE_KINDS]));
+    assert_eq!(answer["kinds"].as_array().unwrap().len(), 7);
+    assert_eq!(save_kinds(dir, &one_kind()), Err(ErrorCode::Unavailable));
+}
+
+#[test]
+fn neg_an_oversize_or_linked_kinds_file_is_not_read_and_save_is_unavailable() {
+    let oversize = ConfigDir::new();
+    let mut text = json!({"version": 1, "kinds": []}).to_string();
+    text.push_str(&" ".repeat(65_537 - text.len()));
+    std::fs::write(oversize.paths.kinds_file(), &text).unwrap();
+
+    assert_kinds_file_unusable(&oversize);
+
+    let after = std::fs::read_to_string(oversize.paths.kinds_file()).unwrap();
+    assert_eq!(after, text);
+
+    #[cfg(unix)]
+    {
+        let linked = ConfigDir::new();
+        let real = linked.tmp.path().join("elsewhere.json");
+        let text = json!({"version": 1, "kinds": one_kind()["kinds"]}).to_string();
+        std::fs::write(&real, &text).unwrap();
+        std::os::unix::fs::symlink(&real, linked.paths.kinds_file()).unwrap();
+
+        assert_kinds_file_unusable(&linked);
+
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), text);
+        let link = std::fs::symlink_metadata(linked.paths.kinds_file()).unwrap();
+        assert!(link.file_type().is_symlink());
+    }
+}
+
+#[test]
+fn neg_save_refuses_the_same_values_and_writes_nothing() {
+    let dir = ConfigDir::new();
+    let good = one_kind()["kinds"][0].clone();
+    let with = |field: &str, value: &str| {
+        let mut entry = good.clone();
+        entry[field] = json!(value);
+        entry
+    };
+
+    for (entry, field) in [
+        (with("name", "coder"), "name"),
+        (with("name", "Bad"), "name"),
+        (with("icon", "sparkle"), "icon"),
+        (with("role", "boss"), "role"),
+        (with("label", "\u{1b}[31m"), "label"),
+        (with("label", "a\u{200b}b"), "label"),
+        (with("x", "1"), "keys"),
+        (json!(3), "keys"),
+    ] {
+        let error = lists_of(&dir)
+            .save_kinds(&json!({"kinds": [entry]}))
+            .unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::Invalid, "{entry}");
+        assert_eq!(
+            error.detail,
+            Some(json!({"index": 0, "field": field})),
+            "{entry}"
+        );
+    }
+    let too_many: Vec<Value> = (0..33).map(|n| with("name", &format!("u{n}"))).collect();
+    let error = lists_of(&dir)
+        .save_kinds(&json!({"kinds": too_many}))
+        .unwrap_err();
+    assert_eq!(error, invalid_field("kinds", "at most 32"));
+
+    assert!(!dir.paths.kinds_file().exists());
 }
 
 #[test]

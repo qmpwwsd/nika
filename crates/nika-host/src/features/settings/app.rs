@@ -1,11 +1,14 @@
-//! The use cases of the global settings: read them and change them.
+//! The use cases of the settings: read and change the global ones, and give the lists their page
+//! picks from, the user's kinds among them.
 
 use std::sync::Arc;
 
 use nika_kernel::error::ErrorBody;
+use nika_kernel::ids::{PermissionMode, TemplateName};
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
+use crate::features::settings::domain::kinds::{Kind, builtins, kinds_for_save};
 use crate::features::settings::domain::patch::apply_patch;
 use crate::features::settings::domain::schema::{Settings, settings_from, settings_to};
 use crate::shared::config_doc::ConfigStore;
@@ -18,6 +21,82 @@ pub(crate) struct SettingsView {
     pub(crate) warnings: Vec<String>,
     /// What the user is to be told once about a migration of this process.
     pub(crate) notices: Vec<&'static str>,
+}
+
+/// Gives the names of the user's templates.
+pub(crate) type TemplateNames = Box<dyn Fn() -> Vec<TemplateName> + Send + Sync>;
+
+/// Gives the user's own kinds and the warnings of their file.
+pub(crate) type LoadKinds = Box<dyn Fn() -> (Vec<Kind>, Vec<String>) + Send + Sync>;
+
+/// Writes the user's own kinds, all of them.
+pub(crate) type StoreKinds = Box<dyn Fn(&[Kind]) -> Result<(), ErrorBody> + Send + Sync>;
+
+/// A kind as it is listed.
+#[derive(Debug, Serialize)]
+pub(crate) struct KindRow {
+    #[serde(flatten)]
+    kind: Kind,
+    builtin: bool,
+}
+
+/// The kinds as they are shown: the built-ins first.
+#[derive(Debug, Serialize)]
+pub(crate) struct KindsView {
+    kinds: Vec<KindRow>,
+    warnings: Vec<String>,
+}
+
+/// The lists the Settings page picks from, and the save of the one the user makes.
+pub(crate) struct Lists {
+    templates: TemplateNames,
+    load_kinds: LoadKinds,
+    store_kinds: StoreKinds,
+}
+
+impl Lists {
+    pub(crate) fn new(
+        templates: TemplateNames,
+        load_kinds: LoadKinds,
+        store_kinds: StoreKinds,
+    ) -> Self {
+        Self {
+            templates,
+            load_kinds,
+            store_kinds,
+        }
+    }
+
+    pub(crate) fn templates(&self) -> Vec<TemplateName> {
+        (self.templates)()
+    }
+
+    pub(crate) fn kinds(&self) -> KindsView {
+        let (own, warnings) = (self.load_kinds)();
+        let row = |builtin| move |kind| KindRow { kind, builtin };
+        let kinds = builtins()
+            .into_iter()
+            .map(row(true))
+            .chain(own.into_iter().map(row(false)))
+            .collect();
+        KindsView { kinds, warnings }
+    }
+
+    /// Replaces the user's kinds by those of the request `args` and gives the kinds as they then
+    /// are.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`kinds_for_save`] and of the write. Nothing is written on any of them.
+    pub(crate) fn save_kinds(&self, args: &Value) -> Result<KindsView, ErrorBody> {
+        (self.store_kinds)(&kinds_for_save(args)?)?;
+        Ok(self.kinds())
+    }
+}
+
+/// The permission modes there are; `bypassPermissions` is none of them.
+pub(crate) fn modes_answer() -> Value {
+    json!({"modes": PermissionMode::ALL.map(PermissionMode::as_str)})
 }
 
 /// The settings' use cases.
