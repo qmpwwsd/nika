@@ -2,6 +2,7 @@
 //! only in memory.
 
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -10,10 +11,7 @@ use std::time::Instant;
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::ids::{ModelId, ModelRole, PermissionMode, ProjectKey};
-use nika_platform::paths::{Paths, project_key_for};
-use nika_platform::private_fs::{ensure_private_dir, write_private_atomic};
-use nika_platform::testing::TempDir;
-use nika_platform::user::current_owner;
+use nika_platform::paths::project_key_for;
 use serde_json::{Map, Value, json};
 
 use crate::features::projects::app::{Added, Projects};
@@ -21,7 +19,7 @@ use crate::features::projects::domain::folders::{Folder, FolderError, FolderReso
 use crate::features::projects::domain::schema::{OwnChange, OwnSettings};
 use crate::features::projects::infra::section::ProjectsSection;
 use crate::shared::clock::Clock;
-use crate::shared::config_doc::ConfigStore;
+use crate::shared::config_fixture::ConfigDir as Setup;
 use crate::shared::demo_project;
 use crate::shared::pipeline::invalid_field;
 
@@ -90,56 +88,15 @@ fn parent() -> &'static str {
     if cfg!(windows) { r"C:\work" } else { "/work" }
 }
 
-struct Setup {
-    /// Holds the folder of `paths` for as long as the test runs.
-    #[cfg_attr(
-        not(unix),
-        expect(dead_code, reason = "only the Unix link test reads it")
-    )]
-    tmp: TempDir,
-    paths: Paths,
-}
-
 impl Setup {
-    fn new() -> Self {
-        let tmp = TempDir::new().unwrap();
-        let state = tmp.path().join("s");
-        let paths = Paths {
-            config: tmp.path().join("c"),
-            run: state.join("run"),
-            state,
-        };
-        ensure_private_dir(&paths.config, &current_owner().unwrap()).unwrap();
-        Self { tmp, paths }
-    }
-
     fn over(&self, folders: impl FolderResolver + 'static, home: Option<&str>) -> Projects {
-        let store = ConfigStore::new(
-            &self.paths,
-            current_owner().unwrap(),
-            vec![Arc::new(ProjectsSection)],
-            Arc::new(Still),
-        );
+        let store = self.store(vec![Arc::new(ProjectsSection)], Arc::new(Still));
         Projects::new(
             Arc::new(store),
             Arc::new(folders),
             Arc::new(Still),
             home.map(str::to_owned),
         )
-    }
-
-    fn write_config(&self, content: &[u8]) {
-        let owner = current_owner().unwrap();
-        write_private_atomic(&self.paths.config, "config.json", content, &owner).unwrap();
-    }
-
-    /// The file as it is, `None` when there is none.
-    fn config(&self) -> Option<Vec<u8>> {
-        fs::read(self.paths.config_file()).ok()
-    }
-
-    fn doc(&self) -> Value {
-        serde_json::from_slice(&self.config().unwrap()).unwrap()
     }
 
     /// Writes a version 2 file that lists the folders `p0` to `p<count - 1>`.

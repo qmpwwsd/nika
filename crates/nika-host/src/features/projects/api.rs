@@ -8,20 +8,16 @@ use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::ids::ProjectKey;
 use nika_kernel::ops::OpName;
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
-use serde_json::{Value, from_value, json, to_value};
+use serde_json::{Value, json, to_value};
 
 use crate::features::projects::app::Projects;
 use crate::features::projects::domain::schema::{own_change, project_key};
+use crate::shared::op_args::{NoArgs, args, parsed};
 use crate::shared::optable::OpTable;
-use crate::shared::pipeline::{RequestCtx, refusal};
+use crate::shared::pipeline::refusal;
 
 /// The most bytes the path of `projects.add` may have.
 const PATH_MAX_BYTES: usize = 4096;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NoArgs {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -89,22 +85,6 @@ fn register_settings(table: OpTable, projects: &Arc<Projects>) -> OpTable {
                 to_value(own).map_err(|_| refusal(ErrorCode::Internal))
             }),
         )
-}
-
-/// The arguments of the request; the pipeline always has one before a handler runs.
-fn args(ctx: &RequestCtx) -> Result<&Value, ErrorBody> {
-    let req = ctx.req.as_ref();
-    req.map(|req| &req.args)
-        .ok_or_else(|| refusal(ErrorCode::Internal))
-}
-
-/// `args` as `T`, an object with exactly its fields.
-fn parsed<T: DeserializeOwned>(args: &Value) -> Result<T, ErrorBody> {
-    // serde reads a struct from a list too, which no op takes.
-    if !args.is_object() {
-        return Err(refusal(ErrorCode::Invalid));
-    }
-    from_value(args.clone()).map_err(|_| refusal(ErrorCode::Invalid))
 }
 
 /// `{"key": key}`.

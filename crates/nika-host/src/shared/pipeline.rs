@@ -122,8 +122,9 @@ pub(crate) const fn refusal(code: ErrorCode) -> ErrorBody {
 }
 
 /// An `invalid` error that names a field of the request and why it was refused. Both are
-/// constants, so no text of the request is echoed (rule 9).
-pub(crate) fn invalid_field(field: &'static str, why: &'static str) -> ErrorBody {
+/// constants, or a path put together from constants, so no text of the request is echoed
+/// (rule 9).
+pub(crate) fn invalid_field(field: &str, why: &'static str) -> ErrorBody {
     ErrorBody {
         detail: Some(json!({"field": field, "why": why})),
         ..refusal(ErrorCode::Invalid)

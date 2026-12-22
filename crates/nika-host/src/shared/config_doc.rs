@@ -231,10 +231,6 @@ impl ConfigStore {
     }
 
     /// What the user is to be told once about a migration this process made.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 9 of E2.2 answers them in settings.get")
-    )]
     pub(crate) fn notices(&self) -> Vec<&'static str> {
         let memory = self.hold();
         [

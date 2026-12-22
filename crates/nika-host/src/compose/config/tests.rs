@@ -5,6 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use nika_kernel::ops::OpName;
 use nika_platform::private_fs::ensure_private_dir;
 use nika_platform::testing::TempDir;
 use nika_platform::user::current_owner;
@@ -173,6 +174,48 @@ fn pos_migration_carries_over_the_values_that_are_not_the_defaults() {
     let v2 = s.value();
     for (key, value) in groups.as_object().unwrap() {
         assert_eq!(&v2[key], value, "{key}");
+    }
+}
+
+#[test]
+fn pos_the_settings_and_the_projects_of_a_host_share_the_store_that_migrated() {
+    let s = Setup::new(&old_config());
+    let log = HostLog::open(&s.paths).unwrap();
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new());
+
+    let (projects, settings) = config_features(&s.paths, current_owner().unwrap(), clock, &log);
+
+    // Only the store that read the 0.x file knows that it was one.
+    let view = settings.get();
+    assert_eq!(view.notices, [MIGRATION_NOTICE]);
+    assert_eq!(view.settings.limits.max_agents, 3);
+    assert_eq!(projects.list().len(), 1);
+    let ops = op_table(
+        &Arc::new(Sessions::new()),
+        PROTO,
+        Extras {
+            projects: Some(&projects),
+            settings: Some(&settings),
+            ..Extras::default()
+        },
+    );
+    for op in [
+        OpName::ProjectsList,
+        OpName::ProjectsSettingsGet,
+        OpName::ProjectsSettingsSet,
+        OpName::SettingsGet,
+        OpName::SettingsSet,
+    ] {
+        assert!(ops.get(op).is_some(), "{}", op.as_str());
+    }
+}
+
+#[test]
+fn neg_a_table_with_no_extras_has_no_settings_ops() {
+    let ops = op_table(&Arc::new(Sessions::new()), PROTO, Extras::default());
+
+    for op in [OpName::SettingsGet, OpName::SettingsSet] {
+        assert!(ops.get(op).is_none(), "{}", op.as_str());
     }
 }
 

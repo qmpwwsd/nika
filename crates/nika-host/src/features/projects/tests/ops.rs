@@ -1,15 +1,9 @@
 //! Tests of the project list's ops on the wire.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use nika_kernel::error::ErrorCode;
 use nika_kernel::ops::OpName;
-use nika_kernel::proto::Request;
-use nika_platform::paths::Paths;
-use nika_platform::private_fs::ensure_private_dir;
-use nika_platform::testing::TempDir;
-use nika_platform::user::current_owner;
 use serde_json::{Value, json};
 
 use crate::features::projects::api::register;
@@ -17,49 +11,22 @@ use crate::features::projects::app::Projects;
 use crate::features::projects::infra::folders::OsFolders;
 use crate::features::projects::infra::section::ProjectsSection;
 use crate::shared::clock::FakeClock;
-use crate::shared::config_doc::ConfigStore;
+use crate::shared::config_fixture::{ConfigDir, run};
 use crate::shared::optable::OpTable;
-use crate::shared::pipeline::{ConnInfo, RequestCtx};
 
-/// The ops over a store and a project folder in a temp folder.
-fn table(tmp: &Path) -> OpTable {
-    let state = tmp.join("s");
-    let paths = Paths {
-        config: tmp.join("c"),
-        run: state.join("run"),
-        state,
-    };
-    let owner = current_owner().unwrap();
-    ensure_private_dir(&paths.config, &owner).unwrap();
+/// The ops over a store in the folders of `dir`.
+fn table(dir: &ConfigDir) -> OpTable {
     let clock = Arc::new(FakeClock::new());
-    let store = ConfigStore::new(
-        &paths,
-        owner,
-        vec![Arc::new(ProjectsSection)],
-        clock.clone(),
-    );
+    let store = dir.store(vec![Arc::new(ProjectsSection)], clock.clone());
     let projects = Projects::new(Arc::new(store), Arc::new(OsFolders), clock, None);
     register(OpTable::new(), &Arc::new(projects))
 }
 
-fn run(table: &OpTable, op: OpName, args: Value) -> Result<Value, ErrorCode> {
-    let entry = table.get(op).unwrap();
-    (entry.check)(&args).map_err(|e| e.code)?;
-    let mut ctx = RequestCtx::new(ConnInfo::test());
-    ctx.req = Some(Request {
-        v: 1,
-        id: 1,
-        op: op.as_str().to_owned(),
-        args,
-    });
-    (entry.run)(&ctx).map_err(|e| e.code)
-}
-
 #[test]
 fn pos_the_three_ops_answer_in_their_shapes() {
-    let tmp = TempDir::new().unwrap();
-    let table = table(tmp.path());
-    let dir = tmp.path().join("demo");
+    let config = ConfigDir::new();
+    let table = table(&config);
+    let dir = config.tmp.path().join("demo");
     std::fs::create_dir(&dir).unwrap();
 
     let added = run(&table, OpName::ProjectsAdd, json!({"path": dir})).unwrap();
@@ -85,8 +52,8 @@ fn pos_the_three_ops_answer_in_their_shapes() {
 
 #[test]
 fn neg_add_args_other_than_one_path_are_invalid() {
-    let tmp = TempDir::new().unwrap();
-    let table = table(tmp.path());
+    let config = ConfigDir::new();
+    let table = table(&config);
     for args in [
         json!({}),
         json!({"path": 3}),
@@ -104,8 +71,8 @@ fn neg_add_args_other_than_one_path_are_invalid() {
 
 #[test]
 fn pos_a_path_of_4096_bytes_passes_the_check() {
-    let tmp = TempDir::new().unwrap();
-    let table = table(tmp.path());
+    let config = ConfigDir::new();
+    let table = table(&config);
     let entry = table.get(OpName::ProjectsAdd).unwrap();
 
     assert_eq!((entry.check)(&json!({"path": "a".repeat(4096)})), Ok(()));
@@ -113,9 +80,9 @@ fn pos_a_path_of_4096_bytes_passes_the_check() {
 
 #[test]
 fn pos_the_two_settings_ops_answer_in_their_shape() {
-    let tmp = TempDir::new().unwrap();
-    let table = table(tmp.path());
-    let dir = tmp.path().join("demo");
+    let config = ConfigDir::new();
+    let table = table(&config);
+    let dir = config.tmp.path().join("demo");
     std::fs::create_dir(&dir).unwrap();
     let added = run(&table, OpName::ProjectsAdd, json!({"path": dir})).unwrap();
     let key = added["project"]["key"].clone();
@@ -149,8 +116,8 @@ fn pos_the_two_settings_ops_answer_in_their_shape() {
 
 #[test]
 fn neg_the_settings_ops_refuse_a_missing_or_stray_argument() {
-    let tmp = TempDir::new().unwrap();
-    let table = table(tmp.path());
+    let config = ConfigDir::new();
+    let table = table(&config);
     for (op, args) in [
         (OpName::ProjectsSettingsGet, json!({})),
         (OpName::ProjectsSettingsGet, json!({"key": "short"})),
@@ -177,8 +144,8 @@ fn neg_the_settings_ops_refuse_a_missing_or_stray_argument() {
 
 #[test]
 fn neg_list_and_remove_refuse_other_args() {
-    let tmp = TempDir::new().unwrap();
-    let table = table(tmp.path());
+    let config = ConfigDir::new();
+    let table = table(&config);
     for (op, args) in [
         (OpName::ProjectsList, json!({"x": 1})),
         (OpName::ProjectsList, json!(null)),

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use nika_kernel::error::ErrorBody;
 use nika_kernel::ids::{
     ModelId, ModelRole, PermissionMode, PluginName, PluginState, RcPrefix, SkillName, SkillState,
     TemplateName,
@@ -11,6 +12,7 @@ use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::shared::fields;
+use crate::shared::pipeline::invalid_field;
 
 /// The top-level keys of the settings, in the order they are written.
 pub(crate) const SETTINGS_KEYS: [&str; 10] = [
@@ -287,11 +289,39 @@ impl Default for Settings {
     }
 }
 
+/// Something of the document the reader could not use.
+struct Problem {
+    /// The group, or the one key outside a group.
+    group: &'static str,
+    /// The key in the group, when the problem is with one value of it.
+    key: Option<&'static str>,
+    why: &'static str,
+    /// The line the lenient reading gives for it.
+    warning: String,
+}
+
+impl Problem {
+    /// Each of `lines` as a problem of the same place.
+    fn lines(
+        group: &'static str,
+        key: Option<&'static str>,
+        why: &'static str,
+        lines: Vec<String>,
+    ) -> impl Iterator<Item = Self> {
+        lines.into_iter().map(move |warning| Self {
+            group,
+            key,
+            why,
+            warning,
+        })
+    }
+}
+
 /// One object of the document, read field by field.
 struct Group<'a> {
     name: &'static str,
     object: Option<&'a Map<String, Value>>,
-    warnings: &'a mut Vec<String>,
+    problems: &'a mut Vec<Problem>,
 }
 
 impl<'a> Group<'a> {
@@ -300,28 +330,35 @@ impl<'a> Group<'a> {
         doc: &'a Map<String, Value>,
         name: &'static str,
         keys: &[&str],
-        warnings: &'a mut Vec<String>,
+        problems: &'a mut Vec<Problem>,
     ) -> Self {
         let value = doc.get(name);
         let object = value.and_then(Value::as_object);
         match object {
-            Some(object) => fields::unknown_keys(object, keys, name, warnings),
-            None if value.is_some() => {
-                warnings.push(format!("{name}: must be an object; defaults used"));
+            Some(object) => {
+                let mut lines = Vec::new();
+                fields::unknown_keys(object, keys, name, &mut lines);
+                problems.extend(Problem::lines(name, None, "unknown key", lines));
             }
+            None if value.is_some() => problems.push(Problem {
+                group: name,
+                key: None,
+                why: "must be an object",
+                warning: format!("{name}: must be an object; defaults used"),
+            }),
             None => {}
         }
         Self {
             name,
             object,
-            warnings,
+            problems,
         }
     }
 
     /// The value of `key` as `check` reads it, or `default`.
     fn field<T>(
         &mut self,
-        key: &str,
+        key: &'static str,
         default: T,
         check: impl FnOnce(&Value) -> Result<T, &'static str>,
     ) -> T {
@@ -330,8 +367,12 @@ impl<'a> Group<'a> {
         };
         check(value).unwrap_or_else(|why| {
             let name = self.name;
-            self.warnings
-                .push(format!("{name}.{key}: {why}; default used"));
+            self.problems.push(Problem {
+                group: name,
+                key: Some(key),
+                why,
+                warning: format!("{name}.{key}: {why}; default used"),
+            });
             default
         })
     }
@@ -339,7 +380,7 @@ impl<'a> Group<'a> {
     /// The map of names to states at `key`, empty when it cannot be used.
     fn items<N: Ord, S>(
         &mut self,
-        key: &str,
+        key: &'static str,
         name: impl Fn(&str) -> Option<N>,
         state: impl Fn(&str) -> Option<S>,
     ) -> BTreeMap<N, S> {
@@ -347,13 +388,22 @@ impl<'a> Group<'a> {
             return BTreeMap::new();
         };
         let at = format!("{}.{key}", self.name);
-        fields::item_map(value, name, state, &at, self.warnings).unwrap_or_else(|error| {
+        let mut lines = Vec::new();
+        let read = fields::item_map(value, name, state, &at, &mut lines);
+        let group = self.name;
+        self.problems
+            .extend(Problem::lines(group, Some(key), "entry dropped", lines));
+        read.unwrap_or_else(|error| {
             let instead = match error {
                 fields::ItemsError::NotObject => "default used",
                 fields::ItemsError::TooMany => "dropped",
             };
-            self.warnings
-                .push(format!("{at}: {}; {instead}", error.why()));
+            self.problems.push(Problem {
+                group,
+                key: Some(key),
+                why: error.why(),
+                warning: format!("{at}: {}; {instead}", error.why()),
+            });
             BTreeMap::new()
         })
     }
@@ -369,9 +419,9 @@ fn small(value: &Value, low: u64, high: u64, why: &'static str) -> Result<u8, &'
         .ok_or(why)
 }
 
-fn models(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> Models {
+fn models(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> Models {
     let keys = ModelRole::ALL.map(ModelRole::as_str);
-    let mut group = Group::open(doc, "models", &keys, warnings);
+    let mut group = Group::open(doc, "models", &keys, problems);
     let mut model =
         |role: ModelRole| group.field(role.as_str(), ModelId::default_for(role), fields::model);
     Models {
@@ -391,8 +441,8 @@ fn prefix(value: &Value) -> Result<Option<RcPrefix>, &'static str> {
     }
 }
 
-fn remote_control(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> RemoteControl {
-    let mut group = Group::open(doc, "remoteControl", &["enabled", "prefix"], warnings);
+fn remote_control(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> RemoteControl {
+    let mut group = Group::open(doc, "remoteControl", &["enabled", "prefix"], problems);
     RemoteControl {
         enabled: group.field("enabled", false, bool_of),
         prefix: group.field("prefix", None, prefix),
@@ -400,18 +450,23 @@ fn remote_control(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> Remot
 }
 
 /// The one setting that is not in a group.
-fn mode(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> PermissionMode {
+fn mode(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> PermissionMode {
     let Some(value) = doc.get("permissionMode") else {
         return PermissionMode::Default;
     };
     fields::permission_mode(value).unwrap_or_else(|why| {
-        warnings.push(format!("permissionMode: {why}; default used"));
+        problems.push(Problem {
+            group: "permissionMode",
+            key: None,
+            why,
+            warning: format!("permissionMode: {why}; default used"),
+        });
         PermissionMode::Default
     })
 }
 
-fn limits(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> Limits {
-    let mut group = Group::open(doc, "limits", &["maxAgents"], warnings);
+fn limits(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> Limits {
+    let mut group = Group::open(doc, "limits", &["maxAgents"], problems);
     Limits {
         max_agents: group.field(
             "maxAgents",
@@ -421,8 +476,8 @@ fn limits(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> Limits {
     }
 }
 
-fn defaults(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> Defaults {
-    let mut group = Group::open(doc, "defaults", &["plugins", "skills"], warnings);
+fn defaults(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> Defaults {
+    let mut group = Group::open(doc, "defaults", &["plugins", "skills"], problems);
     Defaults {
         plugins: group.items(
             "plugins",
@@ -446,16 +501,16 @@ fn template(value: &Value) -> Result<Option<TemplateName>, &'static str> {
     }
 }
 
-fn rules(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> Rules {
-    let mut group = Group::open(doc, "rules", &["localTemplate"], warnings);
+fn rules(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> Rules {
+    let mut group = Group::open(doc, "rules", &["localTemplate"], problems);
     Rules {
         local_template: group.field("localTemplate", None, template),
     }
 }
 
-fn ui(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> Ui {
+fn ui(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> Ui {
     let keys = ["theme", "singleKeyShortcuts", "sidebar"];
-    let mut group = Group::open(doc, "ui", &keys, warnings);
+    let mut group = Group::open(doc, "ui", &keys, problems);
     let d = Ui::default();
     Ui {
         theme: group.field("theme", d.theme, |v| {
@@ -468,8 +523,8 @@ fn ui(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> Ui {
     }
 }
 
-fn compaction(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> Compaction {
-    let mut group = Group::open(doc, "compaction", &["enabled", "pct", "window"], warnings);
+fn compaction(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> Compaction {
+    let mut group = Group::open(doc, "compaction", &["enabled", "pct", "window"], problems);
     let d = Compaction::default();
     Compaction {
         enabled: group.field("enabled", d.enabled, bool_of),
@@ -482,8 +537,8 @@ fn compaction(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> Compactio
     }
 }
 
-fn attachments(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> Attachments {
-    let mut group = Group::open(doc, "attachments", &["keepDays"], warnings);
+fn attachments(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> Attachments {
+    let mut group = Group::open(doc, "attachments", &["keepDays"], problems);
     let d = Attachments::default();
     Attachments {
         keep_days: group.field("keepDays", d.keep_days, |v| {
@@ -492,8 +547,8 @@ fn attachments(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> Attachme
     }
 }
 
-fn terminal(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> Terminal {
-    let mut group = Group::open(doc, "terminal", &["engine", "theme"], warnings);
+fn terminal(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> Terminal {
+    let mut group = Group::open(doc, "terminal", &["engine", "theme"], problems);
     let d = Terminal::default();
     Terminal {
         engine: group.field("engine", d.engine, |v| {
@@ -508,17 +563,44 @@ fn terminal(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> Terminal {
 /// The settings of `doc`. A missing value is its default; a bad one is its default with a
 /// warning. The warnings come in the order of [`SETTINGS_KEYS`].
 pub(crate) fn settings_from(doc: &Map<String, Value>, warnings: &mut Vec<String>) -> Settings {
+    let mut problems = Vec::new();
+    let settings = read(doc, &mut problems);
+    warnings.extend(problems.into_iter().map(|problem| problem.warning));
+    settings
+}
+
+/// The settings of `doc` as [`settings_from`] reads them, if every value of it holds.
+///
+/// # Errors
+///
+/// `invalid` for the first value it cannot use, in the order of [`SETTINGS_KEYS`]; the detail
+/// names its place and why, and holds no text of `doc`.
+pub(super) fn settings_exact(doc: &Map<String, Value>) -> Result<Settings, ErrorBody> {
+    let mut problems = Vec::new();
+    let settings = read(doc, &mut problems);
+    let Some(first) = problems.first() else {
+        return Ok(settings);
+    };
+    let at = match first.key {
+        Some(key) => format!("{}.{key}", first.group),
+        None => first.group.to_owned(),
+    };
+    Err(invalid_field(&at, first.why))
+}
+
+/// Every setting of `doc`, each value it cannot use left at its default and added to `problems`.
+fn read(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> Settings {
     Settings {
-        models: models(doc, warnings),
-        remote_control: remote_control(doc, warnings),
-        permission_mode: mode(doc, warnings),
-        limits: limits(doc, warnings),
-        defaults: defaults(doc, warnings),
-        rules: rules(doc, warnings),
-        ui: ui(doc, warnings),
-        compaction: compaction(doc, warnings),
-        attachments: attachments(doc, warnings),
-        terminal: terminal(doc, warnings),
+        models: models(doc, problems),
+        remote_control: remote_control(doc, problems),
+        permission_mode: mode(doc, problems),
+        limits: limits(doc, problems),
+        defaults: defaults(doc, problems),
+        rules: rules(doc, problems),
+        ui: ui(doc, problems),
+        compaction: compaction(doc, problems),
+        attachments: attachments(doc, problems),
+        terminal: terminal(doc, problems),
     }
 }
 
