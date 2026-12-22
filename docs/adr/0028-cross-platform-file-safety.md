@@ -95,7 +95,7 @@ A path that goes into an agent's environment, arguments or settings must not be 
 | D-7 | Version 2 keeps the 0.x key names and shapes, and adds `version` and `terminal`. A 0.x nika that reads it drops those two with a warning. |
 | D-8 | A config file nika cannot use is loaded as defaults with a warning and is never replaced. 0.x replaced a garbage file at its next write; 1.0 does not. |
 | D-9 | A `version` other than 2 is such a file, so an older nika never overwrites a newer one's file. |
-| D-10 | A migration that drops a setting gives one notice for the life of the host process. One that could not carry a setting over also gives a second notice, and its warnings come with every `settings.get` and `projects.list` until a later migration in the same process, whose own warnings take their place. `nika projects list` prints them. A migration at host start writes one log line. |
+| D-10 | A migration that drops a setting gives one notice for the life of the host process. One that could not carry a setting over also gives a second notice, and its warnings come with every `settings.get` and `projects.list` until a later migration in the same process, whose own warnings take their place. `nika projects list` prints them. A migration at host start writes the log line `config_migrated` and, when there are warnings, `config_warnings`. |
 | D-11 | The per-project settings operations answer a project's own values only. The value in effect (project over global) is computed by the part that uses it. |
 
 ### Config files and their states
@@ -242,7 +242,7 @@ The trusted chain.
 | RES-26 | The entry of a new backup or copy folder is not synced to disk. A killed process loses nothing; after a power loss there is no guarantee. |
 | RES-27 | A hand-made 0.x file with no `limits.maxAgents` gets the new default 5, not 3. |
 | RES-28 | `kinds.save` writes the whole file, so an entry the load dropped with a warning, an entry past the 32nd and an unknown top-level key are gone after the next save, with no copy. |
-| RES-30 | The warnings and notices of a migration live in the memory of the host that made it. When a command such as `nika spawn` or `nika projects add` started that host, and it ends (60 s with nothing to do) before `settings.get` or `projects.list` asked, nobody is told. The byte copy and one log line with the names of the removed settings and the count of the warnings stay. Epic E7 keeps the notice until the app has shown it. |
+| RES-30 | The warnings and notices of a migration live in the memory of the host that made it. When a command such as `nika spawn` or `nika projects add` started that host, and it ends (60 s with nothing to do) before `settings.get` or `projects.list` asked, nobody is told. The byte copy stays, and so do the log lines `config_migrated` (the names of the removed settings) and, when there are warnings, `config_warnings` (their count). Epic E7 keeps the notice until the app has shown it. |
 
 Starting an agent.
 
