@@ -20,7 +20,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
-use nika_kernel::text::clean;
 use nika_platform::backup::{backup_stamp, begin_backup};
 use nika_platform::paths::Paths;
 use nika_platform::private_fs::{FsError, write_private_atomic};
@@ -30,6 +29,8 @@ use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{Map, Value, json};
 
 use crate::shared::clock::Clock;
+use crate::shared::fields;
+use crate::shared::own_file::write_own_file;
 use crate::shared::pipeline::{conflict, refusal};
 
 /// The most bytes `config.json` may have.
@@ -44,9 +45,6 @@ const VERSION_KEY: &str = "version";
 /// The name of the file, in the config folder.
 const FILE_NAME: &str = "config.json";
 
-/// The most characters of an unknown key a warning shows.
-const KEY_SHOWN_MAX: usize = 40;
-
 const GARBAGE: &str = "config.json is not a JSON object; defaults are used and nothing is saved \
                        until you fix or remove the file";
 const UNREADABLE: &str = "config.json could not be read safely; defaults are used and nothing is \
@@ -56,7 +54,8 @@ const OVERSIZE: &str = "config.json is over 256 KiB; defaults are used and nothi
 const UNKNOWN_VERSION: &str = "config.json has a version this nika does not know; defaults are \
                                used and nothing is saved until you fix or remove the file";
 const NOT_MIGRATED: &str = "config.json from nika 0.x could not be copied or rewritten; it was \
-                            left as it is";
+                            left as it is, and nothing is saved until nika starts again and \
+                            carries it over";
 
 /// What the user is told once, after a 0.x file with settings that no longer exist was carried
 /// over.
@@ -104,15 +103,13 @@ pub(crate) enum FileState {
     /// The file is not a JSON object.
     Garbage,
     /// The file could not be read safely.
-    Unreadable(FsError),
+    Unreadable,
     /// The file is over [`CONFIG_MAX`].
     Oversize,
     /// The file has a version this nika does not know.
     UnknownVersion,
     /// The file was a 0.x file and this load carried it over.
     Migrated {
-        /// The byte copy of the 0.x file.
-        copy: PathBuf,
         /// The settings that no longer exist and were left out, each once.
         dropped: Vec<&'static str>,
     },
@@ -126,7 +123,7 @@ impl FileState {
         match self {
             Self::Missing | Self::Read | Self::Migrated { .. } => None,
             Self::Garbage => Some(GARBAGE),
-            Self::Unreadable(_) => Some(UNREADABLE),
+            Self::Unreadable => Some(UNREADABLE),
             Self::Oversize => Some(OVERSIZE),
             Self::UnknownVersion => Some(UNKNOWN_VERSION),
             Self::MigrationFailed => Some(NOT_MIGRATED),
@@ -138,7 +135,7 @@ impl FileState {
         match self {
             Self::Missing | Self::Read | Self::Migrated { .. } => None,
             Self::Oversize => Some(conflict(ConflictReason::ConfigFull, None)),
-            Self::Garbage | Self::Unreadable(_) | Self::UnknownVersion | Self::MigrationFailed => {
+            Self::Garbage | Self::Unreadable | Self::UnknownVersion | Self::MigrationFailed => {
                 Some(refusal(ErrorCode::Unavailable))
             }
         }
@@ -296,11 +293,11 @@ impl ConfigStore {
             None => found.state,
             Some(_) if memory.failed => FileState::MigrationFailed,
             Some(bytes) => {
-                if let Some(copy) = self.migrate(&bytes, &doc) {
+                if self.migrate(&bytes, &doc) {
                     memory.dropped_some |= !dropped.is_empty();
                     memory.lost = capped(lines.clone());
                     told.clear();
-                    FileState::Migrated { copy, dropped }
+                    FileState::Migrated { dropped }
                 } else {
                     memory.failed = true;
                     FileState::MigrationFailed
@@ -317,15 +314,14 @@ impl ConfigStore {
         }
     }
 
-    /// Keeps a byte copy of the 0.x file and writes `doc` over it, and gives the copy's path.
-    /// `None` when either step fails. The file is then as it was, but for one case: when the sync
-    /// of the folder fails after the rename, it is version 2 already, and the copy exists.
-    fn migrate(&self, old: &[u8], doc: &Map<String, Value>) -> Option<PathBuf> {
+    /// Keeps a byte copy of the 0.x file and writes `doc` over it. `false` when either step
+    /// fails; the file is then as it was.
+    fn migrate(&self, old: &[u8], doc: &Map<String, Value>) -> bool {
         let stamp = backup_stamp(self.clock.unix_ms() / 1000);
-        let set = begin_backup(&self.copies, &stamp, &self.owner).ok()?;
-        write_private_atomic(&set, FILE_NAME, old, &self.owner).ok()?;
-        self.write(doc).ok()?;
-        Some(set.join(FILE_NAME))
+        let Ok(set) = begin_backup(&self.copies, &stamp, &self.owner) else {
+            return false;
+        };
+        write_private_atomic(&set, FILE_NAME, old, &self.owner).is_ok() && self.write(doc).is_ok()
     }
 
     /// What is at the path.
@@ -336,7 +332,7 @@ impl ConfigStore {
                 return Found::without_object(match error {
                     FsError::Io(io::ErrorKind::NotFound) => FileState::Missing,
                     FsError::TooLarge => FileState::Oversize,
-                    other => FileState::Unreadable(other),
+                    _ => FileState::Unreadable,
                 });
             }
         };
@@ -386,10 +382,11 @@ impl ConfigStore {
         }
         unknown.sort_unstable();
         unknown.dedup();
-        warnings.extend(unknown.into_iter().map(|key| {
-            let shown = clean(key, KEY_SHOWN_MAX).unwrap_or_else(|| "?".to_owned());
-            format!("unknown key {shown} dropped")
-        }));
+        warnings.extend(
+            unknown
+                .into_iter()
+                .map(|key| format!("unknown key {} dropped", fields::shown(key))),
+        );
         (doc, dropped)
     }
 
@@ -415,7 +412,7 @@ impl ConfigStore {
             let detail = json!({"max": CONFIG_MAX});
             return Err(conflict(ConflictReason::ConfigFull, Some(detail)));
         }
-        write_private_atomic(&self.dir, FILE_NAME, &bytes, &self.owner)
+        write_own_file(&self.dir, FILE_NAME, &bytes, &self.owner)
             .map_err(|_| refusal(ErrorCode::Unavailable))
     }
 }

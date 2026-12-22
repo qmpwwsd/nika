@@ -7,13 +7,14 @@ use std::sync::{Mutex, PoisonError};
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_platform::paths::Paths;
-use nika_platform::private_fs::{FsError, write_private_atomic};
+use nika_platform::private_fs::FsError;
 use nika_platform::safe_read::read_bounded;
 use nika_platform::user::Owner;
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::features::settings::domain::kinds::{KINDS_FILE_MAX, Kind, kinds_from};
+use crate::shared::own_file::write_own_file;
 use crate::shared::pipeline::refusal;
 
 /// The name of the file, in the config folder.
@@ -102,7 +103,7 @@ impl KindsFile {
         let mut bytes =
             serde_json::to_vec_pretty(&on_disk).map_err(|_| refusal(ErrorCode::Internal))?;
         bytes.push(b'\n');
-        write_private_atomic(&self.config_dir, FILE_NAME, &bytes, &self.owner)
+        write_own_file(&self.config_dir, FILE_NAME, &bytes, &self.owner)
             .map_err(|_| refusal(ErrorCode::Unavailable))
     }
 }

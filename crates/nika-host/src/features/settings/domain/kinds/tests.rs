@@ -150,6 +150,30 @@ fn neg_save_names_the_first_bad_entry_and_the_first_bad_field() {
     );
 }
 
+/// The fields after the name are judged in the order label, icon, role: each case fails when the
+/// two fields it names are swapped.
+#[test]
+fn neg_save_judges_the_label_before_the_icon_and_the_icon_before_the_role() {
+    for (entry, first) in [
+        (
+            json!({"name": "b1", "label": "", "icon": "no", "role": "no"}),
+            "label",
+        ),
+        (
+            json!({"name": "b1", "label": "A1", "icon": "no", "role": "no"}),
+            "icon",
+        ),
+    ] {
+        let error = kinds_for_save(&json!({"kinds": [entry]})).unwrap_err();
+
+        assert_eq!(
+            error.detail,
+            Some(json!({"index": 0, "field": first})),
+            "{entry}"
+        );
+    }
+}
+
 #[test]
 fn neg_more_than_32_on_load_keeps_the_first_32() {
     let entries: Vec<Value> = (0..33).map(|n| good(&format!("u{n:02}"))).collect();

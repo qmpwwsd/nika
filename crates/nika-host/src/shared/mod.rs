@@ -15,6 +15,7 @@ pub(crate) mod limiter;
 pub(crate) mod log;
 pub(crate) mod op_args;
 pub(crate) mod optable;
+pub(crate) mod own_file;
 pub(crate) mod pipeline;
 pub(crate) mod server;
 mod slots;

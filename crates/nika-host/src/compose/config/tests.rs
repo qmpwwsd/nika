@@ -99,11 +99,19 @@ fn put(paths: &Paths, config: &Value) {
     fs::write(paths.config_file(), written_by_0x(config)).unwrap();
 }
 
-fn copy_of(state: FileState) -> (PathBuf, Vec<&'static str>) {
+/// What a load that migrated left out.
+fn dropped_by(state: FileState) -> Vec<&'static str> {
     match state {
-        FileState::Migrated { copy, dropped } => (copy, dropped),
+        FileState::Migrated { dropped } => dropped,
         other => panic!("not migrated: {other:?}"),
     }
+}
+
+/// The copy the one migration of `paths` made.
+fn copy_of(paths: &Paths) -> PathBuf {
+    let sets = names_in(&paths.migration_dir());
+    assert_eq!(sets.len(), 1, "{sets:?}");
+    paths.migration_dir().join(&sets[0]).join("config.json")
 }
 
 #[test]
@@ -115,13 +123,9 @@ fn pos_migration_keeps_a_byte_copy_drops_fit_and_placement_with_one_notice() {
     let l = store.load();
 
     assert_eq!(l.warnings, Vec::<String>::new());
-    let (copy, dropped) = copy_of(l.state);
+    assert_eq!(dropped_by(l.state), ["fit", "panePlacement"]);
+    let copy = copy_of(&s.paths);
     assert_eq!(fs::read(&copy).unwrap(), before);
-    assert_eq!(
-        copy.parent().unwrap().parent().unwrap(),
-        s.paths.migration_dir()
-    );
-    assert_eq!(dropped, ["fit", "panePlacement"]);
     assert_eq!(store.notices(), [MIGRATION_NOTICE]);
     let v2 = s.value();
     assert_eq!(v2["version"], json!(2));
@@ -189,7 +193,7 @@ fn pos_the_settings_and_the_projects_of_a_host_share_the_store_that_migrated() {
     let view = settings.get();
     assert_eq!(view.notices, [MIGRATION_NOTICE]);
     assert_eq!(view.settings.limits.max_agents, 3);
-    assert_eq!(projects.list().len(), 1);
+    assert_eq!(projects.list().projects.len(), 1);
     let ops = op_table(
         &Arc::new(Sessions::new()),
         PROTO,
@@ -246,7 +250,7 @@ fn pos_legacy_shapes_migrate() {
         let s = Setup::new(&config);
         let l = s.store().load();
         assert_eq!(l.warnings, Vec::<String>::new(), "{config}");
-        assert!(copy_of(l.state).1.is_empty(), "{config}");
+        assert!(dropped_by(l.state).is_empty(), "{config}");
         let v2 = s.value();
         assert_eq!(
             v2["perProject"][key]["plugins"],
@@ -274,8 +278,8 @@ fn neg_a_0x_file_with_bad_values_migrates_with_warnings() {
             "compaction.pct: must be an integer from 20 to 95; default used",
         ]
     );
-    let (copy, _) = copy_of(l.state);
-    assert_eq!(fs::read(copy).unwrap(), before);
+    dropped_by(l.state);
+    assert_eq!(fs::read(copy_of(&s.paths)).unwrap(), before);
     let v2 = s.value();
     assert_eq!(v2["compaction"]["pct"], json!(80));
     assert_eq!(v2["limits"]["maxAgents"], json!(5));
@@ -285,7 +289,7 @@ fn neg_a_0x_file_with_bad_values_migrates_with_warnings() {
 fn pos_a_0x_file_with_nothing_to_drop_gives_no_notice() {
     let s = Setup::new(&json!({"limits": {"maxAgents": 2}}));
     let store = s.store();
-    assert_eq!(copy_of(store.load().state).1, [] as [&str; 0]);
+    assert_eq!(dropped_by(store.load().state), [] as [&str; 0]);
     assert_eq!(store.notices(), [] as [&str; 0]);
 }
 

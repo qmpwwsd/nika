@@ -85,6 +85,14 @@ fn neg_templates_skip_what_is_not_a_plain_template() {
     assert_eq!(names(&templates), ["ok.md"]);
 }
 
+#[cfg(windows)]
+#[test]
+fn neg_a_reserved_device_name_is_no_template_name() {
+    assert_eq!(named("CON.md"), None);
+    // Capital letters alone are no reason to refuse a name.
+    assert!(named("CONFIG.md").is_some());
+}
+
 #[test]
 fn neg_templates_folder_missing_or_linked_is_empty() {
     let (tmp, templates) = dir();

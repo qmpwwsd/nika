@@ -38,7 +38,7 @@ fn pos_the_three_ops_answer_in_their_shapes() {
     assert!(project["dir"].is_string());
     assert_eq!(
         run(&table, OpName::ProjectsList, json!({})),
-        Ok(json!({"projects": [project]}))
+        Ok(json!({"projects": [project], "warnings": [], "notices": []}))
     );
     assert_eq!(
         run(&table, OpName::ProjectsRemove, json!({"key": key})),
@@ -46,8 +46,58 @@ fn pos_the_three_ops_answer_in_their_shapes() {
     );
     assert_eq!(
         run(&table, OpName::ProjectsList, json!({})),
-        Ok(json!({"projects": []}))
+        Ok(json!({"projects": [], "warnings": [], "notices": []}))
     );
+}
+
+#[test]
+fn neg_list_over_a_garbage_file_gives_no_project_and_the_warning() {
+    let config = ConfigDir::new();
+    config.write_config(b"{\"projects\": [");
+    let table = table(&config);
+
+    assert_eq!(
+        run(&table, OpName::ProjectsList, json!({})),
+        Ok(json!({
+            "projects": [],
+            "warnings": [
+                "config.json is not a JSON object; defaults are used and nothing is saved until \
+                 you fix or remove the file",
+            ],
+            "notices": [],
+        }))
+    );
+}
+
+#[test]
+fn pos_list_after_a_lossy_migration_gives_its_warnings_and_notices() {
+    let config = ConfigDir::new();
+    config.write_config(
+        json!({
+            "projects": 3,
+            "perProject": {"1111111111111111": {"panePlacement": "beside"}},
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    let table = table(&config);
+    let expected = json!({
+        "projects": [],
+        "warnings": ["projects: must be a list; dropped"],
+        "notices": [
+            "Your nika 0.x settings were carried over. Fit and pane placement no longer exist \
+             and were removed.",
+            "Some nika 0.x settings could not be carried over; the warnings name them. The old \
+             file is kept in the migration folder of nika's state folder.",
+        ],
+    });
+
+    // The first `list` is the load that migrates.
+    assert_eq!(
+        run(&table, OpName::ProjectsList, json!({})),
+        Ok(expected.clone())
+    );
+    assert_eq!(run(&table, OpName::ProjectsList, json!({})), Ok(expected));
 }
 
 #[test]
@@ -112,6 +162,25 @@ fn pos_the_two_settings_ops_answer_in_their_shape() {
         run(&table, OpName::ProjectsSettingsGet, json!({"key": key})),
         Ok(own(json!(null), json!(2)))
     );
+}
+
+#[test]
+fn neg_projects_settings_set_refuses_bypass_and_the_file_stays() {
+    let config = ConfigDir::new();
+    let table = table(&config);
+    let dir = config.tmp.path().join("demo");
+    std::fs::create_dir(&dir).unwrap();
+    let added = run(&table, OpName::ProjectsAdd, json!({"path": dir})).unwrap();
+    let key = added["project"]["key"].clone();
+    let saved = config.config().unwrap();
+
+    let bypass = json!({"key": key, "permissionMode": "bypassPermissions"});
+
+    assert_eq!(
+        run(&table, OpName::ProjectsSettingsSet, bypass),
+        Err(ErrorCode::Invalid)
+    );
+    assert_eq!(config.config(), Some(saved));
 }
 
 #[test]

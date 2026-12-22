@@ -75,6 +75,41 @@ fn neg_a_file_that_cannot_be_used_is_refused_and_never_replaced() {
     assert_eq!(fs::read_to_string(dir.paths.kinds_file()).unwrap(), "{");
 }
 
+/// Fails unless `file` lists none of the user's kinds, says so once and refuses a save.
+fn assert_refused(file: &KindsFile) {
+    assert_eq!(
+        file.load(),
+        (vec![], vec![UNUSABLE.to_owned()], KindsState::Refused)
+    );
+    let error = file.save(&[kind("a1")]).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unavailable);
+}
+
+#[test]
+fn neg_a_folder_in_the_files_place_is_refused_and_stays() {
+    let dir = ConfigDir::new();
+    fs::create_dir(dir.paths.kinds_file()).unwrap();
+
+    assert_refused(&file(&dir));
+
+    assert!(dir.paths.kinds_file().is_dir());
+    assert_eq!(fs::read_dir(dir.paths.kinds_file()).unwrap().count(), 0);
+}
+
+#[test]
+fn neg_a_file_with_a_second_hard_link_is_refused_and_stays() {
+    let dir = ConfigDir::new();
+    let text = r#"{"version":1,"kinds":[]}"#;
+    let other = dir.tmp.path().join("again.json");
+    fs::write(&other, text).unwrap();
+    fs::hard_link(&other, dir.paths.kinds_file()).unwrap();
+
+    assert_refused(&file(&dir));
+
+    assert_eq!(fs::read_to_string(dir.paths.kinds_file()).unwrap(), text);
+    assert_eq!(fs::read_to_string(other).unwrap(), text);
+}
+
 #[test]
 fn neg_a_save_loads_only_once_it_holds_the_lock() {
     let dir = ConfigDir::new();

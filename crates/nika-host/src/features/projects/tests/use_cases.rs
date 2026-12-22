@@ -170,13 +170,13 @@ fn pos_add_lists_and_removes() {
     assert_eq!(added.project.key, demo_project::key());
     assert_eq!(added.project.name, "demo");
     assert_eq!(added.project.dir, demo_project::DIR);
-    assert_eq!(projects.list(), [added.project]);
+    assert_eq!(projects.list().projects, [added.project]);
     assert_eq!(
         setup.doc()["projects"][0]["addedAt"],
         json!("2001-09-09T01:46:40.000Z")
     );
     projects.remove(&demo_project::key()).unwrap();
-    assert_eq!(projects.list(), []);
+    assert_eq!(projects.list().projects, []);
 }
 
 #[test]
@@ -316,7 +316,7 @@ fn neg_add_and_remove_over_a_file_nika_cannot_use_are_unavailable() {
         projects.remove(&demo_project::key()).unwrap_err().code,
         ErrorCode::Unavailable
     );
-    assert_eq!(projects.list(), []);
+    assert_eq!(projects.list().projects, []);
     assert_eq!(setup.config(), Some(b"not json".to_vec()));
 }
 
@@ -349,7 +349,7 @@ fn pos_ten_concurrent_adds_at_99_projects_store_exactly_one() {
         .collect();
     assert_eq!(added, 1);
     assert_eq!(refused, vec![limit(); 9]);
-    assert_eq!(projects.list().len(), 100);
+    assert_eq!(projects.list().projects.len(), 100);
 }
 
 #[test]
@@ -367,7 +367,7 @@ fn pos_ten_concurrent_adds_of_one_folder_store_it_once() {
     });
 
     assert_eq!(added.iter().filter(|added| **added).count(), 1);
-    assert_eq!(projects.list().len(), 1);
+    assert_eq!(projects.list().projects.len(), 1);
 }
 
 #[test]
@@ -397,7 +397,7 @@ fn pos_list_shows_the_home_as_tilde_and_cleans_names() {
     let separator = std::path::MAIN_SEPARATOR;
     assert_eq!(row.name, "a b");
     assert_eq!(row.dir, format!("~{separator}a b"));
-    assert_eq!(projects.list(), [row]);
+    assert_eq!(projects.list().projects, [row]);
 }
 
 #[test]
@@ -413,7 +413,7 @@ fn neg_a_folder_whose_last_part_cleans_to_nothing_is_named_after_its_path() {
     let row = projects.add(&dir).unwrap().project;
 
     assert_eq!(row.name, long[..254]);
-    assert_eq!(projects.list(), [row]);
+    assert_eq!(projects.list().projects, [row]);
 }
 
 #[cfg(unix)]
@@ -434,7 +434,7 @@ fn pos_add_stores_the_realpath_of_a_link_once() {
     assert!(through_link.added);
     assert!(!direct.added);
     assert_eq!(through_link.project.name, "demo");
-    assert_eq!(projects.list(), [through_link.project]);
+    assert_eq!(projects.list().projects, [through_link.project]);
 }
 
 const SID: &str = "11111111-1111-4111-8111-111111111111";
@@ -577,25 +577,27 @@ fn neg_set_over_a_file_nika_cannot_use_is_unavailable() {
 
 #[test]
 fn pos_concurrent_one_field_sets_of_one_project_all_land() {
-    let setup = Setup::new();
-    let projects = setup.over(demo(), None);
-    projects.add(demo_project::DIR).unwrap();
-    let key = demo_project::key();
-    let changes = [
-        models(Some("haiku")),
-        OwnChange::PermissionMode(Some(PermissionMode::Plan)),
-        OwnChange::MaxAgents(Some(6)),
-    ];
+    for round in 0..20 {
+        let setup = Setup::new();
+        let projects = setup.over(demo(), None);
+        projects.add(demo_project::DIR).unwrap();
+        let key = demo_project::key();
+        let changes = [
+            models(Some("haiku")),
+            OwnChange::PermissionMode(Some(PermissionMode::Plan)),
+            OwnChange::MaxAgents(Some(6)),
+        ];
 
-    thread::scope(|scope| {
-        for change in changes {
-            let (projects, key) = (&projects, &key);
-            scope.spawn(move || projects.set_settings(key, change).unwrap());
-        }
-    });
+        thread::scope(|scope| {
+            for change in changes {
+                let (projects, key) = (&projects, &key);
+                scope.spawn(move || projects.set_settings(key, change).unwrap());
+            }
+        });
 
-    let own = view(&projects.settings(&key).unwrap());
-    assert_eq!(own["models"]["builder"], json!("haiku"));
-    assert_eq!(own["permissionMode"], json!("plan"));
-    assert_eq!(own["maxAgents"], json!(6));
+        let own = view(&projects.settings(&key).unwrap());
+        assert_eq!(own["models"]["builder"], json!("haiku"), "{round}");
+        assert_eq!(own["permissionMode"], json!("plan"), "{round}");
+        assert_eq!(own["maxAgents"], json!(6), "{round}");
+    }
 }

@@ -83,6 +83,23 @@ fn neg_a_missing_or_stray_argument_is_invalid() {
 }
 
 #[test]
+fn neg_settings_set_refuses_bypass_and_the_file_stays() {
+    let dir = ConfigDir::new();
+    let table = table(&dir);
+    let theme = json!({"patch": {"ui": {"theme": "dark"}}});
+    run(&table, OpName::SettingsSet, theme).unwrap();
+    let saved = dir.config().unwrap();
+
+    let bypass = json!({"patch": {"permissionMode": "bypassPermissions"}});
+
+    assert_eq!(
+        run(&table, OpName::SettingsSet, bypass),
+        Err(ErrorCode::Invalid)
+    );
+    assert_eq!(dir.config(), Some(saved));
+}
+
+#[test]
 fn pos_after_a_migration_both_ops_say_what_was_lost() {
     let dir = ConfigDir::new();
     dir.write_config(

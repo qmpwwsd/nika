@@ -135,8 +135,14 @@ fn host_line(op: Op, body: &ErrorBody) -> Option<String> {
         (Op::Remove, ErrorCode::NotFound | ErrorCode::Invalid) => {
             "no project has this key: run `nika projects list` to see the keys"
         }
+        // The host gives `detail` only when the new file would be too large; a file that is too
+        // large already cannot be saved at all, not even with a project less.
         (_, ErrorCode::Conflict) if reason(ConflictReason::ConfigFull) => {
-            "config.json would grow too large: take a project off the list first"
+            if op == Op::Remove || body.detail.is_none() {
+                "config.json is too large: make it smaller by hand, then run the command again"
+            } else {
+                "config.json would grow too large: take a project off the list first"
+            }
         }
         (_, ErrorCode::Forbidden) => "the host refused: run this from your own terminal",
         (Op::Add | Op::Remove, ErrorCode::Unavailable) => {
@@ -166,6 +172,9 @@ fn list(as_json: bool) -> Result<Printed, Stop> {
     let reply = send(Op::List, json!({}))?;
     if as_json {
         return Ok(Printed::Json(reply));
+    }
+    for line in said_of_the_file(&reply) {
+        out::error(format_args!("{line}"));
     }
     list_text(&reply)
         .map(Printed::Text)
@@ -231,6 +240,21 @@ fn added_line(reply: &Value) -> Option<String> {
         "already added"
     };
     Some(format!("{done} {} {name}\n", key.as_str()))
+}
+
+/// The warnings, then the notices, of an answer of `projects.list`, safe to print. An answer
+/// without both lists, or with an entry that is no string, says nothing.
+fn said_of_the_file(reply: &Value) -> Vec<String> {
+    let lines = |field: &str| -> Option<Vec<String>> {
+        let entries = reply.get(field)?.as_array()?.iter();
+        entries
+            .map(|line| line.as_str().map(out::host_text))
+            .collect()
+    };
+    match (lines("warnings"), lines("notices")) {
+        (Some(warnings), Some(notices)) => [warnings, notices].concat(),
+        _ => Vec::new(),
+    }
 }
 
 /// One line `<key>  <name>  <dir>` for each project.
@@ -303,6 +327,35 @@ mod tests {
     }
 
     #[test]
+    fn pos_the_warnings_of_a_list_come_before_the_notices() {
+        let reply = json!({"projects": [], "warnings": ["w1", "w2"], "notices": ["n1"]});
+
+        assert_eq!(said_of_the_file(&reply), ["w1", "w2", "n1"]);
+    }
+
+    #[test]
+    fn neg_a_control_character_of_a_warning_is_escaped() {
+        let reply = json!({"warnings": ["a\u{1b}\n"], "notices": []});
+
+        assert_eq!(said_of_the_file(&reply), ["a\\u{1b}\\n"]);
+    }
+
+    #[test]
+    fn neg_an_answer_without_the_lists_or_with_a_number_says_nothing_of_the_file() {
+        for reply in [
+            json!({}),
+            json!({"projects": []}),
+            json!({"warnings": ["w"]}),
+            json!({"notices": ["n"]}),
+            json!({"warnings": "w", "notices": []}),
+            json!({"warnings": ["w", 3], "notices": ["n"]}),
+            json!({"warnings": ["w"], "notices": [3]}),
+        ] {
+            assert_eq!(said_of_the_file(&reply), Vec::<String>::new(), "{reply}");
+        }
+    }
+
+    #[test]
     fn neg_each_refusal_says_what_to_do() {
         let full = ErrorBody {
             reason: Some(ConflictReason::ConfigFull.as_str().to_owned()),
@@ -312,9 +365,23 @@ mod tests {
             reason: Some(ConflictReason::Limit.as_str().to_owned()),
             ..body(ErrorCode::Conflict)
         };
+        // The host gives `detail` only when the new file would be too large.
+        let would_be_full = ErrorBody {
+            detail: Some(json!({"max": 262_144})),
+            ..full.clone()
+        };
+        let smaller = "config.json is too large: make it smaller by hand, then run the command \
+                       again";
         for (op, refusal, part) in [
             (Op::Add, &limit, "at most 100 projects"),
-            (Op::Add, &full, "too large"),
+            (
+                Op::Add,
+                &would_be_full,
+                "would grow too large: take a project off the list first",
+            ),
+            (Op::Add, &full, smaller),
+            (Op::Remove, &full, smaller),
+            (Op::Remove, &would_be_full, smaller),
             (Op::Add, &body(ErrorCode::Unavailable), "config.json"),
             (Op::Remove, &body(ErrorCode::Unavailable), "config.json"),
             (Op::Add, &body(ErrorCode::Forbidden), "own terminal"),

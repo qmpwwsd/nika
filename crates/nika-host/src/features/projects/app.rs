@@ -32,6 +32,14 @@ pub(crate) struct ProjectRow {
     pub(crate) dir: String,
 }
 
+/// The project list as it is shown, with what the store had to say about the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ListView {
+    pub(crate) projects: Vec<ProjectRow>,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) notices: Vec<&'static str>,
+}
+
 /// What an add gave.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Added {
@@ -64,14 +72,20 @@ impl Projects {
         }
     }
 
-    /// The listed projects, in the order they were added.
-    pub(crate) fn list(&self) -> Vec<ProjectRow> {
-        let doc = self.store.load().doc;
-        self.listed(&doc)
-            .projects
-            .iter()
-            .map(|project| self.row(project))
-            .collect()
+    /// The listed projects, in the order they were added, and what was wrong with the file.
+    pub(crate) fn list(&self) -> ListView {
+        // Loaded before the notices are asked: this load may be the one that migrates.
+        let loaded = self.store.load();
+        ListView {
+            projects: self
+                .listed(&loaded.doc)
+                .projects
+                .iter()
+                .map(|project| self.row(project))
+                .collect(),
+            warnings: loaded.warnings,
+            notices: self.store.notices(),
+        }
     }
 
     /// The folder of the project of `key`, as it is stored. `None` when no project has the key,

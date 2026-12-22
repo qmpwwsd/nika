@@ -52,11 +52,12 @@ fn neg_registered_projects_misses_unknown_removed_and_moved_projects() {
     assert_eq!(registered.root(&key), None, "renamed away");
 
     // A link where the folder was leads to another folder, whose key is another.
+    let other = folder(&setup, "other");
     #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(folder(&setup, "other"), &demo).unwrap();
-        assert_eq!(registered.root(&key), None, "replaced by a link");
-    }
+    std::os::unix::fs::symlink(&other, &demo).unwrap();
+    #[cfg(windows)]
+    nika_platform::testing::windows::make_junction(&demo, &other).unwrap();
+    assert_eq!(registered.root(&key), None, "replaced by a link");
 }
 
 #[test]

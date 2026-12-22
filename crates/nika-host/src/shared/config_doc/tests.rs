@@ -5,8 +5,6 @@ use std::thread;
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_platform::paths::Paths;
-#[cfg(unix)]
-use nika_platform::private_fs::FsError;
 use nika_platform::private_fs::ensure_private_dir;
 use nika_platform::testing::TempDir;
 use nika_platform::user::current_owner;
@@ -303,7 +301,7 @@ fn neg_a_linked_config_is_not_read_and_never_replaced() {
     std::os::unix::fs::symlink(&other, s.file()).unwrap();
     let l = s.store.load();
     assert_eq!(l.warnings, [NOT_SAFE]);
-    assert_eq!(l.state, FileState::Unreadable(FsError::Link));
+    assert_eq!(l.state, FileState::Unreadable);
     assert_eq!(l.doc["n"], json!(1));
     let error = s.store.update(&|_| Ok(())).unwrap_err();
     assert_eq!(error.code, ErrorCode::Unavailable);
@@ -461,18 +459,25 @@ fn pos_update_reads_the_file_again_first() {
 const NOTICE: &str = "Your nika 0.x settings were carried over. Fit and pane placement no longer \
                       exist and were removed.";
 const NOT_MIGRATED: &str = "config.json from nika 0.x could not be copied or rewritten; it was \
-                            left as it is";
+                            left as it is, and nothing is saved until nika starts again and \
+                            carries it over";
 
 /// A 0.x file: no version, `old` is a setting that no longer exists.
 const OLD_FILE: &str = r#"{"n":4,"t":"b","old":true}"#;
 
 const MIGRATED_TEXT: &str = "{\n  \"version\": 2,\n  \"n\": 4,\n  \"t\": \"b\",\n  \"l\": []\n}\n";
 
-fn migrated(state: FileState) -> (PathBuf, Vec<&'static str>) {
+/// What a load that migrated left out.
+fn migrated(state: FileState) -> Vec<&'static str> {
     match state {
-        FileState::Migrated { copy, dropped } => (copy, dropped),
+        FileState::Migrated { dropped } => dropped,
         other => panic!("not migrated: {other:?}"),
     }
+}
+
+/// The copy in the migration folder `set` of `s`.
+fn copy_in(s: &Setup, set: &str) -> PathBuf {
+    s.paths.migration_dir().join(set).join("config.json")
 }
 
 /// Owns nothing and drops `aa` and `old`, whatever the file holds.
@@ -502,13 +507,11 @@ fn pos_a_file_with_no_version_is_copied_byte_for_byte_and_written_as_version_2()
 
     let l = s.store.load();
 
-    let (copy, dropped) = migrated(l.state);
-    assert_eq!(dropped, ["old"]);
+    assert_eq!(migrated(l.state), ["old"]);
+    let sets = s.sets();
+    assert_eq!(sets.len(), 1);
+    let copy = copy_in(&s, &sets[0]);
     assert_eq!(fs::read_to_string(&copy).unwrap(), OLD_FILE);
-    assert_eq!(
-        copy.parent().unwrap().parent().unwrap(),
-        s.paths.migration_dir()
-    );
     assert_eq!(l.warnings, Vec::<String>::new());
     assert_eq!(l.doc["n"], json!(4));
     assert_eq!(s.text(), MIGRATED_TEXT);
@@ -544,8 +547,7 @@ fn neg_a_second_load_and_a_second_start_migrate_nothing() {
 fn pos_a_0x_file_with_nothing_to_drop_gives_no_notice() {
     let s = Setup::new();
     s.write(r#"{"n":4}"#);
-    let (_, dropped) = migrated(s.store.load().state);
-    assert_eq!(dropped, [] as [&str; 0]);
+    assert_eq!(migrated(s.store.load().state), [] as [&str; 0]);
     assert_eq!(s.store.notices(), [] as [&str; 0]);
 }
 
@@ -555,8 +557,7 @@ fn pos_dropped_names_are_each_once_in_the_order_first_seen() {
     s.write(r#"{"old":1}"#);
     let store = Setup::store_over(&s.paths, vec![Arc::new(Num), Arc::new(Older)]);
     let l = store.load();
-    let (_, dropped) = migrated(l.state);
-    assert_eq!(dropped, ["old", "aa"]);
+    assert_eq!(migrated(l.state), ["old", "aa"]);
     assert_eq!(l.warnings, Vec::<String>::new());
 }
 
@@ -569,10 +570,14 @@ fn pos_a_0x_file_saved_after_a_migration_is_migrated_again() {
     s.write(r#"{"n":7}"#);
     let l = s.store.load();
 
-    let (copy, dropped) = migrated(l.state);
-    assert_eq!(dropped, [] as [&str; 0]);
-    assert_eq!(fs::read_to_string(copy).unwrap(), r#"{"n":7}"#);
-    assert_eq!(s.sets().len(), 2);
+    assert_eq!(migrated(l.state), [] as [&str; 0]);
+    let sets = s.sets();
+    assert_eq!(sets.len(), 2);
+    // The clock stands still, so the second folder of a stamp sorts after the first.
+    assert_eq!(
+        fs::read_to_string(copy_in(&s, &sets[1])).unwrap(),
+        r#"{"n":7}"#
+    );
     // What the first migration dropped is still said.
     assert_eq!(s.store.notices(), [NOTICE]);
 }

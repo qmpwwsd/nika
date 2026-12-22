@@ -44,7 +44,7 @@ fn register_list(table: OpTable, projects: &Arc<Projects>) -> OpTable {
         .with(
             OpName::ProjectsList,
             |args| parsed::<NoArgs>(args).map(drop),
-            Box::new(move |_| Ok(json!({"projects": for_list.list()}))),
+            Box::new(move |_| to_value(for_list.list()).map_err(|_| refusal(ErrorCode::Internal))),
         )
         .with(
             OpName::ProjectsAdd,

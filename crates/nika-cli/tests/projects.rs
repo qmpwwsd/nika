@@ -69,7 +69,11 @@ fn pos_projects_add_list_remove() -> TestResult {
     let as_json = projects(&sandbox, &root, &["list", "--json"])?;
     assert_eq!(
         from_str::<Value>(said(&as_json))?,
-        json!({"projects": [{"key": key, "name": "demo", "dir": real}]})
+        json!({
+            "projects": [{"key": key, "name": "demo", "dir": real}],
+            "warnings": [],
+            "notices": [],
+        })
     );
     let removed = projects(&sandbox, &root, &["remove", key])?;
     assert_eq!(said(&removed), format!("removed {key}"));
@@ -189,6 +193,62 @@ fn neg_spawn_in_a_removed_project_is_not_found() -> TestResult {
     let ran = spawn(&sandbox, &folder, "demo", "say hello")?;
 
     assert!(refused(&ran, 3).contains("not found"), "{ran:?}");
+    Ok(())
+}
+
+/// Writes `text` as the sandbox's `config.json`, before a host reads it.
+fn write_config(sandbox: &Sandbox, text: &str) -> TestResult {
+    // `NIKA_CONFIG_DIR` of the sandbox is the base; nika's folder is below it.
+    let dir = sandbox.root().join("c").join("nika");
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("config.json"), text)?;
+    Ok(())
+}
+
+#[test]
+fn neg_projects_list_over_a_garbage_config_says_so() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    write_config(&sandbox, "{\"projects\": [")?;
+    let _host = host(&sandbox)?;
+
+    let ran = projects(&sandbox, &sandbox.root(), &["list"])?;
+
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert_eq!(ran.stdout, "", "{ran:?}");
+    assert_eq!(ran.stderr.lines().count(), 1, "{ran:?}");
+    assert!(
+        ran.stderr
+            .starts_with("nika: config.json is not a JSON object"),
+        "{ran:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn pos_projects_list_after_a_migration_says_what_was_lost() -> TestResult {
+    const WARNING: &str = "limits.maxAgents: must be an integer from 1 to 8; default used";
+    const CARRIED: &str = "Your nika 0.x settings were carried over. Fit and pane placement no \
+                           longer exist and were removed.";
+    const LOSS: &str = "Some nika 0.x settings could not be carried over; the warnings name \
+                        them. The old file is kept in the migration folder of nika's state folder.";
+
+    let sandbox = Sandbox::new()?;
+    write_config(&sandbox, r#"{"limits": {"maxAgents": 9}, "fit": {}}"#)?;
+    let _host = host(&sandbox)?;
+
+    let listed = projects(&sandbox, &sandbox.root(), &["list"])?;
+    let as_json = projects(&sandbox, &sandbox.root(), &["list", "--json"])?;
+
+    assert_eq!(listed.code, Some(0), "{listed:?}");
+    assert_eq!(listed.stdout, "", "{listed:?}");
+    assert_eq!(
+        listed.stderr,
+        format!("nika: {WARNING}\nnika: {CARRIED}\nnika: {LOSS}\n")
+    );
+    assert_eq!(
+        from_str::<Value>(said(&as_json))?,
+        json!({"projects": [], "warnings": [WARNING], "notices": [CARRIED, LOSS]})
+    );
     Ok(())
 }
 
