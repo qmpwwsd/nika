@@ -12,9 +12,12 @@ pub(crate) use api::register;
 pub(crate) use app::{AgentSpawner, SpawnPorts};
 #[cfg(test)]
 pub(crate) use domain::fake::{RecordingPty, live_pty};
-pub(crate) use domain::{ClaudeLocator, HookTargets, ProjectDirectory};
+pub(crate) use domain::{ClaudeLocator, HookTargets};
 pub(crate) use infra::env::{PathedEnv, RunBinNika};
 #[cfg(feature = "test-fakes")]
-pub(crate) use infra::fakes::{MemoryProjects, SiblingFakeClaude};
+pub(crate) use infra::fakes::SiblingFakeClaude;
 #[cfg(any(test, not(feature = "test-fakes")))]
-pub(crate) use infra::none::{NoClaude, NoProjects};
+pub(crate) use infra::none::NoClaude;
+pub(crate) use infra::projects::RegisteredProjects;
+#[cfg(test)]
+pub(crate) use infra::projects::registered_over;

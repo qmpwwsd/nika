@@ -58,8 +58,8 @@ pub struct HostConfig {
     pub hold_timeout: Duration,
     /// How the hooks of the agents the host starts reach it.
     pub transport: Transport,
-    /// The projects the host knows, by key, with the folder of each. Only a build for tests has
-    /// this: the host of a release build knows no project yet.
+    /// Projects a test puts in the host's list at its start, by key, with the folder of each. Only
+    /// a build for tests has this.
     #[cfg(feature = "test-fakes")]
     pub seed_projects: Vec<(ProjectKey, PathBuf)>,
 }
@@ -111,6 +111,9 @@ pub enum HostError {
     /// The hook listener could not be bound or started. The host does not serve then: an agent
     /// would be given hook URLs for a port that nobody listens on.
     Hooks(io::ErrorKind),
+    /// A project a test seeds the host with could not be listed under its key.
+    #[cfg(feature = "test-fakes")]
+    BadSeed(ProjectKey),
 }
 
 impl fmt::Display for HostError {
@@ -128,6 +131,12 @@ impl fmt::Display for HostError {
             Self::Log(error) => write!(f, "log error: {error}"),
             Self::Hardening(error) => write!(f, "{error}"),
             Self::Hooks(kind) => write!(f, "hook listener error: {kind}"),
+            #[cfg(feature = "test-fakes")]
+            Self::BadSeed(key) => write!(
+                f,
+                "test seed {} does not match, or its folder was refused",
+                key.as_str()
+            ),
         }
     }
 }

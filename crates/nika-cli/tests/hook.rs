@@ -15,6 +15,7 @@ use std::time::Duration;
 use common::{DEADLINE, Sandbox, TestResult, copy_program, hello, wait_until};
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{AgentStatus, PROTO, StatusData};
+use nika_platform::paths::project_key_for;
 use serde_json::{from_value, json};
 
 /// Well formed tokens that no host here gave out.
@@ -114,18 +115,19 @@ fn neg_nika_hook_prints_nothing_and_exits_0_on_bad_stdin_or_missing_token() -> T
 
 #[test]
 fn pos_s12_h2_from_a_folder_with_a_space() -> TestResult {
-    const KEY: &str = "2222222222222222";
     let sandbox = Sandbox::new()?;
     let project = sandbox.root().join("project");
     let folder = sandbox.root().join("dir with space");
     fs::create_dir_all(&project)?;
     fs::create_dir_all(&folder)?;
+    let key = project_key_for(&fs::canonicalize(&project)?)?;
+    let key = key.as_str();
     let nika = copy_program(Path::new(env!("CARGO_BIN_EXE_nika")), &folder, "nika")?;
     let claude = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
     copy_program(claude, &folder, "fake-claude")?;
     let config = json!({
         "idle_ms": 60_000,
-        "projects": [[KEY, project]],
+        "projects": [[key, project]],
         "transport": "h2",
     });
     let mut host = sandbox.host_from(&nika, &config.to_string())?;
@@ -135,7 +137,7 @@ fn pos_s12_h2_from_a_folder_with_a_space() -> TestResult {
     client.call(
         OpName::AgentSpawn,
         json!({
-            "project": KEY,
+            "project": key,
             "name": "worker",
             "model": "claude-haiku-5-5",
             "brief": "say hello",

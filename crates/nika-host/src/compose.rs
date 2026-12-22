@@ -22,13 +22,13 @@ use nika_platform::pty::host_job;
 use nika_platform::pty::host_job_kill_on_close;
 use nika_platform::user::{Owner, current_owner};
 
-use crate::features::agents::{
-    self, AgentSpawner, ClaudeLocator, PathedEnv, ProjectDirectory, RunBinNika, SpawnPorts,
-};
-#[cfg(feature = "test-fakes")]
-use crate::features::agents::{MemoryProjects, SiblingFakeClaude};
 #[cfg(not(feature = "test-fakes"))]
-use crate::features::agents::{NoClaude, NoProjects};
+use crate::features::agents::NoClaude;
+#[cfg(feature = "test-fakes")]
+use crate::features::agents::SiblingFakeClaude;
+use crate::features::agents::{
+    self, AgentSpawner, ClaudeLocator, PathedEnv, RegisteredProjects, RunBinNika, SpawnPorts,
+};
 use crate::features::hooks::{self as hook_ops, H1Listener, HookChannel};
 use crate::features::host::{
     self, Hardening, HardeningError, HostService, PlatformHardening, harden_then,
@@ -173,13 +173,7 @@ fn claim_and_serve_over(
     make_identity: MakeIdentity<'_>,
 ) -> Result<RunOutcome, HostError> {
     let (events, inbox) = mpsc::channel();
-    let owner = current_owner().map_err(FsError::from)?;
-    // The first files of the host: nothing is written below a folder that is not private.
-    ensure_top_folders(&config.paths, &owner).map_err(HostError::Folders)?;
-    // Opened before the claim, so that a log that cannot be used stops the host before it takes
-    // its place. A host that loses the claim writes nothing to the log; it has at most made the
-    // two folders.
-    let log = Arc::new(HostLog::open(&config.paths).map_err(HostError::Log)?);
+    let (owner, log) = open_folders(&config.paths)?;
     let Some(instance) = claim_place(config, check, policy, &log, &events)? else {
         return Ok(RunOutcome::AnotherHostRunning);
     };
@@ -189,15 +183,13 @@ fn claim_and_serve_over(
     #[cfg(windows)]
     let peers = host_peers()?;
     let identity = make_identity(&peers, sessions, config.app_exe.clone());
-    let limits = ServerLimits {
-        idle_close: config.conn_idle,
-        ..ServerLimits::default()
-    };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     // After the claim: the first load carries a 0.x file over, which only the host that won its
     // place may do.
     let (projects, settings) =
         config_features(&config.paths, owner.clone(), Arc::clone(&clock), &log);
+    #[cfg(feature = "test-fakes")]
+    config::seed(&config.seed_projects, &projects)?;
     let lists = settings_lists(&config.paths, owner.clone());
     // The one limiter of the host: the `rate` stage counts with it, and an agent that ends lets go
     // of its buckets through the exit observer.
@@ -223,6 +215,7 @@ fn claim_and_serve_over(
             clock: &clock,
             events: &events,
             owner: &owner,
+            projects: &projects,
         }
         .spawner(),
     );
@@ -235,7 +228,7 @@ fn claim_and_serve_over(
             limiter,
             Extras::of_the_host(&spawner, hooks.channel(), &projects, &settings, &lists),
         )
-        .limited(limits)
+        .limited(limits(config.conn_idle))
         .app_peers(app_peers(config.app_exe.clone()))
         .watched(connection_events(events.clone()))
         .stopped_by(shutdown_events(events))
@@ -244,6 +237,25 @@ fn claim_and_serve_over(
     accept(&server, instance.listener())?;
     // `instance` is dropped on the way out, which removes what is still the host's own.
     wait(&inbox, &server, sessions, config.idle_exit)
+}
+
+/// Makes the host's folders private and opens its log: the first files of the host, as nothing
+/// is written below a folder that is not private. The log is opened before the claim, so that a
+/// log that cannot be used stops the host before it takes its place. A host that loses the claim
+/// writes nothing to the log; it has at most made the two folders.
+fn open_folders(paths: &Paths) -> Result<(Owner, Arc<HostLog>), HostError> {
+    let owner = current_owner().map_err(FsError::from)?;
+    ensure_top_folders(paths, &owner).map_err(HostError::Folders)?;
+    let log = Arc::new(HostLog::open(paths).map_err(HostError::Log)?);
+    Ok((owner, log))
+}
+
+/// The server's limits, with `idle_close` for a connection that says nothing.
+fn limits(idle_close: Duration) -> ServerLimits {
+    ServerLimits {
+        idle_close,
+        ..ServerLimits::default()
+    }
 }
 
 /// The host's claim of its place, with what must come before it and right after it: the host's
@@ -294,6 +306,7 @@ struct Spawning<'a> {
     clock: &'a Arc<dyn Clock>,
     events: &'a Sender<Event>,
     owner: &'a Owner,
+    projects: &'a Arc<Projects>,
 }
 
 impl Spawning<'_> {
@@ -304,10 +317,10 @@ impl Spawning<'_> {
         // A program whose path cannot be read has no trusted path to `nika`: every spawn is then
         // refused as unavailable, and the rest of the host serves as usual.
         let own_exe = own_exe_realpath().unwrap_or_default();
-        let (projects, claude) = projects_and_claude(self.config, &own_exe);
+        let claude = claude_of(&own_exe);
         let start = self.start_ports();
         let world = SpawnPorts {
-            projects,
+            projects: Arc::new(RegisteredProjects::new(Arc::clone(self.projects))),
             claude,
             bin: Arc::new(self.run_bin(own_exe)),
             env: Arc::new(PathedEnv::of_process()),
@@ -346,27 +359,16 @@ impl Spawning<'_> {
     }
 }
 
-/// The projects the host knows and the `claude` it runs: the ones a test names and the fake
-/// `claude` beside the host's program.
+/// The `claude` the host runs: the fake one beside the host's program.
 #[cfg(feature = "test-fakes")]
-fn projects_and_claude(
-    config: &HostConfig,
-    own_exe: &Path,
-) -> (Arc<dyn ProjectDirectory>, Arc<dyn ClaudeLocator>) {
-    (
-        Arc::new(MemoryProjects::new(config.seed_projects.clone())),
-        Arc::new(SiblingFakeClaude::beside(own_exe)),
-    )
+fn claude_of(own_exe: &Path) -> Arc<dyn ClaudeLocator> {
+    Arc::new(SiblingFakeClaude::beside(own_exe))
 }
 
-/// The projects the host knows and the `claude` it runs: none yet, so every `agent.spawn` is
-/// refused.
+/// The `claude` the host runs: none yet, so every `agent.spawn` of a listed project is refused.
 #[cfg(not(feature = "test-fakes"))]
-fn projects_and_claude(
-    _config: &HostConfig,
-    _own_exe: &Path,
-) -> (Arc<dyn ProjectDirectory>, Arc<dyn ClaudeLocator>) {
-    (Arc::new(NoProjects), Arc::new(NoClaude))
+fn claude_of(_own_exe: &Path) -> Arc<dyn ClaudeLocator> {
+    Arc::new(NoClaude)
 }
 
 /// The log of the start road: it writes every event to the host's log, and an agent that starts or
@@ -754,6 +756,10 @@ mod limits_tests;
 
 #[cfg(test)]
 mod log_tests;
+
+#[cfg(test)]
+#[cfg(feature = "test-fakes")]
+mod seed_tests;
 
 #[cfg(test)]
 mod tests {

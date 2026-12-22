@@ -1,35 +1,10 @@
-//! The adapters of the host the CLI tests start (`test-fakes` only): the projects a test names and
-//! the fake `claude` that lies beside the test's `nika`. They are never part of a build that
-//! ships.
+//! The adapter of the host the CLI tests start (`test-fakes` only): the fake `claude` that lies
+//! beside the test's `nika`. It is never part of a build that ships.
 
 use std::env::consts::EXE_SUFFIX;
 use std::path::{Path, PathBuf};
 
-use nika_kernel::ids::ProjectKey;
-
-use crate::features::agents::domain::{ClaudeLocator, LocateError, ProjectDirectory};
-
-/// The projects of a list, by key.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct MemoryProjects {
-    projects: Vec<(ProjectKey, PathBuf)>,
-}
-
-impl MemoryProjects {
-    /// The host knows these projects and no other.
-    pub(crate) const fn new(projects: Vec<(ProjectKey, PathBuf)>) -> Self {
-        Self { projects }
-    }
-}
-
-impl ProjectDirectory for MemoryProjects {
-    fn root(&self, project: &ProjectKey) -> Option<PathBuf> {
-        self.projects
-            .iter()
-            .find(|(key, _)| key == project)
-            .map(|(_, root)| root.clone())
-    }
-}
+use crate::features::agents::domain::{ClaudeLocator, LocateError};
 
 /// `fake-claude` in the folder of the program the host runs. Whether the file is there is not
 /// asked: a test that starts a host without it wants the start to fail the way a missing program
@@ -63,13 +38,7 @@ impl ClaudeLocator for SiblingFakeClaude {
 mod tests {
     use std::path::PathBuf;
 
-    use nika_kernel::ids::ProjectKey;
-
-    use super::{ClaudeLocator, LocateError, MemoryProjects, ProjectDirectory, SiblingFakeClaude};
-
-    fn key(text: &str) -> ProjectKey {
-        ProjectKey::parse(text).unwrap()
-    }
+    use super::{ClaudeLocator, LocateError, SiblingFakeClaude};
 
     fn abs(name: &str) -> PathBuf {
         let root = if cfg!(windows) {
@@ -78,21 +47,6 @@ mod tests {
             "/fakes-test"
         };
         PathBuf::from(root).join(name)
-    }
-
-    #[test]
-    fn pos_a_listed_project_has_its_folder_and_an_unlisted_one_has_none() {
-        let projects = MemoryProjects::new(vec![
-            (key("1111111111111111"), abs("one")),
-            (key("2222222222222222"), abs("two")),
-        ]);
-
-        assert_eq!(projects.root(&key("2222222222222222")), Some(abs("two")));
-        assert_eq!(projects.root(&key("3333333333333333")), None);
-        assert_eq!(
-            MemoryProjects::default().root(&key("1111111111111111")),
-            None
-        );
     }
 
     #[test]

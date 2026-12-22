@@ -12,7 +12,7 @@ use std::path::Path;
 
 use common::{HostProcess, Sandbox, TestResult};
 use nika_platform::paths::{project_key_for, real_path};
-use project::{Ran, run_in};
+use project::{Ran, project, run_in, spawn, spawned_id};
 use serde_json::{Value, from_str, json};
 
 /// The one line of a usage error.
@@ -159,6 +159,36 @@ fn neg_projects_remove_of_an_unlisted_or_bad_key_exits_3() -> TestResult {
         let said = refused(&ran, 3);
         assert!(said.contains("nika projects list"), "{key}: {said}");
     }
+    Ok(())
+}
+
+#[test]
+fn pos_spawn_finds_a_project_added_with_nika_projects_add() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    // No seeds: the host learns the project from `config.json`.
+    let _host = host(&sandbox)?;
+    let (folder, _) = project(&sandbox, "demo")?;
+    let given = folder.to_str().ok_or("not text")?;
+    said(&projects(&sandbox, &sandbox.root(), &["add", given])?);
+
+    let ran = spawn(&sandbox, &folder, "demo", "say hello")?;
+
+    spawned_id(&ran, "demo")?;
+    Ok(())
+}
+
+#[test]
+fn neg_spawn_in_a_removed_project_is_not_found() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let _host = host(&sandbox)?;
+    let (folder, key) = project(&sandbox, "demo")?;
+    let given = folder.to_str().ok_or("not text")?;
+    said(&projects(&sandbox, &sandbox.root(), &["add", given])?);
+    said(&projects(&sandbox, &sandbox.root(), &["remove", &key])?);
+
+    let ran = spawn(&sandbox, &folder, "demo", "say hello")?;
+
+    assert!(refused(&ran, 3).contains("not found"), "{ran:?}");
     Ok(())
 }
 

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 #[cfg(unix)]
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
@@ -123,6 +123,40 @@ fn limit() -> (ErrorCode, Option<String>, Option<Value>) {
 
 fn parts(error: ErrorBody) -> (ErrorCode, Option<String>, Option<Value>) {
     (error.code, error.reason, error.detail)
+}
+
+#[test]
+fn pos_root_is_the_stored_folder_of_a_listed_project() {
+    let setup = Setup::new();
+    let projects = setup.over(demo(), None);
+    projects.add(demo_project::DIR).unwrap();
+
+    let root = projects.root(&demo_project::key());
+
+    assert_eq!(root, Some(PathBuf::from(demo_project::DIR)));
+}
+
+#[test]
+fn neg_root_is_none_for_every_folder_error_and_for_another_folder() {
+    let setup = Setup::new();
+    setup.over(demo(), None).add(demo_project::DIR).unwrap();
+    let key = demo_project::key();
+
+    for error in [
+        FolderError::NotFound,
+        FolderError::Unusable,
+        FolderError::Network,
+    ] {
+        let projects = setup.over(
+            FakeFolders::default().failing(demo_project::DIR, error),
+            None,
+        );
+        assert_eq!(projects.root(&key), None, "{error:?}");
+    }
+    let a_file = FakeFolders::default().with(demo_project::DIR, demo_project::DIR, false);
+    assert_eq!(setup.over(a_file, None).root(&key), None, "a file");
+    let elsewhere = FakeFolders::default().with(demo_project::DIR, &beside("other"), true);
+    assert_eq!(setup.over(elsewhere, None).root(&key), None, "another key");
 }
 
 #[test]

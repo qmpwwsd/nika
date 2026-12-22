@@ -5,7 +5,7 @@
 //! pass the cap nor list one folder twice.
 
 use std::cell::Cell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
@@ -72,6 +72,17 @@ impl Projects {
             .iter()
             .map(|project| self.row(project))
             .collect()
+    }
+
+    /// The folder of the project of `key`, as it is stored. `None` when no project has the key,
+    /// or when what the stored path leads to now is not a folder with that key: it was moved
+    /// away, cannot be used, or is a link to another folder. A stored network path is refused
+    /// from its text, as [`add`](Self::add) refuses it.
+    pub(crate) fn root(&self, key: &ProjectKey) -> Option<PathBuf> {
+        let list = self.listed(&self.store.load().doc);
+        let stored = list.projects.into_iter().find(|p| p.key == *key)?;
+        let folder = self.folders.resolve(&stored.dir).ok()?;
+        (folder.is_dir && folder.key == *key).then(|| PathBuf::from(stored.dir))
     }
 
     /// Lists the folder at `path`, unless it is listed already.
