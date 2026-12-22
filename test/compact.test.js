@@ -16,6 +16,26 @@ describe('modelWindow', () => {
     for (const id of ['claude-opus-4-6', 'claude-sonnet-4-6', 'claude-sonnet-4-5', 'claude-haiku-4-5']) assert.equal(modelWindow(id), 200_000, id);
   });
 
+  test('(+) Opus 5.6 and Sonnet 5.6 are listed as latest with a 1M window, also with a date suffix', () => {
+    for (const id of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+      const entry = MODEL_CATALOG.find((m) => m.id === id);
+      assert.deepEqual([entry?.group, entry?.window], ['latest', 1_000_000], id);
+      assert.equal(modelWindow(id), 1_000_000, id);
+      assert.equal(modelWindow(`${id}-20260101`), 1_000_000, id);
+    }
+  });
+
+  test('(+) Opus 5.5 and Sonnet 5.5 are still listed, as older, with a 1M window', () => {
+    for (const id of ['claude-opus-5-5', 'claude-sonnet-5-5']) {
+      const entry = MODEL_CATALOG.find((m) => m.id === id);
+      assert.deepEqual([entry?.group, entry?.window], ['older', 1_000_000], id);
+    }
+  });
+
+  test('(−) an unlisted id such as claude-opus-9-9 still counts as 200k', () => {
+    assert.equal(modelWindow('claude-opus-9-9'), 200_000);
+  });
+
   test('(+) every catalog entry carries a window of 200k or 1M, and modelWindow returns it', () => {
     for (const m of MODEL_CATALOG) {
       assert.ok(m.window === 200_000 || m.window === 1_000_000, m.id);

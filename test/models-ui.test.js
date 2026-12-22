@@ -105,7 +105,7 @@ describe('MODEL_ID', () => {
   });
 
   test('(+) the custom-field hint is the spec copy', () => {
-    assert.equal(MODEL_HINT, 'Use a model id such as claude-sonnet-5-5, or an alias such as opus or sonnet[1m].');
+    assert.equal(MODEL_HINT, 'Use a model id such as claude-sonnet-5-6, or an alias such as opus or sonnet[1m].');
   });
 });
 
@@ -114,17 +114,17 @@ describe('fillModelSelect', () => {
 
   test('(+) three optgroups in order, then Custom ID last; latest options show label and id, others the id', () => {
     const sel = new FNode('select');
-    const custom = fillModelSelect(sel, MODEL_CATALOG, 'claude-sonnet-5-5');
+    const custom = fillModelSelect(sel, MODEL_CATALOG, 'claude-sonnet-5-6');
     assert.equal(custom, false);
     const groups = groupsOf(sel);
     assert.deepEqual(groups.map((g) => g.getAttribute('label')), ['Latest', 'Aliases', 'Older']);
     assert.equal(sel.kids.at(-1).tag, 'option');
     assert.equal(sel.kids.at(-1).getAttribute('value'), CUSTOM);
     assert.equal(sel.kids.at(-1).textContent, 'Custom ID…');
-    assert.equal(groups[0].kids[2].textContent, 'Sonnet 5.5 (claude-sonnet-5-5)');
+    assert.equal(groups[0].kids[2].textContent, 'Sonnet 5.6 (claude-sonnet-5-6)');
     assert.equal(groups[1].kids[0].textContent, 'best');
     assert.equal(groups[2].kids[0].textContent, 'claude-fable-5');
-    assert.equal(sel.value, 'claude-sonnet-5-5');
+    assert.equal(sel.value, 'claude-sonnet-5-6');
   });
 
   test('(+) an alias with a note keeps the note as the option title', () => {

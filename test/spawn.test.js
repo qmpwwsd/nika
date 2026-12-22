@@ -2868,14 +2868,14 @@ describe('spawnAgent: the kind label (0.5, W9)', () => {
   });
 
   test('(+) a kind asked for beats the model: the Builder model with kind writer is writer; kind agent on the Builder model is agent', async () => {
-    assert.equal((await spawnOnce({ model: 'claude-sonnet-5-5', kind: 'writer' })).r.body.kind, 'writer');
-    const { r, exec } = await spawnOnce({ model: 'claude-sonnet-5-5', kind: 'agent' });
+    assert.equal((await spawnOnce({ model: 'claude-sonnet-5-6', kind: 'writer' })).r.body.kind, 'writer');
+    const { r, exec } = await spawnOnce({ model: 'claude-sonnet-5-6', kind: 'agent' });
     assert.equal(r.body.kind, 'agent');
     assert.deepEqual(kindCalls(exec), ['agent']);
   });
 
   test('(+) without kind the model decides at spawn: the Builder model is coder, the Reasoner designer, the Scout scout, anything else agent', async () => {
-    const table = [['claude-sonnet-5-5', 'coder'], ['claude-opus-5-5', 'designer'], ['claude-haiku-5-5', 'scout'], ['claude-fable-5-1', 'agent'], ['claude-sonnet-4-1', 'agent']];
+    const table = [['claude-sonnet-5-6', 'coder'], ['claude-opus-5-6', 'designer'], ['claude-haiku-5-5', 'scout'], ['claude-fable-5-1', 'agent'], ['claude-sonnet-4-1', 'agent']];
     for (const [model, kind] of table) {
       const { r, exec } = await spawnOnce({ model });
       assert.equal(r.status, 200, model);
@@ -2886,7 +2886,7 @@ describe('spawnAgent: the kind label (0.5, W9)', () => {
   });
 
   test('(−) without kind an alias or a 1M id is not a role\'s model (exact match, no alias resolution): agent', async () => {
-    for (const model of ['sonnet', 'opus', 'haiku', 'claude-sonnet-5-5[1m]', 'sonnet[1m]']) {
+    for (const model of ['sonnet', 'opus', 'haiku', 'claude-sonnet-5-6[1m]', 'sonnet[1m]']) {
       const { r, exec } = await spawnOnce({ model });
       assert.deepEqual([r.status, r.body.kind, kindCalls(exec)], [200, 'agent', ['agent']], model);
     }
@@ -2895,7 +2895,7 @@ describe('spawnAgent: the kind label (0.5, W9)', () => {
   test('(+) the project\'s own role models beat Settings\': its Builder id is coder and Settings\' is no longer', async () => {
     const own = (w) => updateProjectConfig(w.project.key, { models: { orchestrator: null, reasoner: null, builder: 'claude-sonnet-4-1', scout: null } }, w.env);
     assert.equal((await spawnOnce({ model: 'claude-sonnet-4-1' }, { after: own })).r.body.kind, 'coder');
-    assert.equal((await spawnOnce({ model: 'claude-sonnet-5-5' }, { after: own })).r.body.kind, 'agent', 'Settings\' builder id is overridden for this project');
+    assert.equal((await spawnOnce({ model: 'claude-sonnet-5-6' }, { after: own })).r.body.kind, 'agent', 'Settings\' builder id is overridden for this project');
     assert.equal((await spawnOnce({ model: 'claude-haiku-5-5' }, { after: own })).r.body.kind, 'scout', 'a role the project leaves alone still follows Settings');
   });
 
@@ -2904,7 +2904,7 @@ describe('spawnAgent: the kind label (0.5, W9)', () => {
   });
 
   test('(−) two roles on one id that name different kinds: agent', async () => {
-    const { r, exec } = await spawnOnce({ model: 'claude-sonnet-5-5' }, { settings: { models: { scout: 'claude-sonnet-5-5' } } });
+    const { r, exec } = await spawnOnce({ model: 'claude-sonnet-5-6' }, { settings: { models: { scout: 'claude-sonnet-5-6' } } });
     assert.deepEqual([r.body.kind, kindCalls(exec)], ['agent', ['agent']]);
   });
 
@@ -3080,7 +3080,7 @@ describe('spawnAgent: the child record (0.6.0, RES)', () => {
     assert.equal((await spawnAgent(req(asked, { kind: 'reviewer', model: 'claude-sonnet-5-5' }), asked.ctx(fakeTmux({ panes: BASE_PANES() })))).status, 200);
     assert.equal(rec(asked).kind, 'reviewer');
     const named = await world();
-    assert.equal((await spawnAgent(req(named, { model: 'claude-sonnet-5-5' }), named.ctx(fakeTmux({ panes: BASE_PANES() })))).status, 200);
+    assert.equal((await spawnAgent(req(named, { model: 'claude-sonnet-5-6' }), named.ctx(fakeTmux({ panes: BASE_PANES() })))).status, 200);
     assert.equal(rec(named).kind, 'coder');
   });
 

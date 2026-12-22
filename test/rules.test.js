@@ -106,7 +106,7 @@ describe('built-in template', () => {
     await go(w, body);
     const text = get(w, 'rules/orchestration.md');
     assert.doesNotMatch(text, /\{\{|\}\}/);
-    for (const v of ['claude-fable-5-1', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'beside', 'nika spawn <name> <model> <brief>']) assert.ok(text.includes(v), v);
+    for (const v of ['claude-fable-5-1', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'beside', 'nika spawn <name> <model> <brief>']) assert.ok(text.includes(v), v);
     assert.match(text, /Permission mode for spawned agents: `default`\./);
     assert.match(text, /Remote Control: off\./);
     assert.match(text, /Plugins enabled for this project: none\./);
@@ -2086,6 +2086,8 @@ describe('settings.local.json merge at two levels (0.6.0, PS, P2a)', () => {
 
   test('(+) the hash formula is unchanged: a fresh project with the built-in template has the hash nika 0.5 (780fc5f) gave it', async () => {
     const w = await world({ git: true });
+    // the rendered rules name the role models, so the 0.5 hash needs the models that were the defaults then
+    await updateSettings({ models: { reasoner: 'claude-opus-5-5', builder: 'claude-sonnet-5-5' } }, w.env);
     const body = await prev(w);
     assert.deepEqual(body.files.map((f) => f.action), ['create', 'create', 'unchanged']);
     assert.equal(body.hash, 'e062b17833c0779d13ed659e877adffd90263c1d51665be17db801a752821e55', 'computed with the 780fc5f tree on the same synthetic world');

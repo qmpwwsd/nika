@@ -7,7 +7,7 @@ import { h } from './dom.js';
 /** The server's MODEL_ID (src/ids.js): a test keeps the two equal. Brackets are safe: argv only, no shell. */
 export const MODEL_ID = /^(?:claude-[a-z0-9-]{3,60}|opus|sonnet|haiku|fable|best|opusplan)(?:\[1m\])?$/;
 /** Copy under the custom field when MODEL_ID refuses its text. */
-export const MODEL_HINT = 'Use a model id such as claude-sonnet-5-5, or an alias such as opus or sonnet[1m].';
+export const MODEL_HINT = 'Use a model id such as claude-sonnet-5-6, or an alias such as opus or sonnet[1m].';
 /** Value of the "Custom ID..." option. It is not a model id, so it can never collide with one. */
 export const CUSTOM = '__custom__';
 

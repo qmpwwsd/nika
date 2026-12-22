@@ -10,12 +10,13 @@ const ids = (group) => MODEL_CATALOG.filter((m) => m.group === group).map((m) =>
 describe('MODEL_CATALOG', () => {
   test('(+) latest, alias and older lists are exactly the documented ones, in order', () => {
     assert.deepEqual(MODEL_CATALOG.slice(0, 4).map((m) => [m.id, m.label, m.group]), [
-      ['claude-fable-5-1', 'Fable 5.1', 'latest'], ['claude-opus-5-5', 'Opus 5.5', 'latest'],
-      ['claude-sonnet-5-5', 'Sonnet 5.5', 'latest'], ['claude-haiku-5-5', 'Haiku 5.5', 'latest'],
+      ['claude-fable-5-1', 'Fable 5.1', 'latest'], ['claude-opus-5-6', 'Opus 5.6', 'latest'],
+      ['claude-sonnet-5-6', 'Sonnet 5.6', 'latest'], ['claude-haiku-5-5', 'Haiku 5.5', 'latest'],
     ]);
     assert.deepEqual(ids('alias'), ['best', 'fable', 'opus', 'sonnet', 'haiku', 'opusplan', 'opus[1m]', 'sonnet[1m]']);
     assert.deepEqual(ids('older'), [
-      'claude-fable-5', 'claude-opus-5', 'claude-sonnet-5', 'claude-opus-4-6', 'claude-sonnet-4-6', 'claude-sonnet-4-5', 'claude-haiku-4-5',
+      'claude-fable-5', 'claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-opus-4-6', 'claude-sonnet-4-6',
+      'claude-sonnet-4-5', 'claude-haiku-4-5',
     ]);
     assert.equal(MODEL_CATALOG.find((m) => m.id === 'opusplan').note, 'Opus in plan mode, Sonnet otherwise');
     assert.equal(MODEL_CATALOG.find((m) => m.id === 'opus[1m]').label, 'Opus, 1M context');
