@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::args::Args;
-use crate::hooks::Hooks;
+use crate::hooks::{Hooks, run_program};
 use crate::out::Out;
 
 /// One hook of a script.
@@ -30,6 +30,9 @@ pub(crate) enum End {
     /// Stay alive, reading nothing, until this many milliseconds from the start have passed, then
     /// exit 0 with no `SessionEnd`: an agent that runs for a while and ends by itself.
     ExitAfter(u64),
+    /// Run the `nika` beside this program with `status`, write what it printed as one line, then
+    /// wait as [`End::Wait`] does: a command inside an agent's tree, with that agent's environment.
+    AsksStatus,
 }
 
 /// A script.
@@ -64,6 +67,11 @@ pub(crate) fn plan(brief: &str) -> Plan {
             step(TOOL_MS, "PermissionRequest", tool("echo hello")),
             stop(json!([])),
         ]),
+        "fake nika-status now" => Plan {
+            steps: vec![prompt(brief)],
+            end: End::AsksStatus,
+            prints_brief: false,
+        },
         "fake exit-nonzero now" => Plan {
             steps: vec![prompt(brief)],
             end: End::Exit(3),
@@ -203,6 +211,11 @@ impl Run<'_> {
                 self.wait_for_exit()?;
                 Ok(0)
             }
+            End::AsksStatus => {
+                self.out.line(&nika_status())?;
+                self.wait_for_exit()?;
+                Ok(0)
+            }
         }
     }
 
@@ -241,6 +254,20 @@ impl Run<'_> {
             }
         }
     }
+}
+
+/// How long `nika status` may take: past its own wait for the host's answer.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `nika-status` and what the `nika` beside this program printed for `status`, as one JSON text;
+/// `nika-status failed` when it could not be run or did not exit with 0.
+fn nika_status() -> String {
+    let said = std::env::current_exe().ok().and_then(|own| {
+        let nika = own.with_file_name(format!("nika{}", std::env::consts::EXE_SUFFIX));
+        run_program(nika.to_str()?, &["status"], "", STATUS_TIMEOUT)
+    });
+    let said = said.map_or_else(|| "failed".to_owned(), |text| Value::from(text).to_string());
+    format!("nika-status {said}")
 }
 
 /// A reply as one line of compact JSON, `(empty)` for a command hook that printed nothing
@@ -314,6 +341,14 @@ mod tests {
         assert_eq!(events, ["UserPromptSubmit", "PermissionRequest", "Stop"]);
         assert_eq!(plan.steps[1].fields["tool_name"], "Bash");
         assert_eq!(plan.end, End::Wait);
+    }
+
+    #[test]
+    fn pos_nika_status_posts_the_prompt_and_then_asks() {
+        let plan = plan("fake nika-status now");
+        let events: Vec<_> = plan.steps.iter().map(|s| s.event).collect();
+        assert_eq!(events, ["UserPromptSubmit"]);
+        assert_eq!(plan.end, End::AsksStatus);
     }
 
     #[test]

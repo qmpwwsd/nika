@@ -179,20 +179,52 @@ fn pos_help_lists_spawn() -> TestResult {
     Ok(())
 }
 
+/// The two commands that talk to the host.
+const ASKING: [&[&str]; 2] = [&["status"], &["spawn", "worker", MODEL, "-"]];
+
+/// The line for a `NIKA_AGENT_TOKEN` that is no token.
+const BAD_TOKEN_LINE: &str = "nika: NIKA_AGENT_TOKEN is set and is not an agent token: unset it\n";
+
+/// The line for a token that the host refuses.
+const TOKEN_REFUSED_LINE: &str = "nika: this shell carries the token of a nika agent: run nika \
+                                  inside that agent or from a terminal of your own\n";
+
+/// `nika` with `args` and `token` as its agent token, run in `folder` with a brief on stdin.
+fn run_with_token(
+    sandbox: &Sandbox,
+    folder: &Path,
+    args: &[&str],
+    token: &str,
+) -> TestResult<project::Ran> {
+    let mut command = sandbox.nika(args);
+    command.env("NIKA_AGENT_TOKEN", token);
+    run_in(command, folder, b"say hello")
+}
+
 #[test]
 fn neg_cli_inside_an_agent_never_starts_a_host() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.assert_socket_inside()?;
 
-    // Whatever the value holds, an empty one too.
-    for token in ["", "x", &"0".repeat(64)] {
-        for args in [&["status"][..], &["spawn", "worker", MODEL, "-"]] {
-            let mut command = sandbox.nika(args);
-            command.env("NIKA_AGENT_TOKEN", token);
+    for args in ASKING {
+        let ran = run_with_token(&sandbox, &sandbox.root(), args, &"0".repeat(64))?;
 
-            let ran = run_in(command, &sandbox.root(), b"say hello")?;
+        assert_eq!(refused(&ran, 1), "nika: no host answers\n", "{args:?}");
+    }
 
-            assert_eq!(refused(&ran, 1), "nika: no host answers\n", "{args:?}");
+    assert_no_host(&sandbox)
+}
+
+#[test]
+fn neg_cli_with_a_malformed_agent_token_says_so_and_starts_no_host() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.assert_socket_inside()?;
+
+    for token in ["", "x"] {
+        for args in ASKING {
+            let ran = run_with_token(&sandbox, &sandbox.root(), args, token)?;
+
+            assert_eq!(refused(&ran, 1), BAD_TOKEN_LINE, "{args:?}");
         }
     }
 
@@ -200,16 +232,57 @@ fn neg_cli_inside_an_agent_never_starts_a_host() -> TestResult {
 }
 
 #[test]
-fn pos_cli_inside_an_agent_reaches_a_host_that_runs() -> TestResult {
+fn neg_cli_with_a_malformed_agent_token_asks_a_running_host_nothing() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let (_host, _folder) = host_with_a_project(&sandbox)?;
-    let mut command = sandbox.nika(&["status"]);
-    command.env("NIKA_AGENT_TOKEN", "x");
+    let (_host, folder) = host_with_a_project(&sandbox)?;
+    // Not a token by its case or by its length; neither value may reach the line.
+    for token in ["", "x", &"A".repeat(64), &"0".repeat(63)] {
+        for args in ASKING {
+            let ran = run_with_token(&sandbox, &folder, args, token)?;
 
-    let ran = run_in(command, &sandbox.root(), b"")?;
+            assert_eq!(refused(&ran, 1), BAD_TOKEN_LINE, "{args:?}");
+        }
+    }
 
-    assert_eq!(ran.code, Some(0), "{ran:?}");
-    assert_eq!(ran.stdout, "No agents.\n");
+    assert_eq!(rows(&sandbox)?, []);
+    Ok(())
+}
+
+/// A token of the right shape that is not of the caller's own tree, which here is no agent's: the
+/// host refuses it, so a leftover process of an agent does not count as the user.
+#[test]
+fn neg_cli_with_a_token_outside_every_agent_is_refused() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let (_host, folder) = host_with_a_project(&sandbox)?;
+
+    for args in ASKING {
+        let ran = run_with_token(&sandbox, &folder, args, &"0".repeat(64))?;
+
+        assert_eq!(refused(&ran, 3), TOKEN_REFUSED_LINE, "{args:?}");
+    }
+
+    assert_eq!(rows(&sandbox)?, []);
+    Ok(())
+}
+
+/// The stand-in runs `nika status` as a child of its own, with the environment the host gave it:
+/// the token it says is the one of the tree it runs in, so it is served as that agent.
+#[test]
+fn pos_status_inside_an_agent_with_its_own_token_is_served() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let (_host, folder) = host_with_a_project(&sandbox)?;
+
+    spawned_id(
+        &spawn(&sandbox, &folder, "worker", "fake nika-status now")?,
+        "worker",
+    )?;
+
+    let out = folder.join("fake-claude.out");
+    wait_for_line(&out, |line| line.starts_with("nika-status "))?;
+    let said = fs::read_to_string(&out)?;
+    let line = said.lines().find(|line| line.starts_with("nika-status "));
+    let line = line.ok_or("no line of the status")?;
+    assert!(line.contains("worker"), "{line}");
     Ok(())
 }
 

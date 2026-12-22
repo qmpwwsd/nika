@@ -5,14 +5,19 @@
 //! this very program (`SiblingExeCheck`, the check the host itself uses).
 //!
 //! A command that runs inside an agent's process tree (its environment holds `NIKA_AGENT_TOKEN`)
-//! never starts a host: it only connects to one that runs.
+//! never starts a host: it only connects to one that runs, and it says the token in its `hello`,
+//! so the host can hold it against the agent its process tree names. A value that is no token ends
+//! the command before it connects.
 
+use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 use std::time::Duration;
 
 use nika_kernel::client::{ClientError, HostClient};
+use nika_kernel::error::ErrorCode;
 use nika_kernel::frame::FrameError;
+use nika_kernel::ids::AgentToken;
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{ClientKind, HelloArgs, HelloReply, PROTO, check_major};
 #[cfg(windows)]
@@ -58,6 +63,8 @@ pub(crate) struct Link<'a> {
     pub(crate) start_wait: Duration,
     /// How long one answer of a host may take.
     pub(crate) reply_wait: Duration,
+    /// The token of the agent this command runs in, to be said in the `hello`.
+    pub(crate) agent_token: Option<&'a AgentToken>,
 }
 
 /// Why there is nothing to print.
@@ -71,6 +78,10 @@ pub(crate) enum Failure {
     Call(ClientError),
     /// The host speaks another major protocol; how many agents a restart would end, if known.
     Restart(Option<u32>),
+    /// `NIKA_AGENT_TOKEN` is set and holds no agent token.
+    BadToken,
+    /// The host refused the `hello` that carried the agent token.
+    TokenRefused,
 }
 
 impl Failure {
@@ -79,7 +90,12 @@ impl Failure {
     pub(crate) fn exit_code(&self) -> u8 {
         match self {
             Self::Call(ClientError::Remote(body)) => exit::for_code(body.code),
-            Self::Setup(_) | Self::Connect(_) | Self::Call(_) | Self::Restart(_) => exit::RUNTIME,
+            Self::TokenRefused => exit::for_code(ErrorCode::Forbidden),
+            Self::Setup(_)
+            | Self::Connect(_)
+            | Self::Call(_)
+            | Self::Restart(_)
+            | Self::BadToken => exit::RUNTIME,
         }
     }
 
@@ -99,6 +115,14 @@ impl Failure {
                 out::error(format_args!("{}", out::host_text(&error.to_string())));
             }
             Self::Restart(agents) => out::error_line(format_args!("{}", restart_line(*agents))),
+            // Fixed words: the value is a secret, or may be most of one.
+            Self::BadToken => out::error(format_args!(
+                "{AGENT_TOKEN_VAR} is set and is not an agent token: unset it"
+            )),
+            Self::TokenRefused => out::error(format_args!(
+                "this shell carries the token of a nika agent: run nika inside that agent or \
+                 from a terminal of your own"
+            )),
         }
     }
 }
@@ -144,6 +168,24 @@ impl HostPlace {
     }
 }
 
+/// The agent token that `var` holds: `None` when the variable is not set.
+///
+/// # Errors
+///
+/// [`Failure::BadToken`] when it is set to anything that is not a token.
+pub(crate) fn agent_token(
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<Option<AgentToken>, Failure> {
+    let Some(value) = var(AGENT_TOKEN_VAR) else {
+        return Ok(None);
+    };
+    value
+        .to_str()
+        .and_then(|text| AgentToken::parse(text).ok())
+        .map(Some)
+        .ok_or(Failure::BadToken)
+}
+
 /// Runs `ask` over the link to the host of this environment's folders, which starts one from this
 /// program when none answers, unless this command runs inside an agent.
 pub(crate) fn with_local_link<T>(
@@ -154,6 +196,7 @@ pub(crate) fn with_local_link<T>(
     let start = || spawn_detached(&place.own, &["_host"], HOST_ENV_KEEP);
     // Any value counts, a broken one too.
     let in_agent = std::env::var_os(AGENT_TOKEN_VAR).is_some();
+    let token = agent_token(&|name| std::env::var_os(name))?;
     ask(&Link {
         base: &place.base,
         resolve: &resolve,
@@ -162,6 +205,7 @@ pub(crate) fn with_local_link<T>(
         start: (!in_agent).then_some(&start as &dyn Fn() -> io::Result<()>),
         start_wait: START_WAIT,
         reply_wait: REPLY_WAIT,
+        agent_token: token.as_ref(),
     })
 }
 
@@ -217,11 +261,17 @@ fn greet(link: &Link<'_>) -> Result<(HostClient<Conn>, HelloReply), Failure> {
         proto: PROTO,
         client: ClientKind::Cli,
         version: env!("CARGO_PKG_VERSION").to_owned(),
-        agent_token: None,
+        agent_token: link.agent_token.cloned(),
     };
     match client.hello(&hello) {
         Ok(reply) => Ok((client, reply)),
         Err(ClientError::ProtoMismatch { agents, .. }) => Err(Failure::Restart(Some(agents))),
+        // Only the `hello` carries the token: a later `forbidden` is about the request.
+        Err(ClientError::Remote(body))
+            if body.code == ErrorCode::Forbidden && link.agent_token.is_some() =>
+        {
+            Err(Failure::TokenRefused)
+        }
         Err(error) => Err(Failure::Call(error)),
     }
 }
@@ -310,6 +360,39 @@ mod tests {
             ClientError::Io(io::ErrorKind::NotConnected),
         ] {
             assert!(closed_by_host(&error), "{error:?}");
+        }
+    }
+
+    /// A value that the OS holds and that is not Unicode.
+    fn not_unicode() -> OsString {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![b'0', 0xff])
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[u16::from(b'0'), 0xd800])
+        }
+    }
+
+    #[test]
+    fn pos_no_variable_is_no_token_and_a_token_is_read() {
+        let token = "01".repeat(32);
+
+        assert!(matches!(agent_token(&|_| None), Ok(None)));
+        let read = agent_token(&|name| (name == AGENT_TOKEN_VAR).then(|| token.clone().into()));
+        assert!(matches!(read, Ok(Some(read)) if read.as_str() == token));
+    }
+
+    #[test]
+    fn neg_a_value_that_is_no_token_is_a_failure_that_does_not_show_it() {
+        for value in [OsString::new(), OsString::from("x"), not_unicode()] {
+            let failure = agent_token(&|_| Some(value.clone())).unwrap_err();
+
+            assert!(matches!(failure, Failure::BadToken), "{failure:?}");
+            assert_eq!(failure.exit_code(), 1);
         }
     }
 

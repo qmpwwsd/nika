@@ -171,6 +171,7 @@ mod tests {
                 start: Some(&|| Err(io::Error::other("no host is started here"))),
                 start_wait: Duration::from_secs(5),
                 reply_wait,
+                agent_token: None,
             })
         }
 
