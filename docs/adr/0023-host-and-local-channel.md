@@ -139,7 +139,7 @@ start.
 
 ## Residuals
 
-Each is accepted for 1.0.
+Each is accepted for 1.0, except the part of RES-9 that is not built yet.
 
 | # | Residual | Why accepted | What would close it |
 |---|---|---|---|
@@ -155,7 +155,7 @@ Each is accepted for 1.0.
 | RES-6 | Linux with `ptrace_scope` 0 or no Yama: a same-user process, an agent included, can read the host's memory and copy its descriptors. | An agent can then attach to its sibling agents too. | Yama at 1 or more, which the user sets. |
 | RES-7 | Windows: an agent's process, a child of the host, runs for a moment before it is in its job, because the terminal library cannot start a child suspended. A process started in that moment is in the host's job and in no agent's. | It fails closed: the peer check refuses it. | Starting the child suspended. |
 | RES-8 | macOS: the host adds no protection against a same-user process, an agent included, that tries to read its descriptors, memory or environment. Its memory holds the agents' tokens. Its environment holds only the keep list when the CLI started it; `nika _host` run by hand keeps its shell's environment. What the OS itself refuses there was not measured. | Single-user trust model; the same tokens are also in the agents' environments. | The hardened runtime without `get-task-allow` (spec 4.3 S3), which would need a signed build. |
-| RES-9 | Unix: a child of an agent that ignores the hang-up (`SIGHUP`) or has detached from the agent's terminal survives its agent's end and the host's stop. On Windows the jobs end it. | The host signals no process it did not start (rule 12); closing the agent's terminal is all it does. | A boundary of the OS that holds every descendant and that the host ends, for example a cgroup per agent on Linux; none is known for macOS. |
+| RES-9 | Unix: at an agent's end, and at its own stop, the host only closes the agent's terminal. A child of the agent that ignores the hang-up (`SIGHUP`) or has detached from the terminal survives. On Windows the jobs end it, except a process outside the agent's job (RES-4, RES-7). | Accepted only for a child that left the agent's process group: the host signals nothing outside that group. The rest is not built yet: spec 3.5 (End, step 3) has the host send `SIGHUP`, then `SIGKILL`, to the agent's own process group after claude exits. | That signal to the group, for a child that stayed in it (Linux and macOS). For one that left it, a boundary of the OS that holds every descendant, for example a cgroup per agent on Linux; none is known for macOS. |
 
 ## Live check
 
