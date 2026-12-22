@@ -81,7 +81,7 @@ pub(crate) enum LogEvent {
         windows,
         allow(
             dead_code,
-            reason = "only the Unix folder of links is swept; Windows has none until S11 (E2)"
+            reason = "only the Unix folder of links is swept; Windows has none"
         )
     )]
     RunBinSwept { removed: u32, left: u32 },

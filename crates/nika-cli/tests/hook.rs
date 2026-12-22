@@ -7,12 +7,12 @@ mod common;
 
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use common::{DEADLINE, Sandbox, TestResult, hello, wait_until};
+use common::{DEADLINE, Sandbox, TestResult, copy_program, hello, wait_until};
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{AgentStatus, PROTO, StatusData};
 use serde_json::{from_value, json};
@@ -112,14 +112,6 @@ fn neg_nika_hook_prints_nothing_and_exits_0_on_bad_stdin_or_missing_token() -> T
     Ok(())
 }
 
-/// A copy of the program at `original` in `folder`.
-fn copy_into(folder: &Path, original: &str) -> TestResult<PathBuf> {
-    let original = Path::new(original);
-    let copy = folder.join(original.file_name().ok_or("a program with no file name")?);
-    fs::copy(original, &copy)?;
-    Ok(copy)
-}
-
 #[test]
 fn pos_s12_h2_from_a_folder_with_a_space() -> TestResult {
     const KEY: &str = "2222222222222222";
@@ -128,8 +120,9 @@ fn pos_s12_h2_from_a_folder_with_a_space() -> TestResult {
     let folder = sandbox.root().join("dir with space");
     fs::create_dir_all(&project)?;
     fs::create_dir_all(&folder)?;
-    let nika = copy_into(&folder, env!("CARGO_BIN_EXE_nika"))?;
-    copy_into(&folder, env!("CARGO_BIN_EXE_fake-claude"))?;
+    let nika = copy_program(Path::new(env!("CARGO_BIN_EXE_nika")), &folder, "nika")?;
+    let claude = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
+    copy_program(claude, &folder, "fake-claude")?;
     let config = json!({
         "idle_ms": 60_000,
         "projects": [[KEY, project]],

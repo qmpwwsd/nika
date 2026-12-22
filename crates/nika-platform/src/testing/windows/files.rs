@@ -8,14 +8,25 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
+use std::ptr;
 
-use ::windows::Win32::Foundation::{GENERIC_WRITE, HANDLE};
+use ::windows::Win32::Foundation::{GENERIC_WRITE, HANDLE, HLOCAL, LocalFree};
+use ::windows::Win32::Security::Authorization::{
+    EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo, SE_FILE_OBJECT, SetEntriesInAclW,
+    SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
+};
+use ::windows::Win32::Security::{
+    ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE, PSECURITY_DESCRIPTOR,
+};
 use ::windows::Win32::Storage::FileSystem::{
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL, WRITE_DAC,
 };
 use ::windows::Win32::System::IO::DeviceIoControl;
 use ::windows::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 use ::windows::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
+use ::windows::core::PWSTR;
+
+use crate::private_fs;
 
 /// Makes `link` a junction (a mount point) to the folder `target`, an absolute path. Unlike a
 /// symbolic link it needs no right beyond writing the folder.
@@ -52,6 +63,78 @@ pub fn make_junction(link: &Path, target: &Path) -> io::Result<()> {
         )
     }?;
     Ok(())
+}
+
+/// Adds to the DACL of `path` an entry that gives Everyone the rights of `mask`, on that object
+/// only: nothing created below it inherits the entry.
+///
+/// # Errors
+///
+/// The error of opening `path` or of reading, building or setting the DACL.
+#[allow(
+    unsafe_code,
+    reason = "the DACL is read, merged with one entry and set through the object's handle"
+)]
+pub fn grant_to_everyone(path: &Path, mask: u32) -> io::Result<()> {
+    let object = private_fs::open_handle(path, (READ_CONTROL | WRITE_DAC).0)?;
+    let handle = HANDLE(object.as_raw_handle());
+    let mut old: *mut ACL = ptr::null_mut();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: the handle is borrowed from `object`, which stays open for the call and was opened
+    // with READ_CONTROL, and both out pointers are live.
+    unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&raw mut old),
+            None,
+            Some(&raw mut descriptor),
+        )
+    }
+    .ok()?;
+    let granted = private_fs::with_sid("S-1-1-0", |everyone| {
+        let entry = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: mask,
+            grfAccessMode: GRANT_ACCESS,
+            grfInheritance: NO_INHERITANCE,
+            Trustee: TRUSTEE_W {
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP,
+                // A trustee given as a SID holds the SID where a name would be.
+                ptstrName: PWSTR(everyone.0.cast()),
+                ..TRUSTEE_W::default()
+            },
+        };
+        let mut new: *mut ACL = ptr::null_mut();
+        // SAFETY: the one entry and the SID it names are live, `old` points into `descriptor`,
+        // which is not yet freed, and `new` is a live out pointer.
+        unsafe { SetEntriesInAclW(Some(&[entry]), Some(old), &raw mut new) }.ok()?;
+        // SAFETY: the handle is borrowed from `object` and was opened with WRITE_DAC; `new` is
+        // the ACL the call above made.
+        let set = unsafe {
+            SetSecurityInfo(
+                handle,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(new),
+                None,
+            )
+        }
+        .ok();
+        // SAFETY: `new` was allocated by `SetEntriesInAclW` and is freed only here. A failed
+        // free leaks one small block, so the result is dropped.
+        let _ = unsafe { LocalFree(Some(HLOCAL(new.cast()))) };
+        Ok(set?)
+    });
+    // SAFETY: the descriptor was allocated by `GetSecurityInfo`, nothing reads `old` after this
+    // point and the descriptor is freed only here. A failed free leaks one small block.
+    let _ = unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
+    granted
 }
 
 /// The `REPARSE_DATA_BUFFER` of a mount point: the tag, the data length, a reserved word, the

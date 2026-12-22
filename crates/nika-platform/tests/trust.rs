@@ -4,6 +4,9 @@
 //! is a sticky, world-writable `/tmp` on Linux and is rightly untrusted. The tests check first
 //! that the folder they build in is trusted, so a machine whose checkout is not (a group-writable
 //! parent) fails there, with the folder named, and not in a test that then says nothing.
+//!
+//! The tests of the Windows check are in `src/trust/tests.rs`, where the helper that changes a
+//! DACL is at hand.
 
 /// The tests of the Unix check. A test names the first untrusted entry it expects, so none can
 /// pass because of some other folder above the tree.
@@ -103,8 +106,8 @@ mod trust {
 
     #[test]
     fn neg_group_or_world_writable_folder_breaks_the_chain() {
-        // Group, world, both, and sticky with world write (a `/tmp`).
-        for mode in [0o770, 0o707, 0o720, 0o702, 0o777, 0o1777] {
+        // World, both, and sticky with world write (a `/tmp`).
+        for mode in [0o707, 0o702, 0o777, 0o1777] {
             let tree = Tree::new();
             let middle = tree.dir("a/b");
             let file = tree.file("a/b/c/nika");
@@ -112,6 +115,56 @@ mod trust {
             let want = Err(Untrusted::Folder(middle.clone()));
             assert_eq!(trusted_chain(&file, &me()), want, "mode {mode:o}");
             assert_eq!(trusted_chain(&middle, &me()), want, "mode {mode:o}");
+        }
+    }
+
+    /// Off Linux, a folder its group can write is refused whatever the group is.
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn neg_group_writable_folder_breaks_the_chain() {
+        for mode in [0o770, 0o720] {
+            let tree = Tree::new();
+            let middle = tree.dir("a/b");
+            let file = tree.file("a/b/c/nika");
+            set_mode(&middle, mode);
+            let want = Err(Untrusted::Folder(middle.clone()));
+            assert_eq!(trusted_chain(&file, &me()), want, "mode {mode:o}");
+            assert_eq!(trusted_chain(&middle, &me()), want, "mode {mode:o}");
+        }
+    }
+
+    /// On Linux a folder that the user's own primary group can also write is trusted (R-35).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pos_folder_the_primary_group_can_write_is_trusted() {
+        for mode in [0o770, 0o720] {
+            let tree = Tree::new();
+            let middle = tree.dir("a/b");
+            let file = tree.file("a/b/c/nika");
+            set_mode(&middle, mode);
+            let why = format!(
+                "mode {mode:o}; this needs the folder's group ({}) to be the group of this \
+                 process, which a set-group-id parent would change",
+                fs::metadata(&middle).unwrap().gid()
+            );
+            assert_eq!(trusted_chain(&file, &me()), Ok(()), "{why}");
+            assert_eq!(trusted_chain(&middle, &me()), Ok(()), "{why}");
+        }
+    }
+
+    /// The group rule is for folders only (R-35).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn neg_file_the_primary_group_can_write_breaks_the_chain() {
+        for mode in [0o770, 0o720] {
+            let tree = Tree::new();
+            let file = tree.file("a/nika");
+            set_mode(&file, mode);
+            assert_eq!(
+                trusted_chain(&file, &me()),
+                Err(Untrusted::Folder(file.clone())),
+                "mode {mode:o}"
+            );
         }
     }
 
@@ -220,23 +273,5 @@ mod trust {
             trusted_chain(&file_link, &me()),
             Err(Untrusted::Folder(shared))
         );
-    }
-}
-
-/// Windows has no check yet (S11 is E2): every path is `NotChecked`.
-#[cfg(windows)]
-#[cfg(test)]
-mod trust {
-    use std::path::Path;
-
-    use nika_platform::trust::{Untrusted, trusted_chain};
-    use nika_platform::user::current_owner;
-
-    #[test]
-    fn pos_windows_answers_not_checked_for_every_path() {
-        let owner = current_owner().unwrap();
-        for path in [Path::new("C:\\"), Path::new("C:\\nowhere\\nika.exe")] {
-            assert_eq!(trusted_chain(path, &owner), Err(Untrusted::NotChecked));
-        }
     }
 }
