@@ -324,6 +324,22 @@ fn neg_a_linked_config_folder_is_refused_and_nothing_is_made_behind_it() {
     assert!(!paths.state.exists());
 }
 
+/// The config folder comes first: a refused state folder is found after it was made.
+#[test]
+fn neg_a_linked_state_folder_is_refused_after_the_config_folder_was_made() {
+    let tmp = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    let paths = top_folders(tmp.path());
+    fs::create_dir(tmp.path().join("s")).unwrap();
+    #[cfg(unix)]
+    link_to_dir(outside.path(), &paths.state);
+    #[cfg(windows)]
+    make_junction(&paths.state, outside.path()).unwrap();
+    assert_eq!(ensure_top_folders(&paths, &me()), Err(FsError::Link));
+    assert!(paths.config.is_dir());
+    assert_eq!(names_in(outside.path()), Vec::<String>::new());
+}
+
 /// Each of `paths` has one folder Windows would read as another path: it is refused and neither
 /// folder is made.
 #[cfg(windows)]

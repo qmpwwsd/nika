@@ -947,6 +947,33 @@ mod tests {
         assert!(!paths.run.exists(), "nothing was claimed");
     }
 
+    /// The folders are made and judged before anything is written below them: a linked config
+    /// folder stops the run with no log, lock or `host.json`.
+    #[test]
+    fn neg_a_linked_config_folder_stops_the_run_before_any_file_is_written() {
+        let temp = TempDir::new().unwrap();
+        let config = temp_config(&temp);
+        let paths = &config.paths;
+        let outside = temp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &paths.config).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&outside, &paths.config).unwrap();
+        let hardening = FakeHardening::new(&config, Ok(()));
+
+        let outcome = run_with(&config, &no_other_host(), &hardening);
+
+        assert!(
+            matches!(outcome, Err(HostError::Folders(FsError::Link))),
+            "{outcome:?}"
+        );
+        assert!(!paths.state.join("logs").exists(), "no log");
+        assert!(!paths.run.join("host.lock").exists(), "no lock");
+        assert!(!paths.run.join("host.json").exists(), "no record");
+        assert_eq!(names_in(&outside), Vec::<String>::new());
+    }
+
     /// The app's file name on this OS.
     const APP_NAME: &str = if cfg!(windows) {
         "nika-app.exe"

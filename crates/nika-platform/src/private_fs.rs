@@ -141,7 +141,9 @@ pub fn ensure_private_dir(path: &Path, owner: &Owner) -> Result<(), FsError> {
 /// # Errors
 ///
 /// [`FsError::BadName`] (Windows only; nothing is made) and, per folder, the errors of
-/// [`ensure_private_dir`]. When the config folder fails, the state folder is not touched.
+/// [`ensure_private_dir`]. The config folder is made and checked first: when it fails, the state
+/// folder is not touched, and a refused state folder is found only after the config folder was
+/// made, which stays.
 pub fn ensure_top_folders(paths: &Paths, owner: &Owner) -> Result<(), FsError> {
     for path in [&paths.config_file(), &paths.state] {
         match path.to_str() {

@@ -60,6 +60,9 @@ pub(crate) trait Section: Send + Sync {
 
     /// Its keys only, every value valid. Each value it drops or replaces adds one warning; a 0.x
     /// key that no longer exists goes to `dropped` with no warning.
+    ///
+    /// The store calls it while it holds its lock, which is not re-entrant: it must not call the
+    /// store. A warning is a constant, or holds text of the file only as `clean` made it (rule 9).
     fn normalize(
         &self,
         doc: &Map<String, Value>,
@@ -161,6 +164,10 @@ impl ConfigStore {
 
     /// Reads the file again, lets `change` alter it and writes it, all under the lock. A change
     /// that leaves the document as it was writes nothing.
+    ///
+    /// `change` runs while the lock is held, which is not re-entrant: it must not call the store.
+    /// A warning it can bring about is a constant, or holds text of the file only as `clean` made
+    /// it (rule 9).
     ///
     /// # Errors
     ///
