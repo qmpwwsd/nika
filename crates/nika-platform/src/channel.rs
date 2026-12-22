@@ -292,6 +292,21 @@ impl Conn {
     pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         self.0.set_write_timeout(timeout)
     }
+
+    /// Ends the connection for this handle and every clone of it, at this end. A read or a write
+    /// that waits in another thread returns, and every later one fails with
+    /// `io::ErrorKind::NotConnected`. Ending a connection that has ended is not an error.
+    ///
+    /// The other end reads the end of the stream. Windows: a shutdown by the client ends its own
+    /// calls only, and the server is told when the client's last handle closes. A shutdown by
+    /// the server drops what the client has not read yet.
+    ///
+    /// # Errors
+    ///
+    /// The error of the OS when the connection cannot be ended (Unix).
+    pub fn shutdown(&self) -> io::Result<()> {
+        self.0.shutdown()
+    }
 }
 
 impl Read for Conn {

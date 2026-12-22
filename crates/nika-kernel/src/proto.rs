@@ -168,6 +168,27 @@ pub struct Event {
     pub data: Value,
 }
 
+/// What a client can subscribe to. Its name on the wire is the `ev` of the events it brings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Topic {
+    /// The list of agents and sessions.
+    Agents,
+}
+
+impl Topic {
+    /// Every topic, in the order they are declared.
+    pub const ALL: [Self; 1] = [Self::Agents];
+
+    /// The wire name, for example `agents`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Agents => "agents",
+        }
+    }
+}
+
 /// What kind of program a client is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -495,6 +516,23 @@ mod tests {
         assert_eq!(from_str::<Event>(&text).unwrap(), event);
         let last: Event = from_str(r#"{"ev":"x","seq":18446744073709551615,"data":null}"#).unwrap();
         assert_eq!(last.seq, u64::MAX);
+    }
+
+    #[test]
+    fn pos_topic_wire_name_is_its_name() {
+        for topic in Topic::ALL {
+            let wire = format!("\"{}\"", topic.name());
+            assert_eq!(to_string(&topic).unwrap(), wire);
+            assert_eq!(from_str::<Topic>(&wire).unwrap(), topic);
+        }
+        assert_eq!(Topic::Agents.name(), "agents");
+    }
+
+    #[test]
+    fn neg_topic_takes_no_other_name() {
+        for text in [r#""Agents""#, r#""screen""#, r#""""#, "0"] {
+            assert!(from_str::<Topic>(text).is_err(), "{text}");
+        }
     }
 
     #[test]
