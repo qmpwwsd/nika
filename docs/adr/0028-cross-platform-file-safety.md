@@ -40,6 +40,8 @@ All file access that depends on the OS is in `nika-platform`.
   refused. A second hard link is refused.
 - The checks run on the open handle, and every read goes through that handle.
 - A link in a folder on the way **is followed**. The caller checks the folders.
+- A link to a folder, given with a separator at its end, is judged as the folder it leads to on Unix, and as the link
+  itself, which is refused, on Windows.
 
 ### Project writes
 
@@ -91,7 +93,7 @@ A path that goes into an agent's environment, arguments or settings must not be 
 | D-7 | Version 2 keeps the 0.x key names and shapes, and adds `version` and `terminal`. A 0.x nika that reads it drops those two with a warning. |
 | D-8 | A config file nika cannot use is loaded as defaults with a warning and is never replaced. 0.x replaced a garbage file at its next write; 1.0 does not. |
 | D-9 | A `version` other than 2 is such a file, so an older nika never overwrites a newer one's file. |
-| D-10 | A migration that drops a setting gives one notice for the life of the host process. A migration at host start writes one log line. |
+| D-10 | A migration that drops a setting gives one notice for the life of the host process. One that could not carry a setting over also gives a second notice, and its warnings stay for the life of the process and come with every `settings.get`. A migration at host start writes one log line. |
 | D-11 | The per-project settings operations answer a project's own values only. The value in effect (project over global) is computed by the part that uses it. |
 
 ### Config files and their states
@@ -110,9 +112,15 @@ A path that goes into an agent's environment, arguments or settings must not be 
 A change is applied under one lock: the file is read again, changed and written. A change that alters nothing writes
 nothing. A change that the readers would drop or replace is refused as `invalid`.
 
-`kinds.json` (the user's agent kinds beside the 7 built-in ones) is at most 64 KiB and holds at most 32 kinds. A bad
-entry is dropped with a warning. A file that is unsafe, too large, not an object or of another version lists the
-built-in kinds only and is never replaced.
+`kinds.json` (the user's agent kinds beside the 7 built-in ones) has version 1, is at most 64 KiB and holds at most
+32 kinds. A missing file lists the built-in kinds only, with no warning, and the first save creates it. On load a bad
+entry is dropped with a warning, and only the first 32 entries are read. A save replaces the whole list and is refused
+as `invalid`, with nothing written, when it holds more than 32 entries or a bad one. A file that is unsafe, too large,
+not an object with a `kinds` list or of another version lists the built-in kinds only, with a warning; a save over it
+answers `unavailable` and it is never replaced.
+
+The templates folder lists at most 50 names, in byte order, of regular single-link files of the user with a valid name.
+A folder that is missing, linked or unreadable lists none.
 
 ### The 0.x migration
 
@@ -123,7 +131,11 @@ The user's one host, once it holds that place, reads `config.json` once at start
 2. Version 2 is written over the file. Settings that no longer exist (`fit`, `panePlacement`) are left out. A saved
    agent limit is kept.
 3. If the copy or the rewrite fails, the file stays as it was, writes are refused, and the process tries no 0.x file
-   again. A file the user then fixes or removes is judged as what it is.
+   again. A file the user then fixes or removes is judged as what it is. One exception: when the sync of the folder
+   fails after the rename, the file is already version 2 and the copy exists.
+
+What a migration could not carry over is told as warnings by every later load of the process, so `settings.get` shows
+it each time, with a second notice.
 
 A 0.x file that appears later (a 0.x nika saved it) is migrated at the next read, in the running host, with its own
 copy. That migration writes no log line.
@@ -134,6 +146,8 @@ copy. That migration writes no log line.
   named by its key.
 - A network path is refused from its text before any file call, because on Windows asking a server for a file sends it
   the user's password hash. The resolved path is judged again.
+- `agent.spawn` takes a project's key and judges the listed folder again. A project that is not listed, or whose folder
+  is gone, is not a folder, has another key or is refused, answers `not_found`.
 - At start the host judges both of its top folders before it makes anything. On Windows a network path or a `.` or `..`
   part stops the start with a message that names the four variables.
 
@@ -204,7 +218,7 @@ The trusted chain.
 | RES-19 | On Linux the primary-group exception also passes a primary group that several users share, a folder with a POSIX ACL (the group bits are then the ACL's mask), and a process started under another group. |
 | RES-20 | On Windows the right to write attributes is judged on the program and its folder only. Whether it lets another user set a reparse point on a folder that is not empty is not settled. |
 
-`config.json` and the migration.
+`config.json`, `kinds.json` and the migration.
 
 | # | What can still happen |
 |---|---|
@@ -215,6 +229,7 @@ The trusted chain.
 | RES-25 | The copies of 0.x files are never pruned: one per migration, and one per start while the rewrite keeps failing, at most 256 KiB each. |
 | RES-26 | The entry of a new backup or copy folder is not synced to disk. A killed process loses nothing; after a power loss there is no guarantee. |
 | RES-27 | A hand-made 0.x file with no `limits.maxAgents` gets the new default 5, not 3. |
+| RES-28 | `kinds.save` writes the whole file, so an entry the load dropped with a warning, an entry past the 32nd and an unknown top-level key are gone after the next save, with no copy. |
 
 ## Proposed rule wording
 
