@@ -5,6 +5,10 @@ use std::path::{Component, Path, PathBuf};
 /// The label of a session whose folder nika does not know.
 const UNKNOWN: &str = "(unknown)";
 
+/// The most bytes of a folder that is climbed. Each step of the climb copies the path, so the
+/// work grows with the square of its length, and the text is an agent's.
+const CWD_MAX: usize = 4096;
+
 /// What a folder's `.git` is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum GitEntry {
@@ -43,7 +47,7 @@ pub(crate) struct Place {
 
 /// The project of `cwd`: the repository found by climbing from it to the first `.git`, a linked
 /// worktree counting as its main repository, or else `cwd` itself. A `cwd` that is missing, empty
-/// or relative is unknown.
+/// or relative is unknown. One over [`CWD_MAX`] is its own root and nothing is read for it.
 #[cfg_attr(
     not(test),
     expect(
@@ -59,6 +63,14 @@ pub(crate) fn place_of(cwd: Option<&str>, git: &dyn GitRead) -> Place {
             worktree: None,
         };
     };
+    // Before `normalized`: a long text is given back as it is.
+    if start.as_os_str().len() > CWD_MAX {
+        return Place {
+            label: name_of(start),
+            root: Some(start.to_path_buf()),
+            worktree: None,
+        };
+    }
     let start = normalized(start);
     let found = start.ancestors().find_map(|dir| repository_at(dir, git));
     let (root, mut worktree) = found.unwrap_or_else(|| (start.clone(), None));
@@ -124,10 +136,13 @@ pub(crate) fn normalized(path: &Path) -> PathBuf {
 }
 
 /// `path` with every character that is not an ASCII letter or digit as `-`: the name Claude gives
-/// a project's folders.
+/// a project's folders. One `-` per UTF-16 unit, as its `replace` over a string gives.
 pub(crate) fn slug(path: &str) -> String {
     path.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .flat_map(|c| {
+            let kept = if c.is_ascii_alphanumeric() { c } else { '-' };
+            std::iter::repeat_n(kept, c.len_utf16())
+        })
         .collect()
 }
 
@@ -321,6 +336,50 @@ mod tests {
     #[test]
     fn pos_a_slug_keeps_only_ascii_letters_and_digits() {
         assert_eq!(slug("/a/b_c.d é1"), "-a-b-c-d--1");
+    }
+
+    #[test]
+    fn pos_a_slug_has_one_dash_for_each_utf16_unit() {
+        assert_eq!(slug("a\u{1f600}b"), "a--b");
+    }
+
+    /// A port that must not be asked.
+    struct NoDisk;
+
+    impl GitRead for NoDisk {
+        fn exists(&self, dir: &Path) -> bool {
+            panic!("exists was asked of {} bytes", dir.as_os_str().len());
+        }
+
+        fn git(&self, dir: &Path) -> GitEntry {
+            panic!("git was asked of {} bytes", dir.as_os_str().len());
+        }
+    }
+
+    /// A folder of `len` bytes below `/w/demo`.
+    fn long_cwd(len: usize) -> String {
+        let below = "/w/demo/";
+        format!("{below}{}", "a".repeat(len - below.len()))
+    }
+
+    #[test]
+    fn pos_a_folder_of_4096_bytes_still_climbs() {
+        let git = FakeGit::with(&[("/w/demo", GitEntry::Folder)]);
+
+        assert_eq!(
+            place_of(Some(&long_cwd(4096)), &git),
+            place("/w/demo", "demo", None)
+        );
+    }
+
+    #[test]
+    fn neg_a_folder_over_4096_bytes_is_its_own_root_and_the_disk_is_not_asked() {
+        let cwd = long_cwd(4097);
+
+        assert_eq!(
+            place_of(Some(&cwd), &NoDisk),
+            place(&cwd, &"a".repeat(4089), None)
+        );
     }
 
     fn roots(all: &[&str]) -> Vec<PathBuf> {

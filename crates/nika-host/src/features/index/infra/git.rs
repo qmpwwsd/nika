@@ -1,9 +1,9 @@
 //! What a folder's `.git` holds, read from disk (rule 4, decision D-17).
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use nika_platform::fsrules::{NameRules, is_network_path};
+use nika_platform::fsrules::{NameRules, is_drive_path};
 use nika_platform::safe_read::{is_real_dir, read_bounded};
 use nika_platform::user::Owner;
 
@@ -12,10 +12,50 @@ use crate::features::index::domain::folders::{GitEntry, GitRead, normalized};
 /// The most bytes of a `.git` or a `commondir` file.
 const GIT_TEXT_MAX: u64 = 4096;
 
-/// Reads `.git` as the OS sees it. Neither a `.git` that is a link nor a file over
-/// [`GIT_TEXT_MAX`] is read.
-pub(crate) struct OsGit {
+/// The calls [`OsGit`] makes to the disk.
+pub(crate) trait Disk: Send + Sync {
+    /// Whether something is at `path`, a link followed.
+    fn exists(&self, path: &Path) -> bool;
+
+    /// Whether `path` is a folder and no link.
+    fn is_real_dir(&self, path: &Path) -> bool;
+
+    /// Whether something is at `path`, a link not followed.
+    fn is_there(&self, path: &Path) -> bool;
+
+    /// The bytes of the file at `path`, if it is one to read.
+    fn read(&self, path: &Path) -> Option<Vec<u8>>;
+}
+
+/// The disk of this machine. It reads the files of `owner` only, none that is a link and none over
+/// [`GIT_TEXT_MAX`].
+pub(crate) struct OsDisk {
     owner: Owner,
+}
+
+impl Disk for OsDisk {
+    fn exists(&self, path: &Path) -> bool {
+        fs::metadata(path).is_ok()
+    }
+
+    fn is_real_dir(&self, path: &Path) -> bool {
+        is_real_dir(path)
+    }
+
+    fn is_there(&self, path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok()
+    }
+
+    fn read(&self, path: &Path) -> Option<Vec<u8>> {
+        read_bounded(path, GIT_TEXT_MAX, &self.owner).ok()
+    }
+}
+
+/// Reads `.git` as the OS sees it. The disk is asked about no path that [`Self::may_touch`]
+/// refuses.
+pub(crate) struct OsGit<D = OsDisk> {
+    disk: D,
+    rules: NameRules,
 }
 
 impl OsGit {
@@ -28,39 +68,72 @@ impl OsGit {
         )
     )]
     pub(crate) fn new(owner: Owner) -> Self {
-        Self { owner }
+        Self {
+            disk: OsDisk { owner },
+            rules: NameRules::HOST,
+        }
+    }
+}
+
+impl<D: Disk> OsGit<D> {
+    /// The disk may be asked about `path`: it is on a drive of this machine. Windows logs in to
+    /// another machine to look there, and hands it the user's password hash. A link inside a path
+    /// that passes still leads where it points, a share too (ruling T6-c).
+    fn may_touch(&self, path: &Path) -> bool {
+        is_drive_path(&path.to_string_lossy(), self.rules)
+    }
+
+    /// The folder that `value`, a text of a `.git` or a `commondir` file, names from `base`, if the
+    /// disk may be asked about it. A `value` that starts with a slash must pass as it is written:
+    /// how it joins to `base` depends on the OS.
+    fn follow(&self, base: &Path, value: &str) -> Option<PathBuf> {
+        if value.starts_with(['/', '\\']) && !is_drive_path(value, self.rules) {
+            return None;
+        }
+        let folder = normalized(&base.join(value));
+        self.may_touch(&folder).then_some(folder)
     }
 
     fn text(&self, path: &Path) -> Option<String> {
-        let bytes = read_bounded(path, GIT_TEXT_MAX, &self.owner).ok()?;
-        String::from_utf8(bytes).ok()
+        if !self.may_touch(path) {
+            return None;
+        }
+        String::from_utf8(self.disk.read(path)?).ok()
     }
 
-    /// The `.git` of `dir` that is not a folder.
+    /// The `.git` of `dir` that is not a folder. One whose `commondir` names a repository nika may
+    /// not look at counts as none.
     fn git_file(&self, dir: &Path, path: &Path) -> GitEntry {
         let gitdir = self.text(path).as_deref().and_then(gitdir_of);
-        let commondir = gitdir.as_deref().and_then(|gitdir| {
-            let admin = normalized(&dir.join(gitdir));
+        let admin = gitdir
+            .as_deref()
+            .and_then(|gitdir| self.follow(dir, gitdir));
+        let commondir = admin.as_ref().and_then(|admin| {
             let text = self.text(&admin.join("commondir"))?;
             Some(text.trim().to_owned()).filter(|text| !text.is_empty())
         });
+        if let (Some(admin), Some(commondir)) = (&admin, &commondir)
+            && self.follow(admin, commondir).is_none()
+        {
+            return GitEntry::None;
+        }
         GitEntry::File { gitdir, commondir }
     }
 }
 
-impl GitRead for OsGit {
+impl<D: Disk> GitRead for OsGit<D> {
     fn exists(&self, dir: &Path) -> bool {
-        !on_a_network(dir, NameRules::HOST) && fs::metadata(dir).is_ok()
+        self.may_touch(dir) && self.disk.exists(dir)
     }
 
     fn git(&self, dir: &Path) -> GitEntry {
-        if on_a_network(dir, NameRules::HOST) {
+        if !self.may_touch(dir) {
             return GitEntry::None;
         }
         let path = dir.join(".git");
-        if is_real_dir(&path) {
+        if self.disk.is_real_dir(&path) {
             GitEntry::Folder
-        } else if fs::symlink_metadata(&path).is_ok() {
+        } else if self.disk.is_there(&path) {
             self.git_file(dir, &path)
         } else {
             GitEntry::None
@@ -77,18 +150,10 @@ fn gitdir_of(text: &str) -> Option<String> {
     Some(value.to_owned()).filter(|value| !value.is_empty())
 }
 
-/// `path` names another machine, so it is not looked at: Windows logs in to that machine to look,
-/// and hands it the user's password hash.
-fn on_a_network(path: &Path, rules: NameRules) -> bool {
-    path.to_str()
-        .is_some_and(|text| is_network_path(&text.replace('/', r"\"), rules))
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::{Path, PathBuf};
-    use std::sync::mpsc;
+    use std::sync::{Mutex, mpsc};
     use std::thread;
     use std::time::Duration;
 
@@ -183,12 +248,159 @@ mod tests {
         assert_eq!(read_place(&worktree.join("src")), main_as_wt(temp.path()));
     }
 
-    #[test]
-    fn neg_a_path_on_another_machine_is_told_apart_by_its_text() {
-        for path in [r"\\localhost\c$\w", "//localhost/c$/w", r"\\?\UNC\srv\x"] {
-            assert!(on_a_network(Path::new(path), NameRules::Windows), "{path}");
+    /// A folder on another machine, in each spelling that must not reach the disk.
+    const ELSEWHERE: [&str; 3] = [r"\\srv\x", "//srv/x", r"\??\UNC\srv\x"];
+
+    /// A disk where every `.git` is a file that says `gitdir`, and every `commondir` says
+    /// `commondir`. It notes what it is asked.
+    struct FakeDisk {
+        gitdir: String,
+        commondir: String,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl FakeDisk {
+        fn note(&self, path: &Path) {
+            let path = path.to_str().unwrap().to_owned();
+            self.asked.lock().unwrap().push(path);
         }
-        assert!(!on_a_network(Path::new(r"C:\w"), NameRules::Windows));
-        assert!(!on_a_network(Path::new("//localhost/c$"), NameRules::Unix));
+    }
+
+    impl Disk for FakeDisk {
+        fn exists(&self, path: &Path) -> bool {
+            self.note(path);
+            true
+        }
+
+        fn is_real_dir(&self, path: &Path) -> bool {
+            self.note(path);
+            false
+        }
+
+        fn is_there(&self, path: &Path) -> bool {
+            self.note(path);
+            true
+        }
+
+        fn read(&self, path: &Path) -> Option<Vec<u8>> {
+            self.note(path);
+            let text = if path.ends_with("commondir") {
+                self.commondir.clone()
+            } else {
+                format!("gitdir: {}\n", self.gitdir)
+            };
+            Some(text.into_bytes())
+        }
+    }
+
+    /// [`OsGit`] with the rules of Windows over a [`FakeDisk`], on any OS.
+    fn windows_git(gitdir: &str, commondir: &str) -> OsGit<FakeDisk> {
+        OsGit {
+            disk: FakeDisk {
+                gitdir: gitdir.to_owned(),
+                commondir: commondir.to_owned(),
+                asked: Mutex::default(),
+            },
+            rules: NameRules::Windows,
+        }
+    }
+
+    fn asked(git: &OsGit<FakeDisk>) -> Vec<String> {
+        git.disk.asked.lock().unwrap().clone()
+    }
+
+    const ADMIN: &str = "C:/w/main/.git/worktrees/wt";
+
+    #[test]
+    fn pos_drive_paths_are_read() {
+        let git = windows_git(ADMIN, "../..");
+
+        assert!(git.exists(Path::new(r"C:\w\wt")));
+        assert_eq!(
+            git.git(Path::new(r"C:\w\wt")),
+            GitEntry::File {
+                gitdir: Some(ADMIN.to_owned()),
+                commondir: Some("../..".to_owned()),
+            }
+        );
+        assert!(asked(&git).iter().any(|path| path.ends_with("commondir")));
+    }
+
+    #[test]
+    fn neg_a_folder_on_another_machine_is_not_asked_about() {
+        for dir in ELSEWHERE {
+            let git = windows_git(ADMIN, "../..");
+
+            assert!(!git.exists(Path::new(dir)), "{dir}");
+            assert_eq!(git.git(Path::new(dir)), GitEntry::None, "{dir}");
+            assert_eq!(asked(&git), Vec::<String>::new(), "{dir}");
+        }
+    }
+
+    #[test]
+    fn neg_a_file_on_another_machine_is_not_read() {
+        for dir in ELSEWHERE {
+            let git = windows_git(ADMIN, "../..");
+
+            assert_eq!(git.text(&Path::new(dir).join("commondir")), None, "{dir}");
+            assert_eq!(asked(&git), Vec::<String>::new(), "{dir}");
+        }
+    }
+
+    #[test]
+    fn neg_a_gitdir_on_another_machine_gives_no_commondir() {
+        for gitdir in ELSEWHERE {
+            let git = windows_git(gitdir, "../..");
+
+            assert_eq!(
+                git.git(Path::new(r"C:\w\wt")),
+                GitEntry::File {
+                    gitdir: Some(gitdir.to_owned()),
+                    commondir: None,
+                },
+                "{gitdir}"
+            );
+            let asked = asked(&git);
+            assert!(!asked.iter().any(|path| path.contains("srv")), "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn neg_a_commondir_on_another_machine_is_no_repository() {
+        for commondir in ELSEWHERE {
+            let git = windows_git(ADMIN, commondir);
+
+            assert_eq!(
+                git.git(Path::new(r"C:\w\wt")),
+                GitEntry::None,
+                "{commondir}"
+            );
+            let asked = asked(&git);
+            assert!(!asked.iter().any(|path| path.contains("srv")), "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn neg_a_folder_is_not_followed_from_one_on_another_machine() {
+        let git = windows_git(ADMIN, "../..");
+
+        for base in ELSEWHERE {
+            assert_eq!(git.follow(Path::new(base), "sub"), None, "{base}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn neg_a_windows_git_file_with_a_unc_gitdir_is_not_followed() {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path().join("unc");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join(".git"),
+            "gitdir: \\\\localhost\\nika-no-share\\x\n",
+        )
+        .unwrap();
+
+        assert_eq!(read_place(&dir), own_root(&dir));
     }
 }

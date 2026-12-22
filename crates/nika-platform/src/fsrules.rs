@@ -105,9 +105,10 @@ pub fn check_rel_path(rel: &str, rules: NameRules) -> Result<Vec<&str>, FsError>
 }
 
 /// Checks a whole path before it is handed to Windows: no `:` past the drive's, at most 259
-/// UTF-16 units, no two slashes of either kind at the start (a network or a verbatim path), and
-/// no part that Windows would read as another: one ending in `.` or a space, or a device name
-/// with any extension. An 8.3 short form is allowed here. Unix refuses nothing.
+/// UTF-16 units, no two slashes of either kind at the start (a network or a verbatim path), no
+/// `?` (no file name holds one; `\??\` starts a device path), and no part that Windows would read
+/// as another: one ending in `.` or a space, or a device name with any extension. An 8.3 short
+/// form is allowed here. Unix refuses nothing.
 ///
 /// # Errors
 ///
@@ -117,6 +118,7 @@ pub fn check_built_path(path: &str, rules: NameRules) -> Result<(), FsError> {
         && (path.chars().skip(2).any(|c| c == ':')
             || path.encode_utf16().count() > MAX_WINDOWS_PATH_UNITS
             || starts_with_two_slashes(path)
+            || path.contains('?')
             || path.split(['/', '\\']).any(is_rewritten_part));
     if bad { Err(FsError::BadName) } else { Ok(()) }
 }
@@ -148,6 +150,22 @@ pub fn key_text(real: &str, rules: NameRules) -> String {
 #[must_use]
 pub fn is_network_path(real: &str, rules: NameRules) -> bool {
     rules == NameRules::Windows && without_verbatim_prefix(real, rules).starts_with(r"\\")
+}
+
+/// `text` is a path on a drive of this machine: on Windows, with `/` read as `\`, one that starts
+/// with `X:\` or `\\?\X:\`. Unix has no other kind of path.
+///
+/// Ask this before the disk sees a path that came from data: every other spelling on Windows may
+/// name another machine or a device.
+#[must_use]
+pub fn is_drive_path(text: &str, rules: NameRules) -> bool {
+    match rules {
+        NameRules::Unix => true,
+        NameRules::Windows => {
+            let text = text.replace('/', r"\");
+            starts_with_drive(text.strip_prefix(VERBATIM).unwrap_or(&text))
+        }
+    }
 }
 
 /// `real` with the verbatim prefix of a Windows drive or network path rewritten to the plain
