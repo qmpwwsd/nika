@@ -3,6 +3,7 @@
 //! The only crate that may use `unsafe`, and only in small OS modules, each with
 //! `#[allow(unsafe_code, reason = "…")]` and a `// SAFETY:` comment.
 
+pub mod backup;
 pub mod channel;
 pub mod fsrules;
 pub mod hardening;
