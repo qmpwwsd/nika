@@ -63,6 +63,10 @@ name = "limits"
 required-features = ["test-fakes"]
 
 [[test]]
+name = "projects"
+required-features = ["test-fakes"]
+
+[[test]]
 name = "spawn"
 required-features = ["test-fakes"]
 

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use nika_kernel::proto::{HostInfo, PROTO, Proto};
 use nika_platform::channel::{Listener, ServerCheck};
 use nika_platform::hardening::{HardeningPolicy, yama_ptrace_scope};
-use nika_platform::paths::Paths;
+use nika_platform::paths::{Paths, home_from_process_env};
 use nika_platform::private_fs::{FsError, ensure_top_folders};
 use nika_platform::procinfo::own_exe_realpath;
 #[cfg(windows)]
@@ -33,6 +33,7 @@ use crate::features::hooks::{self as hook_ops, H1Listener, HookChannel};
 use crate::features::host::{
     self, Hardening, HardeningError, HostService, PlatformHardening, harden_then,
 };
+use crate::features::projects::{self, OsFolders, Projects};
 use crate::features::sessions::{
     Caps, ClaudeRuntime, Identity, NoAgents, OsPeerIdentity, PeerIdentity, PortablePtySpawn,
     RandomMinter, Rate, Sessions, StartLog, StartPorts,
@@ -193,8 +194,8 @@ fn claim_and_serve_over(
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     // After the claim: the first load carries a 0.x file over, which only the host that won its
-    // place may do. No op reads the store yet.
-    let _store = config::start(&config.paths, owner.clone(), Arc::clone(&clock), &log);
+    // place may do.
+    let projects = project_list(&config.paths, owner.clone(), Arc::clone(&clock), &log);
     // The one limiter of the host: the `rate` stage counts with it, and an agent that ends lets go
     // of its buckets through the exit observer.
     let limiter = limiter_over(Arc::clone(&clock));
@@ -229,8 +230,7 @@ fn claim_and_serve_over(
             config.proto,
             identity,
             limiter,
-            Some(&spawner),
-            Some(hooks.channel()),
+            Extras::of_the_host(&spawner, hooks.channel(), &projects),
         )
         .limited(limits)
         .app_peers(app_peers(config.app_exe.clone()))
@@ -608,9 +608,46 @@ fn assemble(owner: Owner, proto: Proto, identity: Identity, clock: Arc<dyn Clock
         proto,
         identity,
         limiter_over(clock),
-        None,
-        None,
+        Extras::default(),
     )
+}
+
+/// The project list over the store of `config.json`, which is read here for the first time.
+fn project_list(
+    paths: &Paths,
+    owner: Owner,
+    clock: Arc<dyn Clock>,
+    log: &HostLog,
+) -> Arc<Projects> {
+    let store = config::start(paths, owner, Arc::clone(&clock), log);
+    let home = home_from_process_env().and_then(|home| home.into_os_string().into_string().ok());
+    Arc::new(Projects::new(store, Arc::new(OsFolders), clock, home))
+}
+
+/// What a host's table has beyond the ops every server answers.
+#[derive(Default)]
+struct Extras<'a> {
+    /// Adds `agent.spawn`.
+    spawner: Option<&'a Arc<AgentSpawner>>,
+    /// Adds `hook.deliver`.
+    hooks: Option<HookChannel>,
+    /// Adds the `projects.*` ops.
+    projects: Option<&'a Arc<Projects>>,
+}
+
+impl<'a> Extras<'a> {
+    /// All of them, as the host that serves has them.
+    fn of_the_host(
+        spawner: &'a Arc<AgentSpawner>,
+        hooks: HookChannel,
+        projects: &'a Arc<Projects>,
+    ) -> Self {
+        Self {
+            spawner: Some(spawner),
+            hooks: Some(hooks),
+            projects: Some(projects),
+        }
+    }
 }
 
 /// The rate limiter a host counts with (S7), by the time of `clock`.
@@ -619,16 +656,14 @@ fn limiter_over(clock: Arc<dyn Clock>) -> Arc<RateLimiter> {
 }
 
 /// [`assemble`] over the agent table `sessions`, which the host's hook listener shares, and the
-/// rate `limiter`, which the host keeps a hand on. With a `spawner` the table also has
-/// `agent.spawn`, and with a `hooks` channel `hook.deliver`.
+/// rate `limiter`, which the host keeps a hand on. The table also has the ops of the `extras`.
 fn assemble_over(
     sessions: &Arc<Sessions>,
     owner: Owner,
     proto: Proto,
     identity: Identity,
     limiter: Arc<RateLimiter>,
-    spawner: Option<&Arc<AgentSpawner>>,
-    hooks: Option<HookChannel>,
+    extras: Extras<'_>,
 ) -> Server {
     let info = HostInfo {
         version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -636,11 +671,14 @@ fn assemble_over(
     };
     let service = Arc::new(HostService::new(info, Arc::clone(sessions), proto));
     let mut ops = host::register(OpTable::new(), &service);
-    if let Some(spawner) = spawner {
+    if let Some(spawner) = extras.spawner {
         ops = agents::register(ops, spawner);
     }
-    if let Some(channel) = hooks {
+    if let Some(channel) = extras.hooks {
         ops = hook_ops::register(ops, sessions, channel);
+    }
+    if let Some(list) = extras.projects {
+        ops = projects::register(ops, list);
     }
     let table = Arc::new(ops);
     // The server reads each client at its accept as the `identity` stage reads processes.

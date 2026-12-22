@@ -249,10 +249,6 @@ impl ConfigStore {
     /// `config-full` for a file that is or would be over [`CONFIG_MAX`]; `invalid` when the
     /// changed document holds something the sections would drop or replace; and the error of
     /// `change`, as it is.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 7 of E2.2 changes the file through it")
-    )]
     pub(crate) fn update(&self, change: &Change<'_>) -> Result<Map<String, Value>, ErrorBody> {
         let mut memory = self.hold();
         let Loaded { doc, state, .. } = self.load_held(&mut memory);

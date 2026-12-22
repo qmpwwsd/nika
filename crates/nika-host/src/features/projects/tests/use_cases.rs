@@ -1,0 +1,446 @@
+//! Tests of the project list's use cases, over a store in a temp folder and folders that are
+//! only in memory.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::thread;
+use std::time::Instant;
+
+use nika_kernel::error::{ErrorBody, ErrorCode};
+use nika_kernel::ids::ProjectKey;
+use nika_platform::paths::{Paths, project_key_for};
+use nika_platform::private_fs::{ensure_private_dir, write_private_atomic};
+use nika_platform::testing::TempDir;
+use nika_platform::user::current_owner;
+use serde_json::{Map, Value, json};
+
+use crate::features::projects::app::{Added, Projects};
+use crate::features::projects::domain::folders::{Folder, FolderError, FolderResolver};
+use crate::features::projects::infra::section::ProjectsSection;
+use crate::shared::clock::Clock;
+use crate::shared::config_doc::ConfigStore;
+use crate::shared::demo_project;
+use crate::shared::pipeline::invalid_field;
+
+/// Stands at one moment: 2001-09-09T01:46:40.000Z.
+struct Still;
+
+impl Clock for Still {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn unix_ms(&self) -> u64 {
+        1_000_000_000_000
+    }
+}
+
+/// The folders of the tests; a path that is not here is missing.
+#[derive(Default)]
+struct FakeFolders(HashMap<String, Result<Folder, FolderError>>);
+
+impl FakeFolders {
+    fn with(mut self, path: &str, real: &str, is_dir: bool) -> Self {
+        let folder = Folder {
+            real: real.to_owned(),
+            key: key_of(real),
+            is_dir,
+        };
+        self.0.insert(path.to_owned(), Ok(folder));
+        self
+    }
+
+    fn dir(self, path: &str) -> Self {
+        self.with(path, path, true)
+    }
+
+    fn failing(mut self, path: &str, error: FolderError) -> Self {
+        self.0.insert(path.to_owned(), Err(error));
+        self
+    }
+}
+
+impl FolderResolver for FakeFolders {
+    fn resolve(&self, path: &str) -> Result<Folder, FolderError> {
+        self.0
+            .get(path)
+            .cloned()
+            .unwrap_or(Err(FolderError::NotFound))
+    }
+
+    fn key_of(&self, dir: &str) -> Option<ProjectKey> {
+        project_key_for(Path::new(dir)).ok()
+    }
+}
+
+fn key_of(dir: &str) -> ProjectKey {
+    project_key_for(Path::new(dir)).unwrap()
+}
+
+/// The folder `name` beside the demo project.
+fn beside(name: &str) -> String {
+    demo_project::sibling(name).0
+}
+
+/// The folder that holds the demo project.
+fn parent() -> &'static str {
+    if cfg!(windows) { r"C:\work" } else { "/work" }
+}
+
+struct Setup {
+    /// Holds the folder of `paths` for as long as the test runs.
+    #[cfg_attr(
+        not(unix),
+        expect(dead_code, reason = "only the Unix link test reads it")
+    )]
+    tmp: TempDir,
+    paths: Paths,
+}
+
+impl Setup {
+    fn new() -> Self {
+        let tmp = TempDir::new().unwrap();
+        let state = tmp.path().join("s");
+        let paths = Paths {
+            config: tmp.path().join("c"),
+            run: state.join("run"),
+            state,
+        };
+        ensure_private_dir(&paths.config, &current_owner().unwrap()).unwrap();
+        Self { tmp, paths }
+    }
+
+    fn over(&self, folders: impl FolderResolver + 'static, home: Option<&str>) -> Projects {
+        let store = ConfigStore::new(
+            &self.paths,
+            current_owner().unwrap(),
+            vec![Arc::new(ProjectsSection)],
+            Arc::new(Still),
+        );
+        Projects::new(
+            Arc::new(store),
+            Arc::new(folders),
+            Arc::new(Still),
+            home.map(str::to_owned),
+        )
+    }
+
+    fn write_config(&self, content: &[u8]) {
+        let owner = current_owner().unwrap();
+        write_private_atomic(&self.paths.config, "config.json", content, &owner).unwrap();
+    }
+
+    /// The file as it is, `None` when there is none.
+    fn config(&self) -> Option<Vec<u8>> {
+        fs::read(self.paths.config_file()).ok()
+    }
+
+    fn doc(&self) -> Value {
+        serde_json::from_slice(&self.config().unwrap()).unwrap()
+    }
+
+    /// Writes a version 2 file that lists the folders `p0` to `p<count - 1>`.
+    fn listed(&self, count: usize) {
+        let projects: Vec<Value> = (0..count)
+            .map(|n| {
+                let dir = beside(&format!("p{n}"));
+                json!({"key": key_of(&dir), "dir": dir, "name": format!("p{n}")})
+            })
+            .collect();
+        let doc = json!({"version": 2, "projects": projects, "perProject": {}});
+        self.write_config(doc.to_string().as_bytes());
+    }
+}
+
+fn demo() -> FakeFolders {
+    FakeFolders::default().dir(demo_project::DIR)
+}
+
+fn limit() -> (ErrorCode, Option<String>, Option<Value>) {
+    let detail = json!({"scope": "projects", "running": 100, "max": 100});
+    (ErrorCode::Conflict, Some("limit".to_owned()), Some(detail))
+}
+
+fn parts(error: ErrorBody) -> (ErrorCode, Option<String>, Option<Value>) {
+    (error.code, error.reason, error.detail)
+}
+
+#[test]
+fn pos_add_lists_and_removes() {
+    let setup = Setup::new();
+    let projects = setup.over(demo(), None);
+
+    let added = projects.add(demo_project::DIR).unwrap();
+
+    assert!(added.added);
+    assert_eq!(added.project.key, demo_project::key());
+    assert_eq!(added.project.name, "demo");
+    assert_eq!(added.project.dir, demo_project::DIR);
+    assert_eq!(projects.list(), [added.project]);
+    assert_eq!(
+        setup.doc()["projects"][0]["addedAt"],
+        json!("2001-09-09T01:46:40.000Z")
+    );
+    projects.remove(&demo_project::key()).unwrap();
+    assert_eq!(projects.list(), []);
+}
+
+#[test]
+fn pos_adding_the_same_project_again_returns_it_and_writes_nothing() {
+    let setup = Setup::new();
+    let projects = setup.over(demo(), None);
+    let first = projects.add(demo_project::DIR).unwrap();
+    let bytes = setup.config();
+
+    let second = projects.add(demo_project::DIR).unwrap();
+
+    assert!(!second.added);
+    assert_eq!(second.project, first.project);
+    assert_eq!(setup.config(), bytes);
+}
+
+#[test]
+fn pos_remove_also_removes_the_project_config() {
+    let setup = Setup::new();
+    let (other, other_key) = demo_project::sibling("other");
+    let key = demo_project::key();
+    let doc = json!({"version": 2, "projects": [
+        {"key": key, "dir": demo_project::DIR, "name": "demo"},
+        {"key": other_key, "dir": other, "name": "other"},
+    ], "perProject": {
+        key.as_str(): {"maxAgents": 2},
+        other_key.as_str(): {"maxAgents": 3},
+    }});
+    setup.write_config(doc.to_string().as_bytes());
+    let projects = setup.over(demo(), None);
+
+    projects.remove(&key).unwrap();
+
+    let written = setup.doc();
+    let mut left = Map::new();
+    left.insert(other_key.as_str().to_owned(), json!({"maxAgents": 3}));
+    assert_eq!(written["perProject"], Value::Object(left));
+    assert_eq!(written["projects"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn pos_removing_the_last_project_leaves_no_config_behind() {
+    let setup = Setup::new();
+    let key = demo_project::key();
+    let doc = json!({"version": 2, "projects": [
+        {"key": key, "dir": demo_project::DIR, "name": "demo"},
+    ], "perProject": {key.as_str(): {"maxAgents": 2}}});
+    setup.write_config(doc.to_string().as_bytes());
+
+    setup.over(demo(), None).remove(&key).unwrap();
+
+    let written = setup.doc();
+    assert_eq!(written["projects"], json!([]));
+    assert_eq!(written["perProject"], json!({}));
+}
+
+#[test]
+fn neg_add_refuses_a_relative_path_a_missing_folder_and_a_file() {
+    let setup = Setup::new();
+    let file = beside("file.txt");
+    let locked = beside("locked");
+    let folders = demo()
+        .dir("work/demo-is-never-asked")
+        .with(&file, &file, false)
+        .failing(&locked, FolderError::Unusable);
+    let projects = setup.over(folders, None);
+
+    assert_eq!(
+        projects.add("work/demo").unwrap_err(),
+        invalid_field("path", "must be an absolute path")
+    );
+    assert_eq!(
+        projects.add(&beside("missing")).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        projects.add(&file).unwrap_err(),
+        invalid_field("path", "must be a folder")
+    );
+    assert_eq!(
+        projects.add(&locked).unwrap_err(),
+        invalid_field("path", "cannot be used")
+    );
+    assert_eq!(setup.config(), None);
+}
+
+#[test]
+fn neg_add_refuses_a_network_path() {
+    let setup = Setup::new();
+    let share = beside("share");
+    let folders = FakeFolders::default().failing(&share, FolderError::Network);
+    let projects = setup.over(folders, None);
+
+    assert_eq!(
+        projects.add(&share).unwrap_err(),
+        invalid_field("path", "network folders are not supported")
+    );
+    assert_eq!(setup.config(), None);
+}
+
+#[test]
+fn neg_add_of_the_101st_project_is_a_limit() {
+    let setup = Setup::new();
+    setup.listed(100);
+    let bytes = setup.config();
+    let next = beside("p100");
+    let projects = setup.over(FakeFolders::default().dir(&next), None);
+
+    assert_eq!(parts(projects.add(&next).unwrap_err()), limit());
+    assert_eq!(setup.config(), bytes);
+}
+
+#[test]
+fn pos_a_listed_project_is_returned_even_at_the_limit() {
+    let setup = Setup::new();
+    setup.listed(100);
+    let first = beside("p0");
+    let projects = setup.over(FakeFolders::default().dir(&first), None);
+
+    let again = projects.add(&first).unwrap();
+
+    assert!(!again.added);
+    assert_eq!(again.project.name, "p0");
+}
+
+#[test]
+fn neg_add_and_remove_over_a_file_nika_cannot_use_are_unavailable() {
+    let setup = Setup::new();
+    setup.write_config(b"not json");
+    let projects = setup.over(demo(), None);
+
+    assert_eq!(
+        projects.add(demo_project::DIR).unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+    assert_eq!(
+        projects.remove(&demo_project::key()).unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+    assert_eq!(projects.list(), []);
+    assert_eq!(setup.config(), Some(b"not json".to_vec()));
+}
+
+#[test]
+fn pos_ten_concurrent_adds_at_99_projects_store_exactly_one() {
+    let setup = Setup::new();
+    setup.listed(99);
+    let dirs: Vec<String> = (0..10).map(|n| beside(&format!("n{n}"))).collect();
+    let folders = dirs
+        .iter()
+        .fold(FakeFolders::default(), |folders, dir| folders.dir(dir));
+    let projects = setup.over(folders, None);
+
+    let answers: Vec<Result<Added, ErrorBody>> = thread::scope(|scope| {
+        let adds: Vec<_> = dirs
+            .iter()
+            .map(|dir| scope.spawn(|| projects.add(dir)))
+            .collect();
+        adds.into_iter().map(|add| add.join().unwrap()).collect()
+    });
+
+    let added = answers
+        .iter()
+        .filter(|answer| answer.as_ref().is_ok_and(|a| a.added))
+        .count();
+    let refused: Vec<_> = answers
+        .into_iter()
+        .filter_map(Result::err)
+        .map(parts)
+        .collect();
+    assert_eq!(added, 1);
+    assert_eq!(refused, vec![limit(); 9]);
+    assert_eq!(projects.list().len(), 100);
+}
+
+#[test]
+fn pos_ten_concurrent_adds_of_one_folder_store_it_once() {
+    let setup = Setup::new();
+    let projects = setup.over(demo(), None);
+
+    let added: Vec<bool> = thread::scope(|scope| {
+        let adds: Vec<_> = (0..10)
+            .map(|_| scope.spawn(|| projects.add(demo_project::DIR)))
+            .collect();
+        adds.into_iter()
+            .map(|add| add.join().unwrap().unwrap().added)
+            .collect()
+    });
+
+    assert_eq!(added.iter().filter(|added| **added).count(), 1);
+    assert_eq!(projects.list().len(), 1);
+}
+
+#[test]
+fn neg_remove_of_an_unknown_key_is_not_found_and_writes_nothing() {
+    let setup = Setup::new();
+    let projects = setup.over(demo(), None);
+    projects.add(demo_project::DIR).unwrap();
+    let bytes = setup.config();
+
+    let unknown = ProjectKey::parse("2222222222222222").unwrap();
+
+    assert_eq!(
+        projects.remove(&unknown).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(setup.config(), bytes);
+}
+
+#[test]
+fn pos_list_shows_the_home_as_tilde_and_cleans_names() {
+    let setup = Setup::new();
+    let odd = beside("a\u{7}b");
+    let projects = setup.over(FakeFolders::default().dir(&odd), Some(parent()));
+
+    let row = projects.add(&odd).unwrap().project;
+
+    let separator = std::path::MAIN_SEPARATOR;
+    assert_eq!(row.name, "a b");
+    assert_eq!(row.dir, format!("~{separator}a b"));
+    assert_eq!(projects.list(), [row]);
+}
+
+#[test]
+fn neg_a_folder_whose_last_part_cleans_to_nothing_is_named_after_its_path() {
+    let setup = Setup::new();
+    // The cut of the whole path falls right after a space, which a second reading would take
+    // off: the stored name has to read back as it is.
+    let start = beside("");
+    let long = format!("{start}{} b", "a".repeat(254 - start.len()));
+    let dir = Path::new(&long).join("\u{1}").to_str().unwrap().to_owned();
+    let projects = setup.over(FakeFolders::default().dir(&dir), None);
+
+    let row = projects.add(&dir).unwrap().project;
+
+    assert_eq!(row.name, long[..254]);
+    assert_eq!(projects.list(), [row]);
+}
+
+#[cfg(unix)]
+#[test]
+fn pos_add_stores_the_realpath_of_a_link_once() {
+    use crate::features::projects::infra::folders::OsFolders;
+
+    let setup = Setup::new();
+    let dir = setup.tmp.path().join("demo");
+    let link = setup.tmp.path().join("link");
+    fs::create_dir(&dir).unwrap();
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    let projects = setup.over(OsFolders, None);
+
+    let through_link = projects.add(link.to_str().unwrap()).unwrap();
+    let direct = projects.add(dir.to_str().unwrap()).unwrap();
+
+    assert!(through_link.added);
+    assert!(!direct.added);
+    assert_eq!(through_link.project.name, "demo");
+    assert_eq!(projects.list(), [through_link.project]);
+}

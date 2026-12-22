@@ -123,10 +123,6 @@ pub(crate) const fn refusal(code: ErrorCode) -> ErrorBody {
 
 /// An `invalid` error that names a field of the request and why it was refused. Both are
 /// constants, so no text of the request is echoed (rule 9).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 7 of E2.2 refuses a project path with it")
-)]
 pub(crate) fn invalid_field(field: &'static str, why: &'static str) -> ErrorBody {
     ErrorBody {
         detail: Some(json!({"field": field, "why": why})),

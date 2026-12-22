@@ -19,7 +19,7 @@ use crate::shared::fields;
 pub(crate) const PROJECTS_MAX: usize = 100;
 
 /// The most characters of a project's name.
-const NAME_MAX: usize = 255;
+pub(crate) const NAME_MAX: usize = 255;
 
 /// The most characters of the time a project was added.
 const ADDED_AT_MAX: usize = 40;

@@ -1,13 +1,13 @@
-//! The `projects` feature: the project list and its part of `config.json`.
+//! The `projects` feature: the project list, its ops and its part of `config.json`.
 
+mod api;
+mod app;
 mod domain;
 mod infra;
+#[cfg(test)]
+mod tests;
 
-#[expect(
-    unused_imports,
-    reason = "Task 7 of E2.2 builds the projects use cases on them"
-)]
-pub(crate) use domain::schema::{
-    PROJECTS_MAX, Project, ProjectConfig, ProjectsDoc, projects_from, projects_to,
-};
+pub(crate) use api::register;
+pub(crate) use app::Projects;
+pub(crate) use infra::folders::OsFolders;
 pub(crate) use infra::section::ProjectsSection;

@@ -8,6 +8,8 @@ use std::{
     time::Duration,
 };
 
+use nika_platform::backup::iso_stamp;
+
 /// Tells the time.
 pub(crate) trait Clock: Send + Sync {
     /// The moment it is now. It never goes back.
@@ -17,6 +19,11 @@ pub(crate) trait Clock: Send + Sync {
     /// to others, such as the time a status changed; ages are measured with [`now`](Self::now),
     /// which does not jump. A time before 1970 reads as 0.
     fn unix_ms(&self) -> u64;
+}
+
+/// The wall-clock time of `clock` as nika's files store it: `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+pub(crate) fn iso_now(clock: &dyn Clock) -> String {
+    iso_stamp(clock.unix_ms())
 }
 
 /// The machine's monotonic clock, and its wall clock for [`Clock::unix_ms`].
@@ -90,7 +97,12 @@ impl Clock for FakeClock {
 mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use super::{Clock, FAKE_UNIX_BASE_MS, FakeClock, SystemClock, unix_ms_of};
+    use super::{Clock, FAKE_UNIX_BASE_MS, FakeClock, SystemClock, iso_now, unix_ms_of};
+
+    #[test]
+    fn pos_the_time_of_a_clock_is_written_as_nika_s_files_store_it() {
+        assert_eq!(iso_now(&FakeClock::new()), "2023-11-14T22:13:20.000Z");
+    }
 
     /// The milliseconds since 1970 that the standard library gives now.
     fn real_unix_ms() -> u128 {
