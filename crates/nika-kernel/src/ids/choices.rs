@@ -102,7 +102,8 @@ choice! {
 }
 
 choice! {
-    /// The role a model fills in a project.
+    /// The role a model fills in a project. Roles order as they are listed here.
+    #[derive(PartialOrd, Ord)]
     ModelRole, "model role", "must be orchestrator, reasoner, builder or scout",
     {
         /// Splits work and integrates the results.

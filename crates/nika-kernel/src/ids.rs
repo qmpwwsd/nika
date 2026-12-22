@@ -270,6 +270,20 @@ fn is_hex16(text: &str) -> bool {
     is_lower_hex_of(text, 16)
 }
 
+impl ModelId {
+    /// The model `role` has unless the user chose another.
+    #[must_use]
+    pub fn default_for(role: ModelRole) -> Self {
+        let id = match role {
+            ModelRole::Orchestrator => "claude-fable-5-1",
+            ModelRole::Reasoner => "claude-opus-5-6",
+            ModelRole::Builder => "claude-sonnet-5-6",
+            ModelRole::Scout => "claude-haiku-5-5",
+        };
+        Self(id.to_owned())
+    }
+}
+
 impl ProjectKey {
     /// Writes `first`, the first 8 bytes of the digest of a project's path, as 16 hex digits.
     #[must_use]
@@ -395,6 +409,22 @@ mod tests {
             &"a".repeat(41),
         ] {
             assert!(AgentName::parse(s).is_err(), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn pos_each_role_has_its_default_model_and_it_parses() {
+        let expected = [
+            (ModelRole::Orchestrator, "claude-fable-5-1"),
+            (ModelRole::Reasoner, "claude-opus-5-6"),
+            (ModelRole::Builder, "claude-sonnet-5-6"),
+            (ModelRole::Scout, "claude-haiku-5-5"),
+        ];
+        assert_eq!(expected.map(|(role, _)| role), ModelRole::ALL);
+        for (role, id) in expected {
+            let model = ModelId::default_for(role);
+            assert_eq!(model.as_str(), id);
+            assert_eq!(ModelId::parse(id), Ok(model));
         }
     }
 
