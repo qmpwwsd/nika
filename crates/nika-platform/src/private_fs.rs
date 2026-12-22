@@ -12,6 +12,8 @@ use std::path::{Component, Path, PathBuf};
 #[cfg(any(windows, test))]
 use std::time::Duration;
 
+use crate::fsrules::{NameRules, check_built_path};
+use crate::paths::Paths;
 use crate::rand::random_bytes;
 use crate::user::Owner;
 
@@ -130,6 +132,26 @@ pub struct FileId {
 pub fn ensure_private_dir(path: &Path, owner: &Owner) -> Result<(), FsError> {
     sys::create_dir_all_private(path)?;
     sys::open_private_dir(path, owner).map(drop)
+}
+
+/// Makes nika's two top folders, the config folder and then the state folder, private as
+/// [`ensure_private_dir`] does. Both paths are judged first, before anything is made: Windows
+/// would read some of them as another place (a network path, a `.` or `..` part).
+///
+/// # Errors
+///
+/// [`FsError::BadName`] (Windows only; nothing is made) and, per folder, the errors of
+/// [`ensure_private_dir`]. When the config folder fails, the state folder is not touched.
+pub fn ensure_top_folders(paths: &Paths, owner: &Owner) -> Result<(), FsError> {
+    for path in [&paths.config_file(), &paths.state] {
+        match path.to_str() {
+            Some(text) => check_built_path(text, NameRules::HOST)?,
+            None if cfg!(windows) => return Err(FsError::BadName),
+            None => {}
+        }
+    }
+    ensure_private_dir(&paths.config, owner)?;
+    ensure_private_dir(&paths.state, owner)
 }
 
 /// Writes `bytes` to `<dir>/<name>` so that a reader sees the old content or the new, never a

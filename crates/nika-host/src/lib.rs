@@ -100,6 +100,8 @@ pub enum HostError {
     Paths(PathsError),
     /// A private folder or file could not be used.
     Fs(FsError),
+    /// nika's config folder or state folder could not be made private.
+    Folders(FsError),
     /// The channel could not be bound or served.
     Channel(io::ErrorKind),
     /// The log could not be opened.
@@ -116,6 +118,12 @@ impl fmt::Display for HostError {
         match self {
             Self::Paths(error) => write!(f, "{error}"),
             Self::Fs(error) => write!(f, "{error}"),
+            Self::Folders(FsError::BadName) => f.write_str(
+                "nika folders: a folder cannot be used (a network path, a part that is . or .., \
+                 or a path that is too long); check NIKA_CONFIG_DIR, XDG_CONFIG_HOME, \
+                 XDG_STATE_HOME and USERPROFILE",
+            ),
+            Self::Folders(error) => write!(f, "nika folders: {error}"),
             Self::Channel(kind) => write!(f, "channel error: {kind}"),
             Self::Log(error) => write!(f, "log error: {error}"),
             Self::Hardening(error) => write!(f, "{error}"),
@@ -147,20 +155,21 @@ impl From<HardeningError> for HostError {
 /// Runs a host, on the calling thread, until it has idled for [`HostConfig::idle_exit`], the
 /// verified app has shut it down or it has to give way.
 ///
-/// The host first hardens its own process (S3, `nika_platform::hardening`). It then claims its
-/// state folder (private folders, `host.lock`, a `host.json` that names no live host, `check`
-/// deciding that), listens, writes `host.json`, and serves as [`serve`] does. It takes again a
-/// lock or a socket that was moved away. An allowed `shutdown` is answered first and then ends the
-/// run, whoever is still connected. On the way out it removes its socket and its `host.json`. It
-/// never ends the process: that is the caller's job, and the threads that still wait for clients
-/// end with it, as do the connections that are still open.
+/// The host first hardens its own process (S3, `nika_platform::hardening`). It then makes its
+/// config and state folders private, claims its state folder (private folders, `host.lock`, a
+/// `host.json` that names no live host, `check` deciding that), listens, writes `host.json`, and
+/// serves as [`serve`] does. It takes again a lock or a socket that was moved away. An allowed
+/// `shutdown` is answered first and then ends the run, whoever is still connected. On the way out
+/// it removes its socket and its `host.json`. It never ends the process: that is the caller's job,
+/// and the threads that still wait for clients end with it, as do the connections that are still
+/// open.
 ///
 /// # Errors
 ///
 /// [`HostError`] when the process cannot be hardened (nothing is then claimed or bound: the host
 /// makes only the folder of the logs and `host.log`, with one `hardening_failed` line in it, and
-/// gives the same error if even that log cannot be opened), or when the claim cannot be made or
-/// can no longer be held.
+/// gives the same error if even that log cannot be opened), when a top folder cannot be made
+/// private, or when the claim cannot be made or can no longer be held.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "the host owns its configuration and its check"
@@ -182,4 +191,29 @@ pub fn run(config: HostConfig, check: Box<dyn ServerCheck>) -> Result<RunOutcome
 )]
 pub fn serve(listener: &Listener, owner: &Owner) -> Infallible {
     compose::serve(listener, owner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pos_a_folder_path_that_cannot_be_used_says_what_to_check() {
+        assert_eq!(
+            HostError::Folders(FsError::BadName).to_string(),
+            "nika folders: a folder cannot be used (a network path, a part that is . or .., \
+             or a path that is too long); check NIKA_CONFIG_DIR, XDG_CONFIG_HOME, \
+             XDG_STATE_HOME and USERPROFILE"
+        );
+    }
+
+    #[test]
+    fn neg_any_other_folder_error_shows_the_error_itself() {
+        for error in [FsError::Link, FsError::ForeignOwner, FsError::NotADir] {
+            assert_eq!(
+                HostError::Folders(error).to_string(),
+                format!("nika folders: {error}")
+            );
+        }
+    }
 }

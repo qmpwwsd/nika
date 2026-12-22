@@ -106,16 +106,16 @@ impl Paths {
     /// empty or not absolute.
     pub fn resolve(env: &dyn Fn(&str) -> Option<OsString>) -> Result<Self, PathsError> {
         // The home folder is asked for only when a default needs it.
-        let home = || absolute_env(env, HOME_VAR).ok_or(PathsError::NoHome);
+        let home_dir = || home(env).ok_or(PathsError::NoHome);
         let config_base = match absolute_env(env, "NIKA_CONFIG_DIR")
             .or_else(|| absolute_env(env, "XDG_CONFIG_HOME"))
         {
             Some(base) => base,
-            None => home()?.join(".config"),
+            None => home_dir()?.join(".config"),
         };
         let state_base = match absolute_env(env, "XDG_STATE_HOME") {
             Some(base) => base,
-            None => home()?.join(".local").join("state"),
+            None => home_dir()?.join(".local").join("state"),
         };
         let state = state_base.join(NIKA_DIR);
         Ok(Self {
@@ -133,6 +133,49 @@ impl Paths {
     pub fn from_process_env() -> Result<Self, PathsError> {
         Self::resolve(&|name| std::env::var_os(name))
     }
+
+    /// `<config>/config.json`, the settings, projects and per-project config.
+    #[must_use]
+    pub fn config_file(&self) -> PathBuf {
+        self.config.join("config.json")
+    }
+
+    /// `<config>/kinds.json`, the user's agent kinds.
+    #[must_use]
+    pub fn kinds_file(&self) -> PathBuf {
+        self.config.join("kinds.json")
+    }
+
+    /// `<config>/templates`, the user's templates.
+    #[must_use]
+    pub fn templates_dir(&self) -> PathBuf {
+        self.config.join("templates")
+    }
+
+    /// `<state>/backups/<key>`, the backups of the project `key`.
+    #[must_use]
+    pub fn backups_dir(&self, key: &ProjectKey) -> PathBuf {
+        self.state.join("backups").join(key.as_str())
+    }
+
+    /// `<state>/migration`, the copies kept of a config before it was rewritten.
+    #[must_use]
+    pub fn migration_dir(&self) -> PathBuf {
+        self.state.join("migration")
+    }
+}
+
+/// The user's home folder: `HOME` on Unix and `USERPROFILE` on Windows. `None` when the variable
+/// is unset, empty or not an absolute path.
+#[must_use]
+pub fn home(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    absolute_env(env, HOME_VAR)
+}
+
+/// [`home`] of this process's environment.
+#[must_use]
+pub fn home_from_process_env() -> Option<PathBuf> {
+    home(&|name| std::env::var_os(name))
 }
 
 /// The value of `name` when it is an absolute path; an unset, empty or relative value is `None`.
@@ -726,6 +769,73 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pos_file_names_follow_the_folders() {
+        let h = abs("h");
+        let p = Paths::resolve(&env(&[(HOME_VAR, &h)])).unwrap();
+        let config = h.join(".config").join("nika");
+        let state = h.join(".local").join("state").join("nika");
+        assert_eq!(p.config_file(), config.join("config.json"));
+        assert_eq!(p.kinds_file(), config.join("kinds.json"));
+        assert_eq!(p.templates_dir(), config.join("templates"));
+        let key = ProjectKey::parse("111b1182b4b056ca").unwrap();
+        assert_eq!(
+            p.backups_dir(&key),
+            state.join("backups").join("111b1182b4b056ca")
+        );
+        assert_eq!(p.migration_dir(), state.join("migration"));
+    }
+
+    #[test]
+    fn pos_file_names_follow_nika_config_dir_and_xdg_state() {
+        let (h, c, s) = (abs("h"), abs("c"), abs("s"));
+        let p = Paths::resolve(&env(&[
+            (HOME_VAR, &h),
+            ("NIKA_CONFIG_DIR", &c),
+            ("XDG_STATE_HOME", &s),
+        ]))
+        .unwrap();
+        assert_eq!(p.config_file(), c.join("nika").join("config.json"));
+        assert_eq!(p.migration_dir(), s.join("nika").join("migration"));
+    }
+
+    #[test]
+    fn pos_home_is_the_absolute_home_variable() {
+        let h = abs("h");
+        assert_eq!(home(&env(&[(HOME_VAR, &h)])), Some(h));
+    }
+
+    #[test]
+    fn pos_home_from_process_env_reads_the_process() {
+        assert_eq!(
+            home_from_process_env(),
+            home(&|name| std::env::var_os(name))
+        );
+    }
+
+    #[test]
+    fn neg_home_of_an_empty_relative_or_other_os_variable_is_none() {
+        let h = abs("h");
+        for pairs in [
+            &[][..],
+            &[(HOME_VAR, Path::new(""))],
+            &[(HOME_VAR, Path::new("rel"))],
+            &[(OTHER_HOME_VAR, h.as_path())],
+        ] {
+            assert_eq!(home(&env(pairs)), None);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pos_file_names_on_windows_use_the_profile() {
+        let p = Paths::resolve(&env(&[("USERPROFILE", Path::new(r"C:\h"))])).unwrap();
+        assert_eq!(
+            p.config_file(),
+            PathBuf::from(r"C:\h\.config\nika\config.json")
+        );
     }
 
     #[test]

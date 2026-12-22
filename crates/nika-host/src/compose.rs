@@ -15,7 +15,7 @@ use nika_kernel::proto::{HostInfo, PROTO, Proto};
 use nika_platform::channel::{Listener, ServerCheck};
 use nika_platform::hardening::{HardeningPolicy, yama_ptrace_scope};
 use nika_platform::paths::Paths;
-use nika_platform::private_fs::FsError;
+use nika_platform::private_fs::{FsError, ensure_top_folders};
 use nika_platform::procinfo::own_exe_realpath;
 #[cfg(windows)]
 use nika_platform::pty::host_job;
@@ -170,13 +170,16 @@ fn claim_and_serve_over(
     make_identity: MakeIdentity<'_>,
 ) -> Result<RunOutcome, HostError> {
     let (events, inbox) = mpsc::channel();
+    let owner = current_owner().map_err(FsError::from)?;
+    // The first files of the host: nothing is written below a folder that is not private.
+    ensure_top_folders(&config.paths, &owner).map_err(HostError::Folders)?;
     // Opened before the claim, so that a log that cannot be used stops the host before it takes
-    // its place. A host that loses the claim writes nothing.
+    // its place. A host that loses the claim writes nothing to the log; it has at most made the
+    // two folders.
     let log = Arc::new(HostLog::open(&config.paths).map_err(HostError::Log)?);
     let Some(instance) = claim_place(config, check, policy, &log, &events)? else {
         return Ok(RunOutcome::AnotherHostRunning);
     };
-    let owner = current_owner().map_err(FsError::from)?;
     // Only Windows can fail here: the host has no job, and is then stopped.
     #[cfg(unix)]
     let peers = host_peers();
