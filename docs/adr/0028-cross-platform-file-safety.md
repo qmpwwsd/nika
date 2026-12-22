@@ -56,6 +56,8 @@ All file access that depends on the OS is in `nika-platform`.
    only when it can be recognised (Unix: device and inode; Windows: volume and file id). Anything else at the target
    stays, and the written file may then be outside the project.
 
+A write that fails after nika made folders on the way leaves those empty folders there.
+
 A project folder that the group can write is accepted only on Linux, and only for the user's primary group. One that
 others can write is never accepted. On Unix an existing file keeps its permissions minus group and other write. A new
 private file is 0600 and a new shared file 0644.
@@ -93,7 +95,7 @@ A path that goes into an agent's environment, arguments or settings must not be 
 | D-7 | Version 2 keeps the 0.x key names and shapes, and adds `version` and `terminal`. A 0.x nika that reads it drops those two with a warning. |
 | D-8 | A config file nika cannot use is loaded as defaults with a warning and is never replaced. 0.x replaced a garbage file at its next write; 1.0 does not. |
 | D-9 | A `version` other than 2 is such a file, so an older nika never overwrites a newer one's file. |
-| D-10 | A migration that drops a setting gives one notice for the life of the host process. One that could not carry a setting over also gives a second notice, and its warnings stay for the life of the process and come with every `settings.get`. A migration at host start writes one log line. |
+| D-10 | A migration that drops a setting gives one notice for the life of the host process. One that could not carry a setting over also gives a second notice, and its warnings come with every `settings.get` until a later migration in the same process, whose own warnings take their place. A migration at host start writes one log line. |
 | D-11 | The per-project settings operations answer a project's own values only. The value in effect (project over global) is computed by the part that uses it. |
 
 ### Config files and their states
@@ -135,7 +137,8 @@ The user's one host, once it holds that place, reads `config.json` once at start
    fails after the rename, the file is already version 2 and the copy exists.
 
 What a migration could not carry over is told as warnings by every later load of the process, so `settings.get` shows
-it each time, with a second notice.
+it each time, with a second notice. This lasts until a later migration in the same process, whose own warnings take
+their place; when that one loses nothing, the warnings and the second notice are gone.
 
 A 0.x file that appears later (a 0.x nika saved it) is migrated at the next read, in the running host, with its own
 copy. That migration writes no log line.
@@ -147,7 +150,8 @@ copy. That migration writes no log line.
 - A network path is refused from its text before any file call, because on Windows asking a server for a file sends it
   the user's password hash. The resolved path is judged again.
 - `agent.spawn` takes a project's key and judges the listed folder again. A project that is not listed, or whose folder
-  is gone, is not a folder, has another key or is refused, answers `not_found`.
+  is gone, is not a folder, has another key or is refused, answers `not_found`. The judgement comes before the start
+  (RES-29).
 - At start the host judges both of its top folders before it makes anything. On Windows a network path or a `.` or `..`
   part stops the start with a message that names the four variables.
 
@@ -230,6 +234,12 @@ The trusted chain.
 | RES-26 | The entry of a new backup or copy folder is not synced to disk. A killed process loses nothing; after a power loss there is no guarantee. |
 | RES-27 | A hand-made 0.x file with no `limits.maxAgents` gets the new default 5, not 3. |
 | RES-28 | `kinds.save` writes the whole file, so an entry the load dropped with a warning, an entry past the 32nd and an unknown top-level key are gone after the next save, with no copy. |
+
+Starting an agent.
+
+| # | What can still happen |
+|---|---|
+| RES-29 | `agent.spawn` judges the folder before the start, not at it. A process of the same user that swaps a link in at that moment makes the agent start in the folder the link leads to. A folder that goes away in the last moment makes it start in the user's home folder, with no error, because the terminal library falls back to it (on Windows, with no usable `USERPROFILE`, it starts in the host's working folder). A project is its path: another folder that is moved to the listed path is taken as the project. |
 
 ## Proposed rule wording
 
