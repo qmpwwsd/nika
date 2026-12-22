@@ -1,7 +1,7 @@
 //! Writes into a user's project (rule 11). An agent can write in the project at the same time, so
 //! every folder from the root down is checked before a byte is written, the file goes in through a
 //! temp file and a rename, and after the rename the target must still resolve below the root, else
-//! it is removed and the write is refused.
+//! it is removed and the write is refused. The file then found there must be the one written.
 //!
 //! What differs between the OSes lives in `unix` and `windows`; the order of the steps is here.
 
@@ -71,6 +71,13 @@ impl ProjectRoot {
     /// [`FsError::LooseMode`], [`FsError::BadName`] (Windows: a path that would be read as
     /// another), or [`FsError::Io`] (a missing folder is `Io(NotFound)`).
     pub fn open(root: &Path, owner: &Owner) -> Result<Self, FsError> {
+        // Before the path is touched: Windows contacts the host of a network path and offers
+        // it the user's login. Windows reads only Unicode paths; Unix refuses nothing here.
+        match root.to_str() {
+            Some(given) => check_built_path(given, NameRules::HOST)?,
+            None if cfg!(windows) => return Err(FsError::BadName),
+            None => {}
+        }
         let primary_gid = primary_gid();
         // The path as given, before `real_path` would follow a link at its end.
         check_folder(root, owner, primary_gid, true)?;
@@ -95,20 +102,24 @@ impl ProjectRoot {
     /// [`FsError::BadName`] for `rel`; [`FsError::Link`], [`FsError::NotADir`],
     /// [`FsError::ForeignOwner`] or [`FsError::LooseMode`] for a folder; [`FsError::Link`],
     /// [`FsError::NotRegular`] or [`FsError::ForeignOwner`] for an existing target;
-    /// [`FsError::Escaped`] when the written file did not stay below the root (it is removed);
+    /// [`FsError::Escaped`] when the written file did not stay below the root (what is at the
+    /// target then is removed), or when the file at the target is not the one written or cannot
+    /// be told apart (nothing is removed, and the written file may be outside the root);
     /// [`FsError::Exists`] or [`FsError::Io`] otherwise.
     pub fn write(&self, rel: &str, bytes: &[u8], new: NewFile) -> Result<PathBuf, FsError> {
-        self.write_inner(rel, bytes, new, &|| {})
+        self.write_inner(rel, bytes, new, &|| {}, &|| {})
     }
 
-    /// [`Self::write`] with a hook that runs after the checks and before the temp file, where a
-    /// test swaps a folder.
+    /// [`Self::write`] with two hooks where a test swaps a folder: `before_temp` runs after the
+    /// checks and before the temp file, `before_check` after the rename and before the checks of
+    /// what was written.
     pub(crate) fn write_inner(
         &self,
         rel: &str,
         bytes: &[u8],
         new: NewFile,
         before_temp: &dyn Fn(),
+        before_check: &dyn Fn(),
     ) -> Result<PathBuf, FsError> {
         let parts = check_rel_path(rel, NameRules::HOST)?;
         // `split` always gives one part, and the check refuses an empty one.
@@ -127,12 +138,17 @@ impl ProjectRoot {
         let mode = new_file_mode(sys::existing_mode(&target)?, new == NewFile::Private);
         before_temp();
         let mut flushed = Ok(());
+        // Which file nika wrote, read from the temp file's handle.
+        let mut written = None;
         private_fs::write_temp_then(
             &dir,
             name,
             bytes,
             private_fs::random_suffix,
-            |file| sys::set_mode(file, mode),
+            |file| {
+                written = private_fs::identity_of_file(file).ok();
+                sys::set_mode(file, mode)
+            },
             |temp| {
                 sys::rename(temp, &target)?;
                 // Kept for later: the check below runs whether or not the flush worked.
@@ -140,7 +156,14 @@ impl ProjectRoot {
                 Ok(())
             },
         )?;
+        before_check();
         self.verify_inside(&target)?;
+        // Last, after the path was judged: a swap that was undone again leaves real folders and
+        // another file at `target`. It is not nika's, so it stays.
+        match (written, private_fs::file_identity(&target)) {
+            (Some(written), Ok(found)) if written == found => {}
+            _ => return Err(FsError::Escaped),
+        }
         flushed?;
         Ok(target)
     }

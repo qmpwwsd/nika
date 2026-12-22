@@ -59,10 +59,7 @@ pub(super) fn create_folder(path: &Path) -> Result<(), FsError> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
         created => created?,
     }
-    let dir = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(path)?;
+    let dir = open_folder(path)?;
     let mode = dir.metadata()?.mode();
     dir.set_permissions(Permissions::from_mode(mode & SETGID | FOLDER_MODE))?;
     Ok(())
@@ -89,7 +86,15 @@ pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Flushes the entries of the folder `dir` (the rename) to disk.
 pub(super) fn sync_folder(dir: &Path) -> io::Result<()> {
-    private_fs::sync_dir(&File::open(dir)?)
+    private_fs::sync_dir(&open_folder(dir)?)
+}
+
+/// Opens the folder at `path`: a link or anything else that is not a folder is an error.
+fn open_folder(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
 }
 
 /// `target` is below `root`: every folder from the root down is a folder itself, and the target

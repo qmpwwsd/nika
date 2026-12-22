@@ -181,12 +181,29 @@ fn neg_root_that_is_a_link_or_a_file_is_refused() {
     );
 }
 
+/// Windows asks the host of a network path for it as soon as it is touched, and offers it the
+/// user's login.
+#[cfg(windows)]
+#[test]
+fn neg_open_refuses_a_network_root_and_a_rewritten_root() {
+    let tmp = TempDir::new().unwrap();
+    let rewritten = tmp.path().join("demo.");
+    for root in [
+        Path::new(r"\\127.0.0.1\nika-none\p"),
+        Path::new("//127.0.0.1/nika-none/p"),
+        &rewritten,
+    ] {
+        let got = ProjectRoot::open(root, &me());
+        assert_eq!(got.err(), Some(FsError::BadName), "{}", root.display());
+    }
+}
+
 #[test]
 fn neg_a_rename_that_fails_leaves_no_temp_file() {
     let (_tmp, real, root) = project();
     let target = real.join("f");
     let hook = || fs::create_dir(&target).unwrap();
-    let got = root.write_inner("f", b"x", NewFile::Shared, &hook);
+    let got = root.write_inner("f", b"x", NewFile::Shared, &hook, &|| {});
     #[cfg(unix)]
     assert_eq!(got, Err(FsError::Io(std::io::ErrorKind::IsADirectory)));
     #[cfg(windows)]
@@ -248,7 +265,7 @@ fn neg_swap_to_a_link_between_check_and_temp_is_escaped_and_nothing_stays_outsid
         link_to_dir(outside.path(), &real.join("a"));
     };
     assert_eq!(
-        root.write_inner("a/b/f", b"owned", NewFile::Shared, &hook),
+        root.write_inner("a/b/f", b"owned", NewFile::Shared, &hook, &|| {}),
         Err(FsError::Escaped)
     );
     // The rename replaced the decoy of the same name and the check removed it (the residual of
@@ -259,6 +276,68 @@ fn neg_swap_to_a_link_between_check_and_temp_is_escaped_and_nothing_stays_outsid
     let (_tmp, real, root, _outside) = swap_stage();
     assert!(root.write("a/b/f", b"owned", NewFile::Shared).is_ok());
     assert_eq!(fs::read(real.join("a/b/f")).unwrap(), b"owned");
+}
+
+/// Writes `a/b/f` while `a` is a link to the outside folder, from after the checks until just
+/// before what was written is checked.
+#[cfg(unix)]
+fn write_under_an_undone_swap(
+    real: &Path,
+    root: &ProjectRoot,
+    outside: &Path,
+) -> Result<PathBuf, FsError> {
+    let swap = || {
+        fs::rename(real.join("a"), real.join("a-old")).unwrap();
+        link_to_dir(outside, &real.join("a"));
+    };
+    let undo = || {
+        fs::remove_file(real.join("a")).unwrap();
+        fs::rename(real.join("a-old"), real.join("a")).unwrap();
+    };
+    root.write_inner("a/b/f", b"owned", NewFile::Shared, &swap, &undo)
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_swap_that_is_undone_before_the_check_is_not_ok() {
+    let (_tmp, real, root, outside) = swap_stage();
+    fs::write(real.join("a/b/f"), b"OLD").unwrap();
+    assert_eq!(
+        write_under_an_undone_swap(&real, &root, outside.path()),
+        Err(FsError::Escaped)
+    );
+    assert_eq!(fs::read(real.join("a/b/f")).unwrap(), b"OLD");
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_swap_that_is_undone_with_no_file_there_is_not_ok() {
+    let (_tmp, real, root, outside) = swap_stage();
+    assert_eq!(
+        write_under_an_undone_swap(&real, &root, outside.path()),
+        Err(FsError::Escaped)
+    );
+    assert_eq!(listing(&real.join("a/b")), Vec::<String>::new());
+}
+
+/// The folder flush fails on a link and does not follow it, and that failure does not hide that
+/// the write left the project.
+#[cfg(unix)]
+#[test]
+fn neg_a_failed_flush_does_not_hide_an_escape() {
+    let (_tmp, real, root) = project();
+    fs::create_dir(real.join("a")).unwrap();
+    let outside = TempDir::new().unwrap();
+    let swap = || {
+        fs::rename(real.join("a"), real.join("a-old")).unwrap();
+        link_to_dir(outside.path(), &real.join("a"));
+    };
+    assert_eq!(
+        root.write_inner("a/f", b"owned", NewFile::Shared, &swap, &|| {}),
+        Err(FsError::Escaped)
+    );
+    assert_eq!(listing(outside.path()), Vec::<String>::new());
+    assert!(super::sys::sync_folder(&real.join("a")).is_err());
 }
 
 #[cfg(unix)]

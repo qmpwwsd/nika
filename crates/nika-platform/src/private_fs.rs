@@ -56,7 +56,8 @@ pub enum FsError {
     BadName,
     /// A folder other users can write to.
     LooseMode,
-    /// A written file did not stay below the project's root.
+    /// A written file did not stay below the project's root, or the file found where it was
+    /// written is another one.
     Escaped,
     /// Any other error of the OS.
     Io(io::ErrorKind),

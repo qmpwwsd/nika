@@ -93,6 +93,19 @@ fn neg_begin_backup_never_reuses_a_name_and_gives_up_after_99() {
 }
 
 #[test]
+fn neg_begin_backup_refuses_a_name_that_is_no_stamp() {
+    let (_tmp, dir) = backups();
+    for stamp in ["", "../x", "20260101T000000Z-1", "a/b"] {
+        assert_eq!(
+            begin_backup(&dir, stamp, &me()),
+            Err(FsError::BadName),
+            "{stamp:?}"
+        );
+    }
+    assert!(!dir.exists());
+}
+
+#[test]
 fn neg_begin_backup_refuses_a_linked_backups_folder() {
     let (tmp, dir) = backups();
     let real = tmp.path().join("real");

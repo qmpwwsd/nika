@@ -66,8 +66,13 @@ fn civil_date(days: u64) -> (u64, u64, u64) {
 ///
 /// # Errors
 ///
+/// [`FsError::BadName`] when `stamp` is not `YYYYMMDDTHHMMSSZ`, before anything is made;
 /// [`FsError::Exists`] when every name is taken; else as [`ensure_private_dir`].
 pub fn begin_backup(dir: &Path, stamp: &str, owner: &Owner) -> Result<PathBuf, FsError> {
+    // The time is the whole name: no suffix, and nothing else that would be joined to `dir`.
+    if parse_stamp(stamp).is_none_or(|(time, _)| time != stamp) {
+        return Err(FsError::BadName);
+    }
     ensure_private_dir(dir, owner)?;
     for suffix in 0..=LAST_SUFFIX {
         let set = match suffix {
