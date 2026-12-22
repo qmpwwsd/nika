@@ -1,7 +1,7 @@
 //! The folders of this machine.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use nika_kernel::ids::ProjectKey;
 use nika_platform::fsrules::{NameRules, is_network_path};
@@ -15,24 +15,7 @@ pub(crate) struct OsFolders;
 
 impl FolderResolver for OsFolders {
     fn resolve(&self, path: &str) -> Result<Folder, FolderError> {
-        // Judged before the disk is touched: Windows logs in to the host of a network path to
-        // resolve it, and hands it the user's password hash.
-        refuse_network(path)?;
-        let real = real_path(Path::new(path)).map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                FolderError::NotFound
-            } else {
-                FolderError::Unusable
-            }
-        })?;
-        let text = real.to_str().ok_or(FolderError::Unusable)?;
-        // Judged again: a mapped drive or a link leads to a share only once it is resolved.
-        refuse_network(text)?;
-        Ok(Folder {
-            real: text.to_owned(),
-            key: project_key_for(&real).map_err(|_| FolderError::Unusable)?,
-            is_dir: is_real_dir(&real),
-        })
+        resolve_with(path, NameRules::HOST, real_path)
     }
 
     fn key_of(&self, dir: &str) -> Option<ProjectKey> {
@@ -40,8 +23,34 @@ impl FolderResolver for OsFolders {
     }
 }
 
-fn refuse_network(path: &str) -> Result<(), FolderError> {
-    if names_a_network(path, NameRules::HOST) {
+/// [`OsFolders::resolve`], with the rules that judge a path and the call that resolves it.
+fn resolve_with(
+    path: &str,
+    rules: NameRules,
+    resolve: impl FnOnce(&Path) -> io::Result<PathBuf>,
+) -> Result<Folder, FolderError> {
+    // Judged before the disk is touched: Windows logs in to the host of a network path to
+    // resolve it, and hands it the user's password hash.
+    refuse_network(path, rules)?;
+    let real = resolve(Path::new(path)).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            FolderError::NotFound
+        } else {
+            FolderError::Unusable
+        }
+    })?;
+    let text = real.to_str().ok_or(FolderError::Unusable)?;
+    // Judged again: a mapped drive or a link leads to a share only once it is resolved.
+    refuse_network(text, rules)?;
+    Ok(Folder {
+        real: text.to_owned(),
+        key: project_key_for(&real).map_err(|_| FolderError::Unusable)?,
+        is_dir: is_real_dir(&real),
+    })
+}
+
+fn refuse_network(path: &str, rules: NameRules) -> Result<(), FolderError> {
+    if names_a_network(path, rules) {
         Err(FolderError::Network)
     } else {
         Ok(())
@@ -55,6 +64,7 @@ fn names_a_network(path: &str, rules: NameRules) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::fs;
 
     use nika_platform::fsrules::NameRules;
@@ -63,15 +73,41 @@ mod tests {
 
     use super::*;
 
+    const NETWORK_SPELLINGS: [&str; 5] = [
+        r"\\?\UNC\localhost\c$\Windows",
+        r"\\localhost\c$",
+        "//localhost/c$",
+        r"/\srv\x",
+        "//?/UNC/srv/share",
+    ];
+
+    #[test]
+    fn neg_a_network_path_is_refused_before_the_disk_is_touched() {
+        for path in NETWORK_SPELLINGS {
+            let touched = Cell::new(false);
+
+            let folder = resolve_with(path, NameRules::Windows, |_| {
+                touched.set(true);
+                Err(io::ErrorKind::NotFound.into())
+            });
+
+            assert!(!touched.get(), "{path}");
+            assert_eq!(folder, Err(FolderError::Network), "{path}");
+        }
+    }
+
+    #[test]
+    fn neg_a_local_text_that_resolves_to_a_share_is_refused() {
+        let folder = resolve_with(r"Z:\work", NameRules::Windows, |_| {
+            Ok(PathBuf::from(r"\\srv\share"))
+        });
+
+        assert_eq!(folder, Err(FolderError::Network));
+    }
+
     #[test]
     fn neg_a_network_path_is_known_by_its_text_alone() {
-        for path in [
-            r"\\?\UNC\localhost\c$\Windows",
-            r"\\localhost\c$",
-            "//localhost/c$",
-            r"/\srv\x",
-            "//?/UNC/srv/share",
-        ] {
+        for path in NETWORK_SPELLINGS {
             assert!(names_a_network(path, NameRules::Windows), "{path}");
             assert!(!names_a_network(path, NameRules::Unix), "{path}");
         }
@@ -138,6 +174,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn neg_windows_unc_path_is_network() {
+        use std::io::Write;
         use std::path::Path;
 
         use nika_platform::fsrules::is_network_path;
@@ -149,11 +186,11 @@ mod tests {
         // What the second judgement relies on: the real path of a share still reads as one.
         match real_path(Path::new(verbatim)) {
             Ok(real) => {
-                println!("probe unc-resolve ok");
+                writeln!(io::stdout(), "probe unc-resolve ok").unwrap();
                 let real = real.to_str().unwrap();
                 assert!(is_network_path(real, NameRules::Windows), "{real}");
             }
-            Err(e) => println!("probe unc-resolve err:{}", e.kind()),
+            Err(e) => writeln!(io::stdout(), "probe unc-resolve err:{}", e.kind()).unwrap(),
         }
     }
 }

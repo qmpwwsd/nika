@@ -55,7 +55,8 @@ pub struct ProjectRoot {
 impl ProjectRoot {
     /// Takes `root` as the folder writes go below: a folder itself (not a link), `owner`'s, that
     /// other users cannot write to. What is kept is its real path. A path that ends in a
-    /// separator is judged as the folder it leads to.
+    /// separator is judged as the folder it leads to on Unix, and as the link itself, which is
+    /// refused, on Windows.
     ///
     /// # Errors
     ///

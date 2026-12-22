@@ -93,7 +93,8 @@ pub fn read_bounded(path: &Path, max: u64, owner: &Owner) -> Result<Vec<u8>, FsE
 }
 
 /// `path` is a folder itself, not a link or, on Windows, any reparse point. A path that ends in a
-/// separator is judged as the folder it leads to.
+/// separator is judged as the folder it leads to on Unix, and as the link itself, which is
+/// refused, on Windows.
 #[must_use]
 pub fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !sys::is_reparse(&meta))

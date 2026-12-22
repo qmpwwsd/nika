@@ -132,14 +132,19 @@ fn with_separator(path: &std::path::Path) -> std::path::PathBuf {
 }
 
 #[test]
-fn pos_a_path_that_ends_in_a_separator_is_judged_as_the_folder_it_leads_to() {
+fn pos_a_folder_that_ends_in_a_separator_is_a_folder() {
+    let tmp = TempDir::new().unwrap();
+    assert!(is_real_dir(&with_separator(tmp.path())));
+}
+
+#[test]
+fn neg_a_link_that_ends_in_a_separator_is_the_folder_on_unix_and_the_link_on_windows() {
     let tmp = TempDir::new().unwrap();
     let folder = tmp.path().join("folder");
     fs::create_dir(&folder).unwrap();
     let link = tmp.path().join("link");
     link_to_dir(&folder, &link);
-    assert!(is_real_dir(&with_separator(&folder)));
-    assert!(is_real_dir(&with_separator(&link)));
+    assert_eq!(is_real_dir(&with_separator(&link)), cfg!(unix));
 }
 
 #[test]
