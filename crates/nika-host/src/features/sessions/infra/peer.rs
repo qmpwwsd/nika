@@ -74,13 +74,19 @@ impl PeerIdentity for OsPeerIdentity {
         #[cfg(unix)]
         let (start, chain) =
             peer_chain(pid, &procinfo::parent_and_start, roots, self.host.as_ref());
-        // Whoever serves the connection must keep `Accepted::process` while it is open: Windows
-        // then gives this id to no other process, so it can be opened again here.
+        // Whoever serves the connection keeps `Accepted::pin` while it is open: Windows then gives
+        // this id to no other process, so it can be opened again here.
         #[cfg(windows)]
         let (start, chain) = job_facts(
             || self.jobs.chain_of(pid, roots),
             || procinfo::start_time(pid),
         );
+        // The walk reads by id. It counts only for the process the accept pinned.
+        let (start, chain) = if accepted.start.is_some() && start == accepted.start {
+            (start, chain)
+        } else {
+            (None, ChainResult::Unresolved)
+        };
         PeerFacts {
             pid,
             alive: start.is_some(),
@@ -88,7 +94,7 @@ impl PeerIdentity for OsPeerIdentity {
             accepted_at: accepted.at,
             chain,
             outside_claude: false,
-            exe: start.and_then(|_| procinfo::executable(pid).ok()),
+            exe: start.and_then(|_| accepted.exe.clone()),
         }
     }
 }

@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use super::{Accepted, ChannelError, Conn as PublicConn, PeerCred};
 use crate::private_fs::{FileId, file_identity};
-use crate::procinfo::clock_now;
+use crate::procinfo::{PinnedPeer, clock_now};
 use crate::user::Owner;
 
 /// The mode of the socket file.
@@ -49,11 +49,17 @@ impl Listener {
             }
         };
         let at = clock_now();
-        let (pid, owner) = peer_of(&stream)?;
+        // The pin names the process and the socket's options name its user. One source for each:
+        // `peer.pid` is the pin's.
+        let (_, owner) = peer_of(&stream)?;
+        let pin =
+            PinnedPeer::of_unix_stream(&stream, at).map_err(|e| ChannelError::Peer(e.kind()))?;
+        let pid = pin.pid();
         Ok(Accepted {
             conn: PublicConn(Conn(stream)),
             peer: PeerCred { pid, owner },
             at,
+            pin,
         })
     }
 

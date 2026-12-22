@@ -282,7 +282,7 @@ fn pos_accept_time_is_read_on_the_start_clock() {
     #[cfg(windows)]
     {
         let job = JobHandle::create().unwrap();
-        assert!(!job.contains(&accepted.process).unwrap());
+        assert!(!job.contains(accepted.pin.process()).unwrap());
     }
 }
 

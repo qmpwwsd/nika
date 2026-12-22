@@ -17,7 +17,7 @@ use std::ffi::c_void;
 use std::io;
 use std::iter;
 use std::mem::size_of;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -40,9 +40,9 @@ use ::windows::Win32::Storage::FileSystem::{
 };
 use ::windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use ::windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
-    GetNamedPipeServerProcessId, NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId,
+    NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
 };
 use ::windows::Win32::System::Threading::{
     CreateEventW, INFINITE, OpenProcessToken, WaitForSingleObject,
@@ -51,7 +51,7 @@ use ::windows::core::PCWSTR;
 
 use super::{Accepted, ChannelError, Conn as PublicConn, PeerCred, wait_millis};
 use crate::private_fs::{user_only_acl, with_sid};
-use crate::procinfo::{ProcError, ProcessHandle, clock_now};
+use crate::procinfo::{PinnedPeer, ProcError, ProcessHandle, clock_now};
 use crate::user::{Owner, win};
 
 /// Every pipe name starts with this, so a name can never reach a file.
@@ -156,12 +156,16 @@ impl Listener {
         // A client whose process cannot be read is dropped here, the connection with it; the
         // listener is untouched.
         let conn = Conn::new(instance);
-        let (pid, process, owner) = conn.peer(client_pid)?;
+        let pin = PinnedPeer::of_pipe(conn.handle.as_handle(), at)
+            .map_err(|e| ChannelError::Peer(e.kind()))?;
+        let pid = pin.pid();
+        // The user is read from the pinned process, not by opening the id again.
+        let owner = owner_of_process(pin.process()).map_err(|e| ChannelError::Peer(e.kind()))?;
         Ok(Accepted {
             conn: PublicConn(conn),
             peer: PeerCred { pid, owner },
             at,
-            process,
+            pin,
         })
     }
 
@@ -612,18 +616,6 @@ fn wait_for_instance(name: &[u16], left: Duration) -> Result<(), ChannelError> {
     } else {
         Err(e.into())
     }
-}
-
-/// The process id of the client of the server handle `pipe`.
-#[allow(
-    unsafe_code,
-    reason = "GetNamedPipeClientProcessId fills an integer this function owns"
-)]
-fn client_pid(pipe: HANDLE) -> io::Result<u32> {
-    let mut pid = 0_u32;
-    // SAFETY: `pipe` is a pipe handle that the caller keeps open, and `pid` is a live out pointer.
-    unsafe { GetNamedPipeClientProcessId(pipe, &raw mut pid) }?;
-    Ok(pid)
 }
 
 /// The process id of the server of the client handle `pipe`.

@@ -12,7 +12,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Write};
 #[cfg(windows)]
 use std::os::windows::io::AsHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 #[cfg(windows)]
 use std::sync::Arc;
@@ -224,11 +224,49 @@ fn caller(facts: &PeerFacts) -> Result<Caller, IdentityError> {
 
 /// What the adapter says of the client of `accepted`, as the host asks it.
 fn facts_of(identity: &OsPeerIdentity, accepted: &Accepted, roots: &[AgentRoot]) -> PeerFacts {
-    let view = AcceptedView {
+    identity.facts(&view_of(accepted), roots)
+}
+
+/// What the host hands the adapter for a connection: what the pin of its accept says.
+fn view_of(accepted: &Accepted) -> AcceptedView {
+    AcceptedView {
         pid: accepted.peer.pid,
         at: accepted.at,
-    };
-    identity.facts(&view, roots)
+        start: accepted.pin.start(),
+        exe: accepted.pin.verified_program(accepted.at),
+    }
+}
+
+#[test]
+fn neg_exe_is_read_from_the_pinned_process_not_by_pid() {
+    let place = Place::new();
+    let listener = Listener::bind(&place.endpoint).unwrap();
+    let _client = Conn::connect(&place.endpoint).unwrap();
+    let accepted = listener.accept().unwrap();
+    // The pin's answer, made to differ from what a read by the id would give (E1.3 Minor 8).
+    let mut view = view_of(&accepted);
+    view.exe = Some(PathBuf::from("/what-the-pin-read"));
+
+    let found = OsPeerIdentity::default().facts(&view, &[]);
+
+    assert_eq!(found.exe, Some(PathBuf::from("/what-the-pin-read")));
+}
+
+#[test]
+fn neg_a_walk_that_reads_another_start_than_the_pin_is_unresolved() {
+    let place = Place::new();
+    let listener = Listener::bind(&place.endpoint).unwrap();
+    let _client = Conn::connect(&place.endpoint).unwrap();
+    let accepted = listener.accept().unwrap();
+    // As if the id belonged to another process now than at the accept.
+    let mut view = view_of(&accepted);
+    assert!(view.start.is_some(), "the pin read no start");
+    view.start = view.start.map(|start| ProcStart(start.0 - 1));
+
+    let found = OsPeerIdentity::default().facts(&view, &[]);
+
+    assert_eq!(found.chain, ChainResult::Unresolved);
+    assert!(!found.alive, "{found:?}");
 }
 
 fn agent(digit: &str, pid: u32, start: ProcStart) -> AgentRoot {

@@ -1,8 +1,74 @@
-//! Who a request comes from. Plain values with no I/O: the `identity` stage of the `sessions`
-//! feature decides which one a connection is, and the `sessions` facade re-exports both types.
+//! Who a request comes from, and what the host read about the process that asks. Plain values with
+//! no I/O: the `identity` stage of the `sessions` feature decides which caller a connection is,
+//! and the `sessions` facade re-exports the types. They are here because the server, which reads
+//! the facts at the accept, may not name a feature.
+
+use std::path::PathBuf;
 
 use nika_kernel::ids::AgentId;
+use nika_kernel::proc::ProcStart;
 use nika_kernel::proto::CallerKind;
+
+/// Where the walk up a process tree ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChainResult {
+    /// It reached the top of the tree (pid 1 or 0) without meeting an agent.
+    Root,
+    /// It met the process of this agent.
+    Agent(AgentId),
+    /// It could not tell: a process could not be read, an id was reused during the walk, the
+    /// tree is too deep or loops, or the walk reached the host without meeting an agent.
+    Unresolved,
+}
+
+/// What the host read about the process on the other end of a connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PeerFacts {
+    /// The process id of the client.
+    pub(crate) pid: u32,
+    /// Whether the process was there when the host looked.
+    pub(crate) alive: bool,
+    /// When the process started, if that could be read.
+    pub(crate) start: Option<ProcStart>,
+    /// When the host accepted the connection, on the same clock as `start`.
+    pub(crate) accepted_at: ProcStart,
+    /// Where the walk up its process tree ended.
+    pub(crate) chain: ChainResult,
+    /// Whether a claude that nika does not own is in that tree or on its terminal. Every E1
+    /// adapter says `false`; E6 tells.
+    pub(crate) outside_claude: bool,
+    /// The program the process runs, if that could be read.
+    pub(crate) exe: Option<PathBuf>,
+}
+
+impl PeerFacts {
+    /// Nothing read of the client `pid` accepted at `at`: a client the identity rule refuses.
+    pub(crate) const fn unread(pid: u32, at: ProcStart) -> Self {
+        Self {
+            pid,
+            alive: false,
+            start: None,
+            accepted_at: at,
+            chain: ChainResult::Unresolved,
+            outside_claude: false,
+            exe: None,
+        }
+    }
+}
+
+/// What the host knows of a client when it has just accepted its connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AcceptedView {
+    /// The process id of the client.
+    pub(crate) pid: u32,
+    /// When the connection was accepted, on the clock of the process start times.
+    pub(crate) at: ProcStart,
+    /// When the process pinned at the accept started; `None` when that could not be read, and then
+    /// nothing about the client is proven.
+    pub(crate) start: Option<ProcStart>,
+    /// The program the pinned process runs, if that could be read. Never read again by pid.
+    pub(crate) exe: Option<PathBuf>,
+}
 
 /// The part an agent plays in its project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

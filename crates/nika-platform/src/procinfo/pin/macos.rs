@@ -121,7 +121,12 @@ mod os {
     }
 
     impl Pin {
-        pub(crate) fn of_unix_stream(stream: &UnixStream) -> io::Result<Self> {
+        /// The token alone ties the reading to the connection, so the moment of the accept is
+        /// not needed here.
+        pub(crate) fn of_unix_stream(
+            stream: &UnixStream,
+            _accepted: ProcStart,
+        ) -> io::Result<Self> {
             let token = peer_token(stream.as_raw_fd())?;
             let pid =
                 pid_of_token(&token).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;

@@ -16,7 +16,7 @@ use nika_platform::channel::{Listener, ServerCheck};
 use nika_platform::hardening::{HardeningPolicy, yama_ptrace_scope};
 use nika_platform::paths::Paths;
 use nika_platform::private_fs::FsError;
-use nika_platform::procinfo::{executable, own_exe_realpath};
+use nika_platform::procinfo::own_exe_realpath;
 #[cfg(windows)]
 use nika_platform::pty::host_job;
 use nika_platform::pty::host_job_kill_on_close;
@@ -37,6 +37,7 @@ use crate::features::sessions::{
     Caps, ClaudeRuntime, Identity, NoAgents, OsPeerIdentity, PeerIdentity, PortablePtySpawn,
     RandomMinter, Rate, Sessions, StartLog, StartPorts,
 };
+use crate::shared::caller::ChainResult;
 use crate::shared::clock::{Clock, SystemClock};
 use crate::shared::idle::IdleClock;
 use crate::shared::instance::{Change, Instance, Notice, NoticeSink, Terms};
@@ -554,7 +555,7 @@ fn identity_over(
     Identity::new(
         peers,
         Arc::clone(sessions) as _,
-        Box::new(move || table.roots()),
+        Arc::new(move || table.roots()),
         app_exe,
     )
 }
@@ -563,7 +564,7 @@ fn identity_over(
 /// it reads this machine's processes, and there is no agent to know and no root process. `app_exe`
 /// is the desktop app.
 fn os_identity(app_exe: Option<PathBuf>) -> Identity {
-    Identity::new(os_peers(), Arc::new(NoAgents), Box::new(Vec::new), app_exe)
+    Identity::new(os_peers(), Arc::new(NoAgents), Arc::new(Vec::new), app_exe)
 }
 
 /// Why the host stops when it cannot put itself in its job: the job is part of what keeps its
@@ -576,13 +577,17 @@ fn host_job_failure(error: &io::Error) -> HostError {
     })
 }
 
-/// Whether a client's process runs `app_exe`, which is what gives it one of the app's slots. The
-/// program is read as `identity` reads it, as a real path. With no app, no client runs it.
+/// Whether a client runs `app_exe`, which is what gives it one of the app's slots. It is judged
+/// by the facts read at the accept, from the process pinned there: the client has to be alive,
+/// outside every agent's tree, and started no later than the accept, as `hello` asks of the app
+/// too. With no app, no client runs it.
 fn app_peers(app_exe: Option<PathBuf>) -> AppCheck {
-    Arc::new(move |pid| {
-        app_exe
-            .as_deref()
-            .is_some_and(|app| executable(pid).is_ok_and(|exe| exe == app))
+    Arc::new(move |facts| {
+        facts.alive
+            && facts.chain == ChainResult::Root
+            && facts.start.is_some_and(|start| start <= facts.accepted_at)
+            && app_exe.is_some()
+            && facts.exe == app_exe
     })
 }
 
@@ -625,8 +630,11 @@ fn assemble_over(
         ops = agents::register(ops, spawner);
     }
     let table = Arc::new(ops);
+    // The server reads each client at its accept as the `identity` stage reads processes.
+    let arrivals = identity.clone();
     let pipeline = Arc::new(pipeline(&table, sessions, proto, identity, limiter));
     Server::new(owner, pipeline, table)
+        .arriving(Arc::new(move |accepted| arrivals.arrive(accepted)))
 }
 
 /// The stages, in the fixed order of the spec's chain: decode, protocol version, caller identity,
@@ -668,12 +676,15 @@ mod tests {
     use std::fs;
     use std::io;
 
+    use nika_kernel::ids::AgentId;
     use nika_kernel::ops::OpName;
+    use nika_kernel::proc::ProcStart;
     use nika_platform::channel::{Endpoint, FakeServerCheck};
     use nika_platform::private_fs::ensure_private_dir;
     use nika_platform::testing::TempDir;
 
     use super::*;
+    use crate::features::sessions::PeerFacts;
 
     /// Folders of a host inside `temp`.
     pub(super) fn temp_paths(temp: &TempDir) -> Paths {
@@ -972,20 +983,75 @@ mod tests {
         assert_eq!(resolved_app(&host), None);
     }
 
+    /// A live client outside every agent's tree that started before its accept and runs `exe`.
+    fn client_running(exe: PathBuf) -> PeerFacts {
+        PeerFacts {
+            pid: 900,
+            alive: true,
+            start: Some(ProcStart(10)),
+            accepted_at: ProcStart(20),
+            chain: ChainResult::Root,
+            outside_claude: false,
+            exe: Some(exe),
+        }
+    }
+
     #[test]
     fn pos_the_process_that_runs_the_app_is_an_app_peer() {
-        let own = own_exe_realpath().unwrap();
-        assert!(app_peers(Some(own))(std::process::id()));
+        let app = own_exe_realpath().unwrap();
+        assert!(app_peers(Some(app.clone()))(&client_running(app.clone())));
+        // Started in the very tick of the accept.
+        let at_accept = PeerFacts {
+            start: Some(ProcStart(20)),
+            ..client_running(app.clone())
+        };
+        assert!(app_peers(Some(app))(&at_accept));
     }
 
     #[test]
     fn neg_no_peer_is_an_app_peer_without_an_app_or_with_another_program() {
         let temp = TempDir::new().unwrap();
-        assert!(!app_peers(None)(std::process::id()));
-        assert!(!app_peers(Some(temp.path().join(APP_NAME)))(
-            std::process::id()
-        ));
-        assert!(!app_peers(Some(own_exe_realpath().unwrap()))(0));
+        let app = own_exe_realpath().unwrap();
+        let other = temp.path().join(APP_NAME);
+        assert!(!app_peers(None)(&client_running(app.clone())));
+        assert!(!app_peers(Some(other))(&client_running(app.clone())));
+        let unnamed = PeerFacts {
+            exe: None,
+            ..client_running(app.clone())
+        };
+        assert!(!app_peers(Some(app))(&unnamed));
+    }
+
+    #[test]
+    fn neg_a_peer_that_the_facts_do_not_prove_is_not_an_app_peer() {
+        let app = own_exe_realpath().unwrap();
+        let proven = client_running(app.clone());
+        let unproven = [
+            PeerFacts {
+                alive: false,
+                ..proven.clone()
+            },
+            PeerFacts {
+                start: None,
+                ..proven.clone()
+            },
+            // Started after the accept: not the process that connected.
+            PeerFacts {
+                start: Some(ProcStart(21)),
+                ..proven.clone()
+            },
+            PeerFacts {
+                chain: ChainResult::Unresolved,
+                ..proven.clone()
+            },
+            PeerFacts {
+                chain: ChainResult::Agent(AgentId::from_bytes([1; 8])),
+                ..proven
+            },
+        ];
+        for facts in unproven {
+            assert!(!app_peers(Some(app.clone()))(&facts), "{facts:?}");
+        }
     }
 
     #[test]
@@ -1028,14 +1094,14 @@ mod tests {
         crate::features::sessions::AcceptedView {
             pid: std::process::id(),
             at: nika_kernel::proc::ProcStart(u64::MAX),
+            start: nika_platform::procinfo::start_time(std::process::id()).ok(),
+            exe: None,
         }
     }
 
     #[test]
     #[cfg(unix)]
     fn neg_the_host_reads_a_client_in_its_own_tree_as_unresolved_and_serve_does_not() {
-        use crate::features::sessions::ChainResult;
-
         // The adapter of the running host knows the host's own process: this one.
         let host = host_peers();
         assert_eq!(

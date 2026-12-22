@@ -1,9 +1,9 @@
 //! Who a connection is, what it may ask and how often: the `identity`, `caps` and `rate` stages of
 //! the pipeline, and the table of agents.
 //!
-//! `identity` reads the client's process once, at `hello`, and fixes the connection's caller for as
-//! long as the connection lasts. `caps` applies the role table of `domain::caps` to every request,
-//! and `rate` counts it for the caller.
+//! `identity` reads the client's process once, when its connection is accepted, and at `hello`
+//! fixes the connection's caller from that reading for as long as the connection lasts. `caps`
+//! applies the role table of `domain::caps` to every request, and `rate` counts it for the caller.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,13 +18,13 @@ use serde_json::from_value;
 use crate::features::sessions::domain::agent::AgentRecord;
 use crate::features::sessions::domain::caps;
 use crate::features::sessions::domain::identity::{
-    AcceptedView, AgentLookup, AgentRoot, IdentityError, PeerIdentity, resolve_caller,
+    AcceptedView, AgentLookup, AgentRoot, IdentityError, PeerFacts, PeerIdentity, resolve_caller,
 };
 use crate::features::sessions::domain::runtime::{AgentRuntime, HookOutcome, RawHook};
 use crate::features::sessions::domain::status::{AgentEvent, AgentState, next_state};
 use crate::shared::caller::{AgentRole, Caller};
 use crate::shared::limiter::{CallerKey, RateLimiter};
-use crate::shared::pipeline::{ConnInfo, RequestCtx, Stage, StageResult, refusal};
+use crate::shared::pipeline::{RequestCtx, Stage, StageResult, refusal};
 
 mod start;
 
@@ -270,15 +270,16 @@ impl AgentLookup for Sessions {
 }
 
 /// The agents' root processes as they are at the moment of asking.
-pub(crate) type Roots = Box<dyn Fn() -> Vec<AgentRoot> + Send + Sync>;
+pub(crate) type Roots = Arc<dyn Fn() -> Vec<AgentRoot> + Send + Sync>;
 
-/// Decides who the connection is, from its `hello` and the client's process.
+/// Decides who the connection is, from its `hello` and what was read of the client's process.
 ///
-/// Any op but `hello` before a `hello` is `forbidden`. At `hello` the process is read once and
-/// [`resolve_caller`] makes the caller of the connection; an agent's caller also takes the agent's
-/// project and name. A `remote` client is `unsupported` before anything is read, a client that the
-/// facts do not prove is `forbidden` and its connection ends, and a second `hello` is `invalid`. A
-/// refused `hello` makes no caller.
+/// The process is read once, when the connection is accepted ([`arrive`](Self::arrive)). Any op
+/// but `hello` before a `hello` is `forbidden`. At `hello` [`resolve_caller`] makes the caller of
+/// the connection from those facts; an agent's caller also takes the agent's project and name. A
+/// `remote` client is `unsupported`, a client that the facts do not prove is `forbidden` and its
+/// connection ends, and a second `hello` is `invalid`. A refused `hello` makes no caller.
+#[derive(Clone)]
 pub(crate) struct Identity {
     peers: Arc<dyn PeerIdentity>,
     agents: Arc<dyn AgentLookup>,
@@ -303,20 +304,21 @@ impl Identity {
         }
     }
 
+    /// What the host reads of a client it has just accepted, traced to the agents' processes as
+    /// they are now.
+    pub(crate) fn arrive(&self, accepted: &AcceptedView) -> PeerFacts {
+        self.peers.facts(accepted, &(self.roots)())
+    }
+
     /// The caller the client's process makes it and, for an agent or its hook, that agent's
     /// project and name. An agent the table cannot name is not proven: `forbidden`.
     fn identify(
         &self,
-        conn: &ConnInfo,
+        facts: &PeerFacts,
         args: &HelloArgs,
     ) -> Result<(Caller, Option<(ProjectKey, AgentName)>), IdentityError> {
-        let accepted = AcceptedView {
-            pid: conn.peer_pid,
-            at: conn.at,
-        };
-        let facts = self.peers.facts(&accepted, &(self.roots)());
         let caller = resolve_caller(
-            &facts,
+            facts,
             args.client,
             args.agent_token.as_ref().map(AgentToken::as_str),
             self.app_exe.as_deref(),
@@ -355,11 +357,11 @@ impl Stage for Identity {
         let Ok(args) = from_value::<HelloArgs>(req.args.clone()) else {
             return StageResult::Reject(refusal(ErrorCode::Invalid));
         };
-        // The rule refuses a remote client too, but only once the facts are read.
+        // The rule refuses a remote client too; refused here, the connection stays open.
         if args.client == ClientKind::Remote {
             return StageResult::Reject(refusal(ErrorCode::Unsupported));
         }
-        match self.identify(&ctx.conn, &args) {
+        match self.identify(&ctx.conn.facts, &args) {
             Ok((caller, label)) => {
                 ctx.caller = Some(caller);
                 ctx.label = label;
@@ -478,7 +480,7 @@ mod tests {
     /// The stage of a host with no agent and no app, that reads its client as a user's.
     fn identity() -> Identity {
         let peers = Arc::new(Recording::default());
-        Identity::new(peers, Arc::new(NoAgents), Box::new(Vec::new), None)
+        Identity::new(peers, Arc::new(NoAgents), Arc::new(Vec::new), None)
     }
 
     /// A port that reads every client as a user's, and keeps what it was asked: the accept's
@@ -496,6 +498,7 @@ mod tests {
 
     fn ctx(op: OpName, args: Value) -> RequestCtx {
         let mut ctx = RequestCtx::new(ConnInfo::test());
+        ctx.conn.facts = user_facts();
         ctx.begin(Vec::new());
         ctx.op = Some(op);
         ctx.req = Some(nika_kernel::proto::Request::new(1, op.as_str(), args));
@@ -538,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn pos_the_port_is_asked_with_the_accept_facts_and_the_roots_of_that_moment() {
+    fn pos_arrive_asks_the_port_with_the_accept_facts_and_the_roots_of_that_moment() {
         let root = AgentRoot {
             id: AgentId::from_bytes([0x11; 8]),
             pid: 700,
@@ -550,20 +553,44 @@ mod tests {
         let identity = Identity::new(
             Arc::clone(&peers) as _,
             Arc::new(NoAgents),
-            Box::new(move || now.lock().unwrap().clone()),
+            Arc::new(move || now.lock().unwrap().clone()),
             None,
         );
         // An agent that starts after the stage was built is still asked about.
         started.lock().unwrap().push(root.clone());
-        let mut ctx = hello_as("cli");
-
-        identity.run(&mut ctx);
-
         let accepted = AcceptedView {
-            pid: ctx.conn.peer_pid,
-            at: ctx.conn.at,
+            pid: 900,
+            at: ProcStart(20),
+            start: Some(ProcStart(10)),
+            exe: None,
         };
+
+        let facts = identity.arrive(&accepted);
+
+        assert_eq!(facts, user_facts());
         assert_eq!(*peers.0.lock().unwrap(), [(accepted, vec![root])]);
+    }
+
+    #[test]
+    fn pos_hello_decides_with_the_facts_of_the_accept_and_reads_none_again() {
+        let peers = Arc::new(Recording::default());
+        let identity = Identity::new(
+            Arc::clone(&peers) as _,
+            Arc::new(NoAgents),
+            Arc::new(Vec::new),
+            None,
+        );
+        let mut ctx = hello_as("cli");
+        // Facts that differ from what the port would answer: a client that is gone.
+        ctx.conn.facts = PeerFacts::unread(900, ProcStart(20));
+
+        let got = identity.run(&mut ctx);
+
+        assert_eq!(
+            got,
+            StageResult::RejectAndClose(refusal(ErrorCode::Forbidden))
+        );
+        assert_eq!(*peers.0.lock().unwrap(), []);
     }
 
     #[test]

@@ -10,5 +10,6 @@ pub(crate) mod log;
 pub(crate) mod optable;
 pub(crate) mod pipeline;
 pub(crate) mod server;
+mod slots;
 pub(crate) mod stages;
 pub(crate) mod throttle;

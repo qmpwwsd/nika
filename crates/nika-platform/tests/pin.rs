@@ -22,7 +22,7 @@ use std::process::Stdio;
 
 #[cfg(unix)]
 use nika_platform::procinfo::{PinnedPeer, executable};
-use nika_platform::procinfo::{ProcError, own_exe_realpath, start_time};
+use nika_platform::procinfo::{ProcError, clock_now, own_exe_realpath, start_time};
 use nika_platform::testing::TempDir;
 
 use rig::Reaper;
@@ -249,7 +249,7 @@ mod rig {
     /// The pin of the process at the other end of `conn`.
     #[cfg(unix)]
     pub(crate) fn pin(conn: &Conn) -> io::Result<PinnedPeer> {
-        PinnedPeer::of_unix_stream(conn)
+        PinnedPeer::of_unix_stream(conn, nika_platform::procinfo::clock_now())
     }
 
     #[cfg(windows)]
@@ -355,7 +355,7 @@ mod rig {
     /// The pin of the process at the other end of `conn`.
     #[cfg(windows)]
     pub(crate) fn pin(conn: &Conn) -> io::Result<PinnedPeer> {
-        PinnedPeer::of_pipe(conn.as_handle())
+        PinnedPeer::of_pipe(conn.as_handle(), nika_platform::procinfo::clock_now())
     }
 
     /// A program path as a row shows it: its file name, or the error.
@@ -495,6 +495,56 @@ fn pos_the_pin_of_a_connection_from_this_process_names_this_process() {
     assert_eq!(pin.executable(), Ok(own_exe_realpath().unwrap()));
 }
 
+/// The app started normally: the program verified for its connection is the app's. The test
+/// config's `app_exe` is this test binary.
+#[test]
+fn pos_the_app_started_normally_is_the_verified_app() {
+    let dir = TempDir::new().unwrap();
+    let mut server = rig::Server::new(dir.path());
+    let _client = rig::connect(server.address());
+    let conn = server.accept();
+    let accepted = clock_now();
+
+    let pin = rig::pin(&conn).unwrap();
+
+    assert_eq!(
+        pin.verified_program(accepted),
+        Some(own_exe_realpath().unwrap())
+    );
+}
+
+/// A peer that started after the accept cannot be the one that connected. The parent's start
+/// stands for an accept that came before this process existed.
+#[cfg(unix)]
+#[test]
+fn neg_a_program_started_after_the_accept_is_not_verified() {
+    let dir = TempDir::new().unwrap();
+    let mut server = rig::Server::new(dir.path());
+    let _client = rig::connect(server.address());
+    let conn = server.accept();
+    let (_, before_this_process) =
+        nika_platform::procinfo::parent_and_start(std::os::unix::process::parent_id()).unwrap();
+
+    let pin = rig::pin(&conn).unwrap();
+
+    assert_eq!(pin.verified_program(before_this_process), None);
+}
+
+/// A process that connects and then execs the app is not the verified app, although a lookup by
+/// its id names the app. Linux has no exec marker (owner R-29, the S17 residual).
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "R-29: Linux has no exec marker, connect-then-exec is in the S17 residual"
+)]
+fn neg_connect_then_exec_the_app_is_not_the_verified_app() {
+    let found = connect_then_exec(true);
+
+    assert_eq!(found.by_pid, Ok(found.app.clone()), "a lookup by id");
+    assert_ne!(found.verified, Some(found.app));
+}
+
 /// A peer that connected and then exited: the pin names a process that is gone, whether the exit
 /// is not yet reaped (a zombie) or reaped.
 #[cfg(unix)]
@@ -577,6 +627,10 @@ struct Exec {
     by_pid: Result<PathBuf, ProcError>,
     /// Whether the pin has a start.
     start: bool,
+    /// The program the second image is, as a real path.
+    app: PathBuf,
+    /// The program the pin verifies after the exec.
+    verified: Option<PathBuf>,
 }
 
 /// A child connects, then execs a copy of this test binary under another name as the helper
@@ -639,6 +693,8 @@ fn connect_then_exec(pin_first: bool) -> Exec {
         after: pin.executable(),
         by_pid: executable(child_pid),
         start: pin.start().is_some(),
+        app: fs::canonicalize(&second).unwrap(),
+        verified: pin.verified_program(clock_now()),
     };
     rig::write_marker(&stop, "stop");
     drop(child);
@@ -754,6 +810,8 @@ fn spike_handle_handed_to_a_child_then_exit() {
     );
     assert_eq!(before, Ok(own_exe_realpath().unwrap()));
     assert_eq!(after, Err(ProcError::Gone));
+    // neg_connect_then_exec_the_app_is_not_the_verified_app, the Windows form.
+    assert_eq!(pin.verified_program(clock_now()), None);
     assert!(
         !said.starts_with(&format!("pid:{}\n", pin.pid())),
         "another process holds the pipe: {said}"

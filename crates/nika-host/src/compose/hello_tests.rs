@@ -117,9 +117,11 @@ impl Connection {
         let identity = Identity::new(
             Arc::clone(&peers) as _,
             Arc::new(agents),
-            Box::new(Vec::new),
+            Arc::new(Vec::new),
             Some(PathBuf::from(APP)),
         );
+        // As the server does at the accept: the facts are read before any frame.
+        let info = accepted_by(&identity);
         Self {
             pipeline: pipeline(
                 &table,
@@ -130,7 +132,7 @@ impl Connection {
             ),
             table,
             peers,
-            ctx: RequestCtx::new(ConnInfo::test()),
+            ctx: RequestCtx::new(info),
             last_id: 0,
         }
     }
@@ -179,6 +181,18 @@ impl Connection {
             err,
         }
     }
+}
+
+/// A connection whose facts `identity` read at its accept.
+fn accepted_by(identity: &Identity) -> ConnInfo {
+    let mut info = ConnInfo::test();
+    info.facts = identity.arrive(&AcceptedView {
+        pid: info.facts.pid,
+        at: info.facts.accepted_at,
+        start: None,
+        exe: None,
+    });
+    info
 }
 
 fn hello_args(client: &str) -> Value {
@@ -299,13 +313,14 @@ fn neg_a_second_hello_reads_no_facts_again() {
 }
 
 #[test]
-fn neg_a_remote_client_is_refused_before_any_fact_is_read() {
+fn neg_a_remote_client_is_refused_and_its_hello_reads_no_fact() {
     let mut conn = Connection::new(vec![user_facts()]);
 
     let outcome = conn.hello("remote");
 
     assert_eq!(outcome, conn.refusing(ErrorCode::Unsupported));
-    assert_eq!(conn.peers.asked(), 0);
+    // The one read is the accept's.
+    assert_eq!(conn.peers.asked(), 1);
 }
 
 #[test]
@@ -370,6 +385,7 @@ fn hello_to_the_hosts_identity(sessions: &Arc<Sessions>, token: &str) -> Pipelin
     };
     let service = Arc::new(HostService::new(info, Arc::clone(sessions), PROTO));
     let table = Arc::new(host::register(OpTable::new(), &service));
+    let info = accepted_by(&identity);
     let pipeline = pipeline(
         &table,
         sessions,
@@ -377,7 +393,7 @@ fn hello_to_the_hosts_identity(sessions: &Arc<Sessions>, token: &str) -> Pipelin
         identity,
         limiter_over(Arc::new(SystemClock)),
     );
-    let mut ctx = RequestCtx::new(ConnInfo::test());
+    let mut ctx = RequestCtx::new(info);
     let request = Request::new(1, OpName::Hello.as_str(), hello_with_token(token));
     ctx.begin(to_vec(&request).unwrap());
     pipeline.run(&mut ctx, &table)

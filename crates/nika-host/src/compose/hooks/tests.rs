@@ -497,8 +497,8 @@ fn connect_as_app(endpoint: &Endpoint) -> HostClient<Conn> {
 /// the client's process: the facts are those of a live root process that runs `app_exe`. The test's
 /// client is in the host's own process, which on Windows is inside the host's job, and the real
 /// check refuses such a client (a real app is another program). The real check of the app is
-/// tested apart: `pos_the_process_that_runs_the_app_is_an_app_peer` and the tests of the CLI that
-/// run the host as a program of its own.
+/// tested apart: `pos_the_client_of_a_real_accept_that_runs_the_app_is_an_app_peer` and the tests
+/// of the CLI that run the host as a program of its own.
 fn app_identity(
     _peers: &Arc<OsPeerIdentity>,
     _sessions: &Arc<Sessions>,
@@ -516,7 +516,7 @@ fn app_identity(
     Identity::new(
         Arc::new(FakePeerIdentity::sequence(vec![facts])),
         Arc::new(NoAgents),
-        Box::new(Vec::new),
+        Arc::new(Vec::new),
         app_exe,
     )
 }

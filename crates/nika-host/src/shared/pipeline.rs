@@ -8,36 +8,31 @@
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::ids::{AgentName, ProjectKey};
 use nika_kernel::ops::OpName;
-use nika_kernel::proc::ProcStart;
 use nika_kernel::proto::{Answer, Request};
-#[cfg(windows)]
-use nika_platform::procinfo::ProcessHandle;
+use nika_platform::procinfo::PinnedPeer;
 
-use crate::shared::caller::Caller;
+use crate::shared::caller::{Caller, PeerFacts};
 use crate::shared::limiter::CallerKey;
 use crate::shared::optable::OpTable;
 
 /// What the pipeline knows about the connection a request came in on.
 pub(crate) struct ConnInfo {
-    /// The process id of the client.
-    pub(crate) peer_pid: u32,
-    /// When the connection was accepted, on the clock of the process start times.
-    pub(crate) at: ProcStart,
-    /// The client's process, held open for as long as the connection is: while it is, Windows
-    /// gives the client's id to no other process. Nothing reads it.
-    #[cfg(windows)]
-    pub(crate) _process: ProcessHandle,
+    /// What the host read about the client's process at the accept. `hello` decides who the
+    /// connection is with these, and nothing is read again.
+    pub(crate) facts: PeerFacts,
+    /// The client's process, pinned at the accept and held for as long as the connection is
+    /// (while it is, Windows gives the client's id to no other process). `None` only in a test.
+    pub(crate) _pin: Option<PinnedPeer>,
 }
 
 #[cfg(test)]
 impl ConnInfo {
-    /// A connection of the test's own process, accepted now.
+    /// A connection of the test's own process, accepted now, with nothing read of it.
     pub(crate) fn test() -> Self {
+        let at = nika_platform::procinfo::clock_now();
         Self {
-            peer_pid: std::process::id(),
-            at: nika_platform::procinfo::clock_now(),
-            #[cfg(windows)]
-            _process: ProcessHandle::open(std::process::id()).unwrap(),
+            facts: PeerFacts::unread(std::process::id(), at),
+            _pin: None,
         }
     }
 }

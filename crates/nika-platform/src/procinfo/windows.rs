@@ -47,13 +47,29 @@ fn filetime_to_u64(time: FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
-/// A handle to a process that is still running, closed when dropped.
-///
-/// The right to wait on the handle is what shows that the process has exited: the handle of an
-/// exited process is signalled.
+/// Whether the process `handle` is for still runs. `handle` needs the right to wait: the handle
+/// of an exited process stays valid and is signalled.
 #[allow(
     unsafe_code,
-    reason = "OpenProcess and WaitForSingleObject take and return plain values and a handle"
+    reason = "WaitForSingleObject takes a handle and a time and returns a plain value"
+)]
+pub(super) fn running(handle: HANDLE) -> Result<(), ProcError> {
+    // SAFETY: the handle is valid, was opened with the right to wait, and a wait of 0 ms only
+    // asks whether it is signalled.
+    let waited = unsafe { WaitForSingleObject(handle, 0) };
+    if waited == WAIT_OBJECT_0 {
+        Err(ProcError::Gone)
+    } else if waited == WAIT_TIMEOUT {
+        Ok(())
+    } else {
+        Err(ProcError::Unreadable)
+    }
+}
+
+/// A handle to a process that is still running, closed when dropped.
+#[allow(
+    unsafe_code,
+    reason = "OpenProcess takes plain values and returns a handle"
 )]
 fn open_running(pid: u32) -> Result<Owned<HANDLE>, ProcError> {
     // SAFETY: `OpenProcess` takes plain values and returns a new handle or an error.
@@ -67,16 +83,8 @@ fn open_running(pid: u32) -> Result<Owned<HANDLE>, ProcError> {
     .map_err(|e| error_of(&e))?;
     // SAFETY: the handle is new and owned only here; `Owned` closes it on every path out.
     let handle = unsafe { Owned::new(handle) };
-    // SAFETY: the handle is valid, was opened with the right to wait, and a wait of 0 ms only
-    // asks whether it is signalled.
-    let waited = unsafe { WaitForSingleObject(*handle, 0) };
-    if waited == WAIT_OBJECT_0 {
-        Err(ProcError::Gone)
-    } else if waited == WAIT_TIMEOUT {
-        Ok(handle)
-    } else {
-        Err(ProcError::Unreadable)
-    }
+    running(*handle)?;
+    Ok(handle)
 }
 
 /// When the process `handle` is for was created. `handle` needs the query right.
@@ -183,6 +191,25 @@ impl ProcessHandle {
         // SAFETY: `OpenProcess` takes plain values and returns a new handle or an error.
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
             .map_err(|e| error_of(&e))?;
+        Ok(Self(own(handle)))
+    }
+
+    /// Like [`ProcessHandle::open`], with the right to wait on the handle too, which shows
+    /// whether the process still runs.
+    #[allow(
+        unsafe_code,
+        reason = "OpenProcess takes plain values and returns a handle"
+    )]
+    pub(crate) fn open_waitable(pid: u32) -> Result<Self, ProcError> {
+        // SAFETY: `OpenProcess` takes plain values and returns a new handle or an error.
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                false,
+                pid,
+            )
+        }
+        .map_err(|e| error_of(&e))?;
         Ok(Self(own(handle)))
     }
 

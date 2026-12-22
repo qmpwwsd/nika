@@ -49,7 +49,8 @@ pub struct PinnedPeer(sys::Pin);
 
 impl PinnedPeer {
     /// Pins the process at the other end of the accepted connection `stream`, right after
-    /// the accept.
+    /// the accept. `accepted` is the moment of the accept, on the clock of
+    /// [`clock_now`](super::clock_now).
     ///
     /// # Errors
     ///
@@ -57,20 +58,27 @@ impl PinnedPeer {
     /// it gives names no process, or (Linux without `SO_PEERPIDFD`) names a process that started
     /// after the accept.
     #[cfg(unix)]
-    pub fn of_unix_stream(stream: &UnixStream) -> io::Result<Self> {
-        sys::Pin::of_unix_stream(stream).map(Self)
+    pub fn of_unix_stream(stream: &UnixStream, accepted: ProcStart) -> io::Result<Self> {
+        sys::Pin::of_unix_stream(stream, accepted).map(Self)
     }
 
     /// Pins the client process of the pipe instance `pipe`, right after the accept: opens a
-    /// handle to it and keeps it.
+    /// handle to it and keeps it. `accepted` is the moment of the accept, on the clock of
+    /// [`clock_now`](super::clock_now).
     ///
     /// # Errors
     ///
     /// The OS error when the client cannot be read from the pipe or opened, `InvalidData` when
-    /// the pipe names no process.
+    /// the pipe names no process or a process that started after the accept.
     #[cfg(windows)]
-    pub fn of_pipe(pipe: BorrowedHandle<'_>) -> io::Result<Self> {
-        sys::Pin::of_pipe(pipe).map(Self)
+    pub fn of_pipe(pipe: BorrowedHandle<'_>, accepted: ProcStart) -> io::Result<Self> {
+        sys::Pin::of_pipe(pipe, accepted).map(Self)
+    }
+
+    /// The handle to the pinned process, for the calls of the channel that take one.
+    #[cfg(windows)]
+    pub(crate) fn process(&self) -> &super::ProcessHandle {
+        self.0.process()
     }
 
     /// The process id of the pinned process, as the connection gave it at accept.
@@ -99,6 +107,24 @@ impl PinnedPeer {
     pub fn executable(&self) -> Result<PathBuf, ProcError> {
         self.0.executable()
     }
+
+    /// The program the peer of a connection accepted at `accepted` is known to run, for a check
+    /// against a program it must be. `None` when the process is gone, its program changed where
+    /// the OS tells it (macOS), or it has no start or one later than `accepted`: it cannot be
+    /// the process that connected.
+    #[must_use]
+    pub fn verified_program(&self, accepted: ProcStart) -> Option<PathBuf> {
+        self.start()
+            .filter(|start| not_started_after(*start, accepted))?;
+        self.executable().ok()
+    }
+}
+
+/// Whether a process that started at `start` can be the one that connected at `accepted`: it
+/// started at or before the accept, never after. A start within the same clock tick of the accept
+/// passes.
+fn not_started_after(start: ProcStart, accepted: ProcStart) -> bool {
+    start <= accepted
 }
 
 /// What a failed process lookup is as an error of a pin's constructor.
@@ -118,7 +144,19 @@ fn io_error_of(e: ProcError) -> io::Error {
 mod tests {
     use std::io;
 
-    use super::{ProcError, io_error_of};
+    use super::{ProcError, ProcStart, io_error_of, not_started_after};
+
+    #[test]
+    fn pos_a_process_that_started_before_or_at_the_accept_may_be_the_peer() {
+        assert!(not_started_after(ProcStart(100), ProcStart(101)));
+        assert!(not_started_after(ProcStart(101), ProcStart(101)));
+    }
+
+    #[test]
+    fn neg_a_process_that_started_after_the_accept_is_not_the_peer() {
+        assert!(!not_started_after(ProcStart(102), ProcStart(101)));
+        assert!(!not_started_after(ProcStart(u64::MAX), ProcStart(0)));
+    }
 
     #[test]
     fn pos_a_gone_process_is_not_found() {

@@ -8,19 +8,28 @@
 //! given to another process before the old one is reaped.
 //!
 //! The kernel has no exec marker: a program that connects and then execs shows its new program
-//! (owner R-29, part of the S17 residual). The start check is a pure function, tested on every
-//! OS; the calls are built only for Linux.
+//! (owner R-29, part of the S17 residual). The choice between the two pidfds is a plain
+//! function, tested on every Unix; the calls are built only for Linux.
 
-use crate::procinfo::ProcStart;
+#[cfg(unix)]
+use std::io;
 
 #[cfg(target_os = "linux")]
 pub(super) use self::os::Pin;
 
-/// Whether a process that started at `start` can be the one that connected at `accepted`: it
-/// started at or before the accept, never after. A start within the same clock tick of the accept
-/// passes.
-pub(super) fn not_started_after(start: ProcStart, accepted: ProcStart) -> bool {
-    start <= accepted
+/// The pidfd to pin with, and whether it still needs the start check: the one `SO_PEERPIDFD`
+/// gave (`option`), or, only when the kernel has no such option (before 6.5, `ENOPROTOOPT`), the
+/// one `open` gives by process id. Every other error of the option stays an error.
+#[cfg(unix)]
+pub(super) fn pidfd_or_open<H>(
+    option: io::Result<H>,
+    open: impl FnOnce() -> io::Result<H>,
+) -> io::Result<(H, bool)> {
+    match option {
+        Ok(pidfd) => Ok((pidfd, false)),
+        Err(e) if e.raw_os_error() == Some(libc::ENOPROTOOPT) => Ok((open()?, true)),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -32,8 +41,9 @@ mod os {
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
 
-    use super::not_started_after;
-    use crate::procinfo::{ProcError, ProcStart, clock_now, error_of_io, start_time};
+    use super::super::not_started_after;
+    use super::pidfd_or_open;
+    use crate::procinfo::{ProcError, ProcStart, error_of_io, start_time};
 
     /// The process id of the peer of the connected socket `fd`, from `SO_PEERCRED`. A pid that
     /// is not a positive number names no process (0 for a peer in another pid namespace).
@@ -99,11 +109,16 @@ mod os {
         if rc != 0 {
             return Err(io::Error::last_os_error());
         }
-        if usize::try_from(len).ok() != Some(want) || pidfd < 0 {
+        if pidfd < 0 {
             return Err(io::Error::from(io::ErrorKind::InvalidData));
         }
+        // Owned before any further check, so no failed check leaks it.
         // SAFETY: the call succeeded and returned a new descriptor that nothing else owns.
-        Ok(unsafe { OwnedFd::from_raw_fd(pidfd) })
+        let pidfd = unsafe { OwnedFd::from_raw_fd(pidfd) };
+        if usize::try_from(len).ok() != Some(want) {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
+        Ok(pidfd)
     }
 
     /// A pidfd of the process `pid`, from `pidfd_open`.
@@ -131,16 +146,10 @@ mod os {
     }
 
     impl Pin {
-        pub(crate) fn of_unix_stream(stream: &UnixStream) -> io::Result<Self> {
-            let accepted = clock_now();
+        pub(crate) fn of_unix_stream(stream: &UnixStream, accepted: ProcStart) -> io::Result<Self> {
             let socket = stream.as_raw_fd();
             let pid = peer_pid(socket)?;
-            let (pidfd, checked_by_start) = match peer_pidfd(socket) {
-                Ok(pidfd) => (pidfd, false),
-                // A kernel before 6.5 has no such option.
-                Err(e) if e.raw_os_error() == Some(libc::ENOPROTOOPT) => (pidfd_open(pid)?, true),
-                Err(e) => return Err(e),
-            };
+            let (pidfd, checked_by_start) = pidfd_or_open(peer_pidfd(socket), || pidfd_open(pid))?;
             let mut pin = Self {
                 pid,
                 pidfd,
@@ -199,20 +208,39 @@ mod os {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
-    use super::not_started_after;
-    use crate::procinfo::ProcStart;
+    use std::io;
 
-    #[test]
-    fn pos_a_process_that_started_before_or_at_the_accept_may_be_the_peer() {
-        assert!(not_started_after(ProcStart(100), ProcStart(101)));
-        assert!(not_started_after(ProcStart(101), ProcStart(101)));
+    use super::pidfd_or_open;
+
+    fn os_error(code: i32) -> io::Result<u8> {
+        Err(io::Error::from_raw_os_error(code))
     }
 
     #[test]
-    fn neg_a_process_that_started_after_the_accept_is_not_the_peer() {
-        assert!(!not_started_after(ProcStart(102), ProcStart(101)));
-        assert!(!not_started_after(ProcStart(u64::MAX), ProcStart(0)));
+    fn pos_a_kernel_without_so_peerpidfd_takes_pidfd_open_and_asks_for_the_start_check() {
+        let got = pidfd_or_open(os_error(libc::ENOPROTOOPT), || Ok(7)).unwrap();
+        assert_eq!(got, (7, true));
+    }
+
+    #[test]
+    fn pos_the_pidfd_of_the_socket_needs_no_start_check() {
+        let got = pidfd_or_open(Ok(3), || panic!("pidfd_open was called")).unwrap();
+        assert_eq!(got, (3, false));
+    }
+
+    #[test]
+    fn neg_any_other_error_of_so_peerpidfd_takes_no_fallback() {
+        for code in [libc::EPERM, libc::ESRCH, libc::EINVAL] {
+            let got = pidfd_or_open(os_error(code), || panic!("pidfd_open was called"));
+            assert_eq!(got.unwrap_err().raw_os_error(), Some(code));
+        }
+    }
+
+    #[test]
+    fn neg_a_failed_pidfd_open_fails_the_fallback() {
+        let got = pidfd_or_open(os_error(libc::ENOPROTOOPT), || os_error(libc::ESRCH));
+        assert_eq!(got.unwrap_err().raw_os_error(), Some(libc::ESRCH));
     }
 }

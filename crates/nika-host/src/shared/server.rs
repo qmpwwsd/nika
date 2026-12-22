@@ -14,14 +14,13 @@
 //! that is not the app's. A client with no slot is told `conflict` `limit`, and one for which
 //! there is not even a thread is closed unread.
 //!
-//! A connection counts against its agent only after an accepted `hello`: a client that sends
-//! none, or one that is not accepted, holds an ordinary slot that no agent's count includes. The
-//! fix, identity at accept, is E1.4's (owner decision R-27).
+//! Each client is read once, when it is accepted ([`Arrival`]), and counted then, before a frame
+//! of it is read: a connection from an agent's process tree counts against that agent whether or
+//! not it ever says `hello` (owner decision R-27). `hello` decides with the same facts.
 
-use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io::{self, Read};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -35,10 +34,11 @@ use nika_platform::user::Owner;
 use serde_json::{Value, from_slice, json};
 
 use crate::DEFAULT_CONN_IDLE;
-use crate::shared::caller::Caller;
+use crate::shared::caller::{AcceptedView, Caller, ChainResult, PeerFacts};
 use crate::shared::limiter::CallerKey;
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::{ConnInfo, Pipeline, PipelineOutcome, RequestCtx, refusal};
+use crate::shared::slots::{Admission, AgentSlot, Slot, Slots};
 
 /// How long the accept loop waits after a failure that is not about one client, so a fault that
 /// lasts (no descriptors left) does not make it spin.
@@ -57,9 +57,9 @@ const REFUSAL_WAIT: Duration = Duration::from_secs(2);
 /// Tasks 7 and 8). So the count is back to `max_threads` once the refusal's read deadline and its
 /// write end, and no new refusal starts until there is room under `max_threads` again.
 ///
-/// `per_agent` counts a connection only after its accepted `hello`: a client that sends none, or
-/// one that is not accepted, holds an ordinary slot uncounted. Identity at accept, which closes
-/// this, is E1.4's (owner decision R-27).
+/// `per_agent` counts a connection at its accept, by the agent's process tree it comes from,
+/// whether or not it ever sends a `hello`. Beyond it an agent holds at most one refusing thread,
+/// for at most `refusal_wait`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ServerLimits {
     /// Connection threads at once: a client that would need one more is closed unread, unless it
@@ -88,168 +88,6 @@ impl Default for ServerLimits {
     }
 }
 
-/// How the slots of the host are held at the moment.
-#[derive(Default)]
-struct Held {
-    /// The app's slots that are taken.
-    reserved: u32,
-    /// The other slots that are taken.
-    ordinary: u32,
-    /// Threads that are telling a client that it gets no slot.
-    refusing: u32,
-    /// How many connections each agent has, its hooks' among them.
-    agents: HashMap<AgentId, u32>,
-}
-
-/// Counts who holds what, and says what a new connection gets.
-struct Slots {
-    limits: ServerLimits,
-    held: Mutex<Held>,
-}
-
-/// What a new connection gets.
-enum Admission {
-    /// It is served, and holds the slot while it is open.
-    Serve(Slot),
-    /// There is no slot for it: it is told so, by a thread that holds `slot` meanwhile.
-    Refuse { slot: Slot, running: u32, max: u32 },
-    /// There is no thread for it: it is closed unread.
-    Full,
-}
-
-/// Which count a [`Slot`] is part of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Reserved,
-    Ordinary,
-    Refusing,
-}
-
-/// One connection's place, given back when it is dropped.
-struct Slot {
-    slots: Arc<Slots>,
-    kind: Kind,
-}
-
-/// One connection's place in its agent's count, given back when it is dropped.
-struct AgentSlot {
-    slots: Arc<Slots>,
-    agent: AgentId,
-}
-
-impl Slots {
-    fn new(limits: ServerLimits) -> Arc<Self> {
-        Arc::new(Self {
-            limits,
-            held: Mutex::new(Held::default()),
-        })
-    }
-
-    /// The place of a new connection. `is_app` is asked on every accept that is not already full,
-    /// that is, unless every thread is taken and the app's slots are held too: then the client is
-    /// closed unread, whoever it is.
-    ///
-    /// The app takes one of its own slots first, also when threads that refuse others have filled
-    /// the limit, and an ordinary one when both are taken. Anyone else takes an ordinary one.
-    /// With none left the client is refused, and telling it that takes a thread of its own.
-    fn admit(self: &Arc<Self>, is_app: impl FnOnce() -> bool) -> Admission {
-        // Read the client's program outside the lock. It is read on every accept that is not
-        // already full: only a host with every thread and the app's slots taken closes the client
-        // without reading it.
-        {
-            let held = self.lock();
-            if self.busy(&held) && held.reserved >= self.limits.app_reserved {
-                return Admission::Full;
-            }
-        }
-        let app = is_app();
-        let mut held = self.lock();
-        let ordinary_max = self
-            .limits
-            .max_threads
-            .saturating_sub(self.limits.app_reserved);
-        let kind = if app && held.reserved < self.limits.app_reserved {
-            Kind::Reserved
-        } else if self.busy(&held) {
-            return Admission::Full;
-        } else if held.ordinary < ordinary_max {
-            Kind::Ordinary
-        } else {
-            Kind::Refusing
-        };
-        *held.count(kind) += 1;
-        let slot = Slot {
-            slots: Arc::clone(self),
-            kind,
-        };
-        if kind == Kind::Refusing {
-            let running = held.ordinary;
-            Admission::Refuse {
-                slot,
-                running,
-                max: ordinary_max,
-            }
-        } else {
-            Admission::Serve(slot)
-        }
-    }
-
-    /// Whether every thread is taken.
-    fn busy(&self, held: &Held) -> bool {
-        held.reserved + held.ordinary + held.refusing >= self.limits.max_threads
-    }
-
-    /// A place for one more connection of `agent`; `None` when it has as many as it may.
-    fn claim_agent(self: &Arc<Self>, agent: &AgentId) -> Option<AgentSlot> {
-        let mut held = self.lock();
-        let count = held.agents.get(agent).copied().unwrap_or(0);
-        if count >= self.limits.per_agent {
-            return None;
-        }
-        held.agents.insert(agent.clone(), count + 1);
-        Some(AgentSlot {
-            slots: Arc::clone(self),
-            agent: agent.clone(),
-        })
-    }
-
-    /// The counts. A thread that panicked while it held them leaves them as they were.
-    fn lock(&self) -> MutexGuard<'_, Held> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-impl Held {
-    /// The count that a slot of `kind` is part of.
-    fn count(&mut self, kind: Kind) -> &mut u32 {
-        match kind {
-            Kind::Reserved => &mut self.reserved,
-            Kind::Ordinary => &mut self.ordinary,
-            Kind::Refusing => &mut self.refusing,
-        }
-    }
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        let mut held = self.slots.lock();
-        let count = held.count(self.kind);
-        *count = count.saturating_sub(1);
-    }
-}
-
-impl Drop for AgentSlot {
-    fn drop(&mut self) {
-        let mut held = self.slots.lock();
-        if let Some(count) = held.agents.get_mut(&self.agent) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                held.agents.remove(&self.agent);
-            }
-        }
-    }
-}
-
 /// What a connection did to the number of open ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Connection {
@@ -265,9 +103,13 @@ pub(crate) type ConnectionWatch = Arc<dyn Fn(Connection) + Send + Sync>;
 /// Told that the host has to stop.
 pub(crate) type StopHook = Arc<dyn Fn() + Send + Sync>;
 
-/// Whether the client of the process with this id runs the desktop app: what gives it a reserved
-/// slot. It does not make it the app: `hello` decides who a connection is.
-pub(crate) type AppCheck = Arc<dyn Fn(u32) -> bool + Send + Sync>;
+/// Whether the client of these facts runs the desktop app: what gives it a reserved slot. It does
+/// not make it the app: `hello` decides who a connection is, from the same facts.
+pub(crate) type AppCheck = Arc<dyn Fn(&PeerFacts) -> bool + Send + Sync>;
+
+/// Reads what is known of a client that was just accepted. `hello` decides who the connection is
+/// with these facts.
+pub(crate) type Arrival = Arc<dyn Fn(&AcceptedView) -> PeerFacts + Send + Sync>;
 
 /// What the server refused, for the host's log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -308,6 +150,7 @@ pub(crate) struct Server {
     stop: StopHook,
     slots: Arc<Slots>,
     is_app: AppCheck,
+    arrival: Arrival,
     refusals: RefusalSink,
 }
 
@@ -323,6 +166,7 @@ impl Server {
             stop: Arc::new(|| {}),
             slots: Slots::new(ServerLimits::default()),
             is_app: Arc::new(|_| false),
+            arrival: Arc::new(|accepted| PeerFacts::unread(accepted.pid, accepted.at)),
             refusals: Arc::new(|_| {}),
         }
     }
@@ -342,6 +186,13 @@ impl Server {
     /// Gives the app's slots to the clients that `is_app` says run the app.
     pub(crate) fn app_peers(mut self, is_app: AppCheck) -> Self {
         self.is_app = is_app;
+        self
+    }
+
+    /// Reads each client it accepts with `arrival`. Without it nothing is read, and no `hello`
+    /// is accepted.
+    pub(crate) fn arriving(mut self, arrival: Arrival) -> Self {
+        self.arrival = arrival;
         self
     }
 
@@ -377,45 +228,99 @@ impl Server {
         }
     }
 
-    /// Gives `accepted` a thread when there is one for it: to serve it, or to tell it that it
-    /// has no slot. With none it is dropped here, unread.
+    /// Reads who `accepted` is, counts it, and gives it a thread when there is one for it: to
+    /// serve it, or to tell it that it has no slot. With none it is dropped here, unread.
+    ///
+    /// This is the one place where a connection is counted, before any frame of it is read: an
+    /// agent's process tree (its hooks among them) takes a place in that agent's count, and never
+    /// one of the app's slots. A host with every thread and the app's slots taken reads nothing of
+    /// the client.
+    ///
+    /// The client is read on the accept loop, before it has a thread. The reading is a bounded
+    /// walk up its process tree and no read from the connection, so a client that sends nothing
+    /// or dies does not hold the loop.
     fn admit(&self, accepted: Accepted) {
-        let pid = accepted.peer.pid;
-        match self.slots.admit(|| (self.is_app)(pid)) {
-            Admission::Serve(slot) => self.serve_one(accepted, slot),
+        let mut facts = None;
+        let admission = self.slots.admit(|| {
+            let read = (self.arrival)(&AcceptedView {
+                pid: accepted.peer.pid,
+                at: accepted.at,
+                start: accepted.pin.start(),
+                exe: accepted.pin.verified_program(accepted.at),
+            });
+            let app = (self.is_app)(&read) && agent_of(&read).is_none();
+            facts = Some(read);
+            app
+        });
+        // Not read only by a host that is full, which does not use them.
+        let facts = facts.unwrap_or_else(|| PeerFacts::unread(accepted.peer.pid, accepted.at));
+        let agent = agent_of(&facts).cloned();
+        match admission {
+            Admission::Serve(slot) => {
+                let Some(agent) = agent else {
+                    return self.serve_one(accepted, facts, slot, None);
+                };
+                let Some(place) = self.slots.claim_agent(&agent) else {
+                    let max = self.slots.limits.per_agent;
+                    let err = too_many_connections(max, max);
+                    return self.turn_away(accepted, slot, Some(&agent), err);
+                };
+                self.serve_one(accepted, facts, slot, Some(place));
+            }
             Admission::Refuse { slot, running, max } => {
-                (self.refusals)(LIMIT_REFUSED);
                 let err = too_many_connections(running, max);
-                let wait = self.slots.limits.refusal_wait;
-                let mut conn = accepted.conn;
-                self.on_thread(move || {
-                    refuse(&mut conn, err, wait);
-                    drop(slot);
-                    drop(conn);
-                });
+                self.turn_away(accepted, slot, agent.as_ref(), err);
             }
             // No thread for it either: the limit is what refuses it, with no answer to give.
             Admission::Full => (self.refusals)(LIMIT_REFUSED),
         }
     }
 
-    /// Serves `accepted`, which holds `slot`, on a thread of its own.
-    fn serve_one(&self, accepted: Accepted, slot: Slot) {
+    /// Answers `accepted` with `err` on a thread that holds `slot`. An `agent` gets one such
+    /// thread at a time: its further connections are closed unread.
+    fn turn_away(&self, accepted: Accepted, slot: Slot, agent: Option<&AgentId>, err: ErrorBody) {
+        (self.refusals)(LIMIT_REFUSED);
+        let turnaway = match agent {
+            Some(agent) => match self.slots.claim_turnaway(agent) {
+                Some(turnaway) => Some(turnaway),
+                None => return,
+            },
+            None => None,
+        };
+        let wait = self.slots.limits.refusal_wait;
+        let mut conn = accepted.conn;
+        self.on_thread(move || {
+            refuse(&mut conn, err, wait);
+            drop(turnaway);
+            drop(slot);
+            drop(conn);
+        });
+    }
+
+    /// Serves `accepted`, which holds `slot` and, for an agent's, `place`, on a thread of its own.
+    fn serve_one(
+        &self,
+        accepted: Accepted,
+        facts: PeerFacts,
+        slot: Slot,
+        place: Option<AgentSlot>,
+    ) {
         let info = ConnInfo {
-            peer_pid: accepted.peer.pid,
-            at: accepted.at,
-            #[cfg(windows)]
-            _process: accepted.process,
+            facts,
+            _pin: Some(accepted.pin),
         };
         let mut conn = accepted.conn;
         let pipeline = Arc::clone(&self.pipeline);
         let table = Arc::clone(&self.table);
         let stop = Arc::clone(&self.stop);
-        let slots = Arc::clone(&self.slots);
+        let idle_close = self.slots.limits.idle_close;
         let refusals = Arc::clone(&self.refusals);
         self.on_thread(move || {
-            connection(&mut conn, info, &pipeline, &table, &stop, &refusals, &slots);
-            // The slot is given back before the client can see the end.
+            connection(
+                &mut conn, info, &pipeline, &table, &stop, &refusals, idle_close,
+            );
+            // The places are given back before the client can see the end.
+            drop(place);
             drop(slot);
             drop(conn);
         });
@@ -461,7 +366,7 @@ impl Drop for Open {
 /// waits longer than the idle limit is such an error.
 ///
 /// `refusals` is told of each refusal before the client can see its answer: an answer of
-/// `forbidden`, a `hello` of another protocol, and a connection that is over its agent's limit.
+/// `forbidden` and a `hello` of another protocol.
 fn connection(
     conn: &mut Conn,
     info: ConnInfo,
@@ -469,33 +374,26 @@ fn connection(
     table: &OpTable,
     stop: &StopHook,
     refusals: &RefusalSink,
-    slots: &Arc<Slots>,
+    idle_close: Duration,
 ) {
     // Every connection may be closed for being quiet until a `hello` makes it the app's. One
     // whose timeout cannot be set is not served.
-    if conn
-        .set_read_timeout(Some(slots.limits.idle_close))
-        .is_err()
-    {
+    if conn.set_read_timeout(Some(idle_close)).is_err() {
         return;
     }
     let mut ctx = RequestCtx::new(info);
-    // This connection's place in its agent's count.
-    let mut agent_slot = None;
     while let Ok(frame) = read_frame(conn) {
         ctx.begin(frame);
         let (mut answer, mut keep_open) = match pipeline.run(&mut ctx, table) {
             PipelineOutcome::Answer(answer) => (answer, true),
             PipelineOutcome::AnswerAndClose(answer) => (answer, false),
         };
-        if ctx.op == Some(OpName::Hello) && matches!(answer, Answer::Ok { .. }) {
-            match welcome(conn, ctx.key.as_ref(), slots) {
-                Ok(slot) => agent_slot = slot,
-                Err(err) => {
-                    answer = Answer::Err { id: ctx.id, err };
-                    keep_open = false;
-                }
-            }
+        if ctx.op == Some(OpName::Hello)
+            && matches!(answer, Answer::Ok { .. })
+            && let Err(err) = welcome(conn, ctx.key.as_ref())
+        {
+            answer = Answer::Err { id: ctx.id, err };
+            keep_open = false;
         }
         if let Some(refused) = refusal_of(&ctx, &answer, !keep_open) {
             refusals(refused);
@@ -512,14 +410,11 @@ fn connection(
             break;
         }
     }
-    drop(agent_slot);
 }
 
 /// The refusal that the log is told of when the connection of `ctx` is about to get `answer`, and
 /// `closes` says whether it ends after it: a request answered `forbidden`, whatever stage said
-/// so, a `hello` of another protocol (the stage that refuses it closes the connection) and a
-/// `hello` that is accepted but has no place left in its agent's count (which `welcome` turns
-/// into the same `conflict` `limit` that a client with no slot gets).
+/// so, and a `hello` of another protocol (the stage that refuses it closes the connection).
 ///
 /// The caller is the one the connection has, or `none` when it has none: a `hello` that is refused
 /// leaves the connection without one.
@@ -535,34 +430,32 @@ fn refusal_of(ctx: &RequestCtx, answer: &Answer, closes: bool) -> Option<Refused
         (ErrorCode::Unsupported, Some(PROTO_REASON)) if closes => Some(Refused::Connection {
             reason: PROTO_REASON,
         }),
-        (ErrorCode::Conflict, Some(reason)) if closes && reason == LIMIT_REASON => {
-            Some(LIMIT_REFUSED)
-        }
         _ => None,
     }
 }
 
 /// What an accepted `hello` changes for its connection, which the limits count for `key`: the
-/// app's may stay quiet as long as it likes, and an agent's takes a place in that agent's count.
-/// An error is what to answer instead of the welcome, and then the connection ends. With no key
-/// the pipeline is broken, and the connection is refused (fail closed).
-fn welcome(
-    conn: &Conn,
-    key: Option<&CallerKey>,
-    slots: &Arc<Slots>,
-) -> Result<Option<AgentSlot>, ErrorBody> {
+/// app's may stay quiet as long as it likes. An error is what to answer instead of the welcome,
+/// and then the connection ends. With no key the pipeline is broken, and the connection is
+/// refused (fail closed).
+fn welcome(conn: &Conn, key: Option<&CallerKey>) -> Result<(), ErrorBody> {
     match key {
-        Some(CallerKey::App) => match conn.set_read_timeout(None) {
-            Ok(()) => Ok(None),
-            Err(_) => Err(refusal(ErrorCode::Internal)),
-        },
-        Some(CallerKey::Agent(agent) | CallerKey::Hook(agent)) => {
-            let max = slots.limits.per_agent;
-            let slot = slots.claim_agent(agent);
-            slot.map(Some).ok_or_else(|| too_many_connections(max, max))
+        Some(CallerKey::App) => conn
+            .set_read_timeout(None)
+            .map_err(|_| refusal(ErrorCode::Internal)),
+        Some(CallerKey::Agent(_) | CallerKey::Hook(_) | CallerKey::User | CallerKey::Outside) => {
+            Ok(())
         }
-        Some(CallerKey::User | CallerKey::Outside) => Ok(None),
         None => Err(refusal(ErrorCode::Internal)),
+    }
+}
+
+/// The agent in whose process tree the walk at the accept found the client: its own connections
+/// and its hooks' count together.
+fn agent_of(facts: &PeerFacts) -> Option<&AgentId> {
+    match &facts.chain {
+        ChainResult::Agent(id) => Some(id),
+        ChainResult::Root | ChainResult::Unresolved => None,
     }
 }
 
@@ -663,17 +556,22 @@ mod tests {
     fn neg_an_accepted_hello_with_no_caller_key_is_refused_as_internal() {
         let temp = TempDir::new().unwrap();
         let (_listener, conn) = a_connection(&temp);
-        let got = welcome(&conn, None, &slots()).map(drop);
-        assert_eq!(got, Err(refusal(ErrorCode::Internal)));
+        assert_eq!(welcome(&conn, None), Err(refusal(ErrorCode::Internal)));
     }
 
     #[test]
-    fn pos_a_user_and_an_outside_caller_are_welcomed_without_an_agent_place() {
+    fn pos_every_caller_but_one_with_no_key_is_welcomed() {
         let temp = TempDir::new().unwrap();
         let (_listener, conn) = a_connection(&temp);
-        for key in [CallerKey::User, CallerKey::Outside] {
-            let got = welcome(&conn, Some(&key), &slots());
-            assert!(matches!(got, Ok(None)));
+        let agent = AgentId::from_bytes([1; 8]);
+        for key in [
+            CallerKey::App,
+            CallerKey::User,
+            CallerKey::Outside,
+            CallerKey::Agent(agent.clone()),
+            CallerKey::Hook(agent),
+        ] {
+            assert_eq!(welcome(&conn, Some(&key)), Ok(()), "{key:?}");
         }
     }
 
@@ -689,127 +587,6 @@ mod tests {
             id: 1,
             err: refusal(ErrorCode::Conflict),
         }
-    }
-
-    /// The slots of a host with the standard limits.
-    fn slots() -> Arc<Slots> {
-        Slots::new(ServerLimits::default())
-    }
-
-    /// Admits `n` connections, all of them the app's or none, and gives the slots of those that
-    /// are served.
-    fn served(slots: &Arc<Slots>, n: u32, app: bool) -> Vec<Slot> {
-        (0..n)
-            .filter_map(|_| match slots.admit(|| app) {
-                Admission::Serve(slot) => Some(slot),
-                Admission::Refuse { .. } | Admission::Full => None,
-            })
-            .collect()
-    }
-
-    fn refused_with(slots: &Arc<Slots>, app: bool) -> Option<(u32, u32)> {
-        match slots.admit(|| app) {
-            Admission::Refuse { running, max, .. } => Some((running, max)),
-            Admission::Serve(_) | Admission::Full => None,
-        }
-    }
-
-    fn is_full(slots: &Arc<Slots>, app: bool) -> bool {
-        matches!(slots.admit(|| app), Admission::Full)
-    }
-
-    fn agent(byte: u8) -> AgentId {
-        AgentId::from_bytes([byte; 8])
-    }
-
-    #[test]
-    fn neg_a_client_that_is_not_the_app_cannot_take_more_than_30_slots() {
-        let slots = slots();
-        let ordinary = served(&slots, 40, false);
-        assert_eq!(ordinary.len(), 30);
-        assert_eq!(refused_with(&slots, false), Some((30, 30)));
-    }
-
-    #[test]
-    fn pos_the_app_has_two_slots_of_its_own_and_may_use_others() {
-        let slots = slots();
-        let ordinary = served(&slots, 30, false);
-        let app = served(&slots, 3, true);
-        assert_eq!((ordinary.len(), app.len()), (30, 2));
-        drop(ordinary);
-        assert_eq!(served(&slots, 40, true).len(), 30, "beyond its own two");
-    }
-
-    #[test]
-    fn neg_the_33rd_connection_gets_no_thread_and_is_not_asked_who_it_is() {
-        let slots = slots();
-        let _ordinary = served(&slots, 30, false);
-        let _app = served(&slots, 2, true);
-        assert!(is_full(&slots, false));
-        assert!(matches!(
-            slots.admit(|| panic!("asked for a full host")),
-            Admission::Full
-        ));
-    }
-
-    #[test]
-    fn neg_a_thread_that_refuses_is_one_of_the_32() {
-        let slots = slots();
-        let _ordinary = served(&slots, 30, false);
-        let first = slots.admit(|| false);
-        let second = slots.admit(|| false);
-        assert!(matches!(first, Admission::Refuse { .. }));
-        assert!(matches!(second, Admission::Refuse { .. }));
-        assert!(is_full(&slots, false));
-        drop(first);
-        assert_eq!(refused_with(&slots, false), Some((30, 30)));
-    }
-
-    #[test]
-    fn pos_the_app_takes_its_slots_while_refusals_fill_the_32() {
-        let slots = slots();
-        let _ordinary = served(&slots, 30, false);
-        let first = slots.admit(|| false);
-        let _second = slots.admit(|| false);
-        let app = served(&slots, 3, true);
-        assert_eq!(app.len(), 2, "its own two, and never a third: 34 threads");
-        assert!(is_full(&slots, true));
-        drop(first);
-        assert!(is_full(&slots, false), "no new refusal above 32");
-    }
-
-    #[test]
-    fn pos_a_dropped_slot_is_free_again() {
-        let slots = slots();
-        let mut ordinary = served(&slots, 30, false);
-        assert_eq!(served(&slots, 1, false).len(), 0);
-        drop(ordinary.pop());
-        assert_eq!(served(&slots, 1, false).len(), 1);
-    }
-
-    #[test]
-    fn neg_an_agent_gets_two_connections_and_no_third() {
-        let slots = slots();
-        let first = slots.claim_agent(&agent(1));
-        let second = slots.claim_agent(&agent(1));
-        assert!(first.is_some() && second.is_some());
-        assert!(slots.claim_agent(&agent(1)).is_none());
-        assert!(slots.claim_agent(&agent(2)).is_some(), "another agent");
-        drop(first);
-        assert!(slots.claim_agent(&agent(1)).is_some(), "after one closed");
-    }
-
-    #[test]
-    fn pos_an_agent_with_no_connection_left_is_not_counted() {
-        let slots = slots();
-        let counted = |slots: &Slots| {
-            let held = slots.held.lock().unwrap_or_else(PoisonError::into_inner);
-            held.agents.clone()
-        };
-        let slot = slots.claim_agent(&agent(1));
-        assert_eq!(counted(&slots), HashMap::from([(agent(1), 1)]));
-        drop(slot);
-        assert_eq!(counted(&slots), HashMap::new());
     }
 
     #[test]
