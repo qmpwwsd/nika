@@ -2,8 +2,8 @@
 
 Date 2026-12-22 · Status accepted for what is built (the owner approved the 1.0 design on 2026-12-12 and chose on
 2026-12-22 how network folders, the saved agent limit and an unusable config file are treated); the rule wording at the
-end is a proposal that the owner decides · Spec `docs/superpowers/specs/2026-12-12-nika-1.0-design.md`, sections 3.11,
-4.2 and 4.3 · Threat rows: `docs/security-1.0.md`, "Files and config".
+end was accepted on 2026-12-23 · Spec `docs/superpowers/specs/2026-12-12-nika-1.0-design.md`, sections 3.11, 4.2 and
+4.3 · Threat rows: `docs/security-1.0.md`, "Files and config".
 
 This ADR describes the file layer and the config store of the 1.0 host at the end of epic E2. It does not change the
 0.x server.
@@ -250,10 +250,10 @@ Starting an agent.
 |---|---|
 | RES-29 | `agent.spawn` judges the folder before the start, not at it. A process of the same user that swaps a link in at that moment makes the agent start in the folder the link leads to. A folder that goes away in the last moment makes it start in the user's home folder, with no error, because the terminal library falls back to it (on Windows, with no usable `USERPROFILE`, it starts in the host's working folder). A project is its path: another folder that is moved to the listed path is taken as the project. |
 
-## Proposed rule wording
+## Rule wording
 
-For the owner to decide. This ADR changes no file in `rules/`. The 0.x text of each rule stays in force for the 0.x
-code; each block below would be added to its rule.
+Accepted by the owner on 2026-12-23 and added to `rules/project-rules.md`. The 0.x text of each rule stays in force for
+the 0.x code; each block below stands after it, in the same rule.
 
 **Rule 4, addition.**
 
