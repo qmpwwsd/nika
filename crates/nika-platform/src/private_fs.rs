@@ -154,7 +154,7 @@ fn write_via_temp(
         bytes,
         next_suffix,
         |_| Ok(()),
-        |temp| {
+        |temp, _| {
             sys::replace(temp, &dir.join(name))?;
             sys::sync_dir(dir_handle)?;
             Ok(())
@@ -164,20 +164,20 @@ fn write_via_temp(
 
 /// The one temp-file writer of the crate: creates the temp file of `name` in `dir`, lets
 /// `prepare` set it up through its open handle, writes and flushes `bytes`, closes it and hands
-/// its path to `publish`, which renames it into place. The temp file is removed on every failure
-/// after it was created.
+/// its path and its identity (`None` when that cannot be read) to `publish`, which renames it
+/// into place. The temp file is removed on every failure after it was created.
 pub(crate) fn write_temp_then(
     dir: &Path,
     name: &str,
     bytes: &[u8],
     next_suffix: impl FnMut() -> io::Result<u64>,
     prepare: impl FnOnce(&File) -> io::Result<()>,
-    publish: impl FnOnce(&Path) -> Result<(), FsError>,
+    publish: impl FnOnce(&Path, Option<FileId>) -> Result<(), FsError>,
 ) -> Result<(), FsError> {
     let (temp, file) = create_temp_file(dir, name, next_suffix)?;
     let written = fill(file, bytes, prepare)
         .map_err(FsError::from)
-        .and_then(|()| publish(&temp));
+        .and_then(|id| publish(&temp, id));
     if written.is_err() {
         // Best effort: the write already failed, and a leftover temp name is harmless.
         let _ = std::fs::remove_file(&temp);
@@ -185,15 +185,18 @@ pub(crate) fn write_temp_then(
     written
 }
 
-/// Prepares, writes and flushes `file`, and closes it.
+/// Prepares, writes and flushes `file`, reads its identity and closes it.
 fn fill(
     mut file: File,
     bytes: &[u8],
     prepare: impl FnOnce(&File) -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<Option<FileId>> {
     prepare(&file)?;
     file.write_all(bytes)?;
-    file.sync_all()
+    file.sync_all()?;
+    // Only now: on FAT and exFAT an empty file has a placeholder number that changes with the
+    // first bytes.
+    Ok(identity_of_file(&file).ok())
 }
 
 /// The name of the temp file of `name` that carries `suffix`.

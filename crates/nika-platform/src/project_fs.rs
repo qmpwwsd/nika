@@ -69,7 +69,7 @@ impl ProjectRoot {
     ///
     /// [`FsError::Link`], [`FsError::NotADir`], [`FsError::ForeignOwner`],
     /// [`FsError::LooseMode`], [`FsError::BadName`] (Windows: a path that would be read as
-    /// another), or [`FsError::Io`] (a missing folder is `Io(NotFound)`).
+    /// another, or that is not Unicode), or [`FsError::Io`] (a missing folder is `Io(NotFound)`).
     pub fn open(root: &Path, owner: &Owner) -> Result<Self, FsError> {
         // Before the path is touched: Windows contacts the host of a network path and offers
         // it the user's login. Windows reads only Unicode paths; Unix refuses nothing here.
@@ -145,11 +145,9 @@ impl ProjectRoot {
             name,
             bytes,
             private_fs::random_suffix,
-            |file| {
-                written = private_fs::identity_of_file(file).ok();
-                sys::set_mode(file, mode)
-            },
-            |temp| {
+            |file| sys::set_mode(file, mode),
+            |temp, identity| {
+                written = identity;
                 sys::rename(temp, &target)?;
                 // Kept for later: the check below runs whether or not the flush worked.
                 flushed = sys::sync_folder(&dir);
