@@ -456,14 +456,19 @@ impl From<Untrusted> for BinRefused {
     }
 }
 
-/// What a refusal of the private folder `folder` means: a folder that is not the user's own or
-/// not a folder is untrusted, anything else is an error of the OS.
+/// What a refusal of the private folder `folder` means: a folder that is not the user's own, is
+/// open to others, is outside where it should be or is not a folder is untrusted, anything else
+/// is an error.
 #[cfg(unix)]
 fn refusal_of(error: FsError, folder: &Path) -> BinRefused {
     match error {
-        FsError::Link | FsError::ForeignOwner | FsError::NotADir | FsError::NotRegular => {
-            BinRefused::Untrusted(folder.to_path_buf())
-        }
+        FsError::Link
+        | FsError::ForeignOwner
+        | FsError::NotADir
+        | FsError::NotRegular
+        | FsError::LooseMode
+        | FsError::Escaped => BinRefused::Untrusted(folder.to_path_buf()),
+        FsError::BadName => BinRefused::Io(io::ErrorKind::InvalidInput),
         FsError::Io(kind) => BinRefused::Io(kind),
         FsError::TooLarge | FsError::Exists => BinRefused::Io(io::ErrorKind::Other),
     }

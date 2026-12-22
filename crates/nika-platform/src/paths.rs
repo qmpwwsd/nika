@@ -9,11 +9,14 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use nika_kernel::ids::ProjectKey;
 
-use crate::sha::sha256_hex;
+use crate::fsrules::{NameRules, key_text, without_verbatim_prefix};
+use crate::sha::{sha256, sha256_hex};
 
 /// The most bytes a Unix socket path may have. Linux allows 107 and macOS 103 before the NUL, so
 /// 100 is safe on both.
@@ -219,19 +222,48 @@ pub fn pipe_base_name(sid: &str) -> String {
     format!(r"\\.\pipe\nika-{}", digest_prefix(sid))
 }
 
+/// The key made of `text`: the first 16 hex digits of its sha256.
+#[must_use]
+pub fn project_key_of_text(text: &str) -> ProjectKey {
+    let [
+        first,
+        second,
+        third,
+        fourth,
+        fifth,
+        sixth,
+        seventh,
+        eighth,
+        ..,
+    ] = sha256(text.as_bytes());
+    ProjectKey::from_digest([first, second, third, fourth, fifth, sixth, seventh, eighth])
+}
+
 /// The key of the project whose real path is `realpath`: the first 16 hex digits of the sha256 of
-/// the path's text.
-///
-/// The key of a Windows path is provisional until E2 decides how case and separators fold.
+/// the path's [`key_text`] on this OS. Windows folds the case and the verbatim prefix; Unix takes
+/// the text as it is.
 ///
 /// # Errors
 ///
 /// Returns [`PathsError::NotUtf8`] when the path is not valid UTF-8.
 pub fn project_key_for(realpath: &Path) -> Result<ProjectKey, PathsError> {
     let text = realpath.to_str().ok_or(PathsError::NotUtf8)?;
-    // Cannot fail: 16 lowercase hex digits always pass the key check. The kernel type has no
-    // maker that skips the check, and `PathsError` has no variant for it.
-    ProjectKey::parse(&digest_prefix(text)).map_err(|_| PathsError::NotUtf8)
+    Ok(project_key_of_text(&key_text(text, NameRules::HOST)))
+}
+
+/// The real path of `path`: every link resolved, the case as on disk, and on Windows without the
+/// verbatim prefix.
+///
+/// # Errors
+///
+/// The OS's error when the path cannot be resolved (a missing path is `NotFound`).
+pub fn real_path(path: &Path) -> io::Result<PathBuf> {
+    let real = fs::canonicalize(path)?;
+    // A path that is not UTF-8 cannot be rewritten as text and stays as the OS gave it.
+    Ok(match real.to_str() {
+        Some(text) => PathBuf::from(without_verbatim_prefix(text, NameRules::HOST)),
+        None => real,
+    })
 }
 
 /// The first [`KEY_HEX_DIGITS`] hex digits of the sha256 of `text`.
@@ -326,6 +358,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use crate::testing::TempDir;
 
     /// A closure over a map: the only environment the path logic sees in a test.
     fn env(pairs: &[(&str, &Path)]) -> impl Fn(&str) -> Option<OsString> + use<> {
@@ -747,6 +780,46 @@ mod tests {
             PathBuf::from(OsString::from_wide(&[0x2f, 0xd800, 0x2f]))
         };
         assert!(matches!(project_key_for(&path), Err(PathsError::NotUtf8)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pos_project_key_for_keeps_the_case_on_unix() {
+        assert_eq!(
+            project_key_for(Path::new("/work/Demo")).unwrap().as_str(),
+            "b31eeb685b5e1ae5"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pos_project_key_for_folds_the_spellings_of_one_windows_path() {
+        for text in [r"C:\Work\Demo", r"c:\work\demo", r"\\?\C:\Work\Demo"] {
+            assert_eq!(
+                project_key_for(Path::new(text)).unwrap().as_str(),
+                "28657313b6abe2e2",
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn pos_real_path_is_the_canonical_path_with_the_case_kept() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("Demo");
+        std::fs::create_dir(&dir).unwrap();
+        let real = real_path(&dir).unwrap();
+        assert_eq!(real.file_name(), Some("Demo".as_ref()));
+        assert!(!real.to_str().unwrap().starts_with(r"\\?\"), "{real:?}");
+        #[cfg(unix)]
+        assert_eq!(real, std::fs::canonicalize(&dir).unwrap());
+    }
+
+    #[test]
+    fn neg_real_path_of_a_missing_path_is_an_error() {
+        let tmp = TempDir::new().unwrap();
+        let error = real_path(&tmp.path().join("gone")).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     }
 
     #[test]

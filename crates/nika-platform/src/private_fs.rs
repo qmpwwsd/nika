@@ -47,6 +47,12 @@ pub enum FsError {
     TooLarge,
     /// Every name tried for a new temp file was taken.
     Exists,
+    /// A name or a path that came from data is not one nika writes or reads.
+    BadName,
+    /// A folder other users can write to.
+    LooseMode,
+    /// A written file did not stay below the project's root.
+    Escaped,
     /// Any other error of the OS.
     Io(io::ErrorKind),
 }
@@ -60,6 +66,9 @@ impl fmt::Display for FsError {
             Self::NotRegular => f.write_str("the path is not a regular file with one link"),
             Self::TooLarge => f.write_str("the file is larger than allowed"),
             Self::Exists => f.write_str("every name tried for a temp file is taken"),
+            Self::BadName => f.write_str("bad name"),
+            Self::LooseMode => f.write_str("folder open to other users"),
+            Self::Escaped => f.write_str("path left the project"),
             Self::Io(kind) => write!(f, "file system error: {kind}"),
         }
     }

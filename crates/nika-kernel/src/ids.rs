@@ -1,7 +1,7 @@
 //! The ids and secrets of the wire, each checked once where it enters.
 //!
 //! Each type holds a string that passed its check. [`parse`](AgentName::parse) and the makers
-//! (`from_bytes`, `from_random`) are the only ways in, and deserializing runs `parse`, so a value
+//! (`from_bytes`, `from_random`, `from_digest`) are the only ways in, and deserializing runs `parse`, so a value
 //! of one of these types is valid wherever it travels. The checks are byte checks written by hand
 //! and match the 0.x rules of `src/ids.js` and `src/spawn.js`. A refusal names the id and the
 //! rule, never the refused text, so a bad token cannot reach a log through its error.
@@ -270,6 +270,14 @@ fn is_hex16(text: &str) -> bool {
     is_lower_hex_of(text, 16)
 }
 
+impl ProjectKey {
+    /// Writes `first`, the first 8 bytes of the digest of a project's path, as 16 hex digits.
+    #[must_use]
+    pub fn from_digest(first: [u8; 8]) -> Self {
+        Self(hex(&first))
+    }
+}
+
 impl AgentId {
     /// Writes `bytes`, drawn from the OS random source by the caller, as 16 hex digits.
     #[must_use]
@@ -394,6 +402,13 @@ mod tests {
     fn pos_project_key() {
         assert!(ProjectKey::parse("111b1182b4b056ca").is_ok());
         assert!(ProjectKey::parse("zzzzzzzzzzzzzzzz").is_ok());
+    }
+
+    #[test]
+    fn pos_project_key_from_digest_is_its_hex_and_parses() {
+        let key = ProjectKey::from_digest([0x11, 0x1b, 0x11, 0x82, 0xb4, 0xb0, 0x56, 0xca]);
+        assert_eq!(key.as_str(), "111b1182b4b056ca");
+        assert_eq!(ProjectKey::parse("111b1182b4b056ca"), Ok(key));
     }
 
     #[test]

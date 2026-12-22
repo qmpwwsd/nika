@@ -4,14 +4,33 @@
 //! the test gives, and a refusal by the real check is shown once.
 
 use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
+use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
+use nika_platform::private_fs::FsError;
 use nika_platform::trust::Untrusted;
 
+#[cfg(unix)]
+use super::refusal_of;
 use super::{BaseListEnv, PathedEnv, Platform, agent_env, agent_env_on, exe_folder_paths};
 use crate::features::agents::domain::{AgentEnv, AgentEnvBuilder, BinRefused, EnvRefused};
 
 const ACCOUNT: &str = "agent-user";
+
+#[cfg(unix)]
+#[test]
+fn neg_loose_or_escaped_bin_folder_is_untrusted() {
+    let folder = Path::new("/w");
+    let untrusted = BinRefused::Untrusted(PathBuf::from("/w"));
+    assert_eq!(refusal_of(FsError::LooseMode, folder), untrusted);
+    assert_eq!(refusal_of(FsError::Escaped, folder), untrusted);
+    assert_eq!(
+        refusal_of(FsError::BadName, folder),
+        BinRefused::Io(io::ErrorKind::InvalidInput)
+    );
+}
 
 fn pairs(list: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
     list.iter()

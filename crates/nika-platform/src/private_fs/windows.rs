@@ -31,6 +31,7 @@ use ::windows::Win32::Storage::FileSystem::{
 use ::windows::core::PCWSTR;
 
 use super::{FileId, FsError};
+use crate::fsrules::owner_verdict;
 use crate::user::{Owner, win};
 
 /// Creates `path` and every missing parent.
@@ -100,16 +101,22 @@ pub(super) fn check_file_owner(file: &File, owner: &Owner) -> Result<(), FsError
         return Err(FsError::ForeignOwner);
     };
     let have = owner_sid_of(file)?;
-    if have == *want || owns_for(want, &have)? {
+    // The token is read only as far as the answer needs it, so a file `want` owns passes even
+    // when the token cannot be read.
+    if have == *want {
+        return Ok(());
+    }
+    let process_user = win::token_user_sid()?;
+    let default_owner = if *want == process_user {
+        win::token_default_owner_sid()?
+    } else {
+        String::new()
+    };
+    if owner_verdict(&have, want, &process_user, &default_owner) {
         Ok(())
     } else {
         Err(FsError::ForeignOwner)
     }
-}
-
-/// `want` is the user of this process and `have` is the owner this process gives new objects.
-fn owns_for(want: &str, have: &str) -> io::Result<bool> {
-    Ok(win::token_user_sid()? == want && win::token_default_owner_sid()? == have)
 }
 
 #[allow(

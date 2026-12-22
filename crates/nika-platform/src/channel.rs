@@ -107,7 +107,12 @@ impl From<FsError> for ChannelError {
         match e {
             FsError::Io(kind) => Self::Io(kind),
             // A path that turned into a link or another kind under the caller's feet.
-            FsError::Link | FsError::NotRegular | FsError::NotADir => Self::NotASocketPath,
+            FsError::Link
+            | FsError::NotRegular
+            | FsError::NotADir
+            | FsError::LooseMode
+            | FsError::Escaped => Self::NotASocketPath,
+            FsError::BadName => Self::Io(io::ErrorKind::InvalidInput),
             FsError::ForeignOwner | FsError::TooLarge | FsError::Exists => {
                 Self::Io(io::ErrorKind::Other)
             }
