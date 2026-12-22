@@ -28,7 +28,8 @@ use self::windows as sys;
 #[cfg(windows)]
 pub(crate) use self::windows::{user_only_acl, with_sid};
 
-/// The open of a file or folder itself and the facts of its handle, which the safe reads share.
+/// The open of a file or folder itself and the facts of its handle, which the project writes
+/// share.
 #[cfg(windows)]
 pub(crate) use self::windows::{handle_info, is_dir, is_link, open_handle};
 
@@ -282,9 +283,9 @@ pub(crate) fn check_uid(uid: u32, owner: &Owner) -> Result<(), FsError> {
     sys::check_owner(uid, owner)
 }
 
-/// Opens the file at `path` for reading without following a link or blocking on a FIFO: a regular
-/// file of `owner`, and its size. Windows checks more before and after its open, so it has its own.
-#[cfg(unix)]
+/// Opens the file at `path` for reading without following a link or blocking on a FIFO: a file of
+/// `owner` that is no link and no folder (on Unix a regular file), and its size. The safe reads
+/// add their own checks around it.
 pub(crate) fn open_for_read(path: &Path, owner: &Owner) -> Result<(File, u64), FsError> {
     sys::open_for_read(path, owner)
 }
