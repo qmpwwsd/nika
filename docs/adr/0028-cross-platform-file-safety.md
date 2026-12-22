@@ -95,7 +95,7 @@ A path that goes into an agent's environment, arguments or settings must not be 
 | D-7 | Version 2 keeps the 0.x key names and shapes, and adds `version` and `terminal`. A 0.x nika that reads it drops those two with a warning. |
 | D-8 | A config file nika cannot use is loaded as defaults with a warning and is never replaced. 0.x replaced a garbage file at its next write; 1.0 does not. |
 | D-9 | A `version` other than 2 is such a file, so an older nika never overwrites a newer one's file. |
-| D-10 | A migration that drops a setting gives one notice for the life of the host process. One that could not carry a setting over also gives a second notice, and its warnings come with every `settings.get` until a later migration in the same process, whose own warnings take their place. A migration at host start writes one log line. |
+| D-10 | A migration that drops a setting gives one notice for the life of the host process. One that could not carry a setting over also gives a second notice, and its warnings come with every `settings.get` and `projects.list` until a later migration in the same process, whose own warnings take their place. `nika projects list` prints them. A migration at host start writes one log line. |
 | D-11 | The per-project settings operations answer a project's own values only. The value in effect (project over global) is computed by the part that uses it. |
 
 ### Config files and their states
@@ -121,6 +121,10 @@ as `invalid`, with nothing written, when it holds more than 32 entries or a bad 
 not an object with a `kinds` list or of another version lists the built-in kinds only, with a warning; a save over it
 answers `unavailable` and it is never replaced.
 
+A save of `config.json` or `kinds.json` is not reported as failed once it is on disk: when only the sync of the folder
+fails after the rename, the file is read again, holds the new content, and the write counts as done (after a power loss
+the old content can be back).
+
 The templates folder lists at most 50 names, in byte order, of regular single-link files of the user with a valid name.
 A folder that is missing, linked or unreadable lists none.
 
@@ -133,12 +137,14 @@ The user's one host, once it holds that place, reads `config.json` once at start
 2. Version 2 is written over the file. Settings that no longer exist (`fit`, `panePlacement`) are left out. A saved
    agent limit is kept.
 3. If the copy or the rewrite fails, the file stays as it was, writes are refused, and the process tries no 0.x file
-   again. A file the user then fixes or removes is judged as what it is. One exception: when the sync of the folder
-   fails after the rename, the file is already version 2 and the copy exists.
+   again. A file the user then fixes or removes is judged as what it is. In the rewrite, when only the sync of the
+   folder fails after the rename, the file is read again, holds the new content, and the write counts as done (after a
+   power loss the old content can be back).
 
-What a migration could not carry over is told as warnings by every later load of the process, so `settings.get` shows
-it each time, with a second notice. This lasts until a later migration in the same process, whose own warnings take
-their place; when that one loses nothing, the warnings and the second notice are gone.
+What a migration could not carry over is told as warnings by every later load of the process, so `settings.get` and
+`projects.list` say it each time, with a second notice, and `nika projects list` prints it. This lasts until a later
+migration in the same process, whose own warnings take their place; when that one loses nothing, the warnings and the
+second notice are gone.
 
 A 0.x file that appears later (a 0.x nika saved it) is migrated at the next read, in the running host, with its own
 copy. That migration writes no log line.
@@ -154,6 +160,8 @@ copy. That migration writes no log line.
   (RES-29).
 - At start the host judges both of its top folders before it makes anything. On Windows a network path or a `.` or `..`
   part stops the start with a message that names the four variables.
+- nika sets its two top folders to mode 0700 on macOS and Linux, also when the user had made one stricter (0500);
+  0.x changed no mode.
 
 ## Alternatives
 
@@ -228,12 +236,13 @@ The trusted chain.
 |---|---|
 | RES-21 | A hand-edited invalid value or unknown key is warned about on load and dropped from disk by the next write that changes something. |
 | RES-22 | There is no lock between processes: a hand edit between nika's read and its rename is lost, and the last save wins. |
-| RES-23 | A 0.x nika beside 1.0 writes the file without `version` and `terminal`, so 1.0 migrates it again (one more copy; `terminal` is back to its defaults). |
+| RES-23 | A 0.x nika beside 1.0 writes the file without `version` and `terminal`, so 1.0 migrates it again (one more copy; `terminal` is back to its defaults). The migration takes `fit` and `panePlacement` out of the file both versions share, so a 0.x nika beside 1.0 runs with `fit.mode` `auto` and `panePlacement` `beside`, whatever the user had chosen. |
 | RES-24 | A save by a 0.x nika between 1.0's read and its rewrite during a migration is lost, and it is not in the copy. |
 | RES-25 | The copies of 0.x files are never pruned: one per migration, and one per start while the rewrite keeps failing, at most 256 KiB each. |
 | RES-26 | The entry of a new backup or copy folder is not synced to disk. A killed process loses nothing; after a power loss there is no guarantee. |
 | RES-27 | A hand-made 0.x file with no `limits.maxAgents` gets the new default 5, not 3. |
 | RES-28 | `kinds.save` writes the whole file, so an entry the load dropped with a warning, an entry past the 32nd and an unknown top-level key are gone after the next save, with no copy. |
+| RES-30 | The warnings and notices of a migration live in the memory of the host that made it. When a command such as `nika spawn` or `nika projects add` started that host, and it ends (60 s with nothing to do) before `settings.get` or `projects.list` asked, nobody is told. The byte copy and one log line with the names of the removed settings and the count of the warnings stay. Epic E7 keeps the notice until the app has shown it. |
 
 Starting an agent.
 
