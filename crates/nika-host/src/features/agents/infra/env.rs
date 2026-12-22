@@ -11,6 +11,8 @@ use std::iter;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::sync::{Arc, Mutex, PoisonError};
 
 use nika_platform::paths::Paths;
 #[cfg(unix)]
@@ -25,6 +27,8 @@ use nika_platform::user::Owner;
 use crate::features::agents::domain::{
     AgentBin, AgentBinPaths, AgentEnv, AgentEnvBuilder, BinRefused, EnvRefused,
 };
+#[cfg(unix)]
+use crate::shared::log::LogEvent;
 
 /// The folder below the run folder that holds the link, and the link's name.
 #[cfg(unix)]
@@ -309,11 +313,14 @@ pub(crate) fn agent_env_on(
 #[cfg(unix)]
 type TrustCheck = fn(&Path, &Owner) -> Result<(), Untrusted>;
 
+/// Where the adapter says what it swept out of the folder (Unix: Windows has no folder of links).
+#[cfg(unix)]
+pub(crate) type BinLog = Arc<dyn Fn(LogEvent) + Send + Sync>;
+
 /// The adapter of [`AgentBin`] (S12). Unix: `<state>/run/bin/nika` is a link to the program of
-/// this host, in a folder of its own, and an agent gets that folder first in its `PATH`. The
-/// program and the folder must have a trusted chain, else no path is given and the spawn is
-/// refused. Windows: the program itself, where it is.
-#[derive(Debug)]
+/// this host, in a folder of its own that holds nothing else (T5-8, S5), and an agent gets that
+/// folder first in its `PATH`. The program and the folder must have a trusted chain, else no path
+/// is given and the spawn is refused. Windows: the program itself, where it is.
 pub(crate) struct RunBinNika {
     /// nika's folders: the folder of the link is below `run`.
     #[cfg(unix)]
@@ -327,6 +334,21 @@ pub(crate) struct RunBinNika {
     /// What decides whether a chain is trusted.
     #[cfg(unix)]
     trust: TrustCheck,
+    /// Held while the link is made and the folder is swept, so the sweep of one spawn never
+    /// removes the temporary link another is about to rename into place.
+    #[cfg(unix)]
+    one_at_a_time: Mutex<()>,
+    /// Told how much a sweep removed.
+    #[cfg(unix)]
+    log: BinLog,
+}
+
+impl std::fmt::Debug for RunBinNika {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunBinNika")
+            .field("own_exe", &self.own_exe)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RunBinNika {
@@ -339,6 +361,8 @@ impl RunBinNika {
                 own_exe,
                 owner,
                 trust: trusted_chain,
+                one_at_a_time: Mutex::new(()),
+                log: Arc::new(|_| {}),
             }
         }
         #[cfg(windows)]
@@ -347,6 +371,12 @@ impl RunBinNika {
             let _ = (paths, owner);
             Self { own_exe }
         }
+    }
+
+    /// The same adapter that tells `log` what a sweep of the folder removed.
+    #[cfg(unix)]
+    pub(crate) fn with_log(self, log: BinLog) -> Self {
+        Self { log, ..self }
     }
 
     /// The same adapter with another check of the chain, for tests.
@@ -373,7 +403,20 @@ impl RunBinNika {
         // The folder is checked, not the link: the link's real path is the program's again.
         (self.trust)(&path_dir, &self.owner)?;
         let nika = path_dir.join(LINK_NAME);
+        // A poisoned lock guards nothing that a panic could have left half done: the folder is
+        // what is on disk.
+        let _one = self
+            .one_at_a_time
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         point_link_to(&nika, &own_exe)?;
+        let swept = sweep_strays(&path_dir)?;
+        if swept != Swept::default() {
+            (self.log)(LogEvent::RunBinSwept {
+                removed: swept.removed,
+                left: swept.left,
+            });
+        }
         Ok(AgentBinPaths { path_dir, nika })
     }
 }
@@ -424,6 +467,45 @@ fn refusal_of(error: FsError, folder: &Path) -> BinRefused {
         FsError::Io(kind) => BinRefused::Io(kind),
         FsError::TooLarge | FsError::Exists => BinRefused::Io(io::ErrorKind::Other),
     }
+}
+
+/// What a sweep of the folder did: the files and links it unlinked, and the entries of any other
+/// kind it left alone.
+#[cfg(unix)]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Swept {
+    removed: u32,
+    left: u32,
+}
+
+/// Unlinks everything in `folder` but the link, so the folder an agent's `PATH` starts with holds
+/// one entry (T5-8, S5). A file, a link or a temporary link a spawn that died left is unlinked,
+/// and a link is never followed (`DirEntry::file_type` does not). Anything else (a folder, a pipe,
+/// a socket) cannot stand in for a command by its name and may not be nika's to delete: it stays
+/// and is counted. A folder that cannot be read, or an entry that cannot be unlinked, refuses the
+/// spawn, since what stayed would sit first on the agent's `PATH`.
+#[cfg(unix)]
+fn sweep_strays(folder: &Path) -> Result<Swept, BinRefused> {
+    let io = |error: io::Error| BinRefused::Io(error.kind());
+    let mut swept = Swept::default();
+    for entry in fs::read_dir(folder).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        if entry.file_name() == OsStr::new(LINK_NAME) {
+            continue;
+        }
+        let kind = entry.file_type().map_err(io)?;
+        if kind.is_file() || kind.is_symlink() {
+            match fs::remove_file(entry.path()) {
+                Ok(()) => swept.removed = swept.removed.saturating_add(1),
+                // Gone already: nothing is left to shadow a command.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io(error)),
+            }
+        } else {
+            swept.left = swept.left.saturating_add(1);
+        }
+    }
+    Ok(swept)
 }
 
 /// Makes `link` a symbolic link to `target`: left as it is when it already points there, else a

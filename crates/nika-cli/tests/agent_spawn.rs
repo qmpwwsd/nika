@@ -328,6 +328,50 @@ fn pos_live_agent_keeps_the_host_up() -> TestResult {
 }
 
 #[test]
+fn pos_an_agent_that_exits_after_a_while_keeps_the_host_up_until_then_and_not_after() -> TestResult
+{
+    // The agent runs for 2.5 s, eight times the host's idle time: the host is up well past that
+    // idle time, and when the agent has gone, the host idles out by itself.
+    let mut world = World::start(SHORT_IDLE_MS)?;
+    world.spawn("worker", "fake exit-after 2500 ms")?;
+    let (_sandbox, _project, mut host) = world.disconnect();
+
+    thread::sleep(Duration::from_millis(SHORT_IDLE_MS * 4));
+    assert!(host.running()?, "the host left while its agent ran");
+
+    host.exits_cleanly()
+}
+
+#[test]
+fn pos_an_agent_that_exits_on_its_own_after_a_while_ends_with_code_0() -> TestResult {
+    let mut world = World::start(NEVER_IDLE_MS)?;
+
+    let reply = world.spawn("worker", "fake exit-after 1000 ms")?;
+
+    let id = text(&reply, "id")?;
+    // It runs first: the exit comes with the time the brief names, not with the start.
+    let rows = world.rows()?;
+    let running = rows.iter().find(|row| row.id.as_str() == id);
+    assert!(
+        running.is_some_and(|row| row.status != AgentStatus::Ended),
+        "{rows:?}"
+    );
+    // Asked slowly, at 20 a second, so the host's limit on a client's requests is not the thing
+    // that is tested.
+    let mut ended = None;
+    wait_until(DEADLINE, || {
+        thread::sleep(Duration::from_millis(50));
+        ended = world
+            .rows()?
+            .into_iter()
+            .find(|row| row.id.as_str() == id && row.status == AgentStatus::Ended);
+        Ok(ended.is_some())
+    })?;
+    assert_eq!(ended.map(|row| row.reason).as_deref(), Some("exit:0"));
+    Ok(())
+}
+
+#[test]
 fn pos_the_exit_of_the_only_agent_lets_the_host_idle_out() -> TestResult {
     let mut world = World::start(SHORT_IDLE_MS)?;
     let reply = world.spawn("worker", "fake exit-nonzero now")?;

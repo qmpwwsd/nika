@@ -48,7 +48,7 @@ fn host() -> Host {
     };
     sessions.insert(record).unwrap();
     let router = HookRouter::new(
-        Arc::clone(&sessions),
+        Arc::clone(&sessions) as _,
         Arc::new(ClaudeRuntime),
         clock,
         Arc::new(|_| {}),

@@ -13,9 +13,9 @@ pub(crate) use crate::shared::caller::Caller;
 pub(crate) use app::{Caps, Identity, Rate, Sessions, StartLog, StartPorts};
 #[cfg(test)]
 pub(crate) use domain::agent::AgentRecord;
-pub(crate) use domain::identity::NoAgents;
 #[cfg(test)]
-pub(crate) use domain::identity::{AgentLookup, ChainResult, PeerFacts};
+pub(crate) use domain::identity::{AcceptedView, AgentLookup, AgentRoot, ChainResult, PeerFacts};
+pub(crate) use domain::identity::{NoAgents, PeerIdentity};
 #[cfg(test)]
 pub(crate) use domain::runtime::LaunchPlan;
 pub(crate) use domain::runtime::{

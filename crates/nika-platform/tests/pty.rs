@@ -115,9 +115,10 @@ fn pty_child_hold() {
     hold_until(Path::new(&own[0]));
 }
 
-/// Tries to start a process outside its job (a job without `BREAKAWAY_OK` refuses), writes what
-/// came of it to the file named by its first argument, says it is ready and waits for the file
-/// named by its second.
+/// After 100 ms (the host puts a child in its job a moment after it has started, so before that
+/// the attempt below would not meet the job at all) tries to start a process outside its job (a
+/// job without `BREAKAWAY_OK` refuses), writes what came of it to the file named by its first
+/// argument, says it is ready and waits for the file named by its second.
 #[cfg(windows)]
 #[test]
 #[ignore = "helper process of the pty tests, started by them"]
@@ -126,6 +127,7 @@ fn pty_child_breakaway_hold() {
 
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     let own = own_args();
+    thread::sleep(Duration::from_millis(100));
     let attempt = std::process::Command::new(std::env::current_exe().unwrap())
         .arg("--list")
         .creation_flags(CREATE_BREAKAWAY_FROM_JOB)
@@ -159,6 +161,26 @@ fn pty_child_grandchild() {
     let own = own_args();
     thread::sleep(Duration::from_millis(100));
     let grandchild = holder(Path::new(&own[1]));
+    fs::write(&own[0], grandchild.id().to_string()).unwrap();
+    say(READY);
+    hold_until(Path::new(&own[1]));
+}
+
+/// After 100 ms starts a process that is detached from the terminal (it has no console, so ending
+/// the terminal does not end it: only its job can), writes its id to the file named by its first
+/// argument, says it is ready and waits for the file named by its second.
+#[cfg(windows)]
+#[test]
+#[ignore = "helper process of the pty tests, started by them"]
+#[allow(
+    clippy::zombie_processes,
+    reason = "the grandchild must outlive this process: the test looks for it in the job"
+)]
+fn pty_child_detached_grandchild() {
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let own = own_args();
+    thread::sleep(Duration::from_millis(100));
+    let grandchild = holder_with(Path::new(&own[1]), DETACHED_PROCESS);
     fs::write(&own[0], grandchild.id().to_string()).unwrap();
     say(READY);
     hold_until(Path::new(&own[1]));
@@ -206,14 +228,23 @@ fn hold_until(stop: &Path) {
 
 /// A process that holds on until `stop` exists, started as a plain child (Windows tests).
 #[cfg(windows)]
+fn holder(stop: &Path) -> std::process::Child {
+    holder_with(stop, 0)
+}
+
+/// [`holder`] started with the process creation flags `flags` (Windows tests).
+#[cfg(windows)]
 #[allow(
     clippy::unwrap_used,
     reason = "a test helper: a test binary knows its own path, and a child that does not start fails the test"
 )]
-fn holder(stop: &Path) -> std::process::Child {
+fn holder_with(stop: &Path, flags: u32) -> std::process::Child {
+    use std::os::windows::process::CommandExt;
+
     std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "pty_child_hold", "--nocapture"])
         .arg(stop)
+        .creation_flags(flags)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -979,6 +1010,62 @@ fn pos_grandchild_started_after_100_ms_is_in_the_job() {
     stop.release();
     let (_child, code) = wait_bounded(child, &mut drain);
     assert_eq!(code, Some(0), "{}", drain.report());
+}
+
+/// An agent's job ends what is in it when its last handle closes, which is when the host lets go of
+/// the child. The process the child started has left the terminal, so only the job can end it.
+#[cfg(windows)]
+#[test]
+fn pos_agent_job_kills_on_close() {
+    let temp = TempDir::new().unwrap();
+    let stop = Stop::in_folder(temp.path());
+    let report = temp.path().join("detached.txt");
+    let extra = [report.to_str().unwrap(), stop.arg()];
+    let mut child = start("pty_child_detached_grandchild", &extra, temp.path());
+    let mut drain = Drain::start(child.take_reader()).watching(&report);
+    let child = expect_shows(child, &mut drain, READY);
+    let written = expect_ok(
+        fs::read_to_string(&report),
+        "reading the helper's report",
+        &mut drain,
+    );
+    let pid: u32 = expect_ok(written.parse(), "reading the grandchild's id", &mut drain);
+    let began = expect_ok(
+        start_time(pid),
+        "reading the grandchild's start",
+        &mut drain,
+    );
+    {
+        // The job holds it, though it left the terminal.
+        let grandchild = ProcessHandle::open(pid).unwrap();
+        assert!(
+            child.job().contains(&grandchild).unwrap(),
+            "{}",
+            drain.report()
+        );
+        // The handle is let go before the end is looked for: an ended process whose handle is
+        // held can still be read.
+    }
+
+    // The test holds no other handle of the job: dropping the child closes the last one.
+    drop(child);
+
+    // The process may be reused under its id, so the start is compared too.
+    let deadline = Instant::now() + WAIT;
+    let mut gone = false;
+    while !gone && Instant::now() < deadline {
+        gone = start_time(pid) != Ok(began);
+        if !gone {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    stop.release();
+
+    assert!(
+        gone,
+        "the process in the agent's job outlived it: {}",
+        drain.report()
+    );
 }
 
 /// The host's job ends what is in it when the host ends. A process that does it in the test's

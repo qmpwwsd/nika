@@ -6,7 +6,8 @@
 //! request of a running agent is held instead: its channel is kept, one per agent, and answered
 //! `Empty` when the hold times out ([`tick`](HookRouter::tick)), when the agent exits
 //! ([`ExitObserver`]) or when the host does ([`release_all`](HookRouter::release_all)). Claude
-//! then falls back to its own dialog.
+//! then falls back to its own dialog. An agent that ends between the table's answer and the hold
+//! has the hold let go at once, as the exit would have let it go.
 //!
 //! One lock guards the holds. It is never held while the table, the log or a transport is called.
 //!
@@ -38,6 +39,38 @@ const CONFLICT: u16 = 409;
 /// the other parts: `Arc::new(move |event| log.write(event))`.
 pub(crate) type HookLog = Arc<dyn Fn(LogEvent) + Send + Sync>;
 
+/// What the router asks of the agent table: what a hook does to it, and whether an agent still
+/// runs. The host's table is [`Sessions`]; a test of the router puts its own in its place.
+pub(crate) trait HookTable: Send + Sync {
+    /// What the hook `raw` of the agent `agent` does to the table (see [`Sessions::on_hook`]).
+    fn on_hook(
+        &self,
+        agent: &AgentId,
+        raw: &RawHook,
+        runtime: &dyn AgentRuntime,
+        now_ms: u64,
+    ) -> HookOutcome;
+
+    /// Whether the agent `agent` still runs. One the table does not know does not.
+    fn is_live(&self, agent: &AgentId) -> bool;
+}
+
+impl HookTable for Sessions {
+    fn on_hook(
+        &self,
+        agent: &AgentId,
+        raw: &RawHook,
+        runtime: &dyn AgentRuntime,
+        now_ms: u64,
+    ) -> HookOutcome {
+        Self::on_hook(self, agent, raw, runtime, now_ms)
+    }
+
+    fn is_live(&self, agent: &AgentId) -> bool {
+        Self::is_live(self, agent)
+    }
+}
+
 /// A call the router keeps open.
 struct Hold {
     /// Where the transport waits for the answer.
@@ -58,7 +91,7 @@ enum TurnedAway {
 ///
 /// It is shared behind an `Arc` by the router thread, the ticker, the exit road and the shutdown.
 pub(crate) struct HookRouter {
-    sessions: Arc<Sessions>,
+    table: Arc<dyn HookTable>,
     runtime: Arc<dyn AgentRuntime>,
     clock: Arc<dyn Clock>,
     log: HookLog,
@@ -70,11 +103,11 @@ pub(crate) struct HookRouter {
 }
 
 impl HookRouter {
-    /// A router for the agents of `sessions`, which `runtime` tells what a hook means. A hold ends
+    /// A router for the agents of `table`, which `runtime` tells what a hook means. A hold ends
     /// after `hold_timeout` on `clock`; the time a status changed is the clock's wall-clock time.
     /// A refused call is reported to `refusals`, the host's one throttled sink for every refusal.
     pub(crate) fn new(
-        sessions: Arc<Sessions>,
+        table: Arc<dyn HookTable>,
         runtime: Arc<dyn AgentRuntime>,
         clock: Arc<dyn Clock>,
         log: HookLog,
@@ -82,7 +115,7 @@ impl HookRouter {
         hold_timeout: Duration,
     ) -> Self {
         Self {
-            sessions,
+            table,
             runtime,
             clock,
             log,
@@ -119,25 +152,25 @@ impl HookRouter {
             reply,
         } = call;
         let raw = RawHook { event, body };
-        let outcome =
-            self.sessions
-                .on_hook(&agent, &raw, self.runtime.as_ref(), self.clock.unix_ms());
+        let outcome = self
+            .table
+            .on_hook(&agent, &raw, self.runtime.as_ref(), self.clock.unix_ms());
         match outcome {
             HookOutcome::Applied | HookOutcome::Ignored => answer(&reply, HookReply::Empty),
-            HookOutcome::Hold => self.hold(agent, reply),
+            HookOutcome::Hold => self.hold(&agent, reply),
         }
     }
 
     /// Keeps `reply` as the hold of `agent`, refuses it when the agent has one already, or lets it
-    /// go when the router is closed.
-    fn hold(&self, agent: AgentId, reply: Sender<HookReply>) {
+    /// go when the router is closed or the agent has ended.
+    fn hold(&self, agent: &AgentId, reply: Sender<HookReply>) {
         let since = self.clock.now();
         let turned_away = {
             let mut holds = self.holds();
             if self.closed.load(Ordering::Acquire) {
                 Some((TurnedAway::Closed, reply))
             } else {
-                match holds.entry(agent) {
+                match holds.entry(agent.clone()) {
                     Entry::Vacant(slot) => {
                         slot.insert(Hold { reply, since });
                         None
@@ -147,12 +180,25 @@ impl HookRouter {
             }
         };
         match turned_away {
-            None => {}
+            None => self.release_if_ended(agent),
             Some((TurnedAway::Closed, reply)) => answer(&reply, HookReply::Empty),
             Some((TurnedAway::SecondHold, reply)) => {
                 answer(&reply, HookReply::Refused(SECOND_HOLD));
                 (self.refusals)(CONFLICT, SECOND_HOLD);
             }
+        }
+    }
+
+    /// Lets go the hold just made for `agent` when the agent has ended meanwhile.
+    ///
+    /// The table decided the call was a hold while the agent ran, and the agent may have ended
+    /// before the hold was in the map: [`exited`](ExitObserver::exited) then ran, found nothing
+    /// and is gone, and nothing else would answer the call until it timed out. The table is asked
+    /// after the insert, and never under the lock: an exit that comes after this question finds
+    /// the hold. Whoever takes the hold out of the map answers it, so it is answered once.
+    fn release_if_ended(&self, agent: &AgentId) {
+        if !self.table.is_live(agent) {
+            self.release_agent(agent);
         }
     }
 

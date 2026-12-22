@@ -10,13 +10,13 @@ pub(crate) enum AgentRole {
     /// A project's main orchestrator.
     #[allow(
         dead_code,
-        reason = "`agent.spawn` starts plain agents only in E1; an orchestrator role is made by a later epic, and only tests make it yet"
+        reason = "`agent.spawn` starts plain agents only in E1; E6 (orchestrate, design-draft:637) makes the orchestrator role and removes this allow, and only tests make it until then"
     )]
     Orchestrator,
     /// An orchestrator started by an orchestrator.
     #[allow(
         dead_code,
-        reason = "`agent.spawn` starts plain agents only in E1; an orchestrator role is made by a later epic, and only tests make it yet"
+        reason = "`agent.spawn` starts plain agents only in E1; E6 (orchestrate, design-draft:637) makes the sub-orchestrator role and removes this allow, and only tests make it until then"
     )]
     SubOrchestrator,
     /// An agent that does the work.

@@ -68,6 +68,25 @@ impl RateLimiter {
         *full_at = due + self.token;
         true
     }
+
+    /// Lets go of the two buckets of the agent `agent` (its own and its hooks'), which has ended:
+    /// each agent that ever ran would otherwise leave two entries in the table for as long as the
+    /// host lives. A bucket that is not there stays absent, and the agent's id is never used again
+    /// (it is random), so a bucket made later is a new agent's.
+    pub(crate) fn forget_agent(&self, agent: &AgentId) {
+        let mut buckets = self.full_at.lock().unwrap_or_else(PoisonError::into_inner);
+        buckets.remove(&CallerKey::Agent(agent.clone()));
+        buckets.remove(&CallerKey::Hook(agent.clone()));
+    }
+
+    /// How many callers have a bucket.
+    #[cfg(test)]
+    pub(crate) fn tracked(&self) -> usize {
+        self.full_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
 }
 
 #[cfg(test)]
@@ -125,6 +144,43 @@ mod tests {
         assert!(!limiter.take(CallerKey::User), "half a token is none");
         clock.advance(Duration::from_millis(10));
         assert!(limiter.take(CallerKey::User), "the two halves add up");
+    }
+
+    #[test]
+    fn pos_forgetting_an_agent_removes_its_two_buckets_and_no_other() {
+        let (limiter, _clock) = limiter();
+        let one = AgentId::from_bytes([1; 8]);
+        let keys = [
+            agent(1),
+            CallerKey::Hook(one.clone()),
+            agent(2),
+            CallerKey::Hook(AgentId::from_bytes([2; 8])),
+            CallerKey::User,
+            CallerKey::App,
+        ];
+        for key in &keys {
+            assert!(limiter.take(key.clone()));
+        }
+        assert_eq!(limiter.tracked(), keys.len());
+
+        limiter.forget_agent(&one);
+
+        assert_eq!(limiter.tracked(), keys.len() - 2);
+        // Nothing of the other callers was touched: their buckets still hold what they held.
+        assert_eq!(passed(&limiter, &agent(2), 200), 99);
+        assert_eq!(passed(&limiter, &CallerKey::User, 200), 99);
+        // The forgotten agent starts again from a full bucket, as a new one would.
+        assert_eq!(passed(&limiter, &agent(1), 200), 100);
+    }
+
+    #[test]
+    fn neg_forgetting_an_agent_that_has_no_bucket_changes_nothing() {
+        let (limiter, _clock) = limiter();
+        assert!(limiter.take(CallerKey::User));
+
+        limiter.forget_agent(&AgentId::from_bytes([9; 8]));
+
+        assert_eq!(limiter.tracked(), 1);
     }
 
     #[test]

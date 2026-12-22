@@ -34,8 +34,8 @@ use crate::features::host::{
     self, Hardening, HardeningError, HostService, PlatformHardening, harden_then,
 };
 use crate::features::sessions::{
-    Caps, ClaudeRuntime, Identity, NoAgents, OsPeerIdentity, PortablePtySpawn, RandomMinter, Rate,
-    Sessions, StartLog, StartPorts,
+    Caps, ClaudeRuntime, Identity, NoAgents, OsPeerIdentity, PeerIdentity, PortablePtySpawn,
+    RandomMinter, Rate, Sessions, StartLog, StartPorts,
 };
 use crate::shared::clock::{Clock, SystemClock};
 use crate::shared::idle::IdleClock;
@@ -51,8 +51,10 @@ use crate::shared::stages::{Args, Decode, Version};
 use crate::shared::throttle::Throttle;
 use crate::{HostConfig, HostError, RunOutcome};
 
+mod exit;
 mod hooks;
 
+use exit::{exit_observer, peer_exit};
 use hooks::Hooks;
 
 /// Serves the clients that come in on `listener`, for ever, on the calling thread. Only
@@ -105,7 +107,9 @@ fn run_with(
 ) -> Result<RunOutcome, HostError> {
     let policy = hardening.policy();
     harden_then(hardening, || claim_and_serve(config, check, policy)).inspect_err(|error| {
-        // Only the hardening gives this error: what comes after it is not this one.
+        // A hardening failure is the process's own (the DACL) or the host job's (made after it, in
+        // `claim_place`, and refused as a missing host job): both leave nothing claimed or bound,
+        // and both write this line. Any other error is not one of them.
         if let HostError::Hardening(failure) = error {
             log_hardening_failed(&config.paths, *failure);
         }
@@ -172,13 +176,16 @@ fn claim_and_serve_over(
         return Ok(RunOutcome::AnotherHostRunning);
     };
     let owner = current_owner().map_err(FsError::from)?;
-    let peers = os_peers();
+    let peers = host_peers()?;
     let identity = make_identity(&peers, sessions, config.app_exe.clone());
     let limits = ServerLimits {
         idle_close: config.conn_idle,
         ..ServerLimits::default()
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    // The one limiter of the host: the `rate` stage counts with it, and an agent that ends lets go
+    // of its buckets through the exit observer.
+    let limiter = limiter_over(Arc::clone(&clock));
     // Bound after the claim, so a host that loses it binds nothing. Declared after `instance`, so
     // every way out of here (the outcome, a `?`) drops it first: the holds are let go with `{}`
     // while the host's own files are still in place, and before the process ends.
@@ -195,6 +202,7 @@ fn claim_and_serve_over(
             sessions,
             peers: &peers,
             hooks: &hooks,
+            limiter: &limiter,
             log: &log,
             clock: &clock,
             events: &events,
@@ -208,7 +216,7 @@ fn claim_and_serve_over(
             owner,
             config.proto,
             identity,
-            Arc::clone(&clock),
+            limiter,
             Some(&spawner),
         )
         .limited(limits)
@@ -265,6 +273,7 @@ struct Spawning<'a> {
     sessions: &'a Arc<Sessions>,
     peers: &'a OsPeerIdentity,
     hooks: &'a Hooks,
+    limiter: &'a Arc<RateLimiter>,
     log: &'a Arc<HostLog>,
     clock: &'a Arc<dyn Clock>,
     events: &'a Sender<Event>,
@@ -273,7 +282,8 @@ struct Spawning<'a> {
 
 impl Spawning<'_> {
     /// The spawner that records agents in the host's table, starts them in the host's terminals
-    /// and tells the hook router when one has ended.
+    /// and, when one has ended, tells the one exit observer: the hook router, the rate limiter and
+    /// what the peer check keeps for the agent.
     fn spawner(&self) -> AgentSpawner {
         // A program whose path cannot be read has no trusted path to `nika`: every spawn is then
         // refused as unavailable, and the rest of the host serves as usual.
@@ -283,22 +293,32 @@ impl Spawning<'_> {
             runtime: Arc::new(ClaudeRuntime),
             pty: Arc::new(PortablePtySpawn::new(self.peers)),
             minter: Arc::new(RandomMinter),
-            exit: self.hooks.exit(),
+            exit: exit_observer(self.hooks.exit(), self.limiter, peer_exit(self.peers)),
             log: lifecycle_log(Arc::clone(self.log), self.events.clone()),
             clock: Arc::clone(self.clock),
         };
         let world = SpawnPorts {
             projects,
             claude,
-            bin: Arc::new(RunBinNika::new(
-                self.config.paths.clone(),
-                own_exe,
-                self.owner.clone(),
-            )),
+            bin: Arc::new(self.run_bin(own_exe)),
             env: Arc::new(PathedEnv::of_process()),
             hooks: Arc::new(self.hooks.wiring(self.config.transport)),
         };
         AgentSpawner::new(Arc::clone(self.sessions), start, world)
+    }
+}
+
+impl Spawning<'_> {
+    /// The link to `nika` an agent runs. On Unix it says in the host's log how much it swept out
+    /// of its folder; Windows has no folder of links.
+    fn run_bin(&self, own_exe: PathBuf) -> RunBinNika {
+        let bin = RunBinNika::new(self.config.paths.clone(), own_exe, self.owner.clone());
+        #[cfg(unix)]
+        let bin = {
+            let log = Arc::clone(self.log);
+            bin.with_log(Arc::new(move |event| log.write(event)))
+        };
+        bin
     }
 }
 
@@ -458,7 +478,9 @@ fn wait(
     }
 }
 
-/// What reads this machine's processes to tell who a client is.
+/// What reads this machine's processes to tell who a client is, for a server that starts no agent
+/// (`serve`): it knows no host, so a client in this process reads as the OS says. Windows uses the
+/// host's job when there is one.
 fn os_peers() -> Arc<OsPeerIdentity> {
     let peers = OsPeerIdentity::default();
     // On Windows the host's job holds every process of the host, so a client that is in it and in
@@ -470,6 +492,37 @@ fn os_peers() -> Arc<OsPeerIdentity> {
     Arc::new(peers)
 }
 
+/// What reads this machine's processes for the running host, which starts agents: a client whose
+/// process tree reaches the host's own process without meeting an agent is unresolved on every OS
+/// (Unix reads the tree, Windows asks the host's job). On Windows the host's job must exist by now
+/// (`claim_place` makes it): without it every client of the host's own processes would read as the
+/// user's, so a host without one stops as a hardening failure.
+#[cfg_attr(
+    unix,
+    allow(
+        clippy::unnecessary_wraps,
+        reason = "only Windows can fail here, and the caller is the same on both"
+    )
+)]
+fn host_peers() -> Result<Arc<OsPeerIdentity>, HostError> {
+    #[cfg(unix)]
+    let peers = OsPeerIdentity::for_host();
+    #[cfg(windows)]
+    let peers = {
+        let peers = OsPeerIdentity::default();
+        peers.jobs().set_host_job(require_host_job(host_job())?);
+        peers
+    };
+    Ok(Arc::new(peers))
+}
+
+/// The host's job, or the hardening failure of a host that has none (fail closed: no job would
+/// leave a client in an agent's stray process taken for the user).
+#[cfg(any(windows, test))]
+fn require_host_job<T>(job: Option<T>) -> Result<T, HostError> {
+    job.ok_or_else(|| host_job_failure(&io::Error::from(io::ErrorKind::NotFound)))
+}
+
 /// The `identity` stage of a host that starts agents: it reads this machine's processes through
 /// `peers`, knows the agents of `sessions`, and takes their live processes as the roots under which
 /// a client counts as an agent's. `app_exe` is the desktop app.
@@ -478,9 +531,19 @@ fn agent_identity(
     sessions: &Arc<Sessions>,
     app_exe: Option<PathBuf>,
 ) -> Identity {
+    identity_over(Arc::clone(peers) as _, sessions, app_exe)
+}
+
+/// [`agent_identity`] over any reader of processes: what a test of the wiring puts in place of the
+/// OS, so that it fails when the stage is built with no agents or with no roots.
+fn identity_over(
+    peers: Arc<dyn PeerIdentity>,
+    sessions: &Arc<Sessions>,
+    app_exe: Option<PathBuf>,
+) -> Identity {
     let table = Arc::clone(sessions);
     Identity::new(
-        Arc::clone(peers) as _,
+        peers,
         Arc::clone(sessions) as _,
         Box::new(move || table.roots()),
         app_exe,
@@ -522,19 +585,25 @@ fn assemble(owner: Owner, proto: Proto, identity: Identity, clock: Arc<dyn Clock
         owner,
         proto,
         identity,
-        clock,
+        limiter_over(clock),
         None,
     )
 }
 
-/// [`assemble`] over the agent table `sessions`, which the host's hook listener shares. With a
-/// `spawner` the table also has `agent.spawn`.
+/// The rate limiter a host counts with (S7), by the time of `clock`.
+fn limiter_over(clock: Arc<dyn Clock>) -> Arc<RateLimiter> {
+    Arc::new(RateLimiter::new(RATE_PER_SEC, RATE_BURST, clock))
+}
+
+/// [`assemble`] over the agent table `sessions`, which the host's hook listener shares, and the
+/// rate `limiter`, which the host keeps a hand on. With a `spawner` the table also has
+/// `agent.spawn`.
 fn assemble_over(
     sessions: &Arc<Sessions>,
     owner: Owner,
     proto: Proto,
     identity: Identity,
-    clock: Arc<dyn Clock>,
+    limiter: Arc<RateLimiter>,
     spawner: Option<&Arc<AgentSpawner>>,
 ) -> Server {
     let info = HostInfo {
@@ -547,18 +616,19 @@ fn assemble_over(
         ops = agents::register(ops, spawner);
     }
     let table = Arc::new(ops);
-    let pipeline = Arc::new(pipeline(&table, sessions, proto, identity, clock));
+    let pipeline = Arc::new(pipeline(&table, sessions, proto, identity, limiter));
     Server::new(owner, pipeline, table)
 }
 
 /// The stages, in the fixed order of the spec's chain: decode, protocol version, caller identity,
-/// role cap, rate limit, argument check. The frame size is checked before the pipeline.
+/// role cap, rate limit (counting with `limiter`), argument check. The frame size is checked
+/// before the pipeline.
 fn pipeline(
     table: &Arc<OpTable>,
     sessions: &Arc<Sessions>,
     proto: Proto,
     identity: Identity,
-    clock: Arc<dyn Clock>,
+    limiter: Arc<RateLimiter>,
 ) -> Pipeline {
     let live = Arc::clone(sessions);
     Pipeline::new(vec![
@@ -566,7 +636,7 @@ fn pipeline(
         Box::new(Version::new(proto, Box::new(move || live.agent_count()))),
         Box::new(identity),
         Box::new(Caps),
-        Box::new(Rate::new(RateLimiter::new(RATE_PER_SEC, RATE_BURST, clock))),
+        Box::new(Rate::new(limiter)),
         Box::new(Args::new(Arc::clone(table))),
     ])
 }
@@ -941,6 +1011,46 @@ mod tests {
                 code: None,
             })
         );
+    }
+
+    /// This process, as a client the host has just accepted.
+    #[cfg(unix)]
+    fn this_process() -> crate::features::sessions::AcceptedView {
+        crate::features::sessions::AcceptedView {
+            pid: std::process::id(),
+            at: nika_kernel::proc::ProcStart(u64::MAX),
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn neg_the_host_reads_a_client_in_its_own_tree_as_unresolved_and_serve_does_not() {
+        use crate::features::sessions::ChainResult;
+
+        // The adapter of the running host knows the host's own process: this one.
+        let host = host_peers().unwrap();
+        assert_eq!(
+            host.facts(&this_process(), &[]).chain,
+            ChainResult::Unresolved
+        );
+        // `serve` starts no agent, so nothing of its process is an agent's stray: the plain
+        // adapter reads the same client as the user's.
+        assert_eq!(
+            os_peers().facts(&this_process(), &[]).chain,
+            ChainResult::Root
+        );
+    }
+
+    #[test]
+    fn neg_a_host_with_no_job_is_refused_as_a_hardening_failure_not_taken_for_a_root() {
+        assert_eq!(
+            require_host_job(None::<u8>),
+            Err(HostError::Hardening(HardeningError {
+                kind: io::ErrorKind::NotFound,
+                code: None,
+            }))
+        );
+        assert_eq!(require_host_job(Some(7_u8)), Ok(7));
     }
 
     #[test]

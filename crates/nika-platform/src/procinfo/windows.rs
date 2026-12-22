@@ -230,7 +230,8 @@ impl JobHandle {
 
     /// Makes the OS end every process in the job when its last handle closes
     /// (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), and sets no other limit. The host's own job is one:
-    /// what the host started does not outlive it.
+    /// what the host started does not outlive it. So is each agent's: what an agent started does
+    /// not outlive the host's hold on its job.
     ///
     /// # Errors
     ///

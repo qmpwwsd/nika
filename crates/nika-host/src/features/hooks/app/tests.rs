@@ -75,7 +75,7 @@ fn rig() -> Rig {
         all.push((status, reason));
     });
     let router = Arc::new(HookRouter::new(
-        Arc::clone(&sessions),
+        Arc::clone(&sessions) as _,
         Arc::new(FakeRuntime),
         Arc::clone(&clock) as Arc<dyn Clock>,
         log,
@@ -561,4 +561,93 @@ fn pos_run_delivers_each_call_of_the_ingress_in_order() {
     assert_eq!(answers[3].try_recv(), Ok(HookReply::Empty));
     assert_eq!(rig.row(1).reason, "hook:UserPromptSubmit");
     assert_eq!(rig.held(), 1);
+}
+
+/// A table whose one agent runs when the router asks what a hook does, and is over by the time the
+/// router keeps the call: the exit road has run `exited` already, found no hold, and gone.
+struct EndsMidHook {
+    live: AtomicBool,
+    /// Whether the agent is still running once the table has answered.
+    survives: bool,
+}
+
+impl HookTable for EndsMidHook {
+    fn on_hook(
+        &self,
+        _agent: &AgentId,
+        _raw: &RawHook,
+        _runtime: &dyn AgentRuntime,
+        _now_ms: u64,
+    ) -> HookOutcome {
+        self.live.store(self.survives, Ordering::SeqCst);
+        HookOutcome::Hold
+    }
+
+    fn is_live(&self, _agent: &AgentId) -> bool {
+        self.live.load(Ordering::SeqCst)
+    }
+}
+
+/// A router over `table`, with the log's lines kept in memory.
+fn router_over(table: EndsMidHook) -> (HookRouter, Arc<Mutex<Vec<String>>>) {
+    let events: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = Arc::clone(&events);
+    let log: HookLog = Arc::new(move |event| {
+        seen.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event.to_string());
+    });
+    let router = HookRouter::new(
+        Arc::new(table),
+        Arc::new(FakeRuntime),
+        Arc::new(FakeClock::new()),
+        log,
+        Arc::new(|_, _| {}),
+        HOLD_TIMEOUT,
+    );
+    (router, events)
+}
+
+fn permission_request(router: &HookRouter, n: u8) -> Receiver<HookReply> {
+    let (reply, answer) = mpsc::channel();
+    router.deliver(HookCall {
+        agent: id(n),
+        event: "PermissionRequest",
+        body: json!({"hook_event_name": "PermissionRequest"}),
+        reply,
+    });
+    answer
+}
+
+#[test]
+fn neg_a_permission_request_of_an_agent_that_ended_meanwhile_is_not_held() {
+    let (router, events) = router_over(EndsMidHook {
+        live: AtomicBool::new(true),
+        survives: false,
+    });
+
+    let answer = permission_request(&router, 1);
+
+    // Answered at once, with no one left to release it: not held for the length of the timeout.
+    assert_eq!(answer.try_recv(), Ok(HookReply::Empty));
+    assert_eq!(router.holds().len(), 0);
+    assert_eq!(
+        *events.lock().unwrap(),
+        [released(1, "agent-exit")],
+        "released as an exit releases it"
+    );
+}
+
+#[test]
+fn pos_a_permission_request_of_an_agent_that_still_runs_is_held() {
+    let (router, events) = router_over(EndsMidHook {
+        live: AtomicBool::new(true),
+        survives: true,
+    });
+
+    let answer = permission_request(&router, 1);
+
+    assert_eq!(answer.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(router.holds().len(), 1);
+    assert_eq!(*events.lock().unwrap(), Vec::<String>::new());
 }

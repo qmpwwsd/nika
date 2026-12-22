@@ -78,7 +78,7 @@ impl Hooks {
         let refusals = refusal_log(Arc::clone(&log), Arc::clone(&clock));
         let to_log: HookLog = Arc::new(move |event| log.write(event));
         let router = Arc::new(HookRouter::new(
-            Arc::clone(&sessions),
+            Arc::clone(&sessions) as _,
             Arc::new(ClaudeRuntime),
             clock,
             to_log,

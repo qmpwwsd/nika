@@ -167,6 +167,15 @@ impl Sessions {
         }
     }
 
+    /// Whether the tokens of the agent `id` were taken back with [`revoke`](Self::revoke). An
+    /// agent that ended has no working token either way, so only this tells the order of the two.
+    #[cfg(test)]
+    pub(crate) fn is_revoked(&self, id: &AgentId) -> bool {
+        self.slots()
+            .iter()
+            .any(|slot| slot.record.id == *id && slot.revoked)
+    }
+
     /// The agent whose hook token is `token`, compared in constant time.
     pub(crate) fn by_hook_token(&self, token: &str) -> Option<AgentId> {
         self.find_by_token(|record| record.hook_token.ct_eq(token))
@@ -219,6 +228,14 @@ impl Sessions {
                 .collect(),
             Caller::Hook { .. } | Caller::OutsideAgent => Vec::new(),
         }
+    }
+
+    /// Whether the agent `id` still runs: it is Working or Waiting. An agent the table does not
+    /// know does not.
+    pub(crate) fn is_live(&self, id: &AgentId) -> bool {
+        self.slots()
+            .iter()
+            .any(|slot| slot.record.id == *id && slot.record.is_live())
     }
 
     /// How many agents run: those that are Working or Waiting.
@@ -369,12 +386,13 @@ fn key_of(caller: &Caller) -> CallerKey {
 /// token from that caller's bucket, and with none left it is `rate_limited`. It also notes the
 /// caller's key on the request, where the server reads it for the connection limits.
 pub(crate) struct Rate {
-    limiter: RateLimiter,
+    limiter: Arc<RateLimiter>,
 }
 
 impl Rate {
-    /// A stage that counts with `limiter`.
-    pub(crate) fn new(limiter: RateLimiter) -> Self {
+    /// A stage that counts with `limiter`, which the host keeps a hand on to let go of the buckets
+    /// of an agent that has ended.
+    pub(crate) fn new(limiter: Arc<RateLimiter>) -> Self {
         Self { limiter }
     }
 }
@@ -659,7 +677,7 @@ mod tests {
     /// The host's `rate` stage on a clock that stands still.
     fn rate() -> Rate {
         let clock = Arc::new(FakeClock::new());
-        Rate::new(RateLimiter::new(RATE_PER_SEC, RATE_BURST, clock))
+        Rate::new(Arc::new(RateLimiter::new(RATE_PER_SEC, RATE_BURST, clock)))
     }
 
     fn asks(rate: &Rate, caller: &Caller) -> (StageResult, Option<CallerKey>) {

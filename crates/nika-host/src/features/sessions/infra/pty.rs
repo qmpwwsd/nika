@@ -6,13 +6,14 @@
 //! as long as the program runs: the end of an input would be an end of the conversation to the
 //! program. The terminal goes when both threads are done with it.
 
-use std::io::{ErrorKind, Read};
-#[cfg(windows)]
+use std::fmt;
+use std::io::{self, ErrorKind, Read};
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::thread;
 
 use nika_kernel::ids::AgentId;
-use nika_platform::pty::{PtyCommand, PtySize, spawn_pty};
+use nika_platform::pty::{PtyChild, PtyCommand, PtySize, spawn_pty};
 
 use crate::features::sessions::domain::runtime::LaunchPlan;
 use crate::features::sessions::domain::start::{OnExit, PtySpawn, SpawnError, Spawned};
@@ -20,12 +21,27 @@ use crate::features::sessions::domain::start::{OnExit, PtySpawn, SpawnError, Spa
 use crate::features::sessions::infra::peer::JobRegistry;
 use crate::features::sessions::infra::peer::OsPeerIdentity;
 
+/// Starts a thread with a name and a body, or says it cannot: `std`'s builder, or a test's own.
+type Starter = Arc<dyn Fn(String, Box<dyn FnOnce() + Send>) -> io::Result<()> + Send + Sync>;
+
+/// `std`'s thread builder, whose thread is left to run on its own.
+fn std_thread(name: String, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+    thread::Builder::new().name(name).spawn(body).map(drop)
+}
+
 /// Runs programs through `nika_platform::pty`: a PTY on Unix, `ConPTY` on Windows.
-#[derive(Debug)]
 pub(crate) struct PortablePtySpawn {
+    /// How the reader and the waiter are started.
+    start_thread: Starter,
     /// Where each agent's job is filed for the peer check (Windows).
     #[cfg(windows)]
     jobs: Arc<JobRegistry>,
+}
+
+impl fmt::Debug for PortablePtySpawn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PortablePtySpawn").finish_non_exhaustive()
+    }
 }
 
 impl PortablePtySpawn {
@@ -33,14 +49,17 @@ impl PortablePtySpawn {
     /// registry `peers` asks, before the host knows the program's root; elsewhere the peer check
     /// walks the parents of a client, so there is nothing to file.
     pub(crate) fn new(peers: &OsPeerIdentity) -> Self {
-        #[cfg(windows)]
-        {
-            Self { jobs: peers.jobs() }
-        }
+        Self::with_starter(peers, Arc::new(std_thread))
+    }
+
+    /// [`new`](Self::new) with `start_thread` starting the threads: a test's, which cannot.
+    fn with_starter(peers: &OsPeerIdentity, start_thread: Starter) -> Self {
         #[cfg(not(windows))]
-        {
-            let _ = peers;
-            Self {}
+        let _ = peers;
+        Self {
+            start_thread,
+            #[cfg(windows)]
+            jobs: peers.jobs(),
         }
     }
 }
@@ -69,25 +88,53 @@ impl PtySpawn for PortablePtySpawn {
         };
 
         // The reader runs before the waiter calls `wait`: macOS holds a program that has printed
-        // until its output is read. A thread that cannot start drops the child, which hangs the
-        // program up, and nothing is told: the caller has an error.
+        // until its output is read. A thread that cannot start leaves a program running that a
+        // dropped terminal need not end (it may ignore the hang-up) and that nobody waits for:
+        // the program is killed and waited for here, before the caller hears of the error, and
+        // `on_exit` is never told.
         let mut reader = child.take_reader();
-        thread::Builder::new()
-            .name(format!("pty-read-{}", id.as_str()))
-            .spawn(move || drain(&mut reader))
-            .map_err(|_| SpawnError)?;
-        thread::Builder::new()
-            .name(format!("pty-wait-{}", id.as_str()))
-            .spawn(move || {
+        let started = (self.start_thread)(
+            format!("pty-read-{}", id.as_str()),
+            Box::new(move || drain(&mut reader)),
+        );
+        if started.is_err() {
+            end_unwatched(child);
+            return Err(SpawnError);
+        }
+        // The waiter gets the child once it runs: a thread that cannot start leaves the child here.
+        let (hand_over, receive) = mpsc::channel::<PtyChild>();
+        let started = (self.start_thread)(
+            format!("pty-wait-{}", id.as_str()),
+            Box::new(move || {
+                let Ok(mut child) = receive.recv() else {
+                    return;
+                };
                 // A wait that fails does not say how the program ended: told as no code.
                 let code = child.wait().unwrap_or(None);
                 on_exit(code);
                 // The reader ends with the terminal, which ends with the child.
                 drop(child);
-            })
-            .map_err(|_| SpawnError)?;
+            }),
+        );
+        if started.is_err() {
+            end_unwatched(child);
+            return Err(SpawnError);
+        }
+        // The waiter has gone already (it panicked before it asked): the child comes back.
+        if let Err(mpsc::SendError(child)) = hand_over.send(child) {
+            end_unwatched(child);
+            return Err(SpawnError);
+        }
         Ok(spawned)
     }
+}
+
+/// Ends a program that nobody will wait for, and removes it: killed, then waited for, so that it
+/// is not left running or as a zombie. A program that cannot be killed or waited for is left to the
+/// OS, and the caller has its error either way.
+fn end_unwatched(mut child: PtyChild) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Reads and drops what a terminal gives until it ends.

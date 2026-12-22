@@ -27,6 +27,9 @@ pub(crate) enum End {
     Wait,
     /// Exit with this code at once, with no `SessionEnd`.
     Exit(u8),
+    /// Stay alive, reading nothing, until this many milliseconds from the start have passed, then
+    /// exit 0 with no `SessionEnd`: an agent that runs for a while and ends by itself.
+    ExitAfter(u64),
 }
 
 /// A script.
@@ -45,6 +48,13 @@ pub(crate) fn plan(brief: &str) -> Plan {
         end: End::Wait,
         prints_brief: false,
     };
+    if let Some(ms) = exit_after_ms(brief) {
+        return Plan {
+            steps: vec![prompt(brief)],
+            end: End::ExitAfter(ms),
+            prints_brief: false,
+        };
+    }
     match brief {
         "say hello" => waits(hello(brief, "echo hello")),
         "fake canary-secret now" => waits(hello(brief, &crate::canary())),
@@ -65,6 +75,22 @@ pub(crate) fn plan(brief: &str) -> Plan {
             prints_brief: true,
         },
     }
+}
+
+/// The longest an agent of `fake exit-after <n> ms` stays: a test that names more is a mistake,
+/// and the brief then falls to the script of any other text.
+const MAX_EXIT_AFTER_MS: u64 = 60_000;
+
+/// The `<n>` of the brief `fake exit-after <n> ms`, `<n>` being plain digits (at most 5, so no
+/// sign, point, underscore or overflow) of at most [`MAX_EXIT_AFTER_MS`]; `None` for any other text.
+fn exit_after_ms(brief: &str) -> Option<u64> {
+    let digits = brief
+        .strip_prefix("fake exit-after ")?
+        .strip_suffix(" ms")?;
+    if digits.is_empty() || digits.len() > 5 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|ms| *ms <= MAX_EXIT_AFTER_MS)
 }
 
 /// When the tool is announced, in milliseconds from the start.
@@ -169,6 +195,10 @@ impl Run<'_> {
         }
         match plan.end {
             End::Exit(code) => Ok(code),
+            End::ExitAfter(ms) => {
+                self.clock.wait_until(ms);
+                Ok(0)
+            }
             End::Wait => {
                 self.wait_for_exit()?;
                 Ok(0)
@@ -287,6 +317,46 @@ mod tests {
         let events: Vec<_> = plan.steps.iter().map(|s| s.event).collect();
         assert_eq!(events, ["UserPromptSubmit"]);
         assert_eq!(plan.end, End::Exit(3));
+    }
+
+    #[test]
+    fn pos_exit_after_posts_the_prompt_and_exits_at_the_time_the_brief_gives() {
+        for (brief, ms) in [
+            ("fake exit-after 0 ms", 0),
+            ("fake exit-after 1500 ms", 1500),
+            ("fake exit-after 60000 ms", 60_000),
+        ] {
+            let plan = plan(brief);
+            let events: Vec<_> = plan.steps.iter().map(|s| s.event).collect();
+            assert_eq!(events, ["UserPromptSubmit"], "{brief}");
+            assert_eq!(plan.end, End::ExitAfter(ms), "{brief}");
+            assert!(!plan.prints_brief, "{brief}");
+        }
+    }
+
+    #[test]
+    fn neg_exit_after_with_a_time_that_is_not_plain_digits_in_range_is_no_scenario() {
+        for near in [
+            "fake exit-after 60001 ms",
+            "fake exit-after 999999999999999999999 ms",
+            "fake exit-after -5 ms",
+            "fake exit-after +5 ms",
+            "fake exit-after 1_0 ms",
+            "fake exit-after 0x10 ms",
+            "fake exit-after 1.5 ms",
+            "fake exit-after  1500 ms",
+            "fake exit-after 1500  ms",
+            "fake exit-after 1500ms",
+            "fake exit-after 1500 s",
+            "fake exit-after  ms",
+            "fake exit-after ms",
+            "fake exit-after 1500 ms ",
+            "Fake exit-after 1500 ms",
+        ] {
+            let plan = plan(near);
+            assert!(plan.prints_brief, "{near:?}");
+            assert_eq!(plan.end, End::Wait, "{near:?}");
+        }
     }
 
     #[test]

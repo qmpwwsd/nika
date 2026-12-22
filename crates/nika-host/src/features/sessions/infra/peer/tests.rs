@@ -32,9 +32,11 @@ use nika_platform::{private_fs::ensure_private_dir, user::current_owner};
 
 use super::{HostJob, OsPeerIdentity, job_chain, job_facts, parents_of, peer_chain, with_host_job};
 use crate::features::sessions::domain::identity::{
-    AcceptedView, AgentRoot, ChainResult, IdentityError, NoAgents, PeerFacts, PeerIdentity,
-    resolve_caller,
+    AcceptedView, AgentRoot, ChainResult, HostProcess, IdentityError, NoAgents, PeerFacts,
+    PeerIdentity, resolve_caller,
 };
+#[cfg(windows)]
+use crate::features::sessions::domain::runtime::ExitObserver;
 use crate::shared::caller::Caller;
 
 /// Set only by the tests that start a helper, so a plain `--ignored` run does nothing.
@@ -273,6 +275,43 @@ fn pos_this_process_is_alive_with_a_root_chain() {
     assert_eq!(caller(&found), Ok(Caller::User));
 }
 
+/// A client in the host's own process, read as the host's adapter reads it: the tree it is in
+/// reaches the host at once, and no agent holds it. Unix only: Windows asks the host's job.
+#[cfg(unix)]
+#[test]
+fn neg_a_client_in_the_hosts_own_process_is_unresolved_once_the_adapter_is_the_hosts() {
+    let place = Place::new();
+    let listener = Listener::bind(&place.endpoint).unwrap();
+    let _client = Conn::connect(&place.endpoint).unwrap();
+    let accepted = listener.accept().unwrap();
+
+    let found = facts_of(&OsPeerIdentity::for_host(), &accepted, &[]);
+
+    assert!(found.alive, "{found:?}");
+    assert_eq!(found.chain, ChainResult::Unresolved);
+    assert_eq!(caller(&found), Err(IdentityError::Forbidden));
+}
+
+/// A process this process started, which no agent holds, is the host's own and not the user's. When
+/// an agent's root names it, it is that agent's. Unix only.
+#[cfg(unix)]
+#[test]
+fn neg_a_process_the_host_started_is_unresolved_unless_an_agent_holds_it() {
+    let place = Place::new();
+    let listener = Listener::bind(&place.endpoint).unwrap();
+    let identity = OsPeerIdentity::for_host();
+    let mut client = Helper::start("connect", &place);
+    client.heard("connected");
+    let accepted = listener.accept().unwrap();
+
+    let no_agent_holds_it = facts_of(&identity, &accepted, &[]);
+    let root = root_of(client.pid());
+    let an_agent_holds_it = facts_of(&identity, &accepted, std::slice::from_ref(&root));
+
+    assert_eq!(no_agent_holds_it.chain, ChainResult::Unresolved);
+    assert_eq!(an_agent_holds_it.chain, ChainResult::Agent(root.id));
+}
+
 #[test]
 fn pos_a_grandchild_maps_to_its_agent_root() {
     let place = Place::new();
@@ -376,7 +415,7 @@ fn pos_each_process_is_read_once_per_walk() {
         (Vec::new(), ChainResult::Root),
     ] {
         let table = Table::new(&LINE);
-        let walked = peer_chain(900, &|pid| table.read(pid), &roots);
+        let walked = peer_chain(900, &|pid| table.read(pid), &roots, None);
         assert_eq!(walked, (Some(ProcStart(30)), end));
         let once = HashMap::from([(900, 1), (800, 1), (700, 1)]);
         assert_eq!(table.reads.into_inner(), once);
@@ -389,7 +428,7 @@ fn pos_a_client_that_is_the_agents_first_process_is_that_agent() {
     let roots = [agent("1", 700, ProcStart(10))];
     let table = Table::new(&LINE);
     assert_eq!(
-        peer_chain(700, &|pid| table.read(pid), &roots),
+        peer_chain(700, &|pid| table.read(pid), &roots, None),
         (Some(ProcStart(10)), ChainResult::Agent(roots[0].id.clone()))
     );
 }
@@ -412,7 +451,7 @@ fn neg_a_process_that_changes_between_reads_is_not_followed() {
         700 => Ok((1, ProcStart(10))),
         _ => Err(ProcError::Gone),
     };
-    let walked = peer_chain(900, &read, &[agent("1", 700, ProcStart(10))]);
+    let walked = peer_chain(900, &read, &[agent("1", 700, ProcStart(10))], None);
     assert_eq!(walked, (Some(ProcStart(30)), ChainResult::Root));
 }
 
@@ -424,6 +463,7 @@ fn neg_a_parent_younger_than_the_client_is_unresolved() {
         900,
         &|pid| table.read(pid),
         &[agent("1", 700, ProcStart(10))],
+        None,
     );
     assert_eq!(walked, (Some(ProcStart(30)), ChainResult::Unresolved));
 }
@@ -433,14 +473,54 @@ fn neg_a_process_that_cannot_be_read_leaves_the_walk_unresolved() {
     let table = Table::new(&[(900, 800, 30)]);
     // Its parent cannot be read: the client's own start is still known.
     assert_eq!(
-        peer_chain(900, &|pid| table.read(pid), &[]),
+        peer_chain(900, &|pid| table.read(pid), &[], None),
         (Some(ProcStart(30)), ChainResult::Unresolved)
     );
     // The client cannot be read at all.
     assert_eq!(
-        peer_chain(901, &|pid| table.read(pid), &[]),
+        peer_chain(901, &|pid| table.read(pid), &[], None),
         (None, ChainResult::Unresolved)
     );
+}
+
+/// The host of the `LINE` tree: process 800, started at 20.
+fn host_800() -> HostProcess {
+    HostProcess {
+        pid: 800,
+        start: Some(ProcStart(20)),
+    }
+}
+
+#[test]
+fn neg_chain_through_the_host_without_an_agent_is_unresolved_for_the_adapter() {
+    // 900 -> 800 (the host) -> 700 -> 1, and no agent below the host.
+    let table = Table::new(&LINE);
+    let walked = peer_chain(900, &|pid| table.read(pid), &[], Some(&host_800()));
+    assert_eq!(walked, (Some(ProcStart(30)), ChainResult::Unresolved));
+}
+
+#[test]
+fn pos_an_agent_below_the_host_still_resolves_to_the_agent() {
+    // The client is the agent's own process, and the host is above it: the agent is met first.
+    let table = Table::new(&LINE);
+    let roots = [agent("1", 900, ProcStart(30))];
+    let walked = peer_chain(900, &|pid| table.read(pid), &roots, Some(&host_800()));
+    assert_eq!(
+        walked,
+        (Some(ProcStart(30)), ChainResult::Agent(roots[0].id.clone()))
+    );
+}
+
+#[test]
+fn pos_a_chain_outside_the_host_is_root_though_the_host_is_known() {
+    // The host is a process the chain never meets.
+    let table = Table::new(&LINE);
+    let elsewhere = HostProcess {
+        pid: 5000,
+        start: Some(ProcStart(1)),
+    };
+    let walked = peer_chain(900, &|pid| table.read(pid), &[], Some(&elsewhere));
+    assert_eq!(walked, (Some(ProcStart(30)), ChainResult::Root));
 }
 
 #[test]
@@ -509,6 +589,40 @@ fn neg_a_job_member_that_exited_is_never_the_user() {
     let found = facts_of(&identity, &accepted, std::slice::from_ref(&root));
 
     assert!(!found.alive, "{found:?}");
+    assert_eq!(caller(&found), Err(IdentityError::Forbidden));
+}
+
+/// An agent that has ended has no job in the registry any more: its job is let go (and with it,
+/// once the last handle is, whatever still runs in it), and a client that is in it is no longer
+/// named as that agent's. A root that is still listed with no job leaves every client unresolved,
+/// so such a client is nobody's. Windows only, so only CI runs it.
+#[cfg(windows)]
+#[test]
+fn neg_ended_agent_job_resolves_nobody() {
+    let place = Place::new();
+    let listener = Listener::bind(&place.endpoint).unwrap();
+    let identity = OsPeerIdentity::default();
+    let mut client = Helper::start("connect", &place);
+    let root = agent("1", client.pid(), ProcStart(0));
+    enter_a_job(&identity, &root, &client);
+    client.heard("connected");
+    let accepted = listener.accept().unwrap();
+    let roots = std::slice::from_ref(&root);
+    let known = facts_of(&identity, &accepted, roots);
+    assert_eq!(known.chain, ChainResult::Agent(root.id.clone()));
+
+    // An agent that was never recorded ending is nothing to it.
+    identity.jobs().exited(&AgentId::from_bytes([9; 8]));
+    assert_eq!(
+        facts_of(&identity, &accepted, roots).chain,
+        known.chain,
+        "another agent's end leaves this job"
+    );
+
+    identity.jobs().exited(&root.id);
+
+    let found = facts_of(&identity, &accepted, roots);
+    assert_eq!(found.chain, ChainResult::Unresolved);
     assert_eq!(caller(&found), Err(IdentityError::Forbidden));
 }
 

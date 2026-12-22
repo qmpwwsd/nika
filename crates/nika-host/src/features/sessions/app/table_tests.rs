@@ -203,6 +203,35 @@ fn pos_agent_count_counts_the_working_and_waiting_agents_only() {
 }
 
 #[test]
+fn pos_is_live_is_true_for_a_working_or_waiting_agent_and_false_once_it_ended_or_failed() {
+    let sessions = Sessions::new();
+    for n in 1..=4 {
+        sessions
+            .insert(record(n, PROJECT, &format!("agent-{n}")))
+            .unwrap();
+    }
+    sessions.apply(
+        &id(2),
+        AgentEvent::Stopped { background: false },
+        Some("Stop"),
+        1_500,
+    );
+    exit(&sessions, 3, Some(0));
+    exit(&sessions, 4, Some(1));
+
+    let live: Vec<_> = (1..=4).map(|n| sessions.is_live(&id(n))).collect();
+
+    assert_eq!(live, [true, true, false, false]);
+}
+
+#[test]
+fn neg_is_live_is_false_for_an_agent_the_table_does_not_know() {
+    let sessions = table_with_demo();
+
+    assert!(!sessions.is_live(&id(0xee)));
+}
+
+#[test]
 fn pos_apply_moves_the_row_and_gives_the_new_state() {
     let sessions = table_with_demo();
     let stop = AgentEvent::Stopped { background: false };

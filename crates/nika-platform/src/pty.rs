@@ -4,14 +4,18 @@
 //! end. The child gets exactly the environment and the working folder it is given. On Windows
 //! each child is also put in a job object of its own, so that a process it starts, however deep,
 //! can be traced back to it (see `PtyChild::job`), and the host puts itself in a job that ends
-//! everything it started when it ends ([`host_job_kill_on_close`]).
+//! everything it started when it ends ([`host_job_kill_on_close`]). A child's job ends what is in
+//! it too, when its last handle closes, which the host does once the child has ended.
 //!
 //! On Windows `ConPTY` asks the host where the cursor is when it starts, and the child waits for the
-//! answer: the reader the host gets answers it (`cursor_reply`).
+//! answer: the reader the host gets answers it (`cursor_reply`). So the consumer of a terminal
+//! reads it from the start: no deadline runs on the start of a program (Ruling T6-9), and a
+//! program whose terminal is not read does not run (Windows) or cannot end (macOS).
 //!
 //! portable-pty cannot start a child suspended, so on Windows the child runs for a moment before
 //! it is in its job. A process it starts in that moment is in the host's job and in no agent's, and
-//! the peer check refuses it (a client in the host's job but in no agent's job is unresolved).
+//! the peer check refuses it (a client in the host's job but in no agent's job is unresolved). A
+//! child that ends in that moment gets an empty job and keeps its exit code.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -123,8 +127,12 @@ impl std::error::Error for PtyError {
     }
 }
 
-/// A program running in a terminal. Dropping it closes the terminal, which hangs the program up
-/// (its terminal is gone); it does not wait for the program.
+/// A program running in a terminal. Dropping it lets go of the host's ends of the terminal and
+/// does not wait for the program. That hangs the program up only when nothing else holds the
+/// terminal: while the reader or the writer that [`PtyChild::take_reader`] and
+/// [`PtyChild::take_writer`] gave is still alive, it holds its end open, and the program is not
+/// hung up (nor does the reader end) until those are dropped too. On Windows the job of the
+/// program is released with it, and ends what is in it when no other handle of it is left.
 pub struct PtyChild {
     child: Box<dyn Child + Send + Sync>,
     pid: u32,
@@ -213,6 +221,18 @@ impl PtyChild {
         Ok(Some(i32::from_ne_bytes(status.exit_code().to_ne_bytes())))
     }
 
+    /// Ends the program by force (a kill signal on Unix, `TerminateProcess` on Windows), for a
+    /// caller that cannot go on with it. The program is over once [`PtyChild::wait`] returns: until
+    /// then it may be a zombie, which only a wait removes.
+    ///
+    /// # Errors
+    ///
+    /// The OS's error when the signal cannot be sent (it may also be one for a program that has
+    /// ended already).
+    pub fn kill(&mut self) -> io::Result<()> {
+        self.child.kill()
+    }
+
     /// The job this program, and everything it starts, is in (Windows).
     #[cfg(windows)]
     #[must_use]
@@ -277,10 +297,10 @@ pub fn spawn_pty(cmd: &PtyCommand, size: PtySize) -> Result<PtyChild, PtyError> 
         .map_err(|e| PtyError::Spawn(e.to_string()))?;
     let (pid, start) = identify(child.as_mut())?;
     #[cfg(windows)]
-    let job = match windows_job::agent_job(child.as_ref()) {
+    let job = match windows_job::agent_job(child.as_mut()) {
         Ok(job) => job,
         Err(error) => {
-            let _ = child.kill();
+            end_and_reap(child.as_mut());
             return Err(PtyError::Job(error));
         }
     };
@@ -347,21 +367,30 @@ fn builder_for(cmd: &PtyCommand) -> CommandBuilder {
 
 /// The id and the start of a child just started. While `child` is held, an unreaped child keeps
 /// its id (Unix) and its handle keeps it (Windows), so the start read here belongs to the child.
-/// A child that cannot be identified is ended.
+/// A child that cannot be identified is ended and reaped: dropped alone it would stay a zombie
+/// (Unix) until the host ends.
 fn identify(child: &mut (dyn Child + Send + Sync)) -> Result<(u32, Option<ProcStart>), PtyError> {
     let Some(pid) = child.process_id() else {
-        let _ = child.kill();
+        end_and_reap(child);
         return Err(PtyError::Spawn("the program has no process id".to_owned()));
     };
     match start_of(procinfo::start_time(pid)) {
         Ok(start) => Ok((pid, start)),
         Err(error) => {
-            let _ = child.kill();
+            end_and_reap(child);
             Err(PtyError::Spawn(format!(
                 "the start of the program could not be read: {error}"
             )))
         }
     }
+}
+
+/// Ends a child that is not going to be used, and waits for it, so that no zombie is left. Both
+/// are best effort: a child that has ended already refuses the first, and nothing is left to do
+/// when the second fails.
+fn end_and_reap(child: &mut (dyn Child + Send + Sync)) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// The start of a process just started, as [`PtyChild::start`] has it: a process that is gone is
@@ -377,7 +406,74 @@ fn start_of(read: Result<ProcStart, ProcError>) -> Result<Option<ProcStart>, Pro
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use portable_pty::{ChildKiller, ExitStatus};
+
     use super::*;
+
+    /// What was done to a [`Idless`], in order.
+    type Calls = Arc<Mutex<Vec<&'static str>>>;
+
+    /// A signal sender that does nothing.
+    #[derive(Debug)]
+    struct NoKiller;
+
+    impl ChildKiller for NoKiller {
+        fn kill(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+            Box::new(Self)
+        }
+    }
+
+    /// A child that has no process id and keeps what it is asked to do.
+    #[derive(Debug)]
+    struct Idless(Calls);
+
+    impl ChildKiller for Idless {
+        fn kill(&mut self) -> io::Result<()> {
+            self.0.lock().unwrap().push("kill");
+            Ok(())
+        }
+
+        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+            Box::new(NoKiller)
+        }
+    }
+
+    impl Child for Idless {
+        fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+            Ok(None)
+        }
+
+        fn wait(&mut self) -> io::Result<ExitStatus> {
+            self.0.lock().unwrap().push("wait");
+            Ok(ExitStatus::with_exit_code(0))
+        }
+
+        fn process_id(&self) -> Option<u32> {
+            None
+        }
+
+        #[cfg(windows)]
+        fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+            None
+        }
+    }
+
+    #[test]
+    fn neg_a_child_that_cannot_be_identified_is_killed_and_then_waited_for() {
+        let calls = Calls::default();
+
+        let refused = identify(&mut Idless(Arc::clone(&calls)));
+
+        assert!(matches!(refused, Err(PtyError::Spawn(_))), "{refused:?}");
+        // Killed alone it would stay a zombie until the host ends: it is reaped.
+        assert_eq!(*calls.lock().unwrap(), ["kill", "wait"]);
+    }
 
     #[test]
     fn pos_a_child_that_ended_before_its_start_was_read_has_no_start() {

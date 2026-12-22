@@ -162,25 +162,71 @@ impl Minter for FixedMinter {
     }
 }
 
-/// An observer and a log that write what they hear to one list, in order.
+/// An observer and a log that write what they hear to one list, in order, and what the table
+/// said at the moment each exit was told.
 #[derive(Default)]
-struct Events(Mutex<Vec<String>>);
+struct Events {
+    lines: Mutex<Vec<String>>,
+    at_exit: Mutex<Vec<AtExit>>,
+}
+
+/// What the table says when the observer is told an agent has ended: the end is applied and the
+/// tokens are taken back before anyone hears of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AtExit {
+    row: (AgentStatus, String),
+    /// Whether the table had taken the tokens back with `revoke`: an ended agent's tokens do not
+    /// work either way, so the two lookups below cannot tell.
+    revoked: bool,
+    hook_token_found: bool,
+    agent_token_found: bool,
+    roots: usize,
+}
 
 impl Events {
     fn push(&self, text: String) {
-        self.0.lock().unwrap().push(text);
+        self.lines.lock().unwrap().push(text);
     }
 
     fn all(&self) -> Vec<String> {
-        self.0.lock().unwrap().clone()
+        self.lines.lock().unwrap().clone()
+    }
+
+    fn at_exit(&self) -> Vec<AtExit> {
+        self.at_exit.lock().unwrap().clone()
     }
 }
 
-struct Observer(Arc<Events>);
+/// Writes that it was told, and reads the table at that moment (not afterwards, when every order
+/// of the steps would look the same).
+struct Observer {
+    events: Arc<Events>,
+    sessions: Arc<Sessions>,
+}
 
 impl ExitObserver for Observer {
     fn exited(&self, id: &AgentId) {
-        self.0.push(format!("exited {}", id.as_str()));
+        self.events.push(format!("exited {}", id.as_str()));
+        let row = self
+            .sessions
+            .rows(&Caller::User)
+            .into_iter()
+            .find(|row| row.id == *id)
+            .map(|row| (row.status, row.reason))
+            .unwrap();
+        self.events.at_exit.lock().unwrap().push(AtExit {
+            row,
+            revoked: self.sessions.is_revoked(id),
+            hook_token_found: self
+                .sessions
+                .by_hook_token(HookToken::from_bytes([0x55; 32]).as_str())
+                .is_some(),
+            agent_token_found: self
+                .sessions
+                .by_token(AgentToken::from_bytes([0x44; 32]).as_str())
+                .is_some(),
+            roots: self.sessions.roots().len(),
+        });
     }
 }
 
@@ -204,7 +250,10 @@ impl Rig {
             runtime: Arc::new(Echo),
             pty: Arc::clone(&pty) as Arc<dyn PtySpawn>,
             minter: Arc::new(minter),
-            exit: Arc::new(Observer(Arc::clone(&events))),
+            exit: Arc::new(Observer {
+                events: Arc::clone(&events),
+                sessions: Arc::clone(&sessions),
+            }),
             log: Arc::new(move |event| logged.push(format!("log {event}"))),
             clock: Arc::clone(&clock) as Arc<dyn Clock>,
         };
@@ -426,10 +475,21 @@ fn neg_a_failed_spawn_leaves_the_record_failed_with_spawn_error_and_tokens_taken
             format!("log agent_ended id={} code=none", id.as_str()),
         ]
     );
+    // It is told of the failed start with the failure applied and the tokens taken back.
+    assert_eq!(
+        rig.events.at_exit(),
+        [AtExit {
+            row: (AgentStatus::Failed, "spawn-error".to_owned()),
+            revoked: true,
+            hook_token_found: false,
+            agent_token_found: false,
+            roots: 0,
+        }]
+    );
 }
 
 #[test]
-fn pos_a_failed_spawn_frees_the_name() {
+fn pos_the_name_of_an_agent_whose_start_failed_is_free_for_insert() {
     let rig = Rig::with(
         FakePty::answering(Err(SpawnError)),
         FixedMinter { fail: None },
@@ -473,6 +533,17 @@ fn pos_the_exit_road_applies_the_exit_revokes_tells_the_observer_and_logs_in_tha
             format!("exited {}", id.as_str()),
             format!("log agent_ended id={} code=0", id.as_str()),
         ]
+    );
+    // The observer found the end applied and both tokens taken back already: it is told third.
+    assert_eq!(
+        rig.events.at_exit(),
+        [AtExit {
+            row: (AgentStatus::Ended, "exit:0".to_owned()),
+            revoked: true,
+            hook_token_found: false,
+            agent_token_found: false,
+            roots: 0,
+        }]
     );
 }
 

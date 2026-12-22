@@ -4,16 +4,28 @@
 
 use std::ffi::OsString;
 #[cfg(unix)]
+use std::io;
+#[cfg(unix)]
 use std::path::Path;
 use std::path::PathBuf;
+#[cfg(unix)]
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use nika_kernel::ids::AgentId;
+#[cfg(unix)]
+use nika_platform::procinfo::{self, ProcError};
 use nika_platform::testing::TempDir;
 
 use super::PortablePtySpawn;
+#[cfg(unix)]
+use super::Starter;
 use crate::features::sessions::domain::runtime::LaunchPlan;
 use crate::features::sessions::domain::start::{PtySpawn, SpawnError, Spawned};
 use crate::features::sessions::infra::peer::OsPeerIdentity;
@@ -161,6 +173,91 @@ fn pos_the_program_gets_its_folder_and_exactly_the_env_it_was_given() {
     ));
     spawned.unwrap();
     assert_eq!(rx.recv_timeout(LONG).unwrap().0, Some(0));
+}
+
+/// The id a program wrote to `file`, once it has.
+#[cfg(unix)]
+fn pid_in(file: &Path) -> Option<u32> {
+    std::fs::read_to_string(file).ok()?.trim().parse().ok()
+}
+
+/// Whether the OS still has a process `pid`, a zombie that nobody has waited for included: `kill
+/// -0` of the shell finds it as long as it is in the table.
+#[cfg(unix)]
+fn process_exists(pid: u32) -> bool {
+    std::process::Command::new("/bin/sh")
+        .args(["-c", "kill -0 \"$0\" 2>/dev/null"])
+        .arg(pid.to_string())
+        .status()
+        .unwrap()
+        .success()
+}
+
+/// Spawns a program that ignores the hang-up (dropping its terminal does not end it, only a kill
+/// does) while the `nth` thread the spawner asks for (1 the reader, 2 the waiter) cannot start. The
+/// program has written its id by the time that thread fails. Gives the answer of `spawn`, what
+/// `on_exit` was told, and the program's id.
+#[cfg(unix)]
+fn spawn_with_no_thread(nth: usize) -> (Ran, u32) {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("pid");
+    // Far longer than `LONG`: a program that is waited for without being killed holds `spawn`.
+    let script = format!("trap '' HUP; echo $$ > {}; exec sleep 120", file.display());
+    let asked = Arc::new(AtomicUsize::new(0));
+    let noted = file.clone();
+    let starter: Starter = Arc::new(move |name, body| {
+        if asked.fetch_add(1, Ordering::SeqCst) + 1 != nth {
+            return thread::Builder::new().name(name).spawn(body).map(drop);
+        }
+        let deadline = Instant::now() + LONG;
+        while pid_in(&noted).is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        Err(io::Error::from(io::ErrorKind::WouldBlock))
+    });
+    let (tx, rx) = mpsc::channel();
+    let plan = sh(&script, dir.path(), &[]);
+    // On a thread of its own, so that a `spawn` that waits for a program nobody ended is a failure
+    // of this test and not a hang of it.
+    let (answer, answered) = mpsc::channel();
+    thread::spawn(move || {
+        let spawned = PortablePtySpawn::with_starter(&OsPeerIdentity::default(), starter).spawn(
+            &plan,
+            id(),
+            Box::new(move |code| {
+                let _ = tx.send((code, thread::current().id()));
+            }),
+        );
+        let _ = answer.send(spawned);
+    });
+    let spawned = answered
+        .recv_timeout(LONG)
+        .expect("`spawn` ended the program it could not watch");
+    let pid = pid_in(&file).expect("the program wrote its id");
+    ((spawned, rx), pid)
+}
+
+#[test]
+#[cfg(unix)]
+fn neg_a_reader_that_cannot_start_ends_and_reaps_the_program_before_spawn_fails() {
+    let ((spawned, rx), pid) = spawn_with_no_thread(1);
+
+    assert_eq!(spawned.unwrap_err(), SpawnError);
+    assert_eq!(rx.recv_timeout(LONG), Err(RecvTimeoutError::Disconnected));
+    // Gone, not a zombie: it was killed (it ignores the hang-up) and waited for.
+    assert!(!process_exists(pid));
+    assert_eq!(procinfo::start_time(pid), Err(ProcError::Gone));
+}
+
+#[test]
+#[cfg(unix)]
+fn neg_a_waiter_that_cannot_start_ends_and_reaps_the_program_before_spawn_fails() {
+    let ((spawned, rx), pid) = spawn_with_no_thread(2);
+
+    assert_eq!(spawned.unwrap_err(), SpawnError);
+    assert_eq!(rx.recv_timeout(LONG), Err(RecvTimeoutError::Disconnected));
+    assert!(!process_exists(pid));
+    assert_eq!(procinfo::start_time(pid), Err(ProcError::Gone));
 }
 
 #[test]

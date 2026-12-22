@@ -199,6 +199,23 @@ fn pos_exit_nonzero_exits_3_with_no_session_end_even_with_exit_waiting() {
 }
 
 #[test]
+fn pos_exit_after_waits_for_its_time_and_exits_0_with_no_session_end_even_with_exit_waiting() {
+    let played = play("fake exit-after 1500 ms", "/exit\n", empty);
+    assert_eq!(played.events(), ["UserPromptSubmit"]);
+    // The prompt at once, then the program is alive until the time the brief names.
+    assert_eq!(played.waits, [0, 1500]);
+    assert_eq!(played.code, 0);
+}
+
+#[test]
+fn pos_the_exit_after_time_is_the_last_thing_waited_for() {
+    // A time of 0 waits for nothing more than the prompt's own 0.
+    let played = play("fake exit-after 0 ms", "", empty);
+    assert_eq!(played.waits, [0, 0]);
+    assert_eq!(played.code, 0);
+}
+
+#[test]
 fn pos_canary_secret_is_the_command_of_the_pre_tool_use_hook() {
     let played = play("fake canary-secret now", "", empty);
     assert_eq!(

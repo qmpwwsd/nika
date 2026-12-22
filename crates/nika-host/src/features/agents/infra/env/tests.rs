@@ -655,15 +655,20 @@ fn neg_a_program_without_a_folder_is_refused() {
 #[cfg(unix)]
 mod run_bin {
     use std::fs;
+    use std::io;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
 
     use nika_platform::paths::Paths;
     use nika_platform::testing::TempDir;
     use nika_platform::trust::Untrusted;
     use nika_platform::user::{Owner, current_owner};
 
-    use super::super::RunBinNika;
+    use super::super::{RunBinNika, sweep_strays};
     use crate::features::agents::domain::{AgentBin, AgentBinPaths, BinRefused};
 
     /// A state folder and a program in a folder of their own, in one temp folder. The temp folder
@@ -756,6 +761,124 @@ mod run_bin {
             .collect();
         names.sort();
         names
+    }
+
+    /// The lines the adapter logs, as the log writes them after the time.
+    type Lines = Arc<Mutex<Vec<String>>>;
+
+    /// `bin` with a log that collects its lines.
+    fn logging(bin: RunBinNika) -> (RunBinNika, Lines) {
+        let lines = Lines::default();
+        let sink = Arc::clone(&lines);
+        let bin = bin.with_log(Arc::new(move |event| {
+            sink.lock().unwrap().push(event.to_string());
+        }));
+        (bin, lines)
+    }
+
+    /// A named pipe: something that is neither a file, a link nor a folder.
+    fn make_fifo(path: &Path) {
+        let made = Command::new("mkfifo").arg(path).status().unwrap();
+        assert!(made.success(), "mkfifo: {made:?}");
+    }
+
+    #[test]
+    fn pos_strays_that_can_be_unlinked_are_removed_and_nothing_they_point_to_is_touched() {
+        // T5-8, S5: the folder is first in an agent's `PATH`, so anything but the link in it
+        // could stand in for a command.
+        let f = fixture();
+        fs::create_dir_all(&f.bin).unwrap();
+        let outside = f.temp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("keep"), b"x").unwrap();
+        fs::write(f.bin.join("git"), b"x").unwrap();
+        symlink(outside.join("keep"), f.bin.join("ls")).unwrap();
+        symlink(&outside, f.bin.join("elsewhere")).unwrap();
+        symlink(outside.join("gone"), f.bin.join("dangling")).unwrap();
+        // What an earlier spawn that died between its two steps would have left.
+        symlink(&f.real_exe, f.bin.join(".nika.0123456789abcdef.tmp")).unwrap();
+        let (bin, lines) = logging(adapter(&f, trusts_everything));
+
+        assert!(bin.paths().is_ok());
+
+        assert_eq!(entries(&f.bin), ["nika"]);
+        assert_eq!(fs::read_link(f.bin.join("nika")).unwrap(), f.real_exe);
+        // A link is unlinked, never followed: what it pointed to stays.
+        assert_eq!(entries(&outside), ["keep"]);
+        assert_eq!(*lines.lock().unwrap(), ["run_bin_swept removed=5 left=0"]);
+
+        // A folder that holds only the link has nothing to say.
+        assert!(bin.paths().is_ok());
+        assert_eq!(lines.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn neg_a_folder_and_a_pipe_among_the_strays_are_left_counted_and_do_not_stop_the_spawn() {
+        // Neither can stand in for a command, and a folder may hold what is not nika's to delete.
+        let f = fixture();
+        fs::create_dir_all(f.bin.join("tool").join("inside")).unwrap();
+        make_fifo(&f.bin.join("pipe"));
+        fs::write(f.bin.join("script"), b"x").unwrap();
+        let (bin, lines) = logging(adapter(&f, trusts_everything));
+
+        assert!(bin.paths().is_ok());
+
+        assert_eq!(entries(&f.bin), ["nika", "pipe", "tool"]);
+        assert!(f.bin.join("tool").join("inside").is_dir());
+        assert_eq!(*lines.lock().unwrap(), ["run_bin_swept removed=1 left=2"]);
+    }
+
+    #[test]
+    fn neg_a_stray_that_cannot_be_unlinked_refuses_the_spawn_and_is_not_followed() {
+        if matches!(me(), Owner::Uid(0)) {
+            return; // root can unlink in a folder it cannot write
+        }
+        let f = fixture();
+        fs::create_dir_all(&f.bin).unwrap();
+        fs::write(f.bin.join("git"), b"x").unwrap();
+        fs::set_permissions(&f.bin, fs::Permissions::from_mode(0o500)).unwrap();
+        let swept = sweep_strays(&f.bin);
+        fs::set_permissions(&f.bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert_eq!(swept, Err(BinRefused::Io(io::ErrorKind::PermissionDenied)));
+        assert_eq!(entries(&f.bin), ["git"]);
+    }
+
+    #[test]
+    fn pos_spawns_at_the_same_time_neither_lose_their_link_nor_remove_each_others_temp_link() {
+        // One thread takes the link away again and again, so each spawn has to make it, and the
+        // sweep of one must not remove the link another is about to rename.
+        let f = fixture();
+        let bin = Arc::new(adapter(&f, trusts_everything));
+        let link = f.bin.join("nika");
+        assert!(bin.paths().is_ok());
+        let stop = Arc::new(AtomicBool::new(false));
+        let saboteur = {
+            let (stop, link) = (Arc::clone(&stop), link.clone());
+            thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = fs::remove_file(&link);
+                    thread::yield_now();
+                }
+            })
+        };
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let bin = Arc::clone(&bin);
+                thread::spawn(move || (0..200).map(|_| bin.paths()).collect::<Vec<_>>())
+            })
+            .collect();
+        for worker in workers {
+            for outcome in worker.join().unwrap() {
+                assert!(outcome.is_ok(), "{outcome:?}");
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        saboteur.join().unwrap();
+
+        assert!(bin.paths().is_ok());
+        assert_eq!(entries(&f.bin), ["nika"]);
+        assert_eq!(fs::read_link(&link).unwrap(), f.real_exe);
     }
 
     #[test]

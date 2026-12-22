@@ -5,7 +5,7 @@
 //! portable-pty always asks for the cursor (`PSEUDOCONSOLE_INHERIT_CURSOR`), so a host that only
 //! reads waits for ever: the child never runs. [`CursorReply`] wraps the reader and answers the
 //! first query, once; [`SharedWriter`] is the host's handle to the same input, so that the answer
-//! and the host's own writes go to one writer, one call at a time.
+//! and the host's own writes go to one writer, one `write` call at a time (not one `write_all`).
 //!
 //! Only the first query is answered. A later one belongs to a program that draws a screen, which
 //! a later epic's screen model owns.
@@ -84,8 +84,12 @@ impl<R: Read, W: Write> Read for CursorReply<R, W> {
     }
 }
 
-/// The host's handle to a writer that a [`CursorReply`] writes to as well. Each call locks it, so
-/// the answer never lands in the middle of a call.
+/// The host's handle to a writer that a [`CursorReply`] writes to as well. Each `write` and each
+/// `flush` locks it for that one call, so the answer never lands in the middle of a call. The lock
+/// is not held across a whole `write_all`, which is several `write` calls when the writer takes
+/// less than it is given: the answer may land between two of them. That is no harm to the one
+/// query that is answered (before the program runs, with nothing written yet), and it is why a
+/// caller must not count on its bytes being next to each other on the input.
 pub(super) struct SharedWriter<W>(Arc<Mutex<W>>);
 
 impl<W> SharedWriter<W> {

@@ -35,6 +35,38 @@ pub(crate) struct AgentRoot {
     pub(crate) start: ProcStart,
 }
 
+/// The host's own process. A process of the host's tree that no agent holds is not the user's, so
+/// a walk that reaches the host before it meets an agent is [`ChainResult::Unresolved`].
+#[cfg_attr(
+    all(windows, not(test)),
+    allow(
+        dead_code,
+        reason = "Windows asks the host's job, not the process tree; only the tests walk one there"
+    )
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HostProcess {
+    /// The id of the host's process.
+    pub(crate) pid: u32,
+    /// When it started; `None` when that could not be read. The id then names the host alone, which
+    /// refuses more chains and never fewer.
+    pub(crate) start: Option<ProcStart>,
+}
+
+impl HostProcess {
+    /// Whether the process `pid`, which started at `start`, is the host.
+    #[cfg_attr(
+        all(windows, not(test)),
+        allow(
+            dead_code,
+            reason = "Windows asks the host's job, not the process tree; only the tests walk one there"
+        )
+    )]
+    fn is(&self, pid: u32, start: ProcStart) -> bool {
+        self.pid == pid && self.start.is_none_or(|known| known == start)
+    }
+}
+
 /// Where the walk up a process tree ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ChainResult {
@@ -42,8 +74,8 @@ pub(crate) enum ChainResult {
     Root,
     /// It met the process of this agent.
     Agent(AgentId),
-    /// It could not tell: a process could not be read, an id was reused during the walk, or the
-    /// tree is too deep or loops.
+    /// It could not tell: a process could not be read, an id was reused during the walk, the
+    /// tree is too deep or loops, or the walk reached the host without meeting an agent.
     Unresolved,
 }
 
@@ -142,6 +174,10 @@ impl IdentityError {
 /// [`MAX_CHAIN_STEPS`] steps, so a tree that loops or is deeper than that is
 /// [`ChainResult::Unresolved`], as is one with a process that cannot be read.
 /// A parent that started later than its child is a reused id (`Unresolved`); equal starts walk on.
+///
+/// With the `host` given, a walk that reaches the host's process (its id and its start) without
+/// meeting an agent first is [`ChainResult::Unresolved`] too: an agent's root is below the host, so
+/// it is met first, and a process of the host's tree that is in no agent is not the user's.
 #[cfg_attr(
     all(windows, not(test)),
     allow(
@@ -154,6 +190,7 @@ pub(crate) fn walk_chain(
     start: ProcStart,
     parent_of: &dyn Fn(u32) -> Result<(u32, ProcStart), ()>,
     roots: &[AgentRoot],
+    host: Option<&HostProcess>,
 ) -> ChainResult {
     let (mut pid, mut start) = (pid, start);
     let mut steps = 0;
@@ -163,6 +200,9 @@ pub(crate) fn walk_chain(
         }
         if let Some(root) = roots.iter().find(|r| r.pid == pid && r.start == start) {
             return ChainResult::Agent(root.id.clone());
+        }
+        if host.is_some_and(|host| host.is(pid, start)) {
+            return ChainResult::Unresolved;
         }
         if steps == MAX_CHAIN_STEPS {
             return ChainResult::Unresolved;
@@ -673,12 +713,12 @@ mod tests {
         let parents = tree(&[(900, 800, 8), (800, 700, 5), (700, 1, 0)]);
         let roots = [agent_root(a(), 700, 5)];
         assert_eq!(
-            walk_chain(900, ProcStart(9), &parents, &roots),
+            walk_chain(900, ProcStart(9), &parents, &roots, None),
             ChainResult::Agent(a())
         );
         // The agent's own process is the agent.
         assert_eq!(
-            walk_chain(700, ProcStart(5), &parents, &roots),
+            walk_chain(700, ProcStart(5), &parents, &roots, None),
             ChainResult::Agent(a())
         );
     }
@@ -688,7 +728,7 @@ mod tests {
         let parents = tree(&[(900, 800, 8), (800, 700, 5), (700, 1, 0)]);
         let roots = [agent_root(a(), 700, 5), agent_root(b(), 800, 8)];
         assert_eq!(
-            walk_chain(900, ProcStart(9), &parents, &roots),
+            walk_chain(900, ProcStart(9), &parents, &roots, None),
             ChainResult::Agent(b())
         );
     }
@@ -698,18 +738,18 @@ mod tests {
         let parents = tree(&[(900, 800, 8), (800, 700, 6), (700, 1, 0)]);
         let roots = [agent_root(a(), 700, 5)];
         assert_eq!(
-            walk_chain(900, ProcStart(9), &parents, &roots),
+            walk_chain(900, ProcStart(9), &parents, &roots, None),
             ChainResult::Root
         );
         // The client's own start counts too.
         assert_eq!(
-            walk_chain(700, ProcStart(6), &parents, &roots),
+            walk_chain(700, ProcStart(6), &parents, &roots, None),
             ChainResult::Root
         );
         // Nor does the start alone make a process the agent's.
         let elsewhere = [agent_root(a(), 750, 6)];
         assert_eq!(
-            walk_chain(900, ProcStart(9), &parents, &elsewhere),
+            walk_chain(900, ProcStart(9), &parents, &elsewhere, None),
             ChainResult::Root
         );
     }
@@ -728,19 +768,19 @@ mod tests {
         };
         // 65 processes above pid 1: one step too many.
         assert_eq!(
-            walk_chain(66, ProcStart(1), &line, &[]),
+            walk_chain(66, ProcStart(1), &line, &[], None),
             ChainResult::Unresolved
         );
         assert_eq!(reads.replace(0), MAX_CHAIN_STEPS);
         assert_eq!(
-            walk_chain(1000, ProcStart(1), &endless, &[]),
+            walk_chain(1000, ProcStart(1), &endless, &[], None),
             ChainResult::Unresolved
         );
         assert_eq!(reads.get(), MAX_CHAIN_STEPS);
         // 900 -> 800 -> 900, all started in one tick, so only the limit ends the loop.
         let loop_of_two = tree(&[(900, 800, 9), (800, 900, 9)]);
         assert_eq!(
-            walk_chain(900, ProcStart(9), &loop_of_two, &[]),
+            walk_chain(900, ProcStart(9), &loop_of_two, &[], None),
             ChainResult::Unresolved
         );
     }
@@ -750,19 +790,19 @@ mod tests {
         // 900 started at 10, its parent 800 at 11: the parent's id was reused during the walk.
         let parents = tree(&[(900, 800, 11), (800, 1, 0)]);
         assert_eq!(
-            walk_chain(900, ProcStart(10), &parents, &[]),
+            walk_chain(900, ProcStart(10), &parents, &[], None),
             ChainResult::Unresolved
         );
         // Not even when the younger process is an agent's.
         let roots = [agent_root(a(), 800, 11)];
         assert_eq!(
-            walk_chain(900, ProcStart(10), &parents, &roots),
+            walk_chain(900, ProcStart(10), &parents, &roots, None),
             ChainResult::Unresolved
         );
         // A later step: 700 is younger than 800, though older than the client.
         let later = tree(&[(900, 800, 8), (800, 700, 9), (700, 1, 0)]);
         assert_eq!(
-            walk_chain(900, ProcStart(10), &later, &[]),
+            walk_chain(900, ProcStart(10), &later, &[], None),
             ChainResult::Unresolved
         );
     }
@@ -772,7 +812,7 @@ mod tests {
         let parents = tree(&[(900, 800, 10), (800, 700, 10), (700, 1, 0)]);
         let roots = [agent_root(a(), 700, 10)];
         assert_eq!(
-            walk_chain(900, ProcStart(10), &parents, &roots),
+            walk_chain(900, ProcStart(10), &parents, &roots, None),
             ChainResult::Agent(a())
         );
     }
@@ -780,11 +820,14 @@ mod tests {
     #[test]
     fn pos_walk_resolves_a_chain_of_exactly_64_steps() {
         let line = |pid: u32| -> Result<(u32, ProcStart), ()> { Ok((pid - 1, ProcStart(1))) };
-        assert_eq!(walk_chain(65, ProcStart(1), &line, &[]), ChainResult::Root);
+        assert_eq!(
+            walk_chain(65, ProcStart(1), &line, &[], None),
+            ChainResult::Root
+        );
         // An agent that the last step reaches is still found.
         let roots = [agent_root(a(), 2, 1)];
         assert_eq!(
-            walk_chain(66, ProcStart(1), &line, &roots),
+            walk_chain(66, ProcStart(1), &line, &roots, None),
             ChainResult::Agent(a())
         );
     }
@@ -795,7 +838,7 @@ mod tests {
         let parents = tree(&[(900, 800, 8)]);
         for pid in [900, 700] {
             assert_eq!(
-                walk_chain(pid, ProcStart(9), &parents, &[]),
+                walk_chain(pid, ProcStart(9), &parents, &[], None),
                 ChainResult::Unresolved,
                 "{pid}"
             );
@@ -813,16 +856,92 @@ mod tests {
                 }
             };
             assert_eq!(
-                walk_chain(900, ProcStart(9), &parents, &[]),
+                walk_chain(900, ProcStart(9), &parents, &[], None),
                 ChainResult::Root,
                 "{top}"
             );
             // The walk never asks for the parent of pid 1 or 0.
             assert_eq!(
-                walk_chain(top, ProcStart(0), &parents, &[]),
+                walk_chain(top, ProcStart(0), &parents, &[], None),
                 ChainResult::Root,
                 "{top}"
             );
         }
+    }
+
+    /// The host: process 500, started at 4.
+    fn host() -> HostProcess {
+        HostProcess {
+            pid: 500,
+            start: Some(ProcStart(4)),
+        }
+    }
+
+    #[test]
+    fn neg_chain_through_the_host_without_an_agent_is_unresolved() {
+        // 900 -> 800 -> 500 (the host) -> 1: a process of the host's own tree that no agent holds.
+        let parents = tree(&[(900, 800, 8), (800, 500, 4), (500, 1, 0)]);
+        assert_eq!(
+            walk_chain(900, ProcStart(9), &parents, &[], Some(&host())),
+            ChainResult::Unresolved
+        );
+        // A client that is the host's own process is in its tree too.
+        assert_eq!(
+            walk_chain(500, ProcStart(4), &parents, &[], Some(&host())),
+            ChainResult::Unresolved
+        );
+        // A root of an agent that is not on the way changes nothing.
+        let elsewhere = [agent_root(a(), 700, 5)];
+        assert_eq!(
+            walk_chain(900, ProcStart(9), &parents, &elsewhere, Some(&host())),
+            ChainResult::Unresolved
+        );
+    }
+
+    #[test]
+    fn pos_an_agent_below_the_host_is_found_before_the_host() {
+        // 900 -> 800 (agent A) -> 500 (the host): the agent is met first.
+        let parents = tree(&[(900, 800, 8), (800, 500, 4), (500, 1, 0)]);
+        let roots = [agent_root(a(), 800, 8)];
+        assert_eq!(
+            walk_chain(900, ProcStart(9), &parents, &roots, Some(&host())),
+            ChainResult::Agent(a())
+        );
+    }
+
+    #[test]
+    fn pos_a_chain_that_does_not_meet_the_host_is_root_with_or_without_one() {
+        // 900 -> 800 -> 1: nothing of the host's tree.
+        let parents = tree(&[(900, 800, 8), (800, 1, 0)]);
+        for host in [Some(host()), None] {
+            assert_eq!(
+                walk_chain(900, ProcStart(9), &parents, &[], host.as_ref()),
+                ChainResult::Root
+            );
+        }
+    }
+
+    #[test]
+    fn neg_the_host_is_named_by_its_id_and_its_start_together() {
+        // A process with the host's id and another start is not the host: the id was reused.
+        let parents = tree(&[(900, 800, 8), (800, 500, 3), (500, 1, 0)]);
+        assert_eq!(
+            walk_chain(900, ProcStart(9), &parents, &[], Some(&host())),
+            ChainResult::Root
+        );
+    }
+
+    #[test]
+    fn neg_a_host_whose_start_is_unknown_is_named_by_its_id_alone() {
+        // The start of the host could not be read: refusing more is the only safe way to be wrong.
+        let unknown = HostProcess {
+            pid: 500,
+            start: None,
+        };
+        let parents = tree(&[(900, 800, 8), (800, 500, 3), (500, 1, 0)]);
+        assert_eq!(
+            walk_chain(900, ProcStart(9), &parents, &[], Some(&unknown)),
+            ChainResult::Unresolved
+        );
     }
 }

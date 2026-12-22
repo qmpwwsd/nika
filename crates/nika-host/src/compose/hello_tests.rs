@@ -5,14 +5,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
-use nika_kernel::ids::{AgentId, AgentName, ProjectKey};
+use nika_kernel::ids::{AgentId, AgentName, AgentToken, HookToken, ModelId, ProjectKey, SessionId};
 use nika_kernel::ops::OpName;
 use nika_kernel::proc::ProcStart;
 use nika_kernel::proto::{Answer, CallerKind, HelloReply, Request};
 use serde_json::{Value, from_value, json, to_vec};
 
 use super::*;
-use crate::features::sessions::{AgentLookup, AgentRole, ChainResult, FakePeerIdentity, PeerFacts};
+use crate::features::sessions::{
+    AcceptedView, AgentLookup, AgentRecord, AgentRole, AgentRoot, AgentState, ChainResult,
+    FakePeerIdentity, PeerFacts, PeerIdentity,
+};
 use crate::shared::optable::ArgCheck;
 use crate::shared::pipeline::{ConnInfo, PipelineOutcome, RequestCtx, refusal};
 
@@ -118,7 +121,13 @@ impl Connection {
             Some(PathBuf::from(APP)),
         );
         Self {
-            pipeline: pipeline(&table, &sessions, PROTO, identity, Arc::new(SystemClock)),
+            pipeline: pipeline(
+                &table,
+                &sessions,
+                PROTO,
+                identity,
+                limiter_over(Arc::new(SystemClock)),
+            ),
             table,
             peers,
             ctx: RequestCtx::new(ConnInfo::test()),
@@ -318,6 +327,97 @@ fn pos_an_agent_with_its_own_token_is_that_agent() {
 
     let reply: HelloReply = from_value(data).unwrap();
     assert_eq!(reply.caller.kind, CallerKind::Agent);
+}
+
+/// Agent 1 of the table the host keeps, as the start road leaves it: working, with the token of
+/// [`token`].
+fn live_agent_record() -> AgentRecord {
+    AgentRecord {
+        id: agent_id(),
+        project: label().0,
+        name: label().1,
+        model: ModelId::parse("claude-haiku-5-5").unwrap(),
+        role: AgentRole::Agent,
+        session: SessionId::from_random([0x11; 16]),
+        process: None,
+        agent_token: AgentToken::from_bytes([0x11; 32]),
+        hook_token: HookToken::from_bytes([0x91; 32]),
+        state: AgentState::started(0),
+    }
+}
+
+/// Reads every client as one that sits in the process tree of pid 700, and says so as the OS
+/// reading does: it is that agent's only when the roots it is given hold a root with that pid.
+struct BelowPid700;
+
+impl PeerIdentity for BelowPid700 {
+    fn facts(&self, _: &AcceptedView, roots: &[AgentRoot]) -> PeerFacts {
+        let held = roots.iter().find(|root| root.pid == 700);
+        facts(held.map_or(ChainResult::Root, |root| {
+            ChainResult::Agent(root.id.clone())
+        }))
+    }
+}
+
+/// What the `hello` of a `cli` client with `token` is answered, over the `identity` stage
+/// [`identity_over`] makes for the agent table `sessions` and a peer that reads as
+/// [`BelowPid700`].
+fn hello_to_the_hosts_identity(sessions: &Arc<Sessions>, token: &str) -> PipelineOutcome {
+    let identity = identity_over(Arc::new(BelowPid700), sessions, None);
+    let info = HostInfo {
+        version: "1.0.0-dev.1".to_owned(),
+        pid: 4242,
+    };
+    let service = Arc::new(HostService::new(info, Arc::clone(sessions), PROTO));
+    let table = Arc::new(host::register(OpTable::new(), &service));
+    let pipeline = pipeline(
+        &table,
+        sessions,
+        PROTO,
+        identity,
+        limiter_over(Arc::new(SystemClock)),
+    );
+    let mut ctx = RequestCtx::new(ConnInfo::test());
+    let request = Request::new(1, OpName::Hello.as_str(), hello_with_token(token));
+    ctx.begin(to_vec(&request).unwrap());
+    pipeline.run(&mut ctx, &table)
+}
+
+#[test]
+fn pos_the_hosts_identity_knows_the_agents_of_its_table_and_their_roots() {
+    // An agent with a live process in the table, a client in that process's tree, and its token:
+    // the host takes the client for the agent. It fails if the identity is given no table of
+    // agents, or no roots.
+    let sessions = Arc::new(Sessions::new());
+    sessions.insert(live_agent_record()).unwrap();
+    assert!(sessions.set_process(&agent_id(), 700, ProcStart(10)));
+
+    let outcome = hello_to_the_hosts_identity(&sessions, &token());
+
+    let PipelineOutcome::Answer(Answer::Ok { data, .. }) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let reply: HelloReply = from_value(data).unwrap();
+    assert_eq!(reply.caller.kind, CallerKind::Agent);
+    assert_eq!(reply.caller.name, Some(label().1));
+}
+
+#[test]
+fn neg_the_hosts_identity_gives_a_client_no_agent_without_a_root_in_the_table() {
+    // The same agent, with no process noted: its tree has no root, the client is the user's, and
+    // the agent's token does not fit the user.
+    let sessions = Arc::new(Sessions::new());
+    sessions.insert(live_agent_record()).unwrap();
+
+    let outcome = hello_to_the_hosts_identity(&sessions, &token());
+
+    assert_eq!(
+        outcome,
+        PipelineOutcome::AnswerAndClose(Answer::Err {
+            id: 1,
+            err: refusal(ErrorCode::Forbidden),
+        })
+    );
 }
 
 /// A table with an `agent.spawn` whose arguments never pass their check.
