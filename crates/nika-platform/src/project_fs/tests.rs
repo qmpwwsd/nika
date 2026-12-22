@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{NewFile, ProjectRoot, replace_with_retry};
+use super::{NewFile, ProjectRoot, is_below, replace_with_retry};
 use crate::paths::real_path;
 use crate::private_fs::FsError;
 use crate::private_fs::tests::{link_to_dir, link_to_file, me, not_me};
@@ -397,17 +397,51 @@ fn retried(results: &[Result<(), u32>]) -> (Result<(), u32>, Vec<Duration>) {
 #[test]
 fn pos_replace_with_retry_retries_sharing_violations() {
     let pause = Duration::from_millis(50);
-    assert_eq!(
-        retried(&[Err(32), Err(32), Ok(())]),
-        (Ok(()), vec![pause, pause])
-    );
+    for results in [
+        [Err(32), Err(32), Ok(())],
+        [Err(5), Err(5), Ok(())],
+        [Err(32), Err(5), Ok(())],
+    ] {
+        assert_eq!(
+            retried(&results),
+            (Ok(()), vec![pause, pause]),
+            "{results:?}"
+        );
+    }
 }
 
 #[test]
 fn neg_replace_with_retry_gives_up() {
     let pause = Duration::from_millis(50);
     assert_eq!(retried(&[Err(32); 4]), (Err(32), vec![pause; 3]));
-    assert_eq!(retried(&[Err(5)]), (Err(5), vec![]));
+    assert_eq!(retried(&[Err(5); 4]), (Err(5), vec![pause; 3]));
+    assert_eq!(retried(&[Err(3)]), (Err(3), vec![]));
+}
+
+#[test]
+fn pos_a_final_path_below_the_root_is_below_it() {
+    for (root, path) in [
+        (r"C:\work\demo", r"\\?\C:\work\demo\rules\a.md"),
+        (r"C:\work\demo", r"\\?\c:\Work\DEMO\a.md"),
+        // A drive's root already ends in the separator.
+        (r"C:\", r"\\?\C:\a.md"),
+    ] {
+        assert!(is_below(path, root), "{path} below {root}");
+    }
+}
+
+#[test]
+fn neg_a_final_path_beside_or_at_the_root_is_not_below_it() {
+    for (root, path) in [
+        (r"C:\work\demo", r"\\?\C:\work\demo2\a.md"),
+        (r"C:\work\demo", r"\\?\C:\work\demo"),
+        (r"C:\work\demo", r"\\?\C:\work\demo\"),
+        (r"C:\work\demo", r"\\?\C:\work\a.md"),
+        (r"C:\work\demo", r"\\?\D:\work\demo\a.md"),
+        (r"C:\work\demo", r"\\?\UNC\host\work\demo\a.md"),
+    ] {
+        assert!(!is_below(path, root), "{path} not below {root}");
+    }
 }
 
 /// The path of a temp file is the longest of a write, so it is judged before anything is made.
@@ -442,4 +476,158 @@ fn neg_a_held_temp_file_makes_the_rename_fail_with_a_sharing_violation() {
     let error = crate::private_fs::replace(&from, &tmp.path().join("to")).unwrap_err();
     assert_eq!(error.raw_os_error(), Some(32));
     drop(held);
+}
+
+/// S11: junctions below the project root, names Windows rewrites, and a held target. A junction
+/// needs no right beyond writing the folder, so these run where symbolic links may not.
+#[cfg(windows)]
+mod s11 {
+    use std::fs;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    use super::{listing, project};
+    use crate::private_fs::FsError;
+    use crate::project_fs::NewFile;
+    use crate::testing::TempDir;
+    use crate::testing::windows::make_junction;
+
+    /// A folder outside every project that holds `keep.txt`.
+    fn outside() -> TempDir {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("keep.txt"), b"KEEP").unwrap();
+        dir
+    }
+
+    /// What a write through a junction left: its answer, the project and the outside folder.
+    struct Junctioned {
+        got: Result<PathBuf, FsError>,
+        // Kept so that the project is not removed, junction and all, before the asserts.
+        _project: TempDir,
+        outside: TempDir,
+    }
+
+    /// Writes `path` while a junction to an outside folder stands at `folder` of the project.
+    fn write_through_junction(folder: &str, path: &str) -> Junctioned {
+        let (tmp, real, root) = project();
+        let outside = outside();
+        make_junction(&real.join(folder), outside.path()).unwrap();
+        Junctioned {
+            got: root.write(path, b"x", NewFile::Shared),
+            _project: tmp,
+            outside,
+        }
+    }
+
+    fn assert_untouched(outside: &Path) {
+        assert_eq!(listing(outside), ["keep.txt"]);
+        assert_eq!(fs::read(outside.join("keep.txt")).unwrap(), b"KEEP");
+    }
+
+    #[test]
+    fn pos_s11_control_write_without_junctions_lands_inside() {
+        let (_tmp, real, root) = project();
+        let writes: [(&str, &[u8], NewFile); 2] = [
+            (".claude/settings.local.json", b"{}", NewFile::Private),
+            ("rules/orchestration.md", b"x", NewFile::Shared),
+        ];
+        for (rel, bytes, new) in writes {
+            // Twice: a new file, then the same one replaced.
+            for _ in 0..2 {
+                let target = root.write(rel, bytes, new).unwrap();
+                assert!(target.starts_with(&real), "{}", target.display());
+                assert_eq!(fs::read(&target).unwrap(), bytes, "{rel}");
+            }
+        }
+    }
+
+    #[test]
+    fn neg_s11_junction_at_dot_claude_is_refused() {
+        let done = write_through_junction(".claude", ".claude/settings.local.json");
+        assert_eq!(done.got, Err(FsError::Link));
+        assert_untouched(done.outside.path());
+    }
+
+    #[test]
+    fn neg_s11_junction_at_rules_is_refused() {
+        let done = write_through_junction("rules", "rules/orchestration.md");
+        assert_eq!(done.got, Err(FsError::Link));
+        assert_untouched(done.outside.path());
+    }
+
+    #[test]
+    fn neg_s11_junction_swapped_in_before_the_temp_is_escaped() {
+        let (_tmp, real, root) = project();
+        fs::create_dir(real.join("rules")).unwrap();
+        let out = outside();
+        fs::write(out.path().join("orchestration.md"), b"KEEP").unwrap();
+        let swap = || {
+            fs::rename(real.join("rules"), real.join("rules-old")).unwrap();
+            make_junction(&real.join("rules"), out.path()).unwrap();
+        };
+        assert_eq!(
+            root.write_inner(
+                "rules/orchestration.md",
+                b"x",
+                NewFile::Shared,
+                &swap,
+                &|| {}
+            ),
+            Err(FsError::Escaped)
+        );
+        // The rename replaced the decoy of the same name and the check removed it (the residual
+        // of Ruling E2-P2; ADR 0028, FS-2). No temp file is left either.
+        assert_untouched(out.path());
+    }
+
+    #[test]
+    fn neg_s11_trailing_dot_space_short_and_reserved_names_are_refused() {
+        let (_tmp, real, root) = project();
+        fs::create_dir(real.join("rules")).unwrap();
+        for rel in [
+            "rules/orchestration.md.",
+            "rules/orchestration.md ",
+            "rules/ORCHES~1.MD",
+            "rules/CON.md",
+            "rules/a:b",
+        ] {
+            assert_eq!(
+                root.write(rel, b"x", NewFile::Shared),
+                Err(FsError::BadName),
+                "{rel:?}"
+            );
+        }
+        assert_eq!(listing(&real.join("rules")), Vec::<String>::new());
+    }
+
+    /// The target is held with no sharing when the write starts and let go about 60 ms later,
+    /// inside the three pauses of the rename.
+    #[test]
+    fn pos_write_waits_for_a_target_that_is_held_for_a_moment() {
+        let (_tmp, real, root) = project();
+        let target = real.join("f");
+        fs::write(&target, b"old").unwrap();
+        let (held, is_held) = mpsc::channel();
+        let holder = thread::spawn({
+            let target = target.clone();
+            move || {
+                let file = fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(target)
+                    .unwrap();
+                held.send(()).unwrap();
+                thread::sleep(Duration::from_millis(60));
+                drop(file);
+            }
+        });
+        is_held.recv().unwrap();
+        let got = root.write("f", b"new", NewFile::Shared);
+        holder.join().unwrap();
+        assert_eq!(got, Ok(target.clone()));
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+    }
 }

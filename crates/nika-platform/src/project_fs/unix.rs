@@ -97,9 +97,24 @@ fn open_folder(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// `Ok` when `target` is below `root` (see `is_inside`); else what is at `target` is unlinked
+/// and the answer is [`FsError::Escaped`]. The owners of the folders are not read again here.
+pub(super) fn remove_unless_inside(
+    root: &Path,
+    target: &Path,
+    _owner: &Owner,
+) -> Result<(), FsError> {
+    if is_inside(root, target) {
+        return Ok(());
+    }
+    // Best effort: the refusal is what the caller must see, and a folder is never removed.
+    let _ = fs::remove_file(target);
+    Err(FsError::Escaped)
+}
+
 /// `target` is below `root`: every folder from the root down is a folder itself, and the target
 /// resolves inside.
-pub(super) fn is_inside(root: &Path, target: &Path) -> bool {
+fn is_inside(root: &Path, target: &Path) -> bool {
     let Some(below) = target.strip_prefix(root).ok().and_then(Path::parent) else {
         return false;
     };

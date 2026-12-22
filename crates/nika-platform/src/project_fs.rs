@@ -5,12 +5,13 @@
 //!
 //! What differs between the OSes lives in `unix` and `windows`; the order of the steps is here.
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(any(windows, test))]
 use std::time::Duration;
 
+#[cfg(any(windows, test))]
+use crate::fsrules::key_text;
 use crate::fsrules::{NameRules, check_built_path, check_rel_path, new_file_mode};
 use crate::paths::real_path;
 use crate::private_fs::{self, FsError};
@@ -31,11 +32,16 @@ pub(crate) use self::sys::check_folder;
 /// The user's primary group on Unix, `None` on Windows.
 pub(crate) use self::sys::primary_gid;
 
-/// The Win32 code of a file another process holds open.
+/// The Win32 code a rename gives when the file it moves is held open with no sharing.
 #[cfg(any(windows, test))]
 const SHARING_VIOLATION: u32 = 32;
 
-/// How often a rename is tried while the file is held.
+/// The Win32 code a rename gives when the file it would replace is held open with no sharing. A
+/// permanent refusal has the same code, so it is tried just as often before it is given up.
+#[cfg(any(windows, test))]
+const ACCESS_DENIED: u32 = 5;
+
+/// How often a rename is tried while a file is held.
 #[cfg(any(windows, test))]
 const REPLACE_ATTEMPTS: u32 = 4;
 
@@ -185,25 +191,34 @@ impl ProjectRoot {
         Ok(())
     }
 
-    /// Checks that `target` is below the root: every folder on the way is a folder and the
-    /// target resolves inside. When it does not, `target` itself is removed (a link, not what it
-    /// leads to).
+    /// Checks that `target` is below the root: every folder on the way is a folder (on Windows
+    /// also the user's) and the target resolves inside. A link at `target` is not inside on
+    /// Windows, and on Unix when it leads out. When the check fails, what is at `target` is
+    /// removed (a link, not what it leads to), as far as that can be done; a folder is never
+    /// removed.
     ///
     /// # Errors
     ///
     /// [`FsError::Escaped`].
     pub fn verify_inside(&self, target: &Path) -> Result<(), FsError> {
-        if sys::is_inside(&self.root, target) {
-            return Ok(());
-        }
-        // Best effort: the refusal is what the caller must see, and a folder is never removed.
-        let _ = fs::remove_file(target);
-        Err(FsError::Escaped)
+        sys::remove_unless_inside(&self.root, target, &self.owner)
     }
 }
 
-/// Runs `attempt` until it gives anything but a sharing violation, at most
-/// [`REPLACE_ATTEMPTS`] times, pausing with `sleep` in between.
+/// Whether the path `real`, as Windows gives it for an open handle, is below the folder `root`.
+/// Both may carry the verbatim prefix, and case does not count.
+#[cfg(any(windows, test))]
+fn is_below(real: &str, root: &str) -> bool {
+    let root = key_text(root, NameRules::Windows);
+    // A drive's root ends in the separator, every other folder does not.
+    key_text(real, NameRules::Windows)
+        .strip_prefix(root.trim_end_matches('\\'))
+        .and_then(|rest| rest.strip_prefix('\\'))
+        .is_some_and(|below| !below.is_empty())
+}
+
+/// Runs `attempt` until it gives anything but the code of a held file ([`SHARING_VIOLATION`] or
+/// [`ACCESS_DENIED`]), at most [`REPLACE_ATTEMPTS`] times, pausing with `sleep` in between.
 #[cfg(any(windows, test))]
 fn replace_with_retry(
     attempt: &mut dyn FnMut() -> Result<(), u32>,
@@ -211,7 +226,7 @@ fn replace_with_retry(
 ) -> Result<(), u32> {
     for _ in 1..REPLACE_ATTEMPTS {
         match attempt() {
-            Err(SHARING_VIOLATION) => sleep(RETRY_PAUSE),
+            Err(SHARING_VIOLATION | ACCESS_DENIED) => sleep(RETRY_PAUSE),
             other => return other,
         }
     }
