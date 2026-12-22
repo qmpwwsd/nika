@@ -120,6 +120,55 @@ fn neg_kinds_json_garbage_lists_the_builtins_with_a_warning() {
     }
 }
 
+/// Writes a version 1 `kinds.json` that holds `entries` as they are.
+fn write_kinds(dir: &ConfigDir, entries: &[Value]) {
+    let text = json!({"version": 1, "kinds": entries}).to_string();
+    std::fs::write(dir.paths.kinds_file(), text).unwrap();
+}
+
+fn good_entry(name: &str) -> Value {
+    json!({"name": name, "label": name, "icon": "bot", "role": "builder"})
+}
+
+/// The names of the listed kinds, in their order.
+fn listed_names(answer: &Value) -> Vec<&str> {
+    let kinds = answer["kinds"].as_array().unwrap();
+    kinds.iter().map(|k| k["name"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn neg_more_than_32_in_the_file_lists_the_first_32_and_says_so() {
+    let dir = ConfigDir::new();
+    let names: Vec<String> = (0..33).map(|n| format!("u{n:02}")).collect();
+    let entries: Vec<Value> = names.iter().map(|name| good_entry(name)).collect();
+    write_kinds(&dir, &entries);
+
+    let answer = kinds_listed(&dir);
+
+    let mut expected: Vec<&str> = BUILTIN_KINDS.to_vec();
+    expected.extend(names.iter().take(32).map(String::as_str));
+    assert_eq!(listed_names(&answer), expected);
+    assert_eq!(
+        answer["warnings"],
+        json!(["kinds: more than 32 entries; the first 32 are kept"])
+    );
+}
+
+#[test]
+fn neg_a_bad_entry_in_the_file_is_dropped_and_named() {
+    let dir = ConfigDir::new();
+    let mut bad = good_entry("bad-one");
+    bad["role"] = json!("boss");
+    write_kinds(&dir, &[good_entry("u00"), bad, good_entry("u02")]);
+
+    let answer = kinds_listed(&dir);
+
+    let mut expected: Vec<&str> = BUILTIN_KINDS.to_vec();
+    expected.extend(["u00", "u02"]);
+    assert_eq!(listed_names(&answer), expected);
+    assert_eq!(answer["warnings"], json!(["kinds entry 1 dropped"]));
+}
+
 /// The built-ins are listed with the warning, and a save is refused.
 fn assert_kinds_file_unusable(dir: &ConfigDir) {
     let answer = kinds_listed(dir);
