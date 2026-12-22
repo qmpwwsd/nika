@@ -56,9 +56,10 @@ pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(2);
 /// app's: the threads that refuse clients are among the `max_threads`, so they can fill the limit
 /// while a slot of the app's is free, and the app takes that slot all the same. So at most
 /// `max_threads + app_reserved` threads run, 34 with the standard limits. `refusal_wait`
-/// (2 seconds) bounds the read of a refusal; the write of its answer has no timeout yet (E1.4,
-/// Tasks 7 and 8). So the count is back to `max_threads` once the refusal's read deadline and its
-/// write end, and no new refusal starts until there is room under `max_threads` again.
+/// (2 seconds) bounds the read of a refusal. A write of a connection that is not parked, that of
+/// a refusal included, has no limit of time: these limits bound the threads that write. So the
+/// count is back to `max_threads` once the refusal's read deadline and its write end, and no new
+/// refusal starts until there is room under `max_threads` again.
 ///
 /// `per_agent` counts a connection at its accept, by the agent's process tree it comes from,
 /// whether or not it ever sends a `hello`. Beyond it an agent holds at most one refusing thread,

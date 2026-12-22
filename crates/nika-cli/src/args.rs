@@ -1,5 +1,5 @@
-//! The command line: `status`, `help` and `--version` for people, and `_host`, which the other
-//! parts of nika start.
+//! The command line: `status`, `spawn`, `help` and `--version` for people, and `_host` and `hook`,
+//! which the other parts of nika start.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -9,6 +9,8 @@ use nika_host::{DEFAULT_CONN_IDLE, DEFAULT_HOLD_TIMEOUT, Transport};
 #[cfg(feature = "test-fakes")]
 use nika_kernel::ids::ProjectKey;
 use nika_kernel::proto::{PROTO, Proto};
+
+use crate::cmd::spawn;
 
 /// How long the host stays up with no connection open.
 const IDLE_EXIT: Duration = Duration::from_secs(60);
@@ -61,6 +63,8 @@ pub(crate) enum Command {
     Version,
     /// List the agents, as JSON when `json` is set.
     Status { json: bool },
+    /// Start an agent.
+    Spawn(spawn::Args),
     /// Be the host.
     Host(Timing),
     /// Deliver a hook of Claude to the host. Whatever follows is the command's to read: it is
@@ -77,6 +81,14 @@ pub(crate) fn parse(args: &[OsString]) -> Option<Command> {
         "status" => match rest {
             [] => Some(Command::Status { json: false }),
             [option] if option == "--json" => Some(Command::Status { json: true }),
+            _ => None,
+        },
+        "spawn" => match rest {
+            [name, model, brief] => Some(Command::Spawn(spawn::Args {
+                name: name.clone(),
+                model: model.clone(),
+                brief: brief.clone(),
+            })),
             _ => None,
         },
         "hook" => Some(Command::Hook(rest.to_vec())),
@@ -146,11 +158,26 @@ mod tests {
     }
 
     #[test]
+    fn pos_spawn_takes_a_name_a_model_and_a_brief() {
+        let command = Command::Spawn(spawn::Args {
+            name: "demo".into(),
+            model: "claude-haiku-5-5".into(),
+            brief: "-".into(),
+        });
+
+        let parsed = parse(&words(&["spawn", "demo", "claude-haiku-5-5", "-"]));
+
+        assert_eq!(parsed, Some(command));
+    }
+
+    #[test]
     fn neg_anything_else_is_a_usage_error() {
         for args in [
             &[][..],
             &["host"],
             &["spawn"],
+            &["spawn", "a", "b"],
+            &["spawn", "a", "b", "c", "d"],
             &["Status"],
             &["--help"],
             &["version"],

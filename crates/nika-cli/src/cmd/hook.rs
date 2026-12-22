@@ -21,14 +21,11 @@ use nika_platform::channel::{Endpoint, ServerCheck, connect_checked};
 use nika_platform::user::Owner;
 use serde_json::{Map, Value, from_slice, json};
 
-use crate::cmd::status::{HostPlace, limit_holds};
+use crate::cmd::link::{AGENT_TOKEN_VAR, HostPlace, limit_holds};
 use crate::{exit, out};
 
 /// The most of a hook's body that is read: 1 MiB.
 const BODY_MAX: u64 = 1 << 20;
-
-/// The name of the variable that holds the agent's token.
-const AGENT_TOKEN_VAR: &str = "NIKA_AGENT_TOKEN";
 
 /// The name of the variable that holds the token of the agent's hooks.
 const HOOK_TOKEN_VAR: &str = "NIKA_HOOK_TOKEN";

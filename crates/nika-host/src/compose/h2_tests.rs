@@ -96,13 +96,20 @@ struct Bare {
 
 impl Bare {
     fn start() -> Self {
+        Self::start_with(vec![of_agent(1); 1000])
+    }
+
+    /// [`start`](Self::start) with agent 2 in the table as well, for connections that read as
+    /// `clients`, one each, in the order they are made.
+    fn start_with(clients: Vec<PeerFacts>) -> Self {
         let temp = TempDir::new().unwrap();
         let endpoint = temp_endpoint(&temp);
         let listener = Listener::bind(&endpoint).unwrap();
         let sessions = Arc::new(Sessions::new());
         sessions.insert(record(1, 0)).unwrap();
+        sessions.insert(record(2, 0)).unwrap();
         let identity = Identity::new(
-            Arc::new(FakePeerIdentity::sequence(vec![of_agent(1); 1000])) as _,
+            Arc::new(FakePeerIdentity::sequence(clients)) as _,
             Arc::clone(&sessions) as _,
             Arc::new(Vec::new),
             None,
@@ -408,11 +415,12 @@ fn fill() -> (usize, usize) {
 #[test]
 fn neg_a_parked_client_that_never_reads_does_not_hold_up_another_agents_answer() {
     let (longs, shorts) = fill();
-    let app = facts(ChainResult::Root, Some(own_exe_realpath().unwrap()));
-    let host = Host::start(vec![of_agent(1), of_agent(1), of_agent(2), app]);
+    // The router is the test, so it lets the holds go in a fixed order: the host's own router
+    // lets them go in the order of a map.
+    let bare = Bare::start_with(vec![of_agent(1), of_agent(2)]);
     // Agent 1's client: a hello whose answer it reads, then nothing more is read.
-    let mut deaf = host.dial();
-    let hello = Request::new(
+    let mut deaf = dial(&bare.endpoint);
+    let greeting = Request::new(
         1,
         OpName::Hello.as_str(),
         json!(HelloArgs {
@@ -422,7 +430,7 @@ fn neg_a_parked_client_that_never_reads_does_not_hold_up_another_agents_answer()
             agent_token: Some(AgentToken::from_bytes([1; 32])),
         }),
     );
-    write_frame(&mut deaf, &frame_of(&hello)).unwrap();
+    write_frame(&mut deaf, &frame_of(&greeting)).unwrap();
     read_frame(&mut deaf).unwrap();
     let ids = std::iter::repeat_n(u32::MAX, longs).chain(std::iter::repeat_n(0, shorts));
     for id in ids {
@@ -434,30 +442,24 @@ fn neg_a_parked_client_that_never_reads_does_not_hold_up_another_agents_answer()
         deliver_args(1, "PermissionRequest"),
     );
     write_frame(&mut deaf, &frame_of(&permission)).unwrap();
-    // Long enough for the call to be parked, ahead of agent 2's; a second hold of agent 1 being
-    // refused shows that the first is held.
-    thread::sleep(Duration::from_millis(300));
-    let second = deliver(&mut host.hook(), deliver_args(1, "PermissionRequest"));
-    assert_eq!(
-        refusal_of(second),
-        (ErrorCode::Conflict, Some("hook-pending".to_owned()))
-    );
-    let agent_two = host.hello(ClientKind::Hook, 2).unwrap();
+    let deaf_call = bare.call();
+    let agent_two = hello(&bare.endpoint, ClientKind::Hook, 2).unwrap();
     let other = ask_permission_of(agent_two, 2);
-    thread::sleep(Duration::from_millis(300));
-    let mut app = host.hello(ClientKind::App, 0).unwrap();
+    let other_call = bare.call();
+    // Long enough for both calls to be parked, agent 1's first.
+    thread::sleep(STALL);
 
     let released = Instant::now();
-    let ended = app.call(OpName::Shutdown, json!({"end_agents": true}));
+    deaf_call.reply.send(HookReply::Empty).unwrap();
+    // By now the thread of the parked calls is writing agent 1's answer.
+    thread::sleep(Duration::from_millis(200));
+    other_call.reply.send(HookReply::Empty).unwrap();
 
-    assert_eq!(ended.unwrap(), json!({}));
     assert_eq!(other.recv_timeout(WAIT).unwrap(), Ok(json!({})));
     let waited = released.elapsed();
     // The first proves that the answer of agent 1 did not fit, the second that its limit ended it.
     assert!(waited >= Duration::from_millis(1500), "{waited:?}");
     assert!(waited < Duration::from_secs(3), "{waited:?}");
-    let outcome = host.running.join().unwrap();
-    assert!(matches!(outcome, Ok(RunOutcome::Exited)), "{outcome:?}");
     drop(deaf);
 }
 

@@ -62,5 +62,13 @@ required-features = ["test-fakes"]
 name = "limits"
 required-features = ["test-fakes"]
 
+[[test]]
+name = "spawn"
+required-features = ["test-fakes"]
+
+[[test]]
+name = "demo"
+required-features = ["test-fakes"]
+
 [lints]
 workspace = true
