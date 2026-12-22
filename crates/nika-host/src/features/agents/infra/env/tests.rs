@@ -4,14 +4,33 @@
 //! the test gives, and a refusal by the real check is shown once.
 
 use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
+use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
+use nika_platform::private_fs::FsError;
 use nika_platform::trust::Untrusted;
 
+#[cfg(unix)]
+use super::refusal_of;
 use super::{BaseListEnv, PathedEnv, Platform, agent_env, agent_env_on, exe_folder_paths};
 use crate::features::agents::domain::{AgentEnv, AgentEnvBuilder, BinRefused, EnvRefused};
 
 const ACCOUNT: &str = "agent-user";
+
+#[cfg(unix)]
+#[test]
+fn neg_loose_or_escaped_bin_folder_is_untrusted() {
+    let folder = Path::new("/w");
+    let untrusted = BinRefused::Untrusted(PathBuf::from("/w"));
+    assert_eq!(refusal_of(FsError::LooseMode, folder), untrusted);
+    assert_eq!(refusal_of(FsError::Escaped, folder), untrusted);
+    assert_eq!(
+        refusal_of(FsError::BadName, folder),
+        BinRefused::Io(io::ErrorKind::InvalidInput)
+    );
+}
 
 fn pairs(list: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
     list.iter()
@@ -627,10 +646,6 @@ fn pos_untrusted_maps_to_the_domains_refusal() {
         BinRefused::from(Untrusted::Folder(folder.clone())),
         BinRefused::Untrusted(folder)
     );
-    assert_eq!(
-        BinRefused::from(Untrusted::NotChecked),
-        BinRefused::NotChecked
-    );
 }
 
 #[test]
@@ -1030,34 +1045,81 @@ mod run_bin {
     }
 }
 
-/// Where there is no link, through the adapter itself. Runs only on Windows (CI).
+/// Where there is no link, through the adapter itself and the real check. Runs only on Windows
+/// (CI).
 #[cfg(windows)]
 mod no_link {
-    use std::path::PathBuf;
+    use std::fs;
+    use std::path::{Path, PathBuf};
 
-    use nika_platform::paths::Paths;
+    use nika_platform::paths::{Paths, real_path};
+    use nika_platform::testing::TempDir;
+    use nika_platform::testing::windows::{grant_to_everyone, make_junction};
     use nika_platform::user::current_owner;
 
     use super::super::RunBinNika;
-    use crate::features::agents::domain::{AgentBin, AgentBinPaths};
+    use crate::features::agents::domain::{AgentBin, AgentBinPaths, BinRefused};
 
-    #[test]
-    fn pos_windows_agents_get_the_program_and_its_folder_and_nothing_is_made() {
-        let state = PathBuf::from("C:\\srv\\state\\nika");
-        let paths = Paths {
-            config: PathBuf::from("C:\\srv\\config\\nika"),
+    /// A temp folder, its real path, and `real\nika.exe` below it.
+    fn install() -> (TempDir, PathBuf) {
+        let tmp = TempDir::new().unwrap();
+        let root = real_path(tmp.path()).unwrap();
+        fs::create_dir(root.join("real")).unwrap();
+        fs::write(root.join("real").join("nika.exe"), b"x").unwrap();
+        (tmp, root)
+    }
+
+    fn paths_below(root: &Path) -> Paths {
+        let state = root.join("state");
+        Paths {
+            config: root.join("config"),
             run: state.join("run"),
             state,
-        };
-        let own_exe = PathBuf::from("C:\\srv\\install\\nika.exe");
-        let bin = RunBinNika::new(paths.clone(), own_exe.clone(), current_owner().unwrap());
+        }
+    }
+
+    fn adapter(root: &Path, own_exe: PathBuf) -> RunBinNika {
+        RunBinNika::new(paths_below(root), own_exe, current_owner().unwrap())
+    }
+
+    #[test]
+    fn pos_windows_run_bin_hands_on_the_real_exe_through_a_junction() {
+        let (_tmp, root) = install();
+        make_junction(&root.join("j"), &root.join("real")).unwrap();
+        let real = root.join("real").join("nika.exe");
+
+        let paths = adapter(&root, root.join("j").join("nika.exe")).paths();
+
         assert_eq!(
-            bin.paths(),
+            paths,
             Ok(AgentBinPaths {
-                path_dir: PathBuf::from("C:\\srv\\install"),
-                nika: own_exe,
+                path_dir: root.join("real"),
+                nika: real.clone(),
             })
         );
-        assert!(!paths.run.exists());
+        assert!(!real.to_str().unwrap().starts_with(r"\\?\"));
+        assert!(!paths_below(&root).run.exists(), "nothing is made");
+    }
+
+    #[test]
+    fn neg_windows_run_bin_refuses_an_untrusted_exe_folder() {
+        const DELETE: u32 = 0x0001_0000;
+        let (_tmp, root) = install();
+        let folder = root.join("real");
+        grant_to_everyone(&folder, DELETE).unwrap();
+
+        let refused = adapter(&root, folder.join("nika.exe")).paths();
+
+        assert_eq!(refused, Err(BinRefused::Untrusted(folder)));
+    }
+
+    #[test]
+    fn neg_windows_run_bin_refuses_a_program_that_does_not_resolve() {
+        let (_tmp, root) = install();
+        let gone = root.join("real").join("gone.exe");
+
+        let refused = adapter(&root, gone.clone()).paths();
+
+        assert_eq!(refused, Err(BinRefused::Untrusted(gone)));
     }
 }

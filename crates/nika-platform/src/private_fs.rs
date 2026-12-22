@@ -9,6 +9,8 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+#[cfg(any(windows, test))]
+use std::time::Duration;
 
 use crate::rand::random_bytes;
 use crate::user::Owner;
@@ -28,8 +30,30 @@ use self::windows as sys;
 #[cfg(windows)]
 pub(crate) use self::windows::{user_only_acl, with_sid};
 
+/// The open of a file or folder itself and the facts of its handle, which the project writes
+/// share.
+#[cfg(windows)]
+pub(crate) use self::windows::{handle_info, is_dir, is_link, open_handle};
+
 /// How often a temp file name is drawn again when it is taken.
 const TEMP_TRIES: u32 = 8;
+
+/// The Win32 code a rename gives when the file it moves is held open with no sharing.
+#[cfg(any(windows, test))]
+const SHARING_VIOLATION: u32 = 32;
+
+/// The Win32 code a rename gives when the file it would replace is held open with no sharing. A
+/// permanent refusal has the same code, so it is tried just as often before it is given up.
+#[cfg(any(windows, test))]
+const ACCESS_DENIED: u32 = 5;
+
+/// How often a rename is tried while a file is held.
+#[cfg(any(windows, test))]
+const REPLACE_ATTEMPTS: u32 = 4;
+
+/// The pause between two tries.
+#[cfg(any(windows, test))]
+const RETRY_PAUSE: Duration = Duration::from_millis(50);
 
 /// Why a private folder or file was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,8 +69,15 @@ pub enum FsError {
     NotRegular,
     /// The file is larger than the bound asked for.
     TooLarge,
-    /// Every name tried for a new temp file was taken.
+    /// Every name tried (a temp file's or a backup folder's) is taken.
     Exists,
+    /// A name or a path that came from data is not one nika writes or reads.
+    BadName,
+    /// A folder other users can write to.
+    LooseMode,
+    /// A written file did not stay below the project's root, or the file found where it was
+    /// written is another one.
+    Escaped,
     /// Any other error of the OS.
     Io(io::ErrorKind),
 }
@@ -59,7 +90,10 @@ impl fmt::Display for FsError {
             Self::NotADir => f.write_str("the path is not a folder"),
             Self::NotRegular => f.write_str("the path is not a regular file with one link"),
             Self::TooLarge => f.write_str("the file is larger than allowed"),
-            Self::Exists => f.write_str("every name tried for a temp file is taken"),
+            Self::Exists => f.write_str("every name tried is taken"),
+            Self::BadName => f.write_str("bad name"),
+            Self::LooseMode => f.write_str("folder open to other users"),
+            Self::Escaped => f.write_str("path left the project"),
             Self::Io(kind) => write!(f, "file system error: {kind}"),
         }
     }
@@ -111,7 +145,8 @@ pub fn ensure_private_dir(path: &Path, owner: &Owner) -> Result<(), FsError> {
 /// `Io(InvalidInput)` when `name` is not one plain file name; [`FsError::Link`],
 /// [`FsError::ForeignOwner`] or [`FsError::NotADir`] for `dir`; [`FsError::Link`],
 /// [`FsError::NotRegular`] or [`FsError::ForeignOwner`] for an existing target;
-/// [`FsError::Exists`] when no temp name was free; [`FsError::Io`] for any other failure.
+/// [`FsError::Exists`] when no temp name was free; [`FsError::Io`] for any other failure. `Io`
+/// can also come after the new content has landed, when only the flush of the folder failed.
 pub fn write_private_atomic(
     dir: &Path,
     name: &str,
@@ -133,8 +168,36 @@ fn write_via_temp(
     dir_handle: &File,
     next_suffix: impl FnMut() -> io::Result<u64>,
 ) -> Result<(), FsError> {
+    write_temp_then(
+        dir,
+        name,
+        bytes,
+        next_suffix,
+        |_| Ok(()),
+        |temp, _| {
+            sys::replace(temp, &dir.join(name))?;
+            sys::sync_dir(dir_handle)?;
+            Ok(())
+        },
+    )
+}
+
+/// The one temp-file writer of the crate: creates the temp file of `name` in `dir`, lets
+/// `prepare` set it up through its open handle, writes and flushes `bytes`, closes it and hands
+/// its path and its identity (`None` when that cannot be read) to `publish`, which renames it
+/// into place. The temp file is removed on every failure after it was created.
+pub(crate) fn write_temp_then(
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+    next_suffix: impl FnMut() -> io::Result<u64>,
+    prepare: impl FnOnce(&File) -> io::Result<()>,
+    publish: impl FnOnce(&Path, Option<FileId>) -> Result<(), FsError>,
+) -> Result<(), FsError> {
     let (temp, file) = create_temp_file(dir, name, next_suffix)?;
-    let written = write_and_replace(file, bytes, &temp, &dir.join(name), dir_handle);
+    let written = fill(file, bytes, prepare)
+        .map_err(FsError::from)
+        .and_then(|id| publish(&temp, id));
     if written.is_err() {
         // Best effort: the write already failed, and a leftover temp name is harmless.
         let _ = std::fs::remove_file(&temp);
@@ -142,20 +205,23 @@ fn write_via_temp(
     written
 }
 
-/// Writes and flushes `file`, then renames it (`temp`) over `target` and flushes the folder.
-fn write_and_replace(
+/// Prepares, writes and flushes `file`, reads its identity and closes it.
+fn fill(
     mut file: File,
     bytes: &[u8],
-    temp: &Path,
-    target: &Path,
-    dir_handle: &File,
-) -> Result<(), FsError> {
+    prepare: impl FnOnce(&File) -> io::Result<()>,
+) -> io::Result<Option<FileId>> {
+    prepare(&file)?;
     file.write_all(bytes)?;
     file.sync_all()?;
-    drop(file);
-    sys::replace(temp, target)?;
-    sys::sync_dir(dir_handle)?;
-    Ok(())
+    // Only now: on FAT and exFAT an empty file has a placeholder number that changes with the
+    // first bytes.
+    Ok(identity_of_file(&file).ok())
+}
+
+/// The name of the temp file of `name` that carries `suffix`.
+pub(crate) fn temp_name(name: &str, suffix: u64) -> String {
+    format!(".{name}.{suffix:016x}.tmp")
 }
 
 /// Reads the file at `path`, at most `max` bytes.
@@ -218,6 +284,53 @@ pub(crate) fn link_count(file: &File) -> Result<u64, FsError> {
     sys::link_count(file)
 }
 
+/// An existing target of a write must be a regular file with one link, owned by `owner`; no
+/// target is fine.
+pub(crate) fn check_target(path: &Path, owner: &Owner) -> Result<(), FsError> {
+    sys::check_target(path, owner)
+}
+
+/// Renames `from` over `to`. On Windows it is tried again while another process holds one of
+/// them.
+pub(crate) fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    sys::replace(from, to)
+}
+
+/// Runs `attempt` until it gives anything but the code of a held file ([`SHARING_VIOLATION`] or
+/// [`ACCESS_DENIED`]), at most [`REPLACE_ATTEMPTS`] times, pausing with `sleep` in between.
+#[cfg(any(windows, test))]
+fn replace_with_retry(
+    attempt: &mut dyn FnMut() -> Result<(), u32>,
+    sleep: &mut dyn FnMut(Duration),
+) -> Result<(), u32> {
+    for _ in 1..REPLACE_ATTEMPTS {
+        match attempt() {
+            Err(SHARING_VIOLATION | ACCESS_DENIED) => sleep(RETRY_PAUSE),
+            other => return other,
+        }
+    }
+    attempt()
+}
+
+/// Flushes the entries of the open folder `dir` to disk.
+#[cfg(unix)]
+pub(crate) fn sync_dir(dir: &File) -> io::Result<()> {
+    sys::sync_dir(dir)
+}
+
+/// The file's `uid` is `owner`'s.
+#[cfg(unix)]
+pub(crate) fn check_uid(uid: u32, owner: &Owner) -> Result<(), FsError> {
+    sys::check_owner(uid, owner)
+}
+
+/// Opens the file at `path` for reading without following a link or blocking on a FIFO: a file of
+/// `owner` that is no link and no folder (on Unix a regular file), and its size. The safe reads
+/// add their own checks around it.
+pub(crate) fn open_for_read(path: &Path, owner: &Owner) -> Result<(File, u64), FsError> {
+    sys::open_for_read(path, owner)
+}
+
 /// What a refused no-follow open of the file at `path` means: [`FsError::Link`] when the path is
 /// a link, else the error as it is. Windows opens a link as itself and judges the handle, so
 /// only the Unix side needs this.
@@ -243,7 +356,7 @@ fn check_plain_name(name: &str) -> Result<(), FsError> {
 }
 
 /// 8 random bytes from the OS as the number a temp name carries.
-fn random_suffix() -> io::Result<u64> {
+pub(crate) fn random_suffix() -> io::Result<u64> {
     random_bytes::<8>().map(u64::from_be_bytes)
 }
 
@@ -255,7 +368,7 @@ fn create_temp_file(
     mut next_suffix: impl FnMut() -> io::Result<u64>,
 ) -> Result<(PathBuf, File), FsError> {
     for _ in 0..TEMP_TRIES {
-        let path = dir.join(format!(".{name}.{:016x}.tmp", next_suffix()?));
+        let path = dir.join(temp_name(name, next_suffix()?));
         match sys::create_temp(&path) {
             Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -267,7 +380,7 @@ fn create_temp_file(
 
 /// Reads `reader` whole, refusing more than `max` bytes. `len_hint` is the size the file had when
 /// it was opened.
-fn read_bounded(reader: impl Read, len_hint: u64, max: u64) -> Result<Vec<u8>, FsError> {
+pub(crate) fn read_bounded(reader: impl Read, len_hint: u64, max: u64) -> Result<Vec<u8>, FsError> {
     if len_hint > max {
         return Err(FsError::TooLarge);
     }

@@ -5,6 +5,7 @@
 //! A test connects to the endpoint the host wrote to `host.json`, never to a computed one.
 
 use std::collections::HashMap;
+use std::env::consts::EXE_SUFFIX;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -22,9 +23,7 @@ use nika_platform::paths::Paths;
 use nika_platform::paths::{SocketFallback, unix_socket_path};
 use nika_platform::process::HOST_ENV_KEEP;
 use nika_platform::testing::TempDir;
-#[cfg(unix)]
 use nika_platform::trust::{Untrusted, trusted_chain};
-#[cfg(unix)]
 use nika_platform::user::current_owner;
 use serde_json::{Value, from_slice};
 
@@ -43,7 +42,6 @@ const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 /// `CARGO_TARGET_TMPDIR` whose chain of folders the current user alone controls. When neither is,
 /// the error names each candidate and the first folder of its chain that was refused, which is
 /// what a CI log needs to show.
-#[cfg(unix)]
 fn trusted_parent() -> TestResult<PathBuf> {
     let owner = current_owner()?;
     let mut refused = Vec::new();
@@ -58,9 +56,6 @@ fn trusted_parent() -> TestResult<PathBuf> {
                 candidate.display(),
                 folder.display()
             )),
-            Err(Untrusted::NotChecked) => {
-                refused.push(format!("{} (not checked)", candidate.display()));
-            }
         }
     }
     Err(format!(
@@ -70,15 +65,20 @@ fn trusted_parent() -> TestResult<PathBuf> {
     .into())
 }
 
-/// Windows has no folder-chain check, so the system temp folder serves.
-#[cfg(not(unix))]
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "the signature of the Unix function, which can fail"
-)]
-fn trusted_parent() -> TestResult<PathBuf> {
-    Ok(std::env::temp_dir())
+/// A copy of `program` in `folder` (made if missing), named `name` with this OS's suffix for
+/// programs, and checked to pass the folder-chain check (S12): an agent is handed it. A copy, not
+/// a hard link: a link keeps the access rights of the original.
+pub(crate) fn copy_program(program: &Path, folder: &Path, name: &str) -> TestResult<PathBuf> {
+    fs::create_dir_all(folder)?;
+    let copy = folder.join(format!("{name}{EXE_SUFFIX}"));
+    fs::copy(program, &copy)?;
+    trusted_chain(&copy, &current_owner()?)
+        .map_err(|refused| format!("the copy is not trusted: {refused:?}"))?;
+    Ok(copy)
 }
+
+/// Where a [`Sandbox`] on Windows keeps the `nika` it runs.
+const PROGRAM_DIR: &str = "b";
 
 /// A temp folder that holds the whole world of one test's host.
 pub(crate) struct Sandbox {
@@ -86,13 +86,39 @@ pub(crate) struct Sandbox {
 }
 
 impl Sandbox {
-    /// A new folder for the world of one test. On Unix its parent is the first of the system temp
-    /// folder and the target's temp folder that the user alone controls, because the agents'
-    /// `run/bin` must pass the folder-chain check (S12), which refuses a world-writable `/tmp`.
+    /// A new folder for the world of one test. Its parent is the first of the system temp folder
+    /// and the target's temp folder that passes the folder-chain check (S12), because what an
+    /// agent is handed must pass it too; the check refuses a world-writable `/tmp`.
+    ///
+    /// On Windows the sandbox holds its own copy of `nika`, with the stand-in for claude beside
+    /// it: the target folder of a CI machine is on a drive where every signed-in user may delete,
+    /// which the check rightly refuses.
     pub(crate) fn new() -> TestResult<Self> {
-        Ok(Self {
+        let sandbox = Self {
             tmp: TempDir::new_in(&trusted_parent()?)?,
-        })
+        };
+        if cfg!(windows) {
+            let folder = sandbox.root().join(PROGRAM_DIR);
+            let nika = Path::new(env!("CARGO_BIN_EXE_nika"));
+            copy_program(nika, &folder, "nika")?;
+            // Built with `test-fakes` only, so a release build has nothing to copy.
+            #[cfg(feature = "test-fakes")]
+            {
+                let claude = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
+                copy_program(claude, &folder, "fake-claude")?;
+            }
+        }
+        Ok(sandbox)
+    }
+
+    /// The `nika` the tests of this folder run: the built one, on Windows the sandbox's copy.
+    pub(crate) fn program(&self) -> PathBuf {
+        if cfg!(windows) {
+            let folder = self.root().join(PROGRAM_DIR);
+            folder.join(format!("nika{EXE_SUFFIX}"))
+        } else {
+            PathBuf::from(env!("CARGO_BIN_EXE_nika"))
+        }
     }
 
     /// The temp folder itself.
@@ -121,7 +147,7 @@ impl Sandbox {
 
     /// `nika` with `args` and an environment built from nothing.
     pub(crate) fn nika(&self, args: &[&str]) -> Command {
-        self.command(Path::new(env!("CARGO_BIN_EXE_nika")), args)
+        self.command(&self.program(), args)
     }
 
     /// `program` with `args` and the environment of this folder.
@@ -152,7 +178,7 @@ impl Sandbox {
 
     /// `nika _host` with the test keys in `config`, once its folders are known to be the test's.
     pub(crate) fn host(&self, config: &str) -> TestResult<HostProcess> {
-        self.host_from(Path::new(env!("CARGO_BIN_EXE_nika")), config)
+        self.host_from(&self.program(), config)
     }
 
     /// [`host`](Self::host), run from `program`: `nika` or a copy of it.

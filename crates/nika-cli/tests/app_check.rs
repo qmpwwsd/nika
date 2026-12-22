@@ -8,7 +8,7 @@ mod common;
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ use nika_platform::channel::{Conn, Endpoint};
 use nika_platform::procinfo::own_exe_realpath;
 use serde_json::{Value, json};
 
-use common::{DEADLINE, Sandbox, TestResult};
+use common::{DEADLINE, Sandbox, TestResult, copy_program};
 
 /// Set only by the test that runs a copy of this binary as the app: where the copy connects.
 const ENDPOINT_VAR: &str = "NIKA_TEST_APP_ENDPOINT";
@@ -132,13 +132,6 @@ fn neg_cli_client_never_gets_app_ops() -> TestResult {
     Ok(())
 }
 
-/// Copies `program` into `folder` as `name`, with this OS's suffix for programs.
-fn copy_as(program: &Path, folder: &Path, name: &str) -> io::Result<PathBuf> {
-    let copy = folder.join(format!("{name}{EXE_SUFFIX}"));
-    fs::copy(program, &copy)?;
-    Ok(copy)
-}
-
 /// Runs `command` to its end. It tries again while Linux says the program is still open for
 /// writing: a process that another test forked while the copy was written holds it for a moment.
 fn output_of(command: &mut Command) -> io::Result<Output> {
@@ -159,8 +152,8 @@ fn pos_app_beside_the_host_binary_is_the_verified_app() -> TestResult {
     // Copies in a folder of the test's own: the real target folder may hold a real `nika-app`.
     let folder = sandbox.root().join("bin");
     fs::create_dir(&folder)?;
-    let nika = copy_as(Path::new(env!("CARGO_BIN_EXE_nika")), &folder, "nika")?;
-    let app = copy_as(&std::env::current_exe()?, &folder, "nika-app")?;
+    let nika = copy_program(Path::new(env!("CARGO_BIN_EXE_nika")), &folder, "nika")?;
+    let app = copy_program(&std::env::current_exe()?, &folder, "nika-app")?;
     // No `app_exe` here: the host takes its default.
     let test_config = json!({"idle_ms": NEVER_IDLE_MS}).to_string();
     let mut host = sandbox.host_from(&nika, &test_config)?;

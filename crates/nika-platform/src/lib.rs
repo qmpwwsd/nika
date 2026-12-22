@@ -3,15 +3,19 @@
 //! The only crate that may use `unsafe`, and only in small OS modules, each with
 //! `#[allow(unsafe_code, reason = "…")]` and a `// SAFETY:` comment.
 
+pub mod backup;
 pub mod channel;
+pub mod fsrules;
 pub mod hardening;
 pub mod lock;
 pub mod paths;
 pub mod private_fs;
 pub mod process;
 pub mod procinfo;
+pub mod project_fs;
 pub mod pty;
 pub mod rand;
+pub mod safe_read;
 pub mod sha;
 #[cfg(any(test, feature = "test-fakes"))]
 pub mod testing;

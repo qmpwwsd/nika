@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use common::{DEADLINE, HostProcess, Sandbox, TestResult, hello, wait_until};
+use common::{DEADLINE, HostProcess, Sandbox, TestResult, copy_program, hello, wait_until};
 use fake_claude::brief_line;
 use nika_kernel::client::{ClientError, HostClient};
 use nika_kernel::error::ErrorCode;
@@ -129,11 +129,7 @@ impl World {
 /// A copy of `nika` in a folder of its own, where no stand-in for claude is beside it.
 fn copy_of_nika(sandbox: &Sandbox) -> TestResult<PathBuf> {
     let original = Path::new(env!("CARGO_BIN_EXE_nika"));
-    let folder = sandbox.root().join("alone");
-    fs::create_dir_all(&folder)?;
-    let copy = folder.join(original.file_name().ok_or("nika has no file name")?);
-    fs::copy(original, &copy)?;
-    Ok(copy)
+    copy_program(original, &sandbox.root().join("alone"), "nika")
 }
 
 /// The text at `key` of an answer.

@@ -4,10 +4,15 @@ use sha2::{Digest, Sha256};
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
+/// The sha256 of `data`.
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
+    Sha256::digest(data).into()
+}
+
 /// The sha256 of `data` as 64 lowercase hex digits.
 #[must_use]
 pub fn sha256_hex(data: &[u8]) -> String {
-    let digest = Sha256::digest(data);
+    let digest = sha256(data);
     let mut out = String::with_capacity(digest.len() * 2);
     for byte in &digest {
         out.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
