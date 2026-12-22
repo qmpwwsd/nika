@@ -41,6 +41,9 @@ Each agent gets the settings inline with `--settings`: one handler for each of t
 Each agent has its own hook token and agent token, held in memory and given in its environment. The settings name only
 the variable, so no token is on Claude's command line. Both are revoked when the agent ends.
 
+On H1 the hook token is a bearer secret: it alone names the agent, and the sender's process is not looked at. The check
+of the sender's process tree is H2 only (`docs/security-1.0.md`, HK-1).
+
 ### Status rows in E1
 
 | Event | Status |
@@ -88,11 +91,13 @@ A held H1 call leaves its worker for one parker thread. A held H2 call leaves it
    the 3 s the host gives its held calls at exit: a hold after them then gets no `{}`, and Claude asks by itself.
 7. `shutdown` with `end_agents: true` answers a held request and then ends the agent without waiting, so `nika hook` may
    end before it hands the `{}` on.
-8. `nika hook` finds the host by its own folders. On Unix the socket path comes from `XDG_STATE_HOME`, from `HOME`
-   when that is unset, and on Linux also from `XDG_RUNTIME_DIR` when the path under the state folder is too long. A
-   Claude whose environment lost or changed the one that applies delivers nothing over H2,
-   silently. The same happens without `HOME` when neither `NIKA_CONFIG_DIR` nor `XDG_CONFIG_HOME` is set, because
-   `nika hook` cannot work out its folders.
+8. `nika hook` finds the host by its own folders. The state folder comes from `XDG_STATE_HOME`, else from the home
+   variable (`HOME` on Unix, `USERPROFILE` on Windows). On Unix the socket path comes from that folder, and on Linux
+   also from `XDG_RUNTIME_DIR` when the path under it is too long. On Windows the pipe name comes from the user's SID,
+   and no variable decides it; only when the host had to take another name does `nika hook` read that name from
+   `pipe.name` in the state folder's `run/`. A Claude whose environment lost or changed the variable that applies then delivers
+   nothing over H2, silently. It also delivers nothing without the home variable, unless `XDG_STATE_HOME` and one of
+   `NIKA_CONFIG_DIR` or `XDG_CONFIG_HOME` are set, because `nika hook` cannot work out its folders.
 
 ### Live check
 
@@ -102,7 +107,8 @@ Run with a real Claude 2.1.355 on macOS on 2026-12-22, on a test build:
 - Claude's own dialog was on screen while the request was held (seen on H2), and it stayed after the `{}` of a
   timed-out hold (seen on H1);
 - a loopback hook did not go through `HTTP_PROXY`;
-- a start dialog of Claude comes before any hook, so the row reads Working until the user answers it in the terminal;
+- a start dialog of Claude comes before any hook, so the row reads Working while that dialog is open
+  in the agent's terminal; no operation of E1 shows that terminal or sends input to it (ADR 0023, operations);
 - Windows was not checked.
 
 ## Alternatives

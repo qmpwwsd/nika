@@ -63,8 +63,9 @@ decides the caller at `hello` (spec 3.4 points 1, 2, 3 and 5):
 - Each agent has a random `NIKA_AGENT_TOKEN`, held in memory and given to the agent in its environment. It is revoked
   when the agent ends.
 - The host walks the peer's parents (Unix, at most 64 steps, matching pid and start time) or asks each agent's job
-  (Windows). A chain that meets a live agent makes the caller that agent. A token never establishes identity by itself:
-  one that does not belong to the agent in the chain is `forbidden`. Mapping a caller to an agent by its controlling
+  (Windows). A chain that meets a live agent makes the caller that agent. On the channel, the agent token never
+  establishes identity by itself: one that does not belong to the agent in the chain is `forbidden`. The hook port is
+  different: there the hook token alone names the agent (ADR 0025). Mapping a caller to an agent by its controlling
   terminal (spec 3.4 point 2) is not built.
 - A dead, reused or unreadable pid is `forbidden`, and so is a chain that cannot be followed to an end. A chain that
   reaches the host without meeting an agent is one of those.
@@ -132,8 +133,9 @@ and model, both checked (`docs/security-1.0.md` HK-7).
 
 A non-dumpable host would hide its program from a sibling, so a client could not check the server (D1 is out). A
 dumpable host already refuses a descendant's memory and handle reads under Yama, so L2 keeps the full program check on
-every OS. `/proc/<host>/environ` stays readable, so the host is started with no secret in its environment. When Yama is
-0 or absent the host logs a notice at start.
+every OS. `/proc/<host>/environ` stays readable, so the CLI starts the host with no secret in its
+environment (`nika _host` run by hand keeps its shell's environment). When Yama is 0 or absent the host logs a notice at
+start.
 
 ## Residuals
 
@@ -152,7 +154,7 @@ Each is accepted for 1.0.
 | RES-5 | A caller that leaves its agent's process tree (`setsid`, `launchctl`, `systemd-run --user`, `schtasks`, a parent-process attribute) and drops its token is no longer seen as that agent, and gets the user's CLI rights (owner, 2026-12-12). | The level of today's advisory tmux deny list, not a boundary (rule 12). | Running agents as another user or in a sandbox. |
 | RES-6 | Linux with `ptrace_scope` 0 or no Yama: a same-user process, an agent included, can read the host's memory and copy its descriptors. | An agent can then attach to its sibling agents too. | Yama at 1 or more, which the user sets. |
 | RES-7 | Windows: an agent's process, a child of the host, runs for a moment before it is in its job, because the terminal library cannot start a child suspended. A process started in that moment is in the host's job and in no agent's. | It fails closed: the peer check refuses it. | Starting the child suspended. |
-| RES-8 | macOS: the host adds no protection against a same-user process, an agent included, that tries to read its descriptors, memory or environment. What the OS itself refuses there was not measured. | Single-user trust model; the host's environment holds no secret. | Signing the host so that the OS refuses other programs access to it. |
+| RES-8 | macOS: the host adds no protection against a same-user process, an agent included, that tries to read its descriptors, memory or environment. Its memory holds the agents' tokens. Its environment holds only the keep list when the CLI started it; `nika _host` run by hand keeps its shell's environment. What the OS itself refuses there was not measured. | Single-user trust model; the same tokens are also in the agents' environments. | The hardened runtime without `get-task-allow` (spec 4.3 S3), which would need a signed build. |
 
 ## Live check
 
