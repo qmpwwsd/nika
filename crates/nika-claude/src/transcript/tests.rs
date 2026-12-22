@@ -290,6 +290,99 @@ fn neg_a_value_of_another_line_type_an_empty_one_and_another_json_type_are_no_va
     );
 }
 
+/// A line that gives the fact of `key`.
+fn holding(key: &str, value: &str) -> Value {
+    match key {
+        "aiTitle" => ai_title(value),
+        "customTitle" => json!({"type": "custom-title", key: value}),
+        "lastPrompt" => json!({"type": "last-prompt", key: value}),
+        "bridgeSessionId" => json!({"type": "bridge-session", key: value}),
+        "model" => json!({"type": "assistant", "message": {key: value}}),
+        _ => json!({"type": "user", key: value}),
+    }
+}
+
+/// The fact that `key` gives.
+fn fact<'a>(facts: &'a Facts, key: &str) -> Option<&'a str> {
+    match key {
+        "aiTitle" => &facts.ai_title,
+        "customTitle" => &facts.custom_title,
+        "lastPrompt" => &facts.last_prompt,
+        "bridgeSessionId" => &facts.bridge,
+        "model" => &facts.model,
+        "cwd" => &facts.cwd,
+        "gitBranch" => &facts.git_branch,
+        "version" => &facts.version,
+        _ => unreachable!("{key}"),
+    }
+    .as_deref()
+}
+
+/// The facts that are texts to read, and those that are compared or used as names.
+const TEXTS: [&str; 3] = ["aiTitle", "customTitle", "lastPrompt"];
+const NAMES: [&str; 5] = ["cwd", "gitBranch", "version", "bridgeSessionId", "model"];
+
+#[test]
+fn neg_a_text_is_cut_to_4096_bytes() {
+    let full = "x".repeat(4096);
+    let over = format!("{full}y");
+    for key in TEXTS {
+        for value in [&full, &over] {
+            let facts = facts_of(&[holding(key, value)]);
+            assert_eq!(fact(&facts, key), Some(full.as_str()), "{key}");
+        }
+    }
+}
+
+#[test]
+fn neg_a_text_is_cut_before_a_character_the_limit_would_split() {
+    let start = "x".repeat(4095);
+    // Two bytes, then four: each would end past byte 4096.
+    for last in ["\u{e9}", "\u{1f600}"] {
+        for key in TEXTS {
+            let facts = facts_of(&[holding(key, &format!("{start}{last}"))]);
+            assert_eq!(fact(&facts, key), Some(start.as_str()), "{key}");
+        }
+    }
+    // One that ends at byte 4096 stays.
+    let fits = format!("{}\u{e9}", "x".repeat(4094));
+    let facts = facts_of(&[holding("aiTitle", &fits)]);
+    assert_eq!(facts.ai_title.as_deref(), Some(fits.as_str()));
+}
+
+#[test]
+fn neg_a_name_over_4096_bytes_is_no_value() {
+    let full = "x".repeat(4096);
+    let over = format!("{full}y");
+    for key in NAMES {
+        let facts = facts_of(&[holding(key, &full)]);
+        assert_eq!(fact(&facts, key), Some(full.as_str()), "{key}");
+        let facts = facts_of(&[holding(key, &over)]);
+        assert_eq!(fact(&facts, key), None, "{key}");
+    }
+}
+
+#[test]
+fn neg_a_name_over_4096_bytes_leaves_an_earlier_one_in_place() {
+    let over = "x".repeat(4097);
+    for key in NAMES {
+        // The last value wins, except for `cwd`, where the first one does.
+        let (first, second) = if key == "cwd" {
+            (over.as_str(), "kept")
+        } else {
+            ("kept", over.as_str())
+        };
+        let facts = facts_of(&[holding(key, first), holding(key, second)]);
+        assert_eq!(fact(&facts, key), Some("kept"), "{key}");
+    }
+    // The same when the head holds the usable one and the tail the long one.
+    let mut bytes = line(&holding("gitBranch", "kept"));
+    bytes.extend(filler(1024 * 1024));
+    bytes.extend(line(&holding("gitBranch", &over)));
+    let (facts, _) = facts_and_reads(&bytes);
+    assert_eq!(facts.git_branch.as_deref(), Some("kept"));
+}
+
 #[test]
 fn pos_a_large_file_is_read_at_its_two_ends_only() {
     let mut bytes = line(&user("/work/demo", "2025-12-15T12:00:00Z"));

@@ -27,6 +27,8 @@ mod lines;
 
 use lines::objects;
 
+/// The most bytes kept of one text of [`Facts`].
+const FACT_TEXT_MAX: usize = 4096;
 /// The bytes read from the start of a large file.
 const HEAD_BYTES: u64 = 64 * 1024;
 /// The bytes read from its end.
@@ -62,7 +64,8 @@ pub struct TranscriptIndex {
 }
 
 /// What the two ends of a transcript say. The texts are as Claude wrote them, not cleaned for
-/// display, and each can be as long as a line.
+/// display, and each is at most 4096 bytes: a longer title or prompt is cut at a character
+/// boundary, and a longer folder, branch, version, id or model is no value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
     /// The folder the session started in.
@@ -258,9 +261,9 @@ impl Wins {
 fn scan(lines: &[Map<String, Value>], wins: Wins) -> Facts {
     let mut facts = Facts::default();
     for line in lines {
-        wins.keep(&mut facts.cwd, text(line, "cwd"));
-        wins.keep(&mut facts.git_branch, text(line, "gitBranch"));
-        wins.keep(&mut facts.version, text(line, "version"));
+        wins.keep(&mut facts.cwd, name(line, "cwd"));
+        wins.keep(&mut facts.git_branch, name(line, "gitBranch"));
+        wins.keep(&mut facts.version, name(line, "version"));
         if let Some(at) = line
             .get("timestamp")
             .and_then(Value::as_str)
@@ -270,13 +273,13 @@ fn scan(lines: &[Map<String, Value>], wins: Wins) -> Facts {
             facts.last_at = Some(at);
         }
         match line.get("type").and_then(Value::as_str) {
-            Some("ai-title") => wins.keep(&mut facts.ai_title, text(line, "aiTitle")),
+            Some("ai-title") => wins.keep(&mut facts.ai_title, prose(line, "aiTitle")),
             Some("custom-title") => {
-                wins.keep(&mut facts.custom_title, text(line, "customTitle"));
+                wins.keep(&mut facts.custom_title, prose(line, "customTitle"));
             }
-            Some("last-prompt") => wins.keep(&mut facts.last_prompt, text(line, "lastPrompt")),
+            Some("last-prompt") => wins.keep(&mut facts.last_prompt, prose(line, "lastPrompt")),
             Some("bridge-session") => {
-                wins.keep(&mut facts.bridge, text(line, "bridgeSessionId"));
+                wins.keep(&mut facts.bridge, name(line, "bridgeSessionId"));
             }
             Some("user") => facts.has_conversation = true,
             Some("assistant") => {
@@ -289,11 +292,23 @@ fn scan(lines: &[Map<String, Value>], wins: Wins) -> Facts {
     facts
 }
 
-/// The non-empty string of `key`.
-fn text(line: &Map<String, Value>, key: &str) -> Option<String> {
-    line.get(key)?
-        .as_str()
-        .filter(|text| !text.is_empty())
+/// The non-empty string of `key`, still as long as the line has it.
+fn text<'a>(line: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    line.get(key)?.as_str().filter(|text| !text.is_empty())
+}
+
+/// A text to read: cut to [`FACT_TEXT_MAX`] bytes, before the character the limit would split.
+fn prose(line: &Map<String, Value>, key: &str) -> Option<String> {
+    let text = text(line, key)?;
+    text.get(..text.floor_char_boundary(FACT_TEXT_MAX))
+        .map(str::to_owned)
+}
+
+/// A value that is compared or used as a name: one over [`FACT_TEXT_MAX`] bytes is none, since a
+/// cut one would be another value.
+fn name(line: &Map<String, Value>, key: &str) -> Option<String> {
+    text(line, key)
+        .filter(|text| text.len() <= FACT_TEXT_MAX)
         .map(str::to_owned)
 }
 
@@ -301,7 +316,7 @@ fn text(line: &Map<String, Value>, key: &str) -> Option<String> {
 /// itself, for an interrupt or an error.
 fn model_of(line: &Map<String, Value>) -> Option<String> {
     let message = line.get("message")?.as_object()?;
-    text(message, "model").filter(|model| !model.starts_with('<'))
+    name(message, "model").filter(|model| !model.starts_with('<'))
 }
 
 /// The facts read before, by file.
