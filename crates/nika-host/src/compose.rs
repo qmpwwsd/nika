@@ -1160,7 +1160,7 @@ mod tests {
     }
 
     #[test]
-    fn pos_the_host_serves_exactly_its_four_ops() {
+    fn pos_the_host_feature_registers_exactly_its_four_ops() {
         let table = Arc::new(host::register(
             OpTable::new(),
             &Arc::new(HostService::new(
@@ -1181,7 +1181,7 @@ mod tests {
                 OpName::Shutdown
             ]
         );
-        // The ops without a handler in E1.2 are not served.
+        // The ops of the other features are not among them: they register their own.
         assert!(table.get(OpName::AgentSpawn).is_none());
         assert!(table.get(OpName::HookDeliver).is_none());
     }

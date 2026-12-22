@@ -6,7 +6,7 @@
 //!
 //! - the start of the host (`process::windows`) hands the descriptor to `CreateProcessW`, so the
 //!   process and its first thread have it from the first instruction and no handle opened in
-//!   between keeps a right (S3, Task 13);
+//!   between keeps a right (S3);
 //! - [`deny_user`], which the host calls on itself, sets the same DACL on the process and on every
 //!   thread that exists then. It is the same descriptor, so a host started the first way has the
 //!   same DACL already. An object that has it is not written again: the DACL takes `WRITE_DAC` from
@@ -109,8 +109,7 @@ const PROCESS_DENIED: u32 = PROCESS_VM_OPERATION.0
     | WRITE_OWNER.0;
 
 /// The rights of a thread of the host that the user is denied. `THREAD_GET_CONTEXT` is not among
-/// them (it reads registers, which `PROCESS_VM_READ` denial does not cover; named in the report
-/// of Task 13 as an open note).
+/// them (it reads registers, which `PROCESS_VM_READ` denial does not cover; ADR 0023 RES-4).
 const THREAD_DENIED: u32 =
     THREAD_SET_CONTEXT.0 | THREAD_SUSPEND_RESUME.0 | WRITE_DAC.0 | WRITE_OWNER.0;
 

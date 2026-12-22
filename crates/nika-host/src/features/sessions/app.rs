@@ -200,7 +200,8 @@ impl Sessions {
 }
 
 impl Sessions {
-    /// The agent among those whose tokens still count for which `matches` holds.
+    /// The id of the agent whose record `matches`, looking only at agents whose tokens still
+    /// count.
     ///
     /// Every such agent is compared, also after a match, so the time does not tell which agent
     /// the token belongs to, or whether it belongs to one.

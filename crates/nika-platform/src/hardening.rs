@@ -99,7 +99,7 @@ fn os_error(error: &io::Error) -> HardeningError {
 /// can no longer undo it with its own rights; a privilege in the caller's token that skips the
 /// DACL (the debug privilege, which the tests remove from their prober) still can.
 ///
-/// Ways in stay open (E1.4 Task 11 records them in ADR 0023):
+/// Ways in stay open (ADR 0023 records them):
 ///
 /// - Windows: a handle opened before the DACL was set keeps its rights. The host that
 ///   `spawn_detached` starts has the DACL before any program can open it, but a host started by

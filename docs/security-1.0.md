@@ -52,15 +52,17 @@ A test marked with an OS runs only there. "none" means no test covers that part.
   own dialog in the agent's terminal, which nika has no way to show (what Claude does on a closed connection was not
   tried with a real Claude). Accepted: local only, no data and no right is gained,
   and nothing is approved by it. What would close it: a limit for each peer, which needs a way to tell who opened a
-  port connection, stops another user and a process of the same user. A transport that only the user can connect to
+  port connection and a bound on the number of peers, stops another user and a process of the same user. A transport that only the user can connect to
   stops other users, not a process of the same user. Test: the full queue,
   `neg_h1_a_full_queue_closes_the_connection_with_no_answer_and_logs_busy`; a flood from another process: none.
 - **A stolen hook token (H1).** A process of the same user, a sibling agent included, that reads an agent's
   `NIKA_HOOK_TOKEN` can post hooks as that agent. It can change the agent's status (a forged `SessionEnd` also makes a
   later failed exit read as Ended), or take its one hold, so that the agent's real request is answered `{}` at once and
-  Claude asks by itself. Nothing is approved. Accepted: the single-user trust model (spec 3.4 point 6: tokens are
-  readable by every same-user process, and any local user can reach the port). What would close it: a transport that
-  shows the sender's process, as H2 does. Test: none.
+  Claude asks by itself. Nothing is approved. Accepted: the single-user trust model; spec 3.7 defines H1 with this
+  token, and a release decides nothing (`{}`). Spec 3.4 point 6 draws the opposite rule for what a token may decide:
+  tokens are readable by every same-user process, so nothing relies on a token alone (and any local user can reach the
+  port). What would close it: a transport that shows the sender's process, as H2 does, with the port no longer taking
+  the hook token. Test: none.
 - **Windows, `SO_EXCLUSIVEADDRUSE`.** The H1 listener is bound without it. A process of the same user could bind the
   same port beside it and receive hooks, which carry the agent's hook token. Accepted under the trust model. Test: none.
 - **How much is read before the token is checked.** The head, at most 8 KiB, read in chunks of 1 KiB, so up to about

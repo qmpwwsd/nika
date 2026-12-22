@@ -37,7 +37,8 @@ pub struct HostConfig {
     /// Where the host listens. A Windows pipe name is the base name: when it is taken the host
     /// binds a suffixed one.
     pub endpoint: Endpoint,
-    /// How long the host stays up with no connection open.
+    /// How long the host stays up with no connection open and no live agent: a live agent keeps
+    /// it up.
     pub idle_exit: Duration,
     /// How often the host looks whether its lock and its socket are still at their paths.
     pub inode_check_every: Duration,

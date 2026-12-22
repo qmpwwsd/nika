@@ -1,4 +1,5 @@
-//! The clock the rate limit reads, so a test can move time by hand.
+//! The host's clock, which the rate limit and the other parts that take a [`Clock`] read, so a
+//! test can move time by hand.
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 #[cfg(test)]

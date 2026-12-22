@@ -96,7 +96,8 @@ A held H1 call leaves its worker for one parker thread. A held H2 call leaves it
    also from `XDG_RUNTIME_DIR` when the path under it is too long. On Windows the pipe name comes from the user's SID,
    and no variable decides it; only when the host had to take another name does `nika hook` read that name from
    `pipe.name` in the state folder's `run/`. A Claude whose environment lost or changed the variable that applies then delivers
-   nothing over H2, silently. It also delivers nothing without the home variable, unless `XDG_STATE_HOME` and one of
+   nothing over H2, silently; on Windows that takes a host that had to take another name, because `nika hook` else
+   falls back to the usual one. It also delivers nothing without the home variable, unless `XDG_STATE_HOME` and one of
    `NIKA_CONFIG_DIR` or `XDG_CONFIG_HOME` are set, because `nika hook` cannot work out its folders.
 
 ### Live check

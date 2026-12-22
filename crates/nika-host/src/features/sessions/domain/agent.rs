@@ -28,7 +28,7 @@ pub(crate) struct AgentRecord {
     /// The Claude session the agent runs in.
     #[allow(
         dead_code,
-        reason = "the table keeps the session for the session-id checks of the hooks (spec 3.7); no code reads it yet"
+        reason = "kept for the session-id checks of the hooks (spec 3.7, 4.3 S6), which E5 adds; no code reads it yet"
     )]
     pub(crate) session: SessionId,
     /// The agent's root process and when it started; `None` before the process exists.

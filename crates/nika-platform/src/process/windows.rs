@@ -6,7 +6,7 @@
 //! (`CommandExt::inherit_handles` and `ProcThreadAttributeList`), so nika makes the call itself,
 //! with `bInheritHandles = FALSE`.
 //!
-//! The call also carries the DACL of the host (S3, Task 13): the process attributes give the new
+//! The call also carries the DACL of the host (S3): the process attributes give the new
 //! process its DACL and the thread attributes give its first thread its own, so no handle opened
 //! between the start and the host's own `harden_host` has a right the DACL denies. The entries are
 //! built by `hardening::windows::Descriptor`, the same function `harden_host` uses.

@@ -41,7 +41,8 @@ mod windows_job;
 pub use self::windows_job::{host_job, host_job_kill_on_close};
 
 /// Puts the host in a job that ends everything in it when the host ends. Only Windows has one:
-/// elsewhere the host ends its agents' terminals, which hang them up, and this does nothing.
+/// elsewhere the host ends its agents' terminals, which hang them up, and this does nothing. A
+/// child that ignores the hang-up or has detached from the terminal survives (ADR 0023 RES-9).
 ///
 /// # Errors
 ///

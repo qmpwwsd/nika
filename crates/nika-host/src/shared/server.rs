@@ -63,7 +63,7 @@ pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(2);
 ///
 /// `per_agent` counts a connection at its accept, by the agent's process tree it comes from,
 /// whether or not it ever sends a `hello`. Beyond it an agent holds at most one refusing thread,
-/// for at most `refusal_wait`. All the clients whose process tree could not be read share one
+/// for `refusal_wait` plus its write. All the clients whose process tree could not be read share one
 /// such count and one such thread ([`Counted::Unresolved`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ServerLimits {
