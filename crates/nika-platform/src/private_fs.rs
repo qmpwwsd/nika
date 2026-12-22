@@ -9,6 +9,8 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+#[cfg(any(windows, test))]
+use std::time::Duration;
 
 use crate::rand::random_bytes;
 use crate::user::Owner;
@@ -36,6 +38,23 @@ pub(crate) use self::windows::{handle_info, is_dir, is_link, open_handle};
 /// How often a temp file name is drawn again when it is taken.
 const TEMP_TRIES: u32 = 8;
 
+/// The Win32 code a rename gives when the file it moves is held open with no sharing.
+#[cfg(any(windows, test))]
+const SHARING_VIOLATION: u32 = 32;
+
+/// The Win32 code a rename gives when the file it would replace is held open with no sharing. A
+/// permanent refusal has the same code, so it is tried just as often before it is given up.
+#[cfg(any(windows, test))]
+const ACCESS_DENIED: u32 = 5;
+
+/// How often a rename is tried while a file is held.
+#[cfg(any(windows, test))]
+const REPLACE_ATTEMPTS: u32 = 4;
+
+/// The pause between two tries.
+#[cfg(any(windows, test))]
+const RETRY_PAUSE: Duration = Duration::from_millis(50);
+
 /// Why a private folder or file was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FsError {
@@ -50,7 +69,7 @@ pub enum FsError {
     NotRegular,
     /// The file is larger than the bound asked for.
     TooLarge,
-    /// Every name tried for a new temp file was taken.
+    /// Every name tried (a temp file's or a backup folder's) is taken.
     Exists,
     /// A name or a path that came from data is not one nika writes or reads.
     BadName,
@@ -71,7 +90,7 @@ impl fmt::Display for FsError {
             Self::NotADir => f.write_str("the path is not a folder"),
             Self::NotRegular => f.write_str("the path is not a regular file with one link"),
             Self::TooLarge => f.write_str("the file is larger than allowed"),
-            Self::Exists => f.write_str("every name tried for a temp file is taken"),
+            Self::Exists => f.write_str("every name tried is taken"),
             Self::BadName => f.write_str("bad name"),
             Self::LooseMode => f.write_str("folder open to other users"),
             Self::Escaped => f.write_str("path left the project"),
@@ -126,7 +145,8 @@ pub fn ensure_private_dir(path: &Path, owner: &Owner) -> Result<(), FsError> {
 /// `Io(InvalidInput)` when `name` is not one plain file name; [`FsError::Link`],
 /// [`FsError::ForeignOwner`] or [`FsError::NotADir`] for `dir`; [`FsError::Link`],
 /// [`FsError::NotRegular`] or [`FsError::ForeignOwner`] for an existing target;
-/// [`FsError::Exists`] when no temp name was free; [`FsError::Io`] for any other failure.
+/// [`FsError::Exists`] when no temp name was free; [`FsError::Io`] for any other failure. `Io`
+/// can also come after the new content has landed, when only the flush of the folder failed.
 pub fn write_private_atomic(
     dir: &Path,
     name: &str,
@@ -270,9 +290,26 @@ pub(crate) fn check_target(path: &Path, owner: &Owner) -> Result<(), FsError> {
     sys::check_target(path, owner)
 }
 
-/// Renames `from` over `to`.
+/// Renames `from` over `to`. On Windows it is tried again while another process holds one of
+/// them.
 pub(crate) fn replace(from: &Path, to: &Path) -> io::Result<()> {
     sys::replace(from, to)
+}
+
+/// Runs `attempt` until it gives anything but the code of a held file ([`SHARING_VIOLATION`] or
+/// [`ACCESS_DENIED`]), at most [`REPLACE_ATTEMPTS`] times, pausing with `sleep` in between.
+#[cfg(any(windows, test))]
+fn replace_with_retry(
+    attempt: &mut dyn FnMut() -> Result<(), u32>,
+    sleep: &mut dyn FnMut(Duration),
+) -> Result<(), u32> {
+    for _ in 1..REPLACE_ATTEMPTS {
+        match attempt() {
+            Err(SHARING_VIOLATION | ACCESS_DENIED) => sleep(RETRY_PAUSE),
+            other => return other,
+        }
+    }
+    attempt()
 }
 
 /// Flushes the entries of the open folder `dir` to disk.

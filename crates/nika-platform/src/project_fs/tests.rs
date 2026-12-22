@@ -1,12 +1,12 @@
 //! Tests of the writes into a project: what is written, what is refused and what happens when a
 //! folder is swapped for a link in the middle of a write.
 
+#[cfg(unix)]
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use super::{NewFile, ProjectRoot, is_below, replace_with_retry};
+use super::{NewFile, ProjectRoot, is_below};
 use crate::paths::real_path;
 use crate::private_fs::FsError;
 use crate::private_fs::tests::{link_to_dir, link_to_file, me, not_me};
@@ -340,82 +340,62 @@ fn neg_a_failed_flush_does_not_hide_an_escape() {
     assert!(super::sys::sync_folder(&real.join("a")).is_err());
 }
 
+/// The swap comes after the rename, so what the outside folder holds under the target's name is
+/// not what nika wrote.
 #[cfg(unix)]
 #[test]
-fn neg_verify_inside_refuses_and_unlinks_escapes() {
+fn neg_swap_after_the_rename_leaves_an_outside_file_nika_did_not_write() {
+    let (_tmp, real, root, outside) = swap_stage();
+    let hook = || {
+        fs::rename(real.join("a"), real.join("a-old")).unwrap();
+        link_to_dir(outside.path(), &real.join("a"));
+    };
+    assert_eq!(
+        root.write_inner("a/b/f", b"owned", NewFile::Shared, &|| {}, &hook),
+        Err(FsError::Escaped)
+    );
+    assert_eq!(fs::read(outside.path().join("b/f")).unwrap(), b"KEEP");
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_a_link_put_at_the_target_after_the_rename_stays() {
     let (_tmp, real, root) = project();
     let outside = TempDir::new().unwrap();
-    let out = real_path(outside.path()).unwrap();
-    for name in ["landed", "elsewhere"] {
-        fs::write(out.join(name), b"x").unwrap();
-    }
-    fs::write(out.join("secret"), b"SECRET").unwrap();
-
-    link_to_dir(&out, &real.join("swapped"));
-    let through = real.join("swapped/landed");
-    assert_eq!(root.verify_inside(&through), Err(FsError::Escaped));
-    assert!(!out.join("landed").exists());
-
-    link_to_file(&out.join("secret"), &real.join("link.md"));
+    let secret = outside.path().join("secret");
+    fs::write(&secret, b"SECRET").unwrap();
+    let target = real.join("f");
+    let hook = || {
+        fs::remove_file(&target).unwrap();
+        link_to_file(&secret, &target);
+    };
     assert_eq!(
-        root.verify_inside(&real.join("link.md")),
+        root.write_inner("f", b"owned", NewFile::Shared, &|| {}, &hook),
         Err(FsError::Escaped)
     );
-    assert!(fs::symlink_metadata(real.join("link.md")).is_err());
-    assert_eq!(fs::read(out.join("secret")).unwrap(), b"SECRET");
-
-    assert_eq!(
-        root.verify_inside(&out.join("elsewhere")),
-        Err(FsError::Escaped)
-    );
-    assert!(!out.join("elsewhere").exists());
+    assert!(fs::symlink_metadata(&target).unwrap().is_symlink());
+    assert_eq!(fs::read(&secret).unwrap(), b"SECRET");
 }
 
+#[cfg(unix)]
 #[test]
-fn pos_verify_inside_passes_a_file_below_the_root() {
+fn neg_a_folder_put_at_the_target_after_the_rename_stays() {
     let (_tmp, real, root) = project();
-    let target = root.write("rules/a.md", b"x", NewFile::Shared).unwrap();
-    fs::write(real.join("top.md"), b"y").unwrap();
-    for path in [target, real.join("top.md")] {
-        assert_eq!(root.verify_inside(&path), Ok(()));
-        assert!(path.exists());
-    }
-}
-
-/// What `replace_with_retry` returns and how long it slept, for the attempts' results.
-fn retried(results: &[Result<(), u32>]) -> (Result<(), u32>, Vec<Duration>) {
-    let mut left = results.iter();
-    let slept = RefCell::new(Vec::new());
-    let got = replace_with_retry(
-        &mut || *left.next().expect("no more attempts expected"),
-        &mut |pause| slept.borrow_mut().push(pause),
+    let target = real.join("f");
+    // Held open until the end: ext4 can give a freed inode number to the next thing made, and
+    // the folder would then read as the file nika wrote.
+    let held = RefCell::new(None);
+    let hook = || {
+        *held.borrow_mut() = Some(fs::File::open(&target).unwrap());
+        fs::remove_file(&target).unwrap();
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("keep.txt"), b"KEEP").unwrap();
+    };
+    assert_eq!(
+        root.write_inner("f", b"owned", NewFile::Shared, &|| {}, &hook),
+        Err(FsError::Escaped)
     );
-    assert_eq!(left.next(), None, "every result is used");
-    (got, slept.into_inner())
-}
-
-#[test]
-fn pos_replace_with_retry_retries_sharing_violations() {
-    let pause = Duration::from_millis(50);
-    for results in [
-        [Err(32), Err(32), Ok(())],
-        [Err(5), Err(5), Ok(())],
-        [Err(32), Err(5), Ok(())],
-    ] {
-        assert_eq!(
-            retried(&results),
-            (Ok(()), vec![pause, pause]),
-            "{results:?}"
-        );
-    }
-}
-
-#[test]
-fn neg_replace_with_retry_gives_up() {
-    let pause = Duration::from_millis(50);
-    assert_eq!(retried(&[Err(32); 4]), (Err(32), vec![pause; 3]));
-    assert_eq!(retried(&[Err(5); 4]), (Err(5), vec![pause; 3]));
-    assert_eq!(retried(&[Err(3)]), (Err(3), vec![]));
+    assert_eq!(fs::read(target.join("keep.txt")).unwrap(), b"KEEP");
 }
 
 #[test]
@@ -457,25 +437,6 @@ fn neg_a_temp_path_over_the_windows_limit_is_refused_before_anything_is_made() {
         Err(FsError::BadName)
     );
     assert_eq!(listing(&real), Vec::<String>::new());
-}
-
-/// What the retry counts on: a file someone holds open without sharing gives the plain code 32.
-#[cfg(windows)]
-#[test]
-fn neg_a_held_temp_file_makes_the_rename_fail_with_a_sharing_violation() {
-    use std::os::windows::fs::OpenOptionsExt;
-
-    let tmp = TempDir::new().unwrap();
-    let from = tmp.path().join("from");
-    fs::write(&from, b"x").unwrap();
-    let held = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(0)
-        .open(&from)
-        .unwrap();
-    let error = crate::private_fs::replace(&from, &tmp.path().join("to")).unwrap_err();
-    assert_eq!(error.raw_os_error(), Some(32));
-    drop(held);
 }
 
 /// S11: junctions below the project root, names Windows rewrites, and a held target. A junction
@@ -583,6 +544,67 @@ mod s11 {
         assert_untouched(out.path());
     }
 
+    /// The junction comes after the rename, so what the outside folder holds under the target's
+    /// name is not what nika wrote.
+    #[test]
+    fn neg_s11_junction_swapped_in_after_the_rename_leaves_the_outside_file() {
+        let (_tmp, real, root) = project();
+        fs::create_dir(real.join("rules")).unwrap();
+        let out = outside();
+        fs::write(out.path().join("orchestration.md"), b"KEEP").unwrap();
+        let swap = || {
+            fs::rename(real.join("rules"), real.join("rules-old")).unwrap();
+            make_junction(&real.join("rules"), out.path()).unwrap();
+        };
+        assert_eq!(
+            root.write_inner(
+                "rules/orchestration.md",
+                b"x",
+                NewFile::Shared,
+                &|| {},
+                &swap
+            ),
+            Err(FsError::Escaped)
+        );
+        assert_eq!(
+            fs::read(out.path().join("orchestration.md")).unwrap(),
+            b"KEEP"
+        );
+    }
+
+    #[test]
+    fn neg_s11_junction_put_at_the_target_after_the_rename_stays() {
+        let (_tmp, real, root) = project();
+        let out = outside();
+        let target = real.join("f");
+        let swap = || {
+            fs::remove_file(&target).unwrap();
+            make_junction(&target, out.path()).unwrap();
+        };
+        assert_eq!(
+            root.write_inner("f", b"x", NewFile::Shared, &|| {}, &swap),
+            Err(FsError::Escaped)
+        );
+        assert!(fs::symlink_metadata(&target).unwrap().is_symlink());
+        assert_untouched(out.path());
+    }
+
+    #[test]
+    fn neg_s11_folder_put_at_the_target_after_the_rename_stays() {
+        let (_tmp, real, root) = project();
+        let target = real.join("f");
+        let swap = || {
+            fs::remove_file(&target).unwrap();
+            fs::create_dir(&target).unwrap();
+            fs::write(target.join("keep.txt"), b"KEEP").unwrap();
+        };
+        assert_eq!(
+            root.write_inner("f", b"x", NewFile::Shared, &|| {}, &swap),
+            Err(FsError::Escaped)
+        );
+        assert_untouched(&target);
+    }
+
     #[test]
     fn neg_s11_trailing_dot_space_short_and_reserved_names_are_refused() {
         let (_tmp, real, root) = project();
@@ -603,14 +625,15 @@ mod s11 {
         assert_eq!(listing(&real.join("rules")), Vec::<String>::new());
     }
 
-    /// The target is held with no sharing when the write starts and let go about 60 ms later,
-    /// inside the three pauses of the rename.
+    /// The target is held with no sharing when the write starts and let go about 60 ms after the
+    /// temp file is due, inside the three pauses of the rename.
     #[test]
     fn pos_write_waits_for_a_target_that_is_held_for_a_moment() {
         let (_tmp, real, root) = project();
         let target = real.join("f");
         fs::write(&target, b"old").unwrap();
         let (held, is_held) = mpsc::channel();
+        let (start, started) = mpsc::channel();
         let holder = thread::spawn({
             let target = target.clone();
             move || {
@@ -620,12 +643,16 @@ mod s11 {
                     .open(target)
                     .unwrap();
                 held.send(()).unwrap();
+                // Closed without a signal when the write ends before its temp file.
+                let _ = started.recv();
                 thread::sleep(Duration::from_millis(60));
                 drop(file);
             }
         });
         is_held.recv().unwrap();
-        let got = root.write("f", b"new", NewFile::Shared);
+        let signal = || start.send(()).unwrap();
+        let got = root.write_inner("f", b"new", NewFile::Shared, &signal, &|| {});
+        drop(start);
         holder.join().unwrap();
         assert_eq!(got, Ok(target.clone()));
         assert_eq!(fs::read(&target).unwrap(), b"new");

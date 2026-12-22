@@ -1,6 +1,7 @@
 //! Safe reads of files an agent can write (rule 9, spec 4.2): a link, a second hard link, a pipe,
 //! a folder, a file of another user and, on Windows, a junction, an alternate stream or a reserved
-//! name are refused before a byte is read.
+//! name are refused before a byte is read. Only the last part of the path is checked for a link: a
+//! link in a folder on the way is followed, so the caller checks the folders.
 //!
 //! The checks run on the open handle, and every read goes through that handle. What differs
 //! between the OSes lives in `unix` and `windows`.
@@ -46,7 +47,7 @@ impl SafeFile {
     ///
     /// # Errors
     ///
-    /// [`FsError::Io`].
+    /// [`FsError::Io`], also for an `offset` over `i64::MAX`.
     pub fn read_at(&mut self, offset: u64, max: usize) -> Result<Vec<u8>, FsError> {
         self.file.seek(SeekFrom::Start(offset))?;
         let mut content = Vec::new();
@@ -68,7 +69,9 @@ impl SafeFile {
     }
 }
 
-/// Opens the file at `path` itself: a regular file with one link, owned by `owner`.
+/// Opens the file at `path` itself: a regular file with one link, owned by `owner`. Only the last
+/// part of `path` is checked: a link in a folder on the way is followed, so the caller checks the
+/// folders.
 ///
 /// # Errors
 ///
@@ -89,7 +92,8 @@ pub fn read_bounded(path: &Path, max: u64, owner: &Owner) -> Result<Vec<u8>, FsE
     open_regular(path, owner)?.read_all(max)
 }
 
-/// `path` is a folder itself, not a link or, on Windows, any reparse point.
+/// `path` is a folder itself, not a link or, on Windows, any reparse point. A path that ends in a
+/// separator is judged as the folder it leads to.
 #[must_use]
 pub fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !sys::is_reparse(&meta))

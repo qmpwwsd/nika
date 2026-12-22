@@ -1,14 +1,14 @@
 //! Writes into a user's project (rule 11). An agent can write in the project at the same time, so
 //! every folder from the root down is checked before a byte is written, the file goes in through a
 //! temp file and a rename, and after the rename the target must still resolve below the root, else
-//! it is removed and the write is refused. The file then found there must be the one written.
+//! the write is refused. Only the file nika wrote is then removed, and only when it can be
+//! recognised; anything else at the target stays, and the written file may then be outside. The
+//! file found there must be the one written.
 //!
 //! What differs between the OSes lives in `unix` and `windows`; the order of the steps is here.
 
 use std::io;
 use std::path::{Path, PathBuf};
-#[cfg(any(windows, test))]
-use std::time::Duration;
 
 #[cfg(any(windows, test))]
 use crate::fsrules::key_text;
@@ -32,25 +32,10 @@ pub(crate) use self::sys::check_folder;
 /// The user's primary group on Unix, `None` on Windows.
 pub(crate) use self::sys::primary_gid;
 
-/// The Win32 code a rename gives when the file it moves is held open with no sharing.
-#[cfg(any(windows, test))]
-const SHARING_VIOLATION: u32 = 32;
-
-/// The Win32 code a rename gives when the file it would replace is held open with no sharing. A
-/// permanent refusal has the same code, so it is tried just as often before it is given up.
-#[cfg(any(windows, test))]
-const ACCESS_DENIED: u32 = 5;
-
-/// How often a rename is tried while a file is held.
-#[cfg(any(windows, test))]
-const REPLACE_ATTEMPTS: u32 = 4;
-
-/// The pause between two tries.
-#[cfg(any(windows, test))]
-const RETRY_PAUSE: Duration = Duration::from_millis(50);
-
-/// What a file that is not there yet is made with. An existing one keeps its permissions minus
-/// group and other write.
+/// What a file that is not there yet is made with.
+///
+/// An existing file keeps its permissions, minus group and other write, on Unix only. On Windows
+/// the replaced file takes the ACL of its folder, and rights set on the old file alone are lost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NewFile {
     /// Mode 0600 on Unix, the folder's ACL on Windows.
@@ -69,7 +54,8 @@ pub struct ProjectRoot {
 
 impl ProjectRoot {
     /// Takes `root` as the folder writes go below: a folder itself (not a link), `owner`'s, that
-    /// other users cannot write to. What is kept is its real path.
+    /// other users cannot write to. What is kept is its real path. A path that ends in a
+    /// separator is judged as the folder it leads to.
     ///
     /// # Errors
     ///
@@ -108,10 +94,12 @@ impl ProjectRoot {
     /// [`FsError::BadName`] for `rel`; [`FsError::Link`], [`FsError::NotADir`],
     /// [`FsError::ForeignOwner`] or [`FsError::LooseMode`] for a folder; [`FsError::Link`],
     /// [`FsError::NotRegular`] or [`FsError::ForeignOwner`] for an existing target;
-    /// [`FsError::Escaped`] when the written file did not stay below the root (what is at the
-    /// target then is removed), or when the file at the target is not the one written or cannot
-    /// be told apart (nothing is removed, and the written file may be outside the root);
-    /// [`FsError::Exists`] or [`FsError::Io`] otherwise.
+    /// [`FsError::Escaped`] when the written file did not stay below the root, or when the file
+    /// at the target is not the one written or cannot be told apart. Only the file nika wrote is
+    /// removed, and only when it can be recognised; anything else at the target stays, and the
+    /// written file may then be outside the root. [`FsError::Exists`] or [`FsError::Io`]
+    /// otherwise; `Io` can also come after the new content has landed, when only the flush of the
+    /// folder failed.
     pub fn write(&self, rel: &str, bytes: &[u8], new: NewFile) -> Result<PathBuf, FsError> {
         self.write_inner(rel, bytes, new, &|| {}, &|| {})
     }
@@ -154,14 +142,14 @@ impl ProjectRoot {
             |file| sys::set_mode(file, mode),
             |temp, identity| {
                 written = identity;
-                sys::rename(temp, &target)?;
+                private_fs::replace(temp, &target)?;
                 // Kept for later: the check below runs whether or not the flush worked.
                 flushed = sys::sync_folder(&dir);
                 Ok(())
             },
         )?;
         before_check();
-        self.verify_inside(&target)?;
+        sys::remove_unless_inside(&self.root, &target, &self.owner, written)?;
         // Last, after the path was judged: a swap that was undone again leaves real folders and
         // another file at `target`. It is not nika's, so it stays.
         match (written, private_fs::file_identity(&target)) {
@@ -190,19 +178,6 @@ impl ProjectRoot {
         }
         Ok(())
     }
-
-    /// Checks that `target` is below the root: every folder on the way is a folder (on Windows
-    /// also the user's) and the target resolves inside. A link at `target` is not inside on
-    /// Windows, and on Unix when it leads out. When the check fails, what is at `target` is
-    /// removed (a link, not what it leads to), as far as that can be done; a folder is never
-    /// removed.
-    ///
-    /// # Errors
-    ///
-    /// [`FsError::Escaped`].
-    pub fn verify_inside(&self, target: &Path) -> Result<(), FsError> {
-        sys::remove_unless_inside(&self.root, target, &self.owner)
-    }
 }
 
 /// Whether the path `real`, as Windows gives it for an open handle, is below the folder `root`.
@@ -215,22 +190,6 @@ fn is_below(real: &str, root: &str) -> bool {
         .strip_prefix(root.trim_end_matches('\\'))
         .and_then(|rest| rest.strip_prefix('\\'))
         .is_some_and(|below| !below.is_empty())
-}
-
-/// Runs `attempt` until it gives anything but the code of a held file ([`SHARING_VIOLATION`] or
-/// [`ACCESS_DENIED`]), at most [`REPLACE_ATTEMPTS`] times, pausing with `sleep` in between.
-#[cfg(any(windows, test))]
-fn replace_with_retry(
-    attempt: &mut dyn FnMut() -> Result<(), u32>,
-    sleep: &mut dyn FnMut(Duration),
-) -> Result<(), u32> {
-    for _ in 1..REPLACE_ATTEMPTS {
-        match attempt() {
-            Err(SHARING_VIOLATION | ACCESS_DENIED) => sleep(RETRY_PAUSE),
-            other => return other,
-        }
-    }
-    attempt()
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::Path;
 
 use crate::fsrules::folder_mode_verdict;
-use crate::private_fs::{self, FsError};
+use crate::private_fs::{self, FileId, FsError};
 use crate::user::Owner;
 
 /// The mode of a folder made inside a project.
@@ -79,11 +79,6 @@ pub(super) fn set_mode(file: &File, mode: u32) -> io::Result<()> {
     file.set_permissions(Permissions::from_mode(mode))
 }
 
-/// Renames `from` over `to`.
-pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    private_fs::replace(from, to)
-}
-
 /// Flushes the entries of the folder `dir` (the rename) to disk.
 pub(super) fn sync_folder(dir: &Path) -> io::Result<()> {
     private_fs::sync_dir(&open_folder(dir)?)
@@ -97,18 +92,24 @@ fn open_folder(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// `Ok` when `target` is below `root` (see `is_inside`); else what is at `target` is unlinked
-/// and the answer is [`FsError::Escaped`]. The owners of the folders are not read again here.
+/// `Ok` when `target` is below `root` (see `is_inside`); else the answer is
+/// [`FsError::Escaped`], and what is at `target` is unlinked only when it is the file nika wrote
+/// (`written`). A link, a folder, another file or an identity that cannot be read stays. The
+/// owners of the folders are not read again here.
 pub(super) fn remove_unless_inside(
     root: &Path,
     target: &Path,
     _owner: &Owner,
+    written: Option<FileId>,
 ) -> Result<(), FsError> {
     if is_inside(root, target) {
         return Ok(());
     }
-    // Best effort: the refusal is what the caller must see, and a folder is never removed.
-    let _ = fs::remove_file(target);
+    // Reading the identity follows no link and refuses one.
+    if written.is_some_and(|w| private_fs::file_identity(target) == Ok(w)) {
+        // Best effort: the refusal is what the caller must see.
+        let _ = fs::remove_file(target);
+    }
     Err(FsError::Escaped)
 }
 

@@ -1,7 +1,6 @@
 //! The Windows side of the project writes. A folder is judged on its own handle (a reparse point
-//! is refused, the owner is read from it); a file takes the ACL of its folder; the rename is
-//! tried again while another process holds a file; what was written is judged by the path of its
-//! handle.
+//! is refused, the owner is read from it); a file takes the ACL of its folder; what was written
+//! is judged by the path of its handle.
 //!
 //! This module compiles on every CI run but its tests run only on Windows.
 
@@ -9,7 +8,6 @@ use std::fs::{self, File};
 use std::io;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
-use std::thread;
 
 use ::windows::Win32::Foundation::HANDLE;
 use ::windows::Win32::Storage::FileSystem::{
@@ -17,8 +15,8 @@ use ::windows::Win32::Storage::FileSystem::{
     GetFinalPathNameByHandleW, READ_CONTROL, SetFileInformationByHandle,
 };
 
-use super::{is_below, replace_with_retry};
-use crate::private_fs::{self, FsError};
+use super::is_below;
+use crate::private_fs::{self, FileId, FsError};
 use crate::user::Owner;
 
 /// How often the final path is asked for while its length grows.
@@ -78,24 +76,6 @@ pub(super) fn set_mode(_file: &File, _mode: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// Renames `from` over `to`, again after a pause while another process holds one of them (a
-/// held `from` gives a sharing violation, a held `to` an access denied).
-pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    let mut failure = None;
-    let renamed = replace_with_retry(
-        &mut || {
-            private_fs::replace(from, to).map_err(|e| {
-                let code = e.raw_os_error().map_or(0, i32::cast_unsigned);
-                failure = Some(e);
-                code
-            })
-        },
-        &mut thread::sleep,
-    );
-    renamed
-        .map_err(|code| failure.unwrap_or_else(|| io::Error::from_raw_os_error(code.cast_signed())))
-}
-
 /// The rename is written through, and a folder cannot be flushed on Windows.
 #[allow(
     clippy::unnecessary_wraps,
@@ -107,8 +87,9 @@ pub(super) fn sync_folder(_dir: &Path) -> io::Result<()> {
 
 /// `Ok` when the file at `target` is below `root`: it is no link, the path Windows gives for
 /// its handle is below the root's, and every folder from the root down passes [`check_folder`]
-/// again. Else it is deleted, through a handle of its own, and the answer is
-/// [`FsError::Escaped`].
+/// again. Else the answer is [`FsError::Escaped`], and what is at `target` is deleted, through a
+/// handle of its own, only when it is the file nika wrote (`written`). A link, a folder, another
+/// file or an identity that cannot be read stays.
 ///
 /// The first handle asks for the attributes only, so that a scanner that holds a new file for a
 /// moment does not fail a good write; `DELETE` is asked for only once the file is judged
@@ -117,6 +98,7 @@ pub(super) fn remove_unless_inside(
     root: &Path,
     target: &Path,
     owner: &Owner,
+    written: Option<FileId>,
 ) -> Result<(), FsError> {
     // A target that cannot be opened is outside, and there is no handle to delete it by.
     let Ok(seen) = private_fs::open_handle(target, FILE_READ_ATTRIBUTES.0) else {
@@ -125,8 +107,10 @@ pub(super) fn remove_unless_inside(
     if is_inside(&seen, root, target, owner) {
         return Ok(());
     }
-    // Best effort: the refusal is what the caller must see.
-    let _ = delete_same_file(target, &seen);
+    if let Some(written) = written {
+        // Best effort: the refusal is what the caller must see.
+        let _ = delete_same_file(target, written);
+    }
     Err(FsError::Escaped)
 }
 
@@ -189,17 +173,17 @@ fn final_path(file: &File) -> Option<String> {
 }
 
 /// Deletes the file at `target` through a handle with `DELETE` access, only when that handle
-/// names the same file as `seen` and is not a folder (a junction, which is a link, is removed
-/// itself).
+/// names the file `written` and is not a folder. A junction put there is another file and
+/// stays.
 #[allow(
     unsafe_code,
     reason = "SetFileInformationByHandle reads a struct the caller owns"
 )]
-fn delete_same_file(target: &Path, seen: &File) -> Result<(), FsError> {
+fn delete_same_file(target: &Path, written: FileId) -> Result<(), FsError> {
     let file = private_fs::open_handle(target, (DELETE | FILE_READ_ATTRIBUTES).0)?;
     let info = private_fs::handle_info(&file)?;
     let folder = private_fs::is_dir(&info) && !private_fs::is_link(&info);
-    if folder || private_fs::identity_of_file(&file)? != private_fs::identity_of_file(seen)? {
+    if folder || private_fs::identity_of_file(&file)? != written {
         return Err(FsError::Escaped);
     }
     let disposition = FILE_DISPOSITION_INFO {

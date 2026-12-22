@@ -28,8 +28,8 @@ use ::windows::core::PWSTR;
 
 use crate::private_fs;
 
-/// Makes `link` a junction (a mount point) to the folder `target`, an absolute path. Unlike a
-/// symbolic link it needs no right beyond writing the folder.
+/// Makes `link` a junction (a mount point) to the folder `target`, a plain `X:\…` path, without
+/// `\\?\`. Unlike a symbolic link it needs no right beyond writing the folder.
 ///
 /// # Errors
 ///

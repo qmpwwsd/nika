@@ -34,10 +34,12 @@ pub(crate) const FOLDER_SWAP: u32 =
     0x0001_0000 | 0x0004_0000 | 0x0008_0000 | 0x0000_0040 | 0x1000_0000;
 
 /// [`FOLDER_SWAP`] plus `FILE_WRITE_DATA` (on a folder: add a file), `FILE_APPEND_DATA` (add a
-/// folder) and `GENERIC_WRITE`: the rights judged on the program and on the folder that holds it.
-/// That folder is first in an agent's `PATH`, and Windows loads a program's DLLs from it, so a
-/// file added there runs as the user.
-pub(crate) const FILE_SWAP: u32 = FOLDER_SWAP | 0x0000_0002 | 0x0000_0004 | 0x4000_0000;
+/// folder), `FILE_WRITE_ATTRIBUTES` and `GENERIC_WRITE`: the rights judged on the program and on
+/// the folder that holds it. That folder is first in an agent's `PATH`, and Windows loads a
+/// program's DLLs from it, so a file added there runs as the user. `FILE_WRITE_ATTRIBUTES` is
+/// enough to turn a file into a reparse point.
+pub(crate) const FILE_SWAP: u32 =
+    FOLDER_SWAP | 0x0000_0002 | 0x0000_0004 | 0x0000_0100 | 0x4000_0000;
 
 /// Who may hold those rights besides the user: SYSTEM, Administrators and `TrustedInstaller`.
 /// A service SID is `S-1-5-80-` and then the SHA-1 of the service name in upper case as
@@ -47,6 +49,27 @@ pub(crate) const TRUSTED_SIDS: [&str; 3] = [
     "S-1-5-32-544",
     "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
 ];
+
+/// What was read from one entry of a chain.
+pub(crate) struct EntryFacts {
+    /// The entry is a reparse point.
+    pub is_link: bool,
+    /// The SID of the owner, in its string form.
+    pub owner: String,
+    /// `None` when the entry has no DACL, which lets everyone do everything.
+    pub aces: Option<Vec<AceFact>>,
+}
+
+/// The entry is no link, its owner is in `trusted`, and it has a DACL that [`ace_verdict`]
+/// agrees with.
+pub(crate) fn entry_verdict(facts: &EntryFacts, trusted: &[&str], swap: u32) -> bool {
+    !facts.is_link
+        && trusted.contains(&facts.owner.as_str())
+        && facts
+            .aces
+            .as_ref()
+            .is_some_and(|aces| ace_verdict(aces, trusted, swap))
+}
 
 /// No entry gives a right of `swap` to a SID outside `trusted`, and every entry is of a known
 /// kind. Entries that deny, or that are only handed down, give nothing.

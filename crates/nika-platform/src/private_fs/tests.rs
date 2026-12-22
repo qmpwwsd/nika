@@ -5,17 +5,17 @@
 #[cfg(windows)]
 pub(crate) mod dacl;
 
+use std::cell::RefCell;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::sync::mpsc;
-#[cfg(unix)]
 use std::time::Duration;
 
 use super::{
     FsError, create_temp_file, ensure_private_dir, file_identity, open_private_append,
-    read_bounded, read_private_bounded, write_private_atomic, write_via_temp,
+    read_bounded, read_private_bounded, replace_with_retry, write_private_atomic, write_via_temp,
 };
 use crate::testing::TempDir;
 use crate::user::{Owner, current_owner};
@@ -775,4 +775,96 @@ fn probe_replace_over_a_held_file() {
         held.read_to_end(&mut content).unwrap();
         assert_eq!(content, b"old");
     }
+}
+
+// --- the rename retry ---------------------------------------------------------------------------
+
+/// What `replace_with_retry` returns and how long it slept, for the attempts' results.
+fn retried(results: &[Result<(), u32>]) -> (Result<(), u32>, Vec<Duration>) {
+    let mut left = results.iter();
+    let slept = RefCell::new(Vec::new());
+    let got = replace_with_retry(
+        &mut || *left.next().expect("no more attempts expected"),
+        &mut |pause| slept.borrow_mut().push(pause),
+    );
+    assert_eq!(left.next(), None, "every result is used");
+    (got, slept.into_inner())
+}
+
+#[test]
+fn pos_replace_with_retry_retries_sharing_violations() {
+    let pause = Duration::from_millis(50);
+    for results in [
+        [Err(32), Err(32), Ok(())],
+        [Err(5), Err(5), Ok(())],
+        [Err(32), Err(5), Ok(())],
+    ] {
+        assert_eq!(
+            retried(&results),
+            (Ok(()), vec![pause, pause]),
+            "{results:?}"
+        );
+    }
+}
+
+#[test]
+fn neg_replace_with_retry_gives_up() {
+    let pause = Duration::from_millis(50);
+    assert_eq!(retried(&[Err(32); 4]), (Err(32), vec![pause; 3]));
+    assert_eq!(retried(&[Err(5); 4]), (Err(5), vec![pause; 3]));
+    assert_eq!(retried(&[Err(3)]), (Err(3), vec![]));
+}
+
+/// What the retry counts on: a file someone holds open without sharing gives the plain code 32.
+#[cfg(windows)]
+#[test]
+fn neg_a_held_temp_file_makes_the_rename_fail_with_a_sharing_violation() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let from = tmp.path().join("from");
+    fs::write(&from, b"x").unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&from)
+        .unwrap();
+    let error = super::replace(&from, &tmp.path().join("to")).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(32));
+    drop(held);
+}
+
+/// The target is held with no sharing when the write starts and let go about 60 ms later, inside
+/// the three pauses of the rename.
+#[cfg(windows)]
+#[test]
+fn pos_a_private_write_waits_for_a_target_that_is_held_for_a_moment() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::mpsc;
+    use std::thread;
+
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("d");
+    ensure_private_dir(&dir, &me()).unwrap();
+    let target = dir.join("f");
+    write_private_atomic(&dir, "f", b"old", &me()).unwrap();
+    let (held, is_held) = mpsc::channel();
+    let holder = thread::spawn({
+        let target = target.clone();
+        move || {
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(target)
+                .unwrap();
+            held.send(()).unwrap();
+            thread::sleep(Duration::from_millis(60));
+            drop(file);
+        }
+    });
+    is_held.recv().unwrap();
+    let got = write_private_atomic(&dir, "f", b"new", &me());
+    holder.join().unwrap();
+    assert_eq!(got, Ok(()));
+    assert_eq!(fs::read(&target).unwrap(), b"new");
 }

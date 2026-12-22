@@ -1,4 +1,6 @@
-use super::ace::{AceFact, AceKind, FILE_SWAP, FOLDER_SWAP, TRUSTED_SIDS, ace_verdict};
+use super::ace::{
+    AceFact, AceKind, EntryFacts, FILE_SWAP, FOLDER_SWAP, TRUSTED_SIDS, ace_verdict, entry_verdict,
+};
 
 const U: &str = "S-1-5-21-1111111111-1111111111-1111111111-1001";
 
@@ -47,6 +49,81 @@ fn neg_ace_verdict_refuses_an_unknown_ace_type() {
     for inherit_only in [false, true] {
         let unknown = [ace(AceKind::Unknown, U, 0, inherit_only)];
         assert!(!ace_verdict(&unknown, &[U], FOLDER_SWAP), "{inherit_only}");
+    }
+}
+
+/// Each right alone, for a SID that is not trusted. The numbers are written out: a table built
+/// from the constants would agree with any change to them.
+#[test]
+fn neg_the_swap_masks_refuse_and_pass_the_right_bits() {
+    let passes = |mask: u32, swap: u32| {
+        let other = [ace(AceKind::Allow, "S-1-1-0", mask, false)];
+        ace_verdict(&other, &[U], swap)
+    };
+    // DELETE, WRITE_DAC, WRITE_OWNER, FILE_DELETE_CHILD, GENERIC_ALL.
+    for mask in [
+        0x0001_0000,
+        0x0004_0000,
+        0x0008_0000,
+        0x0000_0040,
+        0x1000_0000,
+    ] {
+        assert!(!passes(mask, FOLDER_SWAP), "folder {mask:#x}");
+        assert!(!passes(mask, FILE_SWAP), "file {mask:#x}");
+    }
+    // Add file, add folder, write attributes: fine higher up, not on the program or its folder.
+    for mask in [0x0000_0002, 0x0000_0004, 0x0000_0100] {
+        assert!(passes(mask, FOLDER_SWAP), "folder {mask:#x}");
+        assert!(!passes(mask, FILE_SWAP), "file {mask:#x}");
+    }
+    // GENERIC_WRITE.
+    assert!(!passes(0x4000_0000, FILE_SWAP));
+    // Read and execute.
+    assert!(passes(0x0012_00A9, FOLDER_SWAP));
+    assert!(passes(0x0012_00A9, FILE_SWAP));
+}
+
+/// An entry the user owns whose DACL gives nobody else anything, to change one fact of.
+fn closed_entry(owner: &str) -> EntryFacts {
+    EntryFacts {
+        is_link: false,
+        owner: owner.into(),
+        aces: Some(vec![ace(AceKind::Allow, owner, 0x001F_01FF, false)]),
+    }
+}
+
+#[test]
+fn neg_entry_verdict_refuses_a_link_another_owner_and_no_dacl() {
+    let t = [U, TRUSTED_SIDS[0], TRUSTED_SIDS[1], TRUSTED_SIDS[2]];
+    let link = EntryFacts {
+        is_link: true,
+        ..closed_entry(U)
+    };
+    let other = EntryFacts {
+        owner: "S-1-5-32-545".into(),
+        ..closed_entry(U)
+    };
+    let no_dacl = EntryFacts {
+        aces: None,
+        ..closed_entry(U)
+    };
+    let open = EntryFacts {
+        aces: Some(vec![ace(AceKind::Allow, "S-1-1-0", 0x001F_01FF, false)]),
+        ..closed_entry(U)
+    };
+    for facts in [link, other, no_dacl, open] {
+        assert!(!entry_verdict(&facts, &t, FOLDER_SWAP));
+    }
+}
+
+#[test]
+fn pos_entry_verdict_passes_a_closed_entry_of_a_trusted_owner() {
+    let t = [U, TRUSTED_SIDS[0], TRUSTED_SIDS[1], TRUSTED_SIDS[2]];
+    for owner in t {
+        assert!(
+            entry_verdict(&closed_entry(owner), &t, FILE_SWAP),
+            "{owner}"
+        );
     }
 }
 

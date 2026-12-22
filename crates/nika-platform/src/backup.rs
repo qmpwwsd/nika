@@ -98,6 +98,9 @@ pub fn begin_backup(dir: &Path, stamp: &str, owner: &Owner) -> Result<PathBuf, F
 /// The caller writes over `src` only when this succeeded: a file over [`BACKUP_MAX`] is
 /// [`FsError::TooLarge`], and nothing else checks that a backup was taken.
 ///
+/// Only the last part of `src` is checked for a link: a link in a folder on the way is followed,
+/// so the caller checks the folders.
+///
 /// # Errors
 ///
 /// [`FsError::BadName`] for `rel`; as [`read_bounded`] for `src`, [`ensure_private_dir`] for the

@@ -12,6 +12,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
+use std::thread;
 
 use ::windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
 use ::windows::Win32::Security::Authorization::{
@@ -30,7 +31,7 @@ use ::windows::Win32::Storage::FileSystem::{
 };
 use ::windows::core::PCWSTR;
 
-use super::{FileId, FsError};
+use super::{FileId, FsError, replace_with_retry};
 use crate::fsrules::owner_verdict;
 use crate::user::{Owner, win};
 
@@ -266,12 +267,31 @@ pub(super) fn create_temp(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// Renames `from` over `to`, and does not return before the rename is on disk.
+/// Renames `from` over `to`, again after a pause while another process holds one of them (a
+/// held `from` gives a sharing violation, a held `to` an access denied), and does not return
+/// before the rename is on disk.
+pub(super) fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    let mut failure = None;
+    let renamed = replace_with_retry(
+        &mut || {
+            move_over(from, to).map_err(|e| {
+                let code = e.raw_os_error().map_or(0, i32::cast_unsigned);
+                failure = Some(e);
+                code
+            })
+        },
+        &mut thread::sleep,
+    );
+    renamed
+        .map_err(|code| failure.unwrap_or_else(|| io::Error::from_raw_os_error(code.cast_signed())))
+}
+
+/// One rename of `from` over `to`.
 #[allow(
     unsafe_code,
     reason = "MoveFileExW takes the two paths as raw pointers"
 )]
-pub(super) fn replace(from: &Path, to: &Path) -> io::Result<()> {
+fn move_over(from: &Path, to: &Path) -> io::Result<()> {
     let (from, to) = (wide_path(from)?, wide_path(to)?);
     // SAFETY: both are NUL-terminated UTF-16 strings that outlive the call.
     unsafe {

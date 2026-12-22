@@ -1,6 +1,6 @@
 //! The Windows side of the trusted chain. Every entry of the real path is opened itself (a
 //! reparse point is not followed, and is refused), its owner and its DACL are read from the open
-//! handle, and [`ace_verdict`] judges the entries of the DACL. Whatever cannot be read is refused.
+//! handle, and [`entry_verdict`] judges them. Whatever cannot be read is refused.
 //!
 //! This module compiles on every CI run but its tests run only on Windows.
 
@@ -22,7 +22,9 @@ use ::windows::Win32::Storage::FileSystem::{FILE_READ_ATTRIBUTES, READ_CONTROL};
 use ::windows::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE};
 
 use super::Untrusted;
-use super::ace::{AceFact, AceKind, FILE_SWAP, FOLDER_SWAP, TRUSTED_SIDS, ace_verdict};
+use super::ace::{
+    AceFact, AceKind, EntryFacts, FILE_SWAP, FOLDER_SWAP, TRUSTED_SIDS, entry_verdict,
+};
 use crate::fsrules::{NameRules, is_network_path};
 use crate::paths::real_path;
 use crate::private_fs;
@@ -48,8 +50,9 @@ impl Drop for Descriptor {
 
 /// Checks each entry of the real path of `path`, from the drive's root down.
 ///
-/// The program's folder (`path` itself when it is a folder, else the folder of the file) and
-/// what is in it are judged with [`FILE_SWAP`], every folder above with [`FOLDER_SWAP`].
+/// The program's folder (`path` itself when it is a folder, else the folder of the file) and the
+/// program are judged with [`FILE_SWAP`], not the other files in that folder; every folder above
+/// with [`FOLDER_SWAP`].
 pub(super) fn chain(path: &Path, owner: &Owner) -> Result<(), Untrusted> {
     let refused = || Untrusted::Folder(path.to_path_buf());
     let real = real_path(path).map_err(|_| refused())?;
@@ -93,26 +96,27 @@ fn open(path: &Path) -> io::Result<File> {
     private_fs::open_handle(path, (FILE_READ_ATTRIBUTES | READ_CONTROL).0)
 }
 
-/// The entry is no reparse point (the real path holds none, so one is a swap since), its owner
-/// is in `trusted`, it has a DACL, and that DACL gives no right of `swap` to anyone else.
+/// Reads the facts of the entry at `path` for [`entry_verdict`]. The real path holds no reparse
+/// point, so one is a swap since.
 fn entry_trusted(path: &Path, trusted: &[&str], swap: u32) -> io::Result<bool> {
     let entry = open(path)?;
-    if private_fs::is_link(&private_fs::handle_info(&entry)?) {
-        return Ok(false);
-    }
-    // No DACL at all lets everyone do everything.
-    let Some((owner, aces)) = security_of(&entry)? else {
-        return Ok(false);
+    let is_link = private_fs::is_link(&private_fs::handle_info(&entry)?);
+    let (owner, aces) = security_of(&entry)?;
+    let facts = EntryFacts {
+        is_link,
+        owner,
+        aces,
     };
-    Ok(trusted.contains(&owner.as_str()) && ace_verdict(&aces, trusted, swap))
+    Ok(entry_verdict(&facts, trusted, swap))
 }
 
-/// The owner and the DACL's entries of the open `file`; `None` when it has no DACL.
+/// The owner of the open `file` and the entries of its DACL; `None` when it has no DACL. A
+/// descriptor with no owner is an error.
 #[allow(
     unsafe_code,
     reason = "GetSecurityInfo allocates a descriptor that the owner SID and the DACL point into"
 )]
-fn security_of(file: &File) -> io::Result<Option<(String, Vec<AceFact>)>> {
+fn security_of(file: &File) -> io::Result<(String, Option<Vec<AceFact>>)> {
     let mut owner = PSID::default();
     let mut dacl: *mut ACL = ptr::null_mut();
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
@@ -133,17 +137,21 @@ fn security_of(file: &File) -> io::Result<Option<(String, Vec<AceFact>)>> {
     .ok()?;
     // Frees the descriptor on every path below; `owner` and `dacl` point into it.
     let _descriptor = Descriptor(descriptor);
-    if dacl.is_null() {
-        return Ok(None);
+    // `sid_to_string` reads a valid SID, so a missing one ends here.
+    if owner.0.is_null() {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
     }
     let owner = win::sid_to_string(owner)?;
+    if dacl.is_null() {
+        return Ok((owner, None));
+    }
     // SAFETY: `dacl` is not null and points to an ACL inside the descriptor, which lives until
     // the end of this function.
     let count = unsafe { (*dacl).AceCount };
     let aces = (0..u32::from(count))
         .map(|index| ace_fact(dacl, index).unwrap_or_else(unknown_ace))
         .collect();
-    Ok(Some((owner, aces)))
+    Ok((owner, Some(aces)))
 }
 
 /// What an entry that cannot be read counts as.
