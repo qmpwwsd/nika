@@ -12,7 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// How often [`TempDir::new`] retries when the name it picked is already taken.
 const RETRIES: u32 = 16;
 
-/// A new folder directly under the system temp folder, removed with its content on drop.
+/// A new folder directly under the system temp folder (or under a parent the test names), removed
+/// with its content on drop.
 ///
 /// On Unix only the user can read it. The name is short on purpose: a socket path below it must
 /// stay within the Unix limit.
@@ -22,14 +23,25 @@ pub struct TempDir {
 }
 
 impl TempDir {
-    /// Creates a folder named `n` plus 8 hex digits.
+    /// Creates a folder named `n` plus 8 hex digits directly under the system temp folder.
     ///
     /// # Errors
     ///
     /// Returns the error of the folder creation, `AlreadyExists` when every retry found its name
     /// taken.
     pub fn new() -> io::Result<Self> {
-        let parent = std::env::temp_dir();
+        Self::new_in(&std::env::temp_dir())
+    }
+
+    /// Creates a folder named `n` plus 8 hex digits directly under `parent`, for a test that
+    /// needs a parent the system temp folder is not (on Linux `/tmp` is writable by everyone, so
+    /// a check of the folder chain refuses it). Never creates `parent`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the folder creation (`NotFound` when `parent` does not exist),
+    /// `AlreadyExists` when every retry found its name taken.
+    pub fn new_in(parent: &Path) -> io::Result<Self> {
         let mut retries = 0;
         loop {
             let path = parent.join(next_name());
@@ -112,6 +124,42 @@ mod tests {
         );
         drop(t);
         assert!(!p.exists());
+    }
+
+    #[test]
+    fn pos_a_temp_dir_made_in_a_given_parent_sits_there_is_private_and_removed_on_drop() {
+        let parent = TempDir::new().unwrap();
+        let made = TempDir::new_in(parent.path()).unwrap();
+        let path = made.path().to_path_buf();
+        assert_eq!(path.parent().unwrap(), parent.path());
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(
+            name.len() == 9
+                && name.starts_with('n')
+                && name[1..].bytes().all(|b| b.is_ascii_hexdigit())
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        drop(made);
+        assert!(!path.exists());
+        assert!(parent.path().exists(), "only its own folder is removed");
+    }
+
+    #[test]
+    fn neg_a_parent_that_does_not_exist_is_an_error_and_creates_nothing() {
+        let base = TempDir::new().unwrap();
+        let missing = base.path().join("missing");
+        let error = TempDir::new_in(&missing).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert!(!missing.exists(), "the parent is never created");
+        assert_eq!(
+            std::fs::read_dir(base.path()).unwrap().count(),
+            0,
+            "nothing was made beside it either"
+        );
     }
 
     #[test]
