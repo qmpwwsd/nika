@@ -5,11 +5,14 @@
 //! answer, and no later stage and no handler runs. The frame size is checked before the pipeline,
 //! by `read_frame`.
 
+use std::cell::Cell;
+
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::ids::{AgentName, ProjectKey};
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{Answer, Request};
 use nika_platform::procinfo::PinnedPeer;
+use serde_json::Value;
 
 use crate::shared::caller::{Caller, PeerFacts};
 use crate::shared::limiter::CallerKey;
@@ -60,6 +63,27 @@ pub(crate) struct RequestCtx {
     pub(crate) req: Option<Request>,
     /// The op of the request, once `decode` has found it among the ops the host serves.
     pub(crate) op: Option<OpName>,
+    /// Set by a handler that answers later: its returned value is then not sent.
+    pub(crate) deferred: Cell<Option<Deferred>>,
+}
+
+/// Writes the one answer of a deferred request on its connection, and then ends the connection.
+pub(crate) type AnswerWriter = Box<dyn FnOnce(Result<Value, ErrorBody>) + Send>;
+
+/// A request whose answer comes later. The connection leaves its thread and gives back its slots,
+/// and whoever holds the [`AnswerWriter`] it is handed writes the answer.
+pub(crate) struct Deferred(Box<dyn FnOnce(AnswerWriter) + Send>);
+
+impl Deferred {
+    /// `take` gets the writer once the connection has left its thread.
+    pub(crate) fn new(take: impl FnOnce(AnswerWriter) + Send + 'static) -> Self {
+        Self(Box::new(take))
+    }
+
+    /// Gives the connection's `write` to the one that answers.
+    pub(crate) fn hand_over(self, write: AnswerWriter) {
+        (self.0)(write);
+    }
 }
 
 impl RequestCtx {
@@ -74,6 +98,7 @@ impl RequestCtx {
             id: 0,
             req: None,
             op: None,
+            deferred: Cell::new(None),
         }
     }
 
@@ -83,6 +108,7 @@ impl RequestCtx {
         self.id = 0;
         self.req = None;
         self.op = None;
+        self.deferred.set(None);
     }
 }
 

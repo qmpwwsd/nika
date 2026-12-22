@@ -33,6 +33,7 @@ fn main() -> ExitCode {
         }
         Some(Command::Status { json }) => cmd::status::run(json),
         Some(Command::Host(timing)) => cmd::host::run(timing),
+        Some(Command::Hook(args)) => cmd::hook::run(&args),
         None => {
             out::error(format_args!("{USAGE_LINE}"));
             exit::USAGE

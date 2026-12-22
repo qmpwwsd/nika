@@ -9,10 +9,10 @@
 //!
 //! It holds its clients to the limits of S7 ([`ServerLimits`]): at most 32 connection threads,
 //! two of them kept for the app (up to 34 while refusals run, so that refusals cannot take the
-//! app's two);
-//! two connections for an agent and its hooks together, and two for all the clients whose
-//! process tree could not be read; and an idle close for every connection that is not the app's. A client with no slot is told `conflict` `limit`, and one for which
-//! there is not even a thread is closed unread.
+//! app's two); two connections for an agent and its hooks together, and two for all the clients
+//! whose process tree could not be read; and an idle close for every connection that is not the
+//! app's. A client with no slot is told `conflict` `limit`, and one for which there is not even a
+//! thread is closed unread.
 //!
 //! Each client is read once, when it is accepted ([`Arrival`]), and counted then, before a frame
 //! of it is read: a connection from an agent's process tree counts against that agent whether or
@@ -36,7 +36,7 @@ use crate::DEFAULT_CONN_IDLE;
 use crate::shared::caller::{AcceptedView, Caller, ChainResult, PeerFacts};
 use crate::shared::limiter::CallerKey;
 use crate::shared::optable::OpTable;
-use crate::shared::pipeline::{ConnInfo, Pipeline, PipelineOutcome, RequestCtx, refusal};
+use crate::shared::pipeline::{ConnInfo, Deferred, Pipeline, PipelineOutcome, RequestCtx, refusal};
 use crate::shared::slots::{Admission, Counted, CountedSlot, Slot, Slots};
 
 /// How long the accept loop waits after a failure that is not about one client, so a fault that
@@ -291,11 +291,12 @@ impl Server {
         };
         let wait = self.slots.limits.refusal_wait;
         let mut conn = accepted.conn;
-        self.on_thread(move || {
+        self.on_thread(move |open| {
             refuse(&mut conn, err, wait);
             drop(turnaway);
             drop(slot);
             drop(conn);
+            drop(open);
         });
     }
 
@@ -318,28 +319,39 @@ impl Server {
         let stop = Arc::clone(&self.stop);
         let idle_close = self.slots.limits.idle_close;
         let refusals = Arc::clone(&self.refusals);
-        self.on_thread(move || {
-            connection(
+        self.on_thread(move |open| {
+            let parked = connection(
                 &mut conn, info, &pipeline, &table, &stop, &refusals, idle_close,
             );
             // The places are given back before the client can see the end.
             drop(place);
             drop(slot);
-            drop(conn);
+            if let Some((id, deferred)) = parked {
+                // Parked: no thread and no place, but still an open connection until answered.
+                deferred.hand_over(Box::new(move |result| {
+                    let answer = match result {
+                        Ok(data) => Answer::Ok { id, data },
+                        Err(err) => Answer::Err { id, err },
+                    };
+                    send(&mut conn, &answer);
+                    drop(conn);
+                    drop(open);
+                }));
+            } else {
+                drop(conn);
+                drop(open);
+            }
         });
     }
 
     /// Runs `work`, which holds one connection, on a thread of its own, and counts it for the
-    /// watcher while it lives. A thread that cannot be started drops the connection, which the
-    /// client sees as the host closing it.
-    fn on_thread(&self, work: impl FnOnce() + Send + 'static) {
+    /// watcher until `work` drops the [`Open`] it is given. A thread that cannot be started drops
+    /// the connection, which the client sees as the host closing it.
+    fn on_thread(&self, work: impl FnOnce(Open) + Send + 'static) {
         let open = Open::new(Arc::clone(&self.watch));
         let started = thread::Builder::new()
             .name("nika-host-conn".to_owned())
-            .spawn(move || {
-                work();
-                drop(open);
-            });
+            .spawn(move || work(open));
         drop(started);
     }
 }
@@ -362,7 +374,8 @@ impl Drop for Open {
 }
 
 /// Reads frames from `conn` and answers them until the connection ends, or until it has answered
-/// a `shutdown` that was allowed.
+/// a `shutdown` that was allowed. A request whose handler answers later also ends the reading: its
+/// `id` and [`Deferred`] are returned, and the connection is not closed.
 ///
 /// A frame error ends it, whatever the error: after a short or failed read the stream is in the
 /// middle of a frame and is not read on, and a frame over the limit is not answered. A read that
@@ -378,11 +391,11 @@ fn connection(
     stop: &StopHook,
     refusals: &RefusalSink,
     idle_close: Duration,
-) {
+) -> Option<(u32, Deferred)> {
     // Every connection may be closed for being quiet until a `hello` makes it the app's. One
     // whose timeout cannot be set is not served.
     if conn.set_read_timeout(Some(idle_close)).is_err() {
-        return;
+        return None;
     }
     let mut ctx = RequestCtx::new(info);
     while let Ok(frame) = read_frame(conn) {
@@ -391,6 +404,9 @@ fn connection(
             PipelineOutcome::Answer(answer) => (answer, true),
             PipelineOutcome::AnswerAndClose(answer) => (answer, false),
         };
+        if let Some(deferred) = ctx.deferred.take() {
+            return Some((ctx.id, deferred));
+        }
         if ctx.op == Some(OpName::Hello)
             && matches!(answer, Answer::Ok { .. })
             && let Err(err) = welcome(conn, ctx.key.as_ref())
@@ -413,6 +429,7 @@ fn connection(
             break;
         }
     }
+    None
 }
 
 /// The refusal that the log is told of when the connection of `ctx` is about to get `answer`, and

@@ -6,17 +6,15 @@
 //! the `sessions` feature and answers through the call's channel. A permission request is held, at
 //! most one per agent, until it times out, its agent exits or the host does.
 
+mod api;
 mod app;
 mod domain;
 mod infra;
 
+pub(crate) use api::register;
 pub(crate) use app::{HookLog, HookRouter};
 pub(crate) use domain::{HOLD_TIMEOUT, HookRefusals};
-#[allow(
-    unused_imports,
-    reason = "the call types of the router: the second transport (Task 9) feeds it through them; the feature's own tests use them until then"
-)]
-pub(crate) use domain::{HookCall, HookIngress, HookReply, ReplySink};
+pub(crate) use infra::channel::HookChannel;
 pub(crate) use infra::h1::{H1Handle, H1Limits, H1Listener, H1Wiring, HookAuth};
 pub(crate) use infra::ingress::ChannelIngress;
 pub(crate) use infra::parker::Parker;

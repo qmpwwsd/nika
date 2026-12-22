@@ -12,7 +12,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,7 @@ use nika_kernel::ids::AgentId;
 
 use super::http::{self, Admitted, HEAD_TOO_LONG, OK_RESPONSE, Refusal};
 use crate::features::hooks::domain::{HookCall, HookRefusals, HookReply, ReplySink};
+use crate::features::hooks::infra::live::{Live, LiveGuard};
 use crate::features::hooks::infra::parker::Parker;
 
 /// What a connection is counted as when it finds the queue full: closed at once, with no answer.
@@ -179,47 +180,6 @@ impl H1Handle {
 impl Drop for H1Handle {
     fn drop(&mut self) {
         self.stop();
-    }
-}
-
-/// The calls that wait for an answer on a socket, counted: from the moment a call is handed over
-/// to the moment its answer is written or its sink is dropped.
-#[derive(Default)]
-struct Live {
-    count: Mutex<usize>,
-    none: Condvar,
-}
-
-impl Live {
-    fn count(&self) -> MutexGuard<'_, usize> {
-        self.count.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn enter(self: &Arc<Self>) -> LiveGuard {
-        *self.count() += 1;
-        LiveGuard(Arc::clone(self))
-    }
-
-    fn wait_none(&self, limit: Duration) -> bool {
-        let count = self.count();
-        let (count, _) = self
-            .none
-            .wait_timeout_while(count, limit, |waiting| *waiting > 0)
-            .unwrap_or_else(PoisonError::into_inner);
-        *count == 0
-    }
-}
-
-/// One call counted in [`Live`].
-struct LiveGuard(Arc<Live>);
-
-impl Drop for LiveGuard {
-    fn drop(&mut self) {
-        let mut count = self.0.count();
-        *count = count.saturating_sub(1);
-        if *count == 0 {
-            self.0.none.notify_all();
-        }
     }
 }
 

@@ -63,6 +63,9 @@ pub(crate) enum Command {
     Status { json: bool },
     /// Be the host.
     Host(Timing),
+    /// Deliver a hook of Claude to the host. Whatever follows is the command's to read: it is
+    /// never a usage error, since Claude takes exit code 2 as a refusal.
+    Hook(Vec<OsString>),
 }
 
 /// Reads the arguments after the program's name; `None` is a usage error.
@@ -76,6 +79,7 @@ pub(crate) fn parse(args: &[OsString]) -> Option<Command> {
             [option] if option == "--json" => Some(Command::Status { json: true }),
             _ => None,
         },
+        "hook" => Some(Command::Hook(rest.to_vec())),
         "help" if rest.is_empty() => Some(Command::Help),
         "--version" if rest.is_empty() => Some(Command::Version),
         _ => None,
@@ -127,6 +131,17 @@ mod tests {
             (&["status", "--json"], Command::Status { json: true }),
         ] {
             assert_eq!(parse(&words(args)), Some(command), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn pos_hook_takes_whatever_follows_it() {
+        for args in [&["hook", "Stop"][..], &["hook"], &["hook", "Stop", "x"]] {
+            assert_eq!(
+                parse(&words(args)),
+                Some(Command::Hook(words(&args[1..]))),
+                "{args:?}"
+            );
         }
     }
 

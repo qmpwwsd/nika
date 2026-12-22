@@ -5,6 +5,7 @@
 
 use std::fmt::Write as _;
 use std::io::{self, ErrorKind};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use nika_kernel::client::{ClientError, HostClient};
@@ -119,27 +120,58 @@ fn print_as_json(data: &StatusData) -> u8 {
     out::stdout(|w| out::print_json(w, &value))
 }
 
+/// The host of this environment's folders: where it listens and what says it is the host.
+pub(crate) struct HostPlace {
+    /// This program, which is what a host here runs.
+    own: PathBuf,
+    paths: Paths,
+    /// The user a host here runs for.
+    pub(crate) me: Owner,
+    /// Where the host listens when nothing else holds that name.
+    base: Endpoint,
+    /// The check a host passes before anything is sent to it.
+    pub(crate) check: SiblingExeCheck,
+}
+
+impl HostPlace {
+    /// Reads the folders and the user of this process. Starts and connects to nothing.
+    ///
+    /// # Errors
+    ///
+    /// A line of fixed words and an error kind, for what cannot be read.
+    pub(crate) fn of_this_environment() -> Result<Self, String> {
+        let own = own_exe_realpath()
+            .map_err(|e| format!("cannot read the path of this program: {}", e.kind()))?;
+        let paths = Paths::from_process_env().map_err(|e| e.to_string())?;
+        let me = current_owner().map_err(|e| format!("cannot read who you are: {}", e.kind()))?;
+        let base = endpoint_for(&paths).map_err(|e| e.to_string())?;
+        let check = SiblingExeCheck::new(own.clone());
+        Ok(Self {
+            own,
+            paths,
+            me,
+            base,
+            check,
+        })
+    }
+
+    /// Where the host listens now.
+    pub(crate) fn endpoint(&self) -> Endpoint {
+        recorded(&self.base, &self.paths, &self.me)
+    }
+}
+
 /// Asks the host of this environment's folders, and starts one from this program when none
 /// answers.
 fn local_status() -> Result<StatusData, Failure> {
-    let own = own_exe_realpath().map_err(|e| {
-        Failure::Setup(format!(
-            "cannot read the path of this program: {}",
-            e.kind()
-        ))
-    })?;
-    let paths = Paths::from_process_env().map_err(|e| Failure::Setup(e.to_string()))?;
-    let me = current_owner()
-        .map_err(|e| Failure::Setup(format!("cannot read who you are: {}", e.kind())))?;
-    let base = endpoint_for(&paths).map_err(|e| Failure::Setup(e.to_string()))?;
-    let resolve = || recorded(&base, &paths, &me);
-    let check = SiblingExeCheck::new(own.clone());
-    let start = || spawn_detached(&own, &["_host"], HOST_ENV_KEEP);
+    let place = HostPlace::of_this_environment().map_err(Failure::Setup)?;
+    let resolve = || place.endpoint();
+    let start = || spawn_detached(&place.own, &["_host"], HOST_ENV_KEEP);
     ask(&Link {
-        base: &base,
+        base: &place.base,
         resolve: &resolve,
-        me: &me,
-        check: &check,
+        me: &place.me,
+        check: &place.check,
         start: &start,
         start_wait: START_WAIT,
         reply_wait: REPLY_WAIT,
@@ -217,6 +249,11 @@ fn read_limit_set(set: io::Result<()>) -> Result<(), Failure> {
         ),
         _ => Ok(()),
     }
+}
+
+/// [`read_limit_set`] for a command that says nothing about its failures.
+pub(crate) fn limit_holds(set: io::Result<()>) -> bool {
+    read_limit_set(set).is_ok()
 }
 
 /// How many agents a host of another major says it has: the length of its `status` reply, read

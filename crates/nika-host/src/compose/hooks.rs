@@ -9,12 +9,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::features::agents::HookTargets;
 use crate::features::hooks::{
-    ChannelIngress, H1Handle, H1Limits, H1Listener, H1Wiring, HookAuth, HookLog, HookRefusals,
-    HookRouter, Parker,
+    ChannelIngress, H1Handle, H1Limits, H1Listener, H1Wiring, HookAuth, HookChannel, HookLog,
+    HookRefusals, HookRouter, Parker,
 };
 use crate::features::sessions::{ClaudeRuntime, ExitObserver, HookTarget, Sessions};
 use crate::shared::clock::Clock;
@@ -53,6 +53,7 @@ pub(super) struct Hooks {
     port: u16,
     listener: H1Handle,
     router: Arc<HookRouter>,
+    channel: HookChannel,
     closed: Arc<AtomicBool>,
 }
 
@@ -104,6 +105,7 @@ impl Hooks {
                 }
             })
             .map_err(fail)?;
+        let channel = HookChannel::new(sink.clone(), parker.clone());
         let wiring = H1Wiring {
             sink,
             auth: token_check(sessions),
@@ -116,8 +118,14 @@ impl Hooks {
             port,
             listener,
             router,
+            channel,
             closed,
         })
+    }
+
+    /// The front of the second transport, `hook.deliver` over the local channel.
+    pub(super) fn channel(&self) -> HookChannel {
+        self.channel.clone()
     }
 
     /// The port that hooks are posted to, `127.0.0.1:<port>`.
@@ -151,7 +159,25 @@ impl Hooks {
         // closed and is answered `{}` at once.
         self.listener.stop();
         self.router.release_all();
-        let _ = self.listener.wait_replies(DRAIN);
+        drain(
+            DRAIN,
+            [
+                &|left| {
+                    let _ = self.listener.wait_replies(left);
+                },
+                &|left| {
+                    let _ = self.channel.wait_replies(left);
+                },
+            ],
+        );
+    }
+}
+
+/// Runs both waits against one deadline, `limit` from now: each is given what is left of it.
+fn drain(limit: Duration, waits: [&dyn Fn(Duration); 2]) {
+    let started = Instant::now();
+    for wait in waits {
+        wait(limit.saturating_sub(started.elapsed()));
     }
 }
 
@@ -162,7 +188,7 @@ impl Drop for Hooks {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The token check of the listener: the agent table is the one place a hook token is compared.
 fn token_check(sessions: Arc<Sessions>) -> HookAuth {

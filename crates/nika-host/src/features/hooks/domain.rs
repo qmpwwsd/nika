@@ -47,6 +47,25 @@ pub(crate) enum HookReply {
     Refused(&'static str),
 }
 
+/// The way of the command transport, `nika hook`, to the router: what `hook.deliver` asks of the
+/// host's hook plumbing.
+pub(crate) trait HookRelay: Send + Sync {
+    /// The event's name as the router takes it, or `None` when `body` is not a hook of the event
+    /// `event`: the same check as an HTTP hook's.
+    fn event(&self, event: &str, body: &Value) -> Option<&'static str>;
+
+    /// Hands the call to the router and waits a short while for its answer.
+    fn relay(&self, agent: AgentId, event: &'static str, body: Value) -> Relayed;
+}
+
+/// What became of a relayed call.
+pub(crate) enum Relayed {
+    /// The router has answered.
+    Answered(HookReply),
+    /// The router holds the call. Whoever can write its answer hands the sink to this.
+    Held(Box<dyn FnOnce(Box<dyn ReplySink>) + Send>),
+}
+
 /// Where the router takes its calls from. Blocking is the point: the router thread sleeps in
 /// [`next`](Self::next) until a transport has a call.
 pub(crate) trait HookIngress {

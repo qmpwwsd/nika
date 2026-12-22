@@ -57,15 +57,31 @@ impl Parker {
     /// router end was dropped with no answer is answered [`HookReply::Empty`], so nothing waits for
     /// ever.
     pub(crate) fn answer(&self, sink: Box<dyn ReplySink>, answer: Receiver<HookReply>) {
-        match answer.recv_timeout(REPLY_WAIT) {
+        match Self::wait(answer) {
             Ok(reply) => sink.send(reply),
-            Err(RecvTimeoutError::Disconnected) => sink.send(HookReply::Empty),
-            Err(RecvTimeoutError::Timeout) => {
-                // A thread that is gone cannot keep the call: answer it as dropped.
-                if let Err(SendError(lost)) = self.intake.send(Parked { sink, answer }) {
-                    lost.sink.send(HookReply::Empty);
-                }
-            }
+            Err(held) => self.park(sink, held),
+        }
+    }
+
+    /// The first half of [`answer`](Self::answer), for a transport whose answer is not yet a sink:
+    /// waits up to 50 ms for the reply. A call dropped with no answer is [`HookReply::Empty`].
+    ///
+    /// # Errors
+    ///
+    /// The receiver back when the call is held: hand it to [`park`](Self::park).
+    pub(crate) fn wait(answer: Receiver<HookReply>) -> Result<HookReply, Receiver<HookReply>> {
+        match answer.recv_timeout(REPLY_WAIT) {
+            Ok(reply) => Ok(reply),
+            Err(RecvTimeoutError::Disconnected) => Ok(HookReply::Empty),
+            Err(RecvTimeoutError::Timeout) => Err(answer),
+        }
+    }
+
+    /// Gives a held call to the parker thread, which writes its answer through `sink`.
+    pub(crate) fn park(&self, sink: Box<dyn ReplySink>, answer: Receiver<HookReply>) {
+        // A thread that is gone cannot keep the call: answer it as dropped.
+        if let Err(SendError(lost)) = self.intake.send(Parked { sink, answer }) {
+            lost.sink.send(HookReply::Empty);
         }
     }
 }

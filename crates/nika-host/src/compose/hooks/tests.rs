@@ -24,20 +24,22 @@ use serde_json::json;
 use super::*;
 use crate::compose::tests::{log_events, no_other_host, started_line, temp_config, temp_paths};
 use crate::compose::{claim_and_serve_over, claim_and_serve_with};
-use crate::features::hooks::HOLD_TIMEOUT;
 use crate::features::hooks::h1_client::{Client, Reply, Request};
+use crate::features::hooks::{self as hook_ops, HOLD_TIMEOUT};
 use crate::features::sessions::{
     AgentRecord, AgentRole, AgentState, Caller, ChainResult, FakePeerIdentity, Identity, NoAgents,
     OsPeerIdentity, PeerFacts,
 };
 use crate::shared::clock::{FakeClock, SystemClock};
+use crate::shared::optable::OpTable;
+use crate::shared::pipeline::{ConnInfo, RequestCtx};
 use crate::shared::throttle::LOG_WINDOW;
 use crate::{HostConfig, RunOutcome};
 
 /// How long a test waits for something that must happen before it fails instead of hanging.
 const WAIT: Duration = Duration::from_secs(10);
 
-fn agent(n: u8) -> AgentId {
+pub(in crate::compose) fn agent(n: u8) -> AgentId {
     AgentId::from_bytes([n; 8])
 }
 
@@ -46,7 +48,7 @@ fn released(n: u8, why: &str) -> String {
     format!("hold_released agent={} why={why}", agent(n).as_str())
 }
 
-fn token(n: u8) -> String {
+pub(in crate::compose) fn token(n: u8) -> String {
     HookToken::from_bytes([n; 32]).as_str().to_owned()
 }
 
@@ -60,7 +62,7 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
 }
 
 /// The agent `n` as the table keeps it.
-fn record(n: u8, now_ms: u64) -> AgentRecord {
+pub(in crate::compose) fn record(n: u8, now_ms: u64) -> AgentRecord {
     AgentRecord {
         id: agent(n),
         project: ProjectKey::parse("2222222222222222").unwrap(),
@@ -340,6 +342,58 @@ fn pos_closing_lets_go_every_hold_with_empty_json_and_waits_for_the_answers() {
     let mut lines = rig.log();
     lines.sort();
     assert_eq!(lines, [released(1, "host-exit"), released(2, "host-exit")]);
+}
+
+#[test]
+fn pos_closing_gives_the_second_wait_only_what_the_first_left() {
+    let spent = Duration::from_millis(50);
+    let limit = Duration::from_secs(3);
+    let left = std::cell::Cell::new(None);
+
+    drain(
+        limit,
+        [&|_| thread::sleep(spent), &|rest| left.set(Some(rest))],
+    );
+
+    assert!(
+        left.get()
+            .is_some_and(|rest| rest <= limit.saturating_sub(spent))
+    );
+}
+
+#[test]
+fn pos_closing_waits_for_the_answer_of_a_parked_channel_call() {
+    let rig = Rig::start();
+    rig.add_agent(1);
+    let table = hook_ops::register(OpTable::new(), &rig.sessions, rig.hooks.channel());
+    let mut ctx = RequestCtx::new(ConnInfo::test());
+    ctx.caller = Some(Caller::Hook { agent: agent(1) });
+    ctx.req = Some(nika_kernel::proto::Request {
+        v: 1,
+        id: 7,
+        op: OpName::HookDeliver.as_str().to_owned(),
+        args: json!({
+            "token": token(1),
+            "event": "PermissionRequest",
+            "body": {"hook_event_name": "PermissionRequest", "session_id": "s"},
+        }),
+    });
+    (table.get(OpName::HookDeliver).unwrap().run)(&ctx).unwrap();
+    let written = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&written);
+    // A slow connection: the answer is on it only after a moment.
+    ctx.deferred
+        .take()
+        .expect("the request is held")
+        .hand_over(Box::new(move |result| {
+            thread::sleep(Duration::from_millis(200));
+            assert_eq!(result, Ok(json!({})));
+            seen.store(true, Ordering::Release);
+        }));
+
+    rig.hooks.close();
+
+    assert!(written.load(Ordering::Acquire));
 }
 
 #[test]

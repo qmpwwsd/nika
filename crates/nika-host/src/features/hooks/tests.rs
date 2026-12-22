@@ -10,6 +10,7 @@ use nika_kernel::ids::{AgentId, AgentName, AgentToken, HookToken, ModelId, Proje
 use nika_kernel::proto::AgentStatus;
 use serde_json::json;
 
+use super::domain::{HookCall, HookIngress, HookReply};
 use super::infra::fake::sink;
 use super::*;
 use crate::features::sessions::{

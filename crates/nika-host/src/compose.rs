@@ -29,7 +29,7 @@ use crate::features::agents::{
 use crate::features::agents::{MemoryProjects, SiblingFakeClaude};
 #[cfg(not(feature = "test-fakes"))]
 use crate::features::agents::{NoClaude, NoProjects};
-use crate::features::hooks::H1Listener;
+use crate::features::hooks::{self as hook_ops, H1Listener, HookChannel};
 use crate::features::host::{
     self, Hardening, HardeningError, HostService, PlatformHardening, harden_then,
 };
@@ -223,6 +223,7 @@ fn claim_and_serve_over(
             identity,
             limiter,
             Some(&spawner),
+            Some(hooks.channel()),
         )
         .limited(limits)
         .app_peers(app_peers(config.app_exe.clone()))
@@ -601,6 +602,7 @@ fn assemble(owner: Owner, proto: Proto, identity: Identity, clock: Arc<dyn Clock
         identity,
         limiter_over(clock),
         None,
+        None,
     )
 }
 
@@ -611,7 +613,7 @@ fn limiter_over(clock: Arc<dyn Clock>) -> Arc<RateLimiter> {
 
 /// [`assemble`] over the agent table `sessions`, which the host's hook listener shares, and the
 /// rate `limiter`, which the host keeps a hand on. With a `spawner` the table also has
-/// `agent.spawn`.
+/// `agent.spawn`, and with a `hooks` channel `hook.deliver`.
 fn assemble_over(
     sessions: &Arc<Sessions>,
     owner: Owner,
@@ -619,6 +621,7 @@ fn assemble_over(
     identity: Identity,
     limiter: Arc<RateLimiter>,
     spawner: Option<&Arc<AgentSpawner>>,
+    hooks: Option<HookChannel>,
 ) -> Server {
     let info = HostInfo {
         version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -628,6 +631,9 @@ fn assemble_over(
     let mut ops = host::register(OpTable::new(), &service);
     if let Some(spawner) = spawner {
         ops = agents::register(ops, spawner);
+    }
+    if let Some(channel) = hooks {
+        ops = hook_ops::register(ops, sessions, channel);
     }
     let table = Arc::new(ops);
     // The server reads each client at its accept as the `identity` stage reads processes.
@@ -657,6 +663,9 @@ fn pipeline(
         Box::new(Args::new(Arc::clone(table))),
     ])
 }
+
+#[cfg(test)]
+mod h2_tests;
 
 #[cfg(test)]
 mod hello_tests;

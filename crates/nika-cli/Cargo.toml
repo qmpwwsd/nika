@@ -51,6 +51,10 @@ name = "cli"
 required-features = ["test-fakes"]
 
 [[test]]
+name = "hook"
+required-features = ["test-fakes"]
+
+[[test]]
 name = "host"
 required-features = ["test-fakes"]
 
