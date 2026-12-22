@@ -105,8 +105,9 @@ pub fn check_rel_path(rel: &str, rules: NameRules) -> Result<Vec<&str>, FsError>
 }
 
 /// Checks a whole path before it is handed to Windows: no `:` past the drive's, at most 259
-/// UTF-16 units, and no `\\` at the start (a network or a verbatim path). Unix refuses nothing
-/// here.
+/// UTF-16 units, no two slashes of either kind at the start (a network or a verbatim path), and
+/// no part that Windows would read as another: one ending in `.` or a space, or a device name
+/// with any extension. An 8.3 short form is allowed here. Unix refuses nothing.
 ///
 /// # Errors
 ///
@@ -115,8 +116,19 @@ pub fn check_built_path(path: &str, rules: NameRules) -> Result<(), FsError> {
     let bad = rules == NameRules::Windows
         && (path.chars().skip(2).any(|c| c == ':')
             || path.encode_utf16().count() > MAX_WINDOWS_PATH_UNITS
-            || path.starts_with(r"\\"));
+            || starts_with_two_slashes(path)
+            || path.split(['/', '\\']).any(is_rewritten_part));
     if bad { Err(FsError::BadName) } else { Ok(()) }
+}
+
+/// Windows reads any two slashes at the start as `\\`.
+fn starts_with_two_slashes(path: &str) -> bool {
+    matches!(path.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
+}
+
+/// Windows would drop the end of `part`, or take it for a device.
+fn is_rewritten_part(part: &str) -> bool {
+    part.ends_with(['.', ' ']) || is_device_name(part)
 }
 
 /// The text of the real path `real` as a project key is made from it.

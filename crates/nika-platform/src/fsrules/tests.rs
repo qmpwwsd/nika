@@ -119,6 +119,53 @@ fn pos_length_limits_are_inclusive() {
 }
 
 #[test]
+fn neg_built_path_refuses_two_leading_slashes_of_either_kind() {
+    for path in ["//srv/share/x", "//?/C:/x", r"/\srv\x", r"\/srv\x"] {
+        assert_eq!(
+            check_built_path(path, Windows),
+            Err(FsError::BadName),
+            "{path}"
+        );
+        assert_eq!(check_built_path(path, Unix), Ok(()), "{path}");
+    }
+}
+
+#[test]
+fn neg_built_path_refuses_parts_windows_would_read_as_another_name() {
+    for path in [
+        r"C:\work\demo.\f.txt",
+        r"C:\work\demo \f",
+        r"C:\work\NUL\f",
+        r"C:\work\com1.txt",
+        "C:/work/aux.d/f",
+        "C:/work/demo./f",
+        r"C:\work\f ",
+    ] {
+        assert_eq!(
+            check_built_path(path, Windows),
+            Err(FsError::BadName),
+            "{path}"
+        );
+        assert_eq!(check_built_path(path, Unix), Ok(()), "{path}");
+    }
+}
+
+#[test]
+fn pos_built_path_keeps_short_forms_and_dotted_names() {
+    for path in [r"C:\work\DEMO~1\f", r"C:\work\.claude\a.b.md", r"C:\work\"] {
+        assert_eq!(check_built_path(path, Windows), Ok(()), "{path}");
+    }
+}
+
+#[test]
+fn neg_built_path_length_is_counted_in_utf16_units() {
+    // U+1F600 is 1 char, 2 UTF-16 units and 4 bytes.
+    let of = |ascii: usize| format!("C:\\\u{1F600}{}", "a".repeat(ascii));
+    assert_eq!(check_built_path(&of(254), Windows), Ok(()));
+    assert_eq!(check_built_path(&of(255), Windows), Err(FsError::BadName));
+}
+
+#[test]
 fn pos_windows_key_text_folds_case_and_the_verbatim_prefix() {
     for t in [r"C:\Work\Demo", r"c:\work\demo", r"\\?\C:\Work\Demo"] {
         assert_eq!(key_text(t, Windows), r"c:\work\demo");
