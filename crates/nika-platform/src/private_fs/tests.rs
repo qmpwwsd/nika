@@ -938,8 +938,32 @@ fn neg_a_held_temp_file_makes_the_rename_fail_with_a_sharing_violation() {
     drop(held);
 }
 
-/// The target is held with no sharing when the write starts and let go about 60 ms later, inside
-/// the three pauses of the rename.
+#[test]
+fn pos_every_error_says_what_it_is() {
+    for (error, text) in [
+        (FsError::Link, "the path is a link"),
+        (FsError::ForeignOwner, "the path belongs to another user"),
+        (FsError::NotADir, "the path is not a folder"),
+        (
+            FsError::NotRegular,
+            "the path is not a regular file with one link",
+        ),
+        (FsError::TooLarge, "the file is larger than allowed"),
+        (FsError::Exists, "every name tried is taken"),
+        (FsError::BadName, "bad name"),
+        (FsError::LooseMode, "folder open to other users"),
+        (FsError::Escaped, "path left the project"),
+        (
+            FsError::Io(io::ErrorKind::NotFound),
+            "file system error: entity not found",
+        ),
+    ] {
+        assert_eq!(error.to_string(), text);
+    }
+}
+
+/// The target is held with no sharing when the write starts and let go about 60 ms after the
+/// write has named its temp file, inside the three pauses of the rename.
 #[cfg(windows)]
 #[test]
 fn pos_a_private_write_waits_for_a_target_that_is_held_for_a_moment() {
@@ -952,7 +976,9 @@ fn pos_a_private_write_waits_for_a_target_that_is_held_for_a_moment() {
     ensure_private_dir(&dir, &me()).unwrap();
     let target = dir.join("f");
     write_private_atomic(&dir, "f", b"old", &me()).unwrap();
+    let dir_handle = super::sys::open_private_dir(&dir, &me()).unwrap();
     let (held, is_held) = mpsc::channel();
+    let (named, is_named) = mpsc::channel();
     let holder = thread::spawn({
         let target = target.clone();
         move || {
@@ -962,12 +988,18 @@ fn pos_a_private_write_waits_for_a_target_that_is_held_for_a_moment() {
                 .open(target)
                 .unwrap();
             held.send(()).unwrap();
+            is_named.recv().unwrap();
             thread::sleep(Duration::from_millis(60));
             drop(file);
         }
     });
     is_held.recv().unwrap();
-    let got = write_private_atomic(&dir, "f", b"new", &me());
+    // The check of the target passes on a held file; only the rename has to wait.
+    assert_eq!(super::sys::check_target(&target, &me()), Ok(()));
+    let got = write_via_temp(&dir, "f", b"new", &dir_handle, || {
+        named.send(()).unwrap();
+        Ok(1)
+    });
     holder.join().unwrap();
     assert_eq!(got, Ok(()));
     assert_eq!(fs::read(&target).unwrap(), b"new");

@@ -124,14 +124,33 @@ fn neg_a_relative_folder_and_a_long_added_at_are_refused() {
 
 #[test]
 fn neg_more_than_100_projects_drops_the_list() {
-    let entries: Vec<Value> = (0..101).map(|_| entry()).collect();
-    let got = read(&json!({"projects": entries}));
-    assert_eq!(got.warnings, ["projects: more than 100 entries; dropped"]);
-    assert_eq!(got.doc.projects, []);
+    // Folders of their own: two entries of one folder are one project.
+    let folders: Vec<(String, ProjectKey)> = (0..101)
+        .map(|i| demo_project::sibling(&format!("demo{i}")))
+        .collect();
+    let entries: Vec<Value> = folders
+        .iter()
+        .map(|(dir, key)| json!({"key": key.as_str(), "dir": dir, "name": "demo"}))
+        .collect();
+    let key_of = |dir: &str| {
+        let found = folders.iter().find(|(listed, _)| listed == dir);
+        found.map(|(_, key)| key.clone())
+    };
+    let read = |entries: &[Value]| {
+        let mut warnings = Vec::new();
+        let doc = json!({"projects": entries});
+        let doc = doc.as_object().unwrap();
+        let got = projects_from(doc, &key_of, &mut warnings, &mut Vec::new());
+        (got.projects.len(), warnings)
+    };
 
-    let got = read(&json!({"projects": &entries[..100]}));
-    assert_eq!(got.warnings, Vec::<String>::new());
-    assert_eq!(got.doc.projects.len(), PROJECTS_MAX);
+    let (kept, warnings) = read(&entries);
+    assert_eq!(warnings, ["projects: more than 100 entries; dropped"]);
+    assert_eq!(kept, 0);
+
+    let (kept, warnings) = read(&entries[..100]);
+    assert_eq!(warnings, Vec::<String>::new());
+    assert_eq!(kept, PROJECTS_MAX);
 }
 
 #[test]
@@ -254,6 +273,41 @@ fn neg_a_bad_legacy_plugin_list_is_dropped_whole() {
         assert_eq!(got.warnings, [format!("{at}: {why}; dropped")]);
         assert_eq!(written(&got), Value::Null);
     }
+}
+
+/// Only a hand edit lists one folder twice; on Windows two spellings of a folder give one key.
+#[test]
+fn neg_a_second_entry_of_a_key_is_dropped() {
+    let mut second = entry();
+    second["name"] = json!("again");
+    let mut doc = json!({});
+    doc["projects"] = json!([entry(), second]);
+
+    let got = read(&doc);
+
+    assert_eq!(got.warnings, ["projects entry dropped"]);
+    assert_eq!(got.doc.projects.len(), 1);
+    assert_eq!(got.doc.projects[0].name, "demo");
+}
+
+#[test]
+fn neg_bypass_permissions_is_refused_in_the_0_3_3_object_shape() {
+    let mut legacy = Map::new();
+    legacy.insert(
+        demo_key(),
+        json!({"permissionMode": "bypassPermissions", "maxAgents": 2}),
+    );
+
+    let got = read(&json!({"plugins": {"perProject": legacy}}));
+
+    let at = format!("perProject.{}", demo_key());
+    assert_eq!(
+        got.warnings,
+        [format!(
+            "{at}.permissionMode: bypassPermissions is never allowed; dropped"
+        )]
+    );
+    assert_eq!(written(&got), json!({"maxAgents": 2}));
 }
 
 #[test]

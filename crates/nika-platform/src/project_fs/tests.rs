@@ -181,6 +181,27 @@ fn neg_root_that_is_a_link_or_a_file_is_refused() {
     );
 }
 
+#[test]
+fn pos_open_takes_a_root_that_ends_in_a_separator_as_the_folder_it_leads_to() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("dir");
+    fs::create_dir(&dir).unwrap();
+    let link = tmp.path().join("link");
+    link_to_dir(&dir, &link);
+    let real = real_path(&dir).unwrap();
+    for root in [&dir, &link] {
+        let mut given = root.as_os_str().to_owned();
+        given.push(std::path::MAIN_SEPARATOR_STR);
+        let opened = ProjectRoot::open(Path::new(&given), &me()).unwrap();
+        assert_eq!(
+            opened.write("a", b"x", NewFile::Shared),
+            Ok(real.join("a")),
+            "{}",
+            root.display()
+        );
+    }
+}
+
 /// Windows asks the host of a network path for it as soon as it is touched, and offers it the
 /// user's login.
 #[cfg(windows)]

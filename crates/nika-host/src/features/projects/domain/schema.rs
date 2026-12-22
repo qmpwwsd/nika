@@ -122,9 +122,12 @@ fn project_list(
         warnings.push("projects: more than 100 entries; dropped".to_owned());
         return Vec::new();
     }
-    let mut projects = Vec::new();
+    let mut projects: Vec<Project> = Vec::new();
     for entry in entries {
-        match project(entry, key_of) {
+        // The first entry of a key stays; a second one comes only from a hand edit.
+        let fresh = project(entry, key_of)
+            .filter(|project| !projects.iter().any(|listed| listed.key == project.key));
+        match fresh {
             Some(project) => projects.push(project),
             None => warnings.push("projects entry dropped".to_owned()),
         }

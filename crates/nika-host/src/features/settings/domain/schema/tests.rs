@@ -222,6 +222,16 @@ fn pos_the_keys_are_the_ten_of_the_table() {
 }
 
 #[test]
+fn pos_the_written_default_document_reads_back_equal() {
+    let written = Value::Object(settings_to(&Settings::default()));
+
+    let (settings, warnings) = read(&written);
+
+    assert_eq!(warnings, Vec::<String>::new());
+    assert_eq!(settings, Settings::default());
+}
+
+#[test]
 fn pos_a_full_valid_document_round_trips_with_no_warning() {
     round_trips(&full());
     let (settings, _) = read(&full());
