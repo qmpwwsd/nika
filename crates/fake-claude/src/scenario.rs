@@ -243,9 +243,14 @@ impl Run<'_> {
     }
 }
 
-/// A reply as one line of compact JSON, or `failed` for a hook that failed.
+/// A reply as one line of compact JSON, `(empty)` for a command hook that printed nothing
+/// (`Value::Null`), or `failed` for a hook that failed.
 fn shown(reply: Option<&Value>) -> String {
-    reply.map_or_else(|| "failed".to_owned(), Value::to_string)
+    match reply {
+        None => "failed".to_owned(),
+        Some(Value::Null) => "(empty)".to_owned(),
+        Some(reply) => reply.to_string(),
+    }
 }
 
 #[cfg(test)]

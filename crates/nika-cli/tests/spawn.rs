@@ -255,12 +255,12 @@ fn neg_host_environ_holds_only_keep_list_names() -> TestResult {
     Ok(())
 }
 
-/// Spawns a fake claude that asks for a permission, and returns the path of its record once the
-/// request is seen to be held. A permission request leaves the row as it is (E5 gives it a
-/// status), so the hold shows in the script: it asks at 300 ms and ends the turn at 1 s, once it
-/// has its answer.
-fn spawn_a_held_agent(sandbox: &Sandbox, folder: &Path) -> TestResult<PathBuf> {
-    spawned_id(
+/// Spawns a fake claude that asks for a permission, and returns its id and the path of its record
+/// once no answer has come. A permission request leaves the row as it is (E5 gives it a status),
+/// so the hold shows in the script: it asks at 300 ms and ends the turn at 1 s, once it has its
+/// answer.
+fn spawn_a_held_agent(sandbox: &Sandbox, folder: &Path) -> TestResult<(String, PathBuf)> {
+    let id = spawned_id(
         &spawn(sandbox, folder, "worker", "fake hold-permission now")?,
         "worker",
     )?;
@@ -275,13 +275,14 @@ fn spawn_a_held_agent(sandbox: &Sandbox, folder: &Path) -> TestResult<PathBuf> {
         held.iter().all(|row| row.status == AgentStatus::Working),
         "{held:?}"
     );
-    Ok(out)
+    Ok((id, out))
 }
 
 /// Carried item 5: an agent waits in a permission request, the app shuts the host down with
-/// `end_agents`, the agent gets `{}` and the host exits.
+/// `end_agents`, the host lets the hold go and exits. The proof is the host's own log: it ends the
+/// agent as soon as it has answered, so the agent may die before it records the answer.
 #[test]
-fn pos_shutdown_with_end_agents_answers_the_hold_and_stops() -> TestResult {
+fn pos_shutdown_with_end_agents_releases_the_hold_and_stops() -> TestResult {
     let sandbox = Sandbox::new()?;
     let (folder, key) = project(&sandbox, "project")?;
     let config = json!({
@@ -298,33 +299,46 @@ fn pos_shutdown_with_end_agents_answers_the_hold_and_stops() -> TestResult {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         agent_token: None,
     })?;
-    let out = spawn_a_held_agent(&sandbox, &folder)?;
+    let (id, _out) = spawn_a_held_agent(&sandbox, &folder)?;
 
     let ended = app.call(OpName::Shutdown, json!({"end_agents": true}))?;
 
     assert_eq!(ended, json!({}));
-    wait_for_line(&out, |line| line == "permission-reply {}")?;
-    host.exits_cleanly()
+    host.exits_cleanly()?;
+    let log = fs::read_to_string(sandbox.state_dir().join("logs").join("host.log"))?;
+    let released = format!("hold_released agent={id} why=host-exit");
+    assert!(log.contains(&released), "{log}");
+    Ok(())
 }
 
-/// Over H2 the answer is what `nika hook` printed, which the agent reads (Task 9, M4). The hold
-/// ends by its time here, so the agent lives on to record it: at a shutdown the host ends its
-/// agents as soon as it has answered, before `nika hook` has handed the answer on.
-#[test]
-fn pos_a_held_permission_request_over_nika_hook_is_answered_empty() -> TestResult {
+/// A hold that ends by its time answers `{}`, and the agent lives on to record it. At a shutdown
+/// the host ends its agents as soon as it has answered, so no such record can be asked for there.
+fn a_held_request_is_answered_empty(transport: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
     let (folder, key) = project(&sandbox, "project")?;
     let config = json!({
         "idle_ms": NEVER_IDLE_MS,
         "projects": [[key, folder]],
-        "transport": "h2",
+        "transport": transport,
         "hold_ms": HOLD_MS,
     });
     let mut host = sandbox.host(&config.to_string())?;
     sandbox.wait_for(&mut host)?;
 
-    let out = spawn_a_held_agent(&sandbox, &folder)?;
+    let (_id, out) = spawn_a_held_agent(&sandbox, &folder)?;
 
     wait_for_line(&out, |line| line == "permission-reply {}")?;
     Ok(())
+}
+
+#[test]
+fn pos_a_held_permission_request_over_h1_is_answered_empty() -> TestResult {
+    a_held_request_is_answered_empty("h1")
+}
+
+/// Over H2 the answer is what `nika hook` printed, which the agent reads (Task 9, M4): the record
+/// says `(empty)` when it printed nothing.
+#[test]
+fn pos_a_held_permission_request_over_nika_hook_is_answered_empty() -> TestResult {
+    a_held_request_is_answered_empty("h2")
 }

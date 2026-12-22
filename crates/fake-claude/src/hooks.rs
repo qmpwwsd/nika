@@ -15,7 +15,8 @@ use crate::net::{self, Post};
 /// Where the scenarios post their hooks.
 pub(crate) trait Hooks {
     /// Posts the hook of `event` with `body`. The reply is the JSON that the handler answered:
-    /// `None` when no handler is set for the event or the hook failed.
+    /// `None` when no handler is set for the event or the hook failed. `Null` says that a command
+    /// hook printed nothing (one that printed `null` reads the same).
     fn post(&mut self, event: &str, body: &Value) -> Option<Value>;
 }
 
@@ -112,7 +113,12 @@ fn command(handler: &Value, body: &str, timeout: Duration) -> Option<Value> {
             .map(Value::as_str)
             .collect::<Option<_>>()?,
     };
-    reply_from(&run_program(program, &args, body, timeout)?)
+    let output = run_program(program, &args, body, timeout)?;
+    // claude reads no output as `{}`, but the record must show which of the two was printed.
+    if output.trim().is_empty() {
+        return Some(Value::Null);
+    }
+    reply_from(&output)
 }
 
 /// `value` with each `$NAME` or `${NAME}` whose name is in `allowed` replaced by `env`'s value (an
@@ -586,6 +592,22 @@ mod tests {
         let seen: Value = serde_json::from_str(&fs::read_to_string(seen).unwrap()).unwrap();
         assert_eq!(seen["args"], json!(["Stop"]));
         assert_eq!(seen["stdin"], body().to_string());
+    }
+
+    /// `true` exits 0 and prints nothing, which the libtest helper cannot do.
+    #[cfg(unix)]
+    #[test]
+    fn pos_command_hook_that_prints_nothing_is_told_apart_from_an_empty_object() {
+        let settings = json!({"hooks": {"Stop": [{"hooks": [{
+            "type": "command",
+            "command": "/usr/bin/true",
+            "timeout": 60
+        }]}]}});
+
+        assert_eq!(
+            FromSettings::new(settings, &env).post("Stop", &body()),
+            Some(Value::Null)
+        );
     }
 
     #[test]

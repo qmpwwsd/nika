@@ -101,9 +101,10 @@ fn host_line(body: &ErrorBody) -> Option<&'static str> {
             Some("an agent of this name already runs in this project: pick another name")
         }
         ErrorCode::Forbidden => Some("the host refused: spawn the agent from your own terminal"),
-        ErrorCode::Unavailable => {
-            Some("the host cannot start claude: check that claude is installed")
-        }
+        ErrorCode::Unavailable => Some(
+            "the host cannot start claude: claude or its terminal could not be started; check \
+             that claude is installed",
+        ),
         ErrorCode::Conflict
         | ErrorCode::RateLimited
         | ErrorCode::Unsupported
@@ -247,6 +248,23 @@ mod tests {
         assert_eq!(
             spawned_line(&reply),
             Some("spawned demo 1111111111111111".to_owned())
+        );
+    }
+
+    #[test]
+    fn neg_unavailable_names_both_claude_and_its_terminal() {
+        let body = ErrorBody {
+            code: ErrorCode::Unavailable,
+            reason: None,
+            detail: None,
+        };
+
+        assert_eq!(
+            host_line(&body),
+            Some(
+                "the host cannot start claude: claude or its terminal could not be started; \
+                 check that claude is installed"
+            )
         );
     }
 

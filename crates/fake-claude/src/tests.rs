@@ -182,6 +182,25 @@ fn pos_hold_permission_prints_the_reply_it_waited_for() {
 }
 
 #[test]
+fn pos_hold_permission_with_a_hook_that_printed_nothing_records_empty() {
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "a reply function has the signature of `Recorder::reply`"
+    )]
+    fn nothing(_: &str) -> Option<Value> {
+        Some(Value::Null)
+    }
+    let played = play("fake hold-permission now", "", nothing);
+    assert!(
+        played
+            .lines
+            .contains(&"permission-reply (empty)".to_owned()),
+        "{:?}",
+        played.lines
+    );
+}
+
+#[test]
 fn neg_hold_permission_with_a_failed_hook_prints_failed_and_goes_on() {
     let played = play("fake hold-permission now", "", failing);
     assert_eq!(
