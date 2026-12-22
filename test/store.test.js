@@ -994,6 +994,17 @@ describe('per-project models (0.4: perProject[key].models)', () => {
     assert.deepEqual(onDisk(env), r.config.perProject);
   });
 
+  test('(+) a stored config that names a 5.5 model loads unchanged: no migration, no warning', async () => {
+    const env = fresh('pm55');
+    const models = { orchestrator: 'claude-fable-5-1', reasoner: 'claude-opus-5-5', builder: 'claude-sonnet-5-5', scout: 'claude-haiku-5-5' };
+    const own = { builder: 'claude-sonnet-5-5', reasoner: 'claude-opus-5-5' };
+    fs.writeFileSync(cfgFile(env), JSON.stringify({ models, perProject: { [KEY]: { models: own } } }));
+    const r = await loadConfig(env);
+    assert.deepEqual(r.warnings, []);
+    assert.deepEqual(r.config.models, models);
+    assert.deepEqual(r.config.perProject[KEY].models, own);
+  });
+
   test('(+) effectiveModels: the project\'s id wins per role, the Settings default fills the rest; the config is not changed', async () => {
     const env = fresh('pm6');
     const p = await project(env);
@@ -1001,7 +1012,7 @@ describe('per-project models (0.4: perProject[key].models)', () => {
     await updateProjectConfig(p.key, { models: { ...NONE, builder: 'claude-opus-5-5', scout: 'sonnet[1m]' } }, env);
     const { config } = await loadConfig(env);
     const before = JSON.stringify(config);
-    assert.deepEqual(effectiveModels(config, p.key), { orchestrator: 'claude-fable-5-1', reasoner: 'claude-opus-5-5', builder: 'claude-opus-5-5', scout: 'sonnet[1m]' });
+    assert.deepEqual(effectiveModels(config, p.key), { orchestrator: 'claude-fable-5-1', reasoner: 'claude-opus-5-6', builder: 'claude-opus-5-5', scout: 'sonnet[1m]' });
     assert.deepEqual(effectiveModels(config, q.key), config.models, 'a project without an entry uses the defaults');
     assert.deepEqual(effectiveModels(config, KEY), config.models, 'so does a key that is not registered');
     assert.equal(JSON.stringify(config), before);

@@ -460,7 +460,7 @@ breaks ties inside a tier (spec §9.7).
 
 ### `GET /api/app/models`
 ```json
-{ "models": [ { "id": "claude-opus-5-5", "label": "Opus 5.5", "group": "latest", "window": 1000000 },
+{ "models": [ { "id": "claude-opus-5-6", "label": "Opus 5.6", "group": "latest", "window": 1000000 },
               { "id": "opusplan", "label": "Opus plan, Sonnet build", "group": "alias", "window": 1000000, "note": "Opus in plan mode, Sonnet otherwise" } ] }
 ```
 The static catalog in `src/models.js`, in catalog order; `group` ∈ `latest alias older`; IDs from `claude-tui.md` §6
@@ -2471,7 +2471,7 @@ server have a queue each and can race by one pane (T36).
 The word to tag is decided once, at spawn: the request's `kind`, else the one the spawn's own `model` names among the project's role models
 (`kindFromModel`: the project's effective models, its own override over Settings'; `builder` → `coder`, `reasoner` → `designer`, `scout` →
 `scout`; the orchestrator's model names none). The comparison is exact on the model id, with no alias resolution (`sonnet` never equals
-`claude-sonnet-5-5`); no role with that id, or two roles with different kinds on one id → `agent`. A sub-orchestrator has no kind (`null`). The
+`claude-sonnet-5-6`); no role with that id, or two roles with different kinds on one id → `agent`. A sub-orchestrator has no kind (`null`). The
 word is not stored in `<name>.agent.json` (its keys are unchanged) and never reaches claude. Because it is decided at spawn, a later `/model`
 switch does not change it, and the snapshot cannot tell a chosen kind from a derived one.
 
@@ -2649,7 +2649,7 @@ the folder-picker flow once (`hooks.addProject()` in `public/app.js`), then the 
 warning in `loadConfig().warnings`; a tampered or unreadable file never throws):
 ```json
 {
-  "models": { "orchestrator": "claude-fable-5-1", "reasoner": "claude-opus-5-5", "builder": "claude-sonnet-5-5", "scout": "claude-haiku-5-5" },
+  "models": { "orchestrator": "claude-fable-5-1", "reasoner": "claude-opus-5-6", "builder": "claude-sonnet-5-6", "scout": "claude-haiku-5-5" },
   "remoteControl": { "enabled": false, "prefix": "" },
   "permissionMode": "default",
   "panePlacement": "beside",

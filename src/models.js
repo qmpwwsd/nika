@@ -8,8 +8,8 @@ const M1 = 1_000_000;
 
 export const MODEL_CATALOG = Object.freeze([
   m('claude-fable-5-1', 'Fable 5.1', 'latest', M1),
-  m('claude-opus-5-5', 'Opus 5.5', 'latest', M1),
-  m('claude-sonnet-5-5', 'Sonnet 5.5', 'latest', M1),
+  m('claude-opus-5-6', 'Opus 5.6', 'latest', M1),
+  m('claude-sonnet-5-6', 'Sonnet 5.6', 'latest', M1),
   m('claude-haiku-5-5', 'Haiku 5.5', 'latest', M1),
   m('best', 'Best available', 'alias', M1),
   m('fable', 'Fable (latest)', 'alias', M1),
@@ -20,7 +20,9 @@ export const MODEL_CATALOG = Object.freeze([
   m('opus[1m]', 'Opus, 1M context', 'alias', M1),
   m('sonnet[1m]', 'Sonnet, 1M context', 'alias', M1),
   m('claude-fable-5', 'Fable 5', 'older', M1),
+  m('claude-opus-5-5', 'Opus 5.5', 'older', M1),
   m('claude-opus-5', 'Opus 5', 'older', M1),
+  m('claude-sonnet-5-5', 'Sonnet 5.5', 'older', M1),
   m('claude-sonnet-5', 'Sonnet 5', 'older', M1),
   m('claude-opus-4-6', 'Opus 4.6', 'older', K200),
   m('claude-sonnet-4-6', 'Sonnet 4.6', 'older', K200),
