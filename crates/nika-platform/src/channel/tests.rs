@@ -21,7 +21,7 @@ use super::{
     Accepted, ChannelError, Conn, Endpoint, Listener, forget_pipe_name, pipe_name_from_file,
     suffixed_pipe_name, wait_millis,
 };
-use crate::private_fs::{ensure_private_dir, write_private_atomic};
+use crate::private_fs::{FsError, ensure_private_dir, write_private_atomic};
 #[cfg(windows)]
 use crate::procinfo::JobHandle;
 use crate::procinfo::{clock_now, start_time};
@@ -301,6 +301,22 @@ fn pos_server_peer_is_the_listening_process() {
     assert_ne!(helper.pid(), std::process::id());
     assert_eq!(server.pid, helper.pid());
     assert_eq!(server.owner, me());
+}
+
+#[test]
+fn neg_new_fs_errors_map_to_channel_errors() {
+    assert_eq!(
+        ChannelError::from(FsError::BadName),
+        ChannelError::Io(io::ErrorKind::InvalidInput)
+    );
+    assert_eq!(
+        ChannelError::from(FsError::Escaped),
+        ChannelError::NotASocketPath
+    );
+    assert_eq!(
+        ChannelError::from(FsError::LooseMode),
+        ChannelError::NotASocketPath
+    );
 }
 
 #[cfg(unix)]

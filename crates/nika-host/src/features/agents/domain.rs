@@ -30,8 +30,6 @@ pub(crate) struct AgentBinPaths {
 pub(crate) enum BinRefused {
     /// This folder or file, the first one from the root down, is one another user could swap.
     Untrusted(PathBuf),
-    /// The OS has no check of the path yet (Windows: S11 is E2).
-    NotChecked,
     /// The folder or the link in it could not be made or replaced.
     #[cfg_attr(
         windows,

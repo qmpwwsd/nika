@@ -15,12 +15,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use nika_platform::paths::Paths;
+#[cfg(windows)]
+use nika_platform::paths::real_path;
 #[cfg(unix)]
 use nika_platform::private_fs::{FsError, ensure_private_dir};
 #[cfg(unix)]
 use nika_platform::rand::random_bytes;
 use nika_platform::trust::Untrusted;
-#[cfg(unix)]
 use nika_platform::trust::trusted_chain;
 use nika_platform::user::Owner;
 
@@ -320,16 +321,16 @@ pub(crate) type BinLog = Arc<dyn Fn(LogEvent) + Send + Sync>;
 /// The adapter of [`AgentBin`] (S12). Unix: `<state>/run/bin/nika` is a link to the program of
 /// this host, in a folder of its own that holds nothing else (T5-8, S5), and an agent gets that
 /// folder first in its `PATH`. The program and the folder must have a trusted chain, else no path
-/// is given and the spawn is refused. Windows: the program itself, where it is.
+/// is given and the spawn is refused. Windows: the program itself at its real path, under the
+/// same rule, and the agent gets its folder.
 pub(crate) struct RunBinNika {
     /// nika's folders: the folder of the link is below `run`.
     #[cfg(unix)]
     paths: Paths,
-    /// The path of the program this host runs. On Unix its real path is what is checked and
-    /// linked to, so a link here is resolved, not handed on.
+    /// The path of the program this host runs. Its real path is what is checked and handed on
+    /// (Unix: linked to), so a link here is resolved, not handed on.
     own_exe: PathBuf,
     /// The user the host runs as.
-    #[cfg(unix)]
     owner: Owner,
     /// What decides whether a chain is trusted.
     #[cfg(unix)]
@@ -367,9 +368,9 @@ impl RunBinNika {
         }
         #[cfg(windows)]
         {
-            // Windows has no link and no check yet (S11 is E2): only the program's own path.
-            let _ = (paths, owner);
-            Self { own_exe }
+            // Windows has no link: nika's folders are not used.
+            drop(paths);
+            Self { own_exe, owner }
         }
     }
 
@@ -419,6 +420,17 @@ impl RunBinNika {
         }
         Ok(AgentBinPaths { path_dir, nika })
     }
+
+    /// Checks the real path of the program and gives it, with its folder. The path as given may
+    /// lead through a junction that someone else can point elsewhere afterwards, so it is never
+    /// handed on.
+    #[cfg(windows)]
+    fn real_exe_paths(&self) -> Result<AgentBinPaths, BinRefused> {
+        let real =
+            real_path(&self.own_exe).map_err(|_| BinRefused::Untrusted(self.own_exe.clone()))?;
+        trusted_chain(&real, &self.owner)?;
+        exe_folder_paths(&real)
+    }
 }
 
 impl AgentBin for RunBinNika {
@@ -429,7 +441,7 @@ impl AgentBin for RunBinNika {
         }
         #[cfg(windows)]
         {
-            exe_folder_paths(&self.own_exe)
+            self.real_exe_paths()
         }
     }
 }
@@ -449,21 +461,24 @@ fn exe_folder_paths(own_exe: &Path) -> Result<AgentBinPaths, BinRefused> {
 
 impl From<Untrusted> for BinRefused {
     fn from(untrusted: Untrusted) -> Self {
-        match untrusted {
-            Untrusted::Folder(folder) => Self::Untrusted(folder),
-            Untrusted::NotChecked => Self::NotChecked,
-        }
+        let Untrusted::Folder(folder) = untrusted;
+        Self::Untrusted(folder)
     }
 }
 
-/// What a refusal of the private folder `folder` means: a folder that is not the user's own or
-/// not a folder is untrusted, anything else is an error of the OS.
+/// What a refusal of the private folder `folder` means: a folder that is not the user's own, is
+/// open to others, is outside where it should be or is not a folder is untrusted, anything else
+/// is an error.
 #[cfg(unix)]
 fn refusal_of(error: FsError, folder: &Path) -> BinRefused {
     match error {
-        FsError::Link | FsError::ForeignOwner | FsError::NotADir | FsError::NotRegular => {
-            BinRefused::Untrusted(folder.to_path_buf())
-        }
+        FsError::Link
+        | FsError::ForeignOwner
+        | FsError::NotADir
+        | FsError::NotRegular
+        | FsError::LooseMode
+        | FsError::Escaped => BinRefused::Untrusted(folder.to_path_buf()),
+        FsError::BadName => BinRefused::Io(io::ErrorKind::InvalidInput),
         FsError::Io(kind) => BinRefused::Io(kind),
         FsError::TooLarge | FsError::Exists => BinRefused::Io(io::ErrorKind::Other),
     }

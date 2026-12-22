@@ -12,6 +12,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
+use std::thread;
 
 use ::windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
 use ::windows::Win32::Security::Authorization::{
@@ -30,7 +31,8 @@ use ::windows::Win32::Storage::FileSystem::{
 };
 use ::windows::core::PCWSTR;
 
-use super::{FileId, FsError};
+use super::{FileId, FsError, replace_with_retry};
+use crate::fsrules::owner_verdict;
 use crate::user::{Owner, win};
 
 /// Creates `path` and every missing parent.
@@ -45,7 +47,7 @@ pub(super) fn create_dir_all_private(path: &Path) -> Result<(), FsError> {
 
 /// Opens `path` itself (a link is not followed, a folder can be opened) with the access rights
 /// `access`.
-fn open_handle(path: &Path, access: u32) -> io::Result<File> {
+pub(crate) fn open_handle(path: &Path, access: u32) -> io::Result<File> {
     OpenOptions::new()
         .access_mode(access)
         .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
@@ -56,7 +58,7 @@ fn open_handle(path: &Path, access: u32) -> io::Result<File> {
     unsafe_code,
     reason = "GetFileInformationByHandle fills a struct the caller owns"
 )]
-fn handle_info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+pub(crate) fn handle_info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle is borrowed from `file`, which stays open for the call, and `info` is a
     // live out struct.
@@ -65,12 +67,12 @@ fn handle_info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
 }
 
 /// The handle names a link (a reparse point).
-fn is_link(info: &BY_HANDLE_FILE_INFORMATION) -> bool {
+pub(crate) fn is_link(info: &BY_HANDLE_FILE_INFORMATION) -> bool {
     info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
 }
 
 /// The handle names a folder.
-fn is_dir(info: &BY_HANDLE_FILE_INFORMATION) -> bool {
+pub(crate) fn is_dir(info: &BY_HANDLE_FILE_INFORMATION) -> bool {
     info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
 }
 
@@ -100,16 +102,22 @@ pub(super) fn check_file_owner(file: &File, owner: &Owner) -> Result<(), FsError
         return Err(FsError::ForeignOwner);
     };
     let have = owner_sid_of(file)?;
-    if have == *want || owns_for(want, &have)? {
+    // The token is read only as far as the answer needs it, so a file `want` owns passes even
+    // when the token cannot be read.
+    if have == *want {
+        return Ok(());
+    }
+    let process_user = win::token_user_sid()?;
+    let default_owner = if *want == process_user {
+        win::token_default_owner_sid()?
+    } else {
+        String::new()
+    };
+    if owner_verdict(&have, want, &process_user, &default_owner) {
         Ok(())
     } else {
         Err(FsError::ForeignOwner)
     }
-}
-
-/// `want` is the user of this process and `have` is the owner this process gives new objects.
-fn owns_for(want: &str, have: &str) -> io::Result<bool> {
-    Ok(win::token_user_sid()? == want && win::token_default_owner_sid()? == have)
 }
 
 #[allow(
@@ -259,12 +267,31 @@ pub(super) fn create_temp(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// Renames `from` over `to`, and does not return before the rename is on disk.
+/// Renames `from` over `to`, again after a pause while another process holds one of them (a
+/// held `from` gives a sharing violation, a held `to` an access denied), and does not return
+/// before the rename is on disk.
+pub(super) fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    let mut failure = None;
+    let renamed = replace_with_retry(
+        &mut || {
+            move_over(from, to).map_err(|e| {
+                let code = e.raw_os_error().map_or(0, i32::cast_unsigned);
+                failure = Some(e);
+                code
+            })
+        },
+        &mut thread::sleep,
+    );
+    renamed
+        .map_err(|code| failure.unwrap_or_else(|| io::Error::from_raw_os_error(code.cast_signed())))
+}
+
+/// One rename of `from` over `to`.
 #[allow(
     unsafe_code,
     reason = "MoveFileExW takes the two paths as raw pointers"
 )]
-pub(super) fn replace(from: &Path, to: &Path) -> io::Result<()> {
+fn move_over(from: &Path, to: &Path) -> io::Result<()> {
     let (from, to) = (wide_path(from)?, wide_path(to)?);
     // SAFETY: both are NUL-terminated UTF-16 strings that outlive the call.
     unsafe {

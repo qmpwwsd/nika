@@ -83,7 +83,7 @@ fn is_link(path: &Path) -> bool {
 }
 
 /// The file's `uid` is `owner`'s.
-fn check_owner(uid: u32, owner: &Owner) -> Result<(), FsError> {
+pub(super) fn check_owner(uid: u32, owner: &Owner) -> Result<(), FsError> {
     match owner {
         Owner::Uid(want) if *want == uid => Ok(()),
         _ => Err(FsError::ForeignOwner),

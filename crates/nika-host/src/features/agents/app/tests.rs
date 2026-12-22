@@ -230,7 +230,6 @@ fn neg_a_claude_that_cannot_be_found_is_unavailable_and_leaves_no_record() {
 fn neg_a_path_to_nika_that_is_not_trusted_is_unavailable_and_leaves_no_record() {
     for refused in [
         BinRefused::Untrusted(abs("elsewhere")),
-        BinRefused::NotChecked,
         BinRefused::Io(std::io::ErrorKind::PermissionDenied),
     ] {
         let rig = Rig::with(Parts {
