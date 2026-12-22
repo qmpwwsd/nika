@@ -1,8 +1,8 @@
-//! What each caller may ask (spec 3.3 and 3.4 point 4): the role caps of the E1 ops. It does no
+//! What each caller may ask (spec 3.3 and 3.4 point 4): the role caps of the ops. It does no
 //! I/O: the caller and the op come in as values.
 //!
-//! It fails closed. Each op has its own row, which lists the callers that may ask it; every other
-//! caller is refused.
+//! It fails closed. Each op is named in one row, which lists the callers that may ask it; every
+//! other caller is refused.
 
 use nika_kernel::ops::OpName;
 
@@ -15,15 +15,30 @@ pub(crate) const fn allowed(caller: &Caller, op: OpName) -> bool {
     match op {
         // Every caller: `hello` is how a connection begins.
         OpName::Hello => true,
-        OpName::Ping => matches!(caller, Caller::VerifiedApp | Caller::User),
+        // The app and the command line. No agent caller may spawn until E6 adds nesting; the
+        // projects come from the app's picker or the command line.
+        OpName::Ping
+        | OpName::AgentSpawn
+        | OpName::ProjectsList
+        | OpName::ProjectsAdd
+        | OpName::ProjectsRemove
+        | OpName::ProjectsSettingsGet
+        | OpName::ProjectsSettingsSet => matches!(caller, Caller::VerifiedApp | Caller::User),
         OpName::Status => matches!(
             caller,
             Caller::VerifiedApp | Caller::User | Caller::Agent { .. } | Caller::OutsideAgent
         ),
-        OpName::Shutdown => matches!(caller, Caller::VerifiedApp),
-        // No agent caller may spawn until E6 adds nesting.
-        OpName::AgentSpawn => matches!(caller, Caller::VerifiedApp | Caller::User),
         OpName::HookDeliver => matches!(caller, Caller::Hook { .. }),
+        // The app alone: it stops the host and holds the settings, models, modes, templates and
+        // kinds.
+        OpName::Shutdown
+        | OpName::SettingsGet
+        | OpName::SettingsSet
+        | OpName::ModelsList
+        | OpName::ModesList
+        | OpName::TemplatesList
+        | OpName::KindsList
+        | OpName::KindsSave => matches!(caller, Caller::VerifiedApp),
     }
 }
 
@@ -35,7 +50,37 @@ mod tests {
     use crate::shared::caller::AgentRole;
 
     use Caller::{OutsideAgent, User, VerifiedApp};
-    use OpName::{AgentSpawn, Hello, HookDeliver, Ping, Shutdown, Status};
+    use OpName::{
+        AgentSpawn, Hello, HookDeliver, KindsList, KindsSave, ModelsList, ModesList, Ping,
+        ProjectsAdd, ProjectsList, ProjectsRemove, ProjectsSettingsGet, ProjectsSettingsSet,
+        SettingsGet, SettingsSet, Shutdown, Status, TemplatesList,
+    };
+
+    const PROJECT_OPS: [OpName; 5] = [
+        ProjectsList,
+        ProjectsAdd,
+        ProjectsRemove,
+        ProjectsSettingsGet,
+        ProjectsSettingsSet,
+    ];
+
+    const SETTINGS_OPS: [OpName; 7] = [
+        SettingsGet,
+        SettingsSet,
+        ModelsList,
+        ModesList,
+        TemplatesList,
+        KindsList,
+        KindsSave,
+    ];
+
+    /// One cell for each of `callers` with each of `ops`.
+    fn rows(callers: &[Caller], ops: &[OpName]) -> Vec<(Caller, OpName)> {
+        callers
+            .iter()
+            .flat_map(|caller| ops.iter().map(|op| (caller.clone(), *op)))
+            .collect()
+    }
 
     fn agent(role: AgentRole) -> Caller {
         Caller::Agent {
@@ -62,8 +107,31 @@ mod tests {
         }
     }
 
-    /// The `yes` cells of the table, each written out.
-    fn yes() -> [(Caller, OpName); 19] {
+    /// The `yes` cells of the table: the E1 ops written out, then the callers of the E2 ops.
+    fn yes() -> Vec<(Caller, OpName)> {
+        let mut cells = e1_yes().to_vec();
+        cells.extend(rows(&[VerifiedApp, User], &PROJECT_OPS));
+        cells.extend(rows(&[VerifiedApp], &SETTINGS_OPS));
+        cells
+    }
+
+    /// The `no` cells of the table: the E1 ops written out, then every other caller of the E2 ops.
+    fn no() -> Vec<(Caller, OpName)> {
+        let mut cells = e1_no().to_vec();
+        let agents = [
+            orchestrator(),
+            sub_orchestrator(),
+            worker(),
+            hook(),
+            OutsideAgent,
+        ];
+        cells.extend(rows(&agents, &PROJECT_OPS));
+        cells.extend(rows(&[User], &SETTINGS_OPS));
+        cells.extend(rows(&agents, &SETTINGS_OPS));
+        cells
+    }
+
+    fn e1_yes() -> [(Caller, OpName); 19] {
         [
             (VerifiedApp, Hello),
             (User, Hello),
@@ -87,8 +155,7 @@ mod tests {
         ]
     }
 
-    /// The `no` cells of the table, each written out.
-    fn no() -> [(Caller, OpName); 23] {
+    fn e1_no() -> [(Caller, OpName); 23] {
         [
             (orchestrator(), Ping),
             (sub_orchestrator(), Ping),
@@ -131,6 +198,40 @@ mod tests {
     }
 
     #[test]
+    fn pos_project_ops_are_for_the_app_and_the_user() {
+        for op in PROJECT_OPS {
+            assert!(allowed(&VerifiedApp, op));
+            assert!(allowed(&User, op));
+            for c in [
+                orchestrator(),
+                sub_orchestrator(),
+                worker(),
+                OutsideAgent,
+                hook(),
+            ] {
+                assert!(!allowed(&c, op), "{op:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn pos_settings_ops_are_for_the_app_only() {
+        for op in SETTINGS_OPS {
+            assert!(allowed(&VerifiedApp, op));
+            for c in [
+                User,
+                orchestrator(),
+                sub_orchestrator(),
+                worker(),
+                OutsideAgent,
+                hook(),
+            ] {
+                assert!(!allowed(&c, op), "{op:?}");
+            }
+        }
+    }
+
+    #[test]
     fn neg_app_never_gets_hook_deliver_and_cli_never_gets_shutdown() {
         assert!(!allowed(&VerifiedApp, HookDeliver));
         assert!(!allowed(&User, Shutdown));
@@ -147,11 +248,17 @@ mod tests {
             hook(),
             OutsideAgent,
         ];
-        let ops: [OpName; 6] = [Hello, Ping, Status, Shutdown, AgentSpawn, HookDeliver];
+        let e1: [OpName; 6] = [Hello, Ping, Status, Shutdown, AgentSpawn, HookDeliver];
+        let ops: Vec<OpName> = e1
+            .into_iter()
+            .chain(PROJECT_OPS)
+            .chain(SETTINGS_OPS)
+            .collect();
+        assert_eq!(ops.len(), 18);
         let cells: Vec<(Caller, OpName)> = yes().into_iter().chain(no()).collect();
-        assert_eq!(cells.len(), 42);
+        assert_eq!(cells.len(), 126);
         for caller in &callers {
-            for op in ops {
+            for &op in &ops {
                 let listed = cells.iter().filter(|(c, o)| c == caller && *o == op);
                 assert_eq!(listed.count(), 1, "{caller:?} {op:?}");
             }

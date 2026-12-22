@@ -7,12 +7,12 @@
 
 use std::cell::Cell;
 
-use nika_kernel::error::{ErrorBody, ErrorCode};
+use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
 use nika_kernel::ids::{AgentName, ProjectKey};
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{Answer, Request};
 use nika_platform::procinfo::PinnedPeer;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::shared::caller::{Caller, PeerFacts};
 use crate::shared::limiter::CallerKey;
@@ -118,6 +118,32 @@ pub(crate) const fn refusal(code: ErrorCode) -> ErrorBody {
         code,
         reason: None,
         detail: None,
+    }
+}
+
+/// An `invalid` error that names a field of the request and why it was refused. Both are
+/// constants, so no text of the request is echoed (rule 9).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Task 7 of E2.2 refuses a project path with it")
+)]
+pub(crate) fn invalid_field(field: &'static str, why: &'static str) -> ErrorBody {
+    ErrorBody {
+        detail: Some(json!({"field": field, "why": why})),
+        ..refusal(ErrorCode::Invalid)
+    }
+}
+
+/// A `conflict` error with its reason, and the facts of it when there are any.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Task 3 of E2.2 answers config-full with it")
+)]
+pub(crate) fn conflict(reason: ConflictReason, detail: Option<Value>) -> ErrorBody {
+    ErrorBody {
+        reason: Some(reason.as_str().to_owned()),
+        detail,
+        ..refusal(ErrorCode::Conflict)
     }
 }
 
@@ -319,6 +345,34 @@ mod tests {
         ctx.op = op;
         ctx.id = id;
         ctx
+    }
+
+    #[test]
+    fn pos_invalid_field_names_a_constant_field() {
+        assert_eq!(
+            serde_json::to_value(invalid_field("path", "must be an absolute path")).unwrap(),
+            json!({"code": "invalid", "detail": {"field": "path", "why": "must be an absolute path"}})
+        );
+    }
+
+    #[test]
+    fn pos_conflict_carries_its_reason_and_detail() {
+        assert_eq!(
+            serde_json::to_value(conflict(
+                ConflictReason::ConfigFull,
+                Some(json!({"max": 262_144}))
+            ))
+            .unwrap(),
+            json!({"code": "conflict", "reason": "config-full", "detail": {"max": 262_144}})
+        );
+    }
+
+    #[test]
+    fn neg_conflict_without_detail_leaves_it_out() {
+        assert_eq!(
+            serde_json::to_value(conflict(ConflictReason::Limit, None)).unwrap(),
+            json!({"code": "conflict", "reason": "limit"})
+        );
     }
 
     #[test]

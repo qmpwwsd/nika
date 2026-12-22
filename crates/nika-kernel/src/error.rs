@@ -71,6 +71,8 @@ pub enum ConflictReason {
     PromptOpen,
     /// What the request addresses is not a message.
     NotAMessage,
+    /// `config.json` would be, or is, larger than nika writes.
+    ConfigFull,
 }
 
 impl ConflictReason {
@@ -90,6 +92,7 @@ impl ConflictReason {
             Self::HookPending => "hook-pending",
             Self::PromptOpen => "prompt-open",
             Self::NotAMessage => "not-a-message",
+            Self::ConfigFull => "config-full",
         }
     }
 }
@@ -124,7 +127,8 @@ mod tests {
         (ErrorCode::Internal, "internal"),
     ];
 
-    const REASONS: [(ConflictReason, &str); 12] = [
+    const REASONS: [(ConflictReason, &str); 13] = [
+        (ConflictReason::ConfigFull, "config-full"),
         (ConflictReason::Limit, "limit"),
         (ConflictReason::Depth, "depth"),
         (ConflictReason::NotIdle, "not-idle"),
