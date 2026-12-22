@@ -1,12 +1,16 @@
-//! The command line: `status`, `help` and `--version` for people, and `_host`, which the other
-//! parts of nika start.
+//! The command line: `status`, `spawn`, `help` and `--version` for people, and `_host` and `hook`,
+//! which the other parts of nika start.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use nika_host::DEFAULT_CONN_IDLE;
+use nika_host::{DEFAULT_CONN_IDLE, DEFAULT_HOLD_TIMEOUT, Transport};
+#[cfg(feature = "test-fakes")]
+use nika_kernel::ids::ProjectKey;
 use nika_kernel::proto::{PROTO, Proto};
+
+use crate::cmd::spawn;
 
 /// How long the host stays up with no connection open.
 const IDLE_EXIT: Duration = Duration::from_secs(60);
@@ -25,6 +29,13 @@ pub(crate) struct Timing {
     pub(crate) app_exe: Option<PathBuf>,
     /// How long a connection that is not the app's may send nothing.
     pub(crate) conn_idle: Duration,
+    /// How long the host keeps a permission request of an agent before it lets it go with `{}`.
+    pub(crate) hold_timeout: Duration,
+    /// How Claude reaches the host with its hooks.
+    pub(crate) transport: Transport,
+    /// The projects a test gives the host, each with its key and its folder.
+    #[cfg(feature = "test-fakes")]
+    pub(crate) projects: Vec<(ProjectKey, PathBuf)>,
 }
 
 impl Default for Timing {
@@ -35,6 +46,10 @@ impl Default for Timing {
             proto: PROTO,
             app_exe: None,
             conn_idle: DEFAULT_CONN_IDLE,
+            hold_timeout: DEFAULT_HOLD_TIMEOUT,
+            transport: Transport::H1,
+            #[cfg(feature = "test-fakes")]
+            projects: Vec::new(),
         }
     }
 }
@@ -48,8 +63,13 @@ pub(crate) enum Command {
     Version,
     /// List the agents, as JSON when `json` is set.
     Status { json: bool },
+    /// Start an agent.
+    Spawn(spawn::Args),
     /// Be the host.
     Host(Timing),
+    /// Deliver a hook of Claude to the host. Whatever follows is the command's to read: it is
+    /// never a usage error, since Claude takes exit code 2 as a refusal.
+    Hook(Vec<OsString>),
 }
 
 /// Reads the arguments after the program's name; `None` is a usage error.
@@ -63,6 +83,15 @@ pub(crate) fn parse(args: &[OsString]) -> Option<Command> {
             [option] if option == "--json" => Some(Command::Status { json: true }),
             _ => None,
         },
+        "spawn" => match rest {
+            [name, model, brief] => Some(Command::Spawn(spawn::Args {
+                name: name.clone(),
+                model: model.clone(),
+                brief: brief.clone(),
+            })),
+            _ => None,
+        },
+        "hook" => Some(Command::Hook(rest.to_vec())),
         "help" if rest.is_empty() => Some(Command::Help),
         "--version" if rest.is_empty() => Some(Command::Version),
         _ => None,
@@ -97,6 +126,10 @@ mod tests {
             proto: Proto(1, 0),
             app_exe: None,
             conn_idle: Duration::from_secs(60),
+            hold_timeout: Duration::from_secs(600),
+            transport: Transport::H1,
+            #[cfg(feature = "test-fakes")]
+            projects: Vec::new(),
         };
         assert_eq!(parse(&words(&["_host"])), Some(Command::Host(timing)));
     }
@@ -114,11 +147,37 @@ mod tests {
     }
 
     #[test]
+    fn pos_hook_takes_whatever_follows_it() {
+        for args in [&["hook", "Stop"][..], &["hook"], &["hook", "Stop", "x"]] {
+            assert_eq!(
+                parse(&words(args)),
+                Some(Command::Hook(words(&args[1..]))),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pos_spawn_takes_a_name_a_model_and_a_brief() {
+        let command = Command::Spawn(spawn::Args {
+            name: "demo".into(),
+            model: "claude-haiku-5-5".into(),
+            brief: "-".into(),
+        });
+
+        let parsed = parse(&words(&["spawn", "demo", "claude-haiku-5-5", "-"]));
+
+        assert_eq!(parsed, Some(command));
+    }
+
+    #[test]
     fn neg_anything_else_is_a_usage_error() {
         for args in [
             &[][..],
             &["host"],
             &["spawn"],
+            &["spawn", "a", "b"],
+            &["spawn", "a", "b", "c", "d"],
             &["Status"],
             &["--help"],
             &["version"],

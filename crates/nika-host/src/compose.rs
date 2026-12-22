@@ -4,6 +4,7 @@
 
 use std::convert::Infallible;
 use std::env::consts::EXE_SUFFIX;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -15,13 +16,28 @@ use nika_platform::channel::{Listener, ServerCheck};
 use nika_platform::hardening::{HardeningPolicy, yama_ptrace_scope};
 use nika_platform::paths::Paths;
 use nika_platform::private_fs::FsError;
-use nika_platform::procinfo::{executable, own_exe_realpath};
+use nika_platform::procinfo::own_exe_realpath;
+#[cfg(windows)]
+use nika_platform::pty::host_job;
+use nika_platform::pty::host_job_kill_on_close;
 use nika_platform::user::{Owner, current_owner};
 
+use crate::features::agents::{
+    self, AgentSpawner, ClaudeLocator, PathedEnv, ProjectDirectory, RunBinNika, SpawnPorts,
+};
+#[cfg(feature = "test-fakes")]
+use crate::features::agents::{MemoryProjects, SiblingFakeClaude};
+#[cfg(not(feature = "test-fakes"))]
+use crate::features::agents::{NoClaude, NoProjects};
+use crate::features::hooks::{self as hook_ops, H1Listener, HookChannel};
 use crate::features::host::{
     self, Hardening, HardeningError, HostService, PlatformHardening, harden_then,
 };
-use crate::features::sessions::{Caps, Identity, NoAgents, OsPeerIdentity, Rate, Sessions};
+use crate::features::sessions::{
+    Caps, ClaudeRuntime, Identity, NoAgents, OsPeerIdentity, PeerIdentity, PortablePtySpawn,
+    RandomMinter, Rate, Sessions, StartLog, StartPorts,
+};
+use crate::shared::caller::ChainResult;
 use crate::shared::clock::{Clock, SystemClock};
 use crate::shared::idle::IdleClock;
 use crate::shared::instance::{Change, Instance, Notice, NoticeSink, Terms};
@@ -35,6 +51,12 @@ use crate::shared::server::{
 use crate::shared::stages::{Args, Decode, Version};
 use crate::shared::throttle::Throttle;
 use crate::{HostConfig, HostError, RunOutcome};
+
+mod exit;
+mod hooks;
+
+use exit::{exit_observer, peer_exit};
+use hooks::Hooks;
 
 /// Serves the clients that come in on `listener`, for ever, on the calling thread. Only
 /// connections of `owner` are served; any other is dropped unread.
@@ -53,6 +75,8 @@ pub(crate) fn serve(listener: &Listener, owner: &Owner) -> Infallible {
 enum Event {
     Connection(Connection),
     Claim(Change),
+    /// An agent started or ended: the idle clock reads the agent table again.
+    Agents,
     /// The host was asked to stop, and has answered.
     Shutdown,
 }
@@ -84,7 +108,9 @@ fn run_with(
 ) -> Result<RunOutcome, HostError> {
     let policy = hardening.policy();
     harden_then(hardening, || claim_and_serve(config, check, policy)).inspect_err(|error| {
-        // Only the hardening gives this error: what comes after it is not this one.
+        // A hardening failure is the process's own (the DACL) or the host job's (made after it, in
+        // `claim_place`, and refused as a missing host job): both leave nothing claimed or bound,
+        // and both write this line. Any other error is not one of them.
         if let HostError::Hardening(failure) = error {
             log_hardening_failed(&config.paths, *failure);
         }
@@ -105,49 +131,250 @@ fn claim_and_serve(
     check: &dyn ServerCheck,
     policy: &'static str,
 ) -> Result<RunOutcome, HostError> {
+    claim_and_serve_with(
+        config,
+        check,
+        policy,
+        &Arc::new(Sessions::new()),
+        &H1Listener::bind,
+    )
+}
+
+/// [`claim_and_serve`] over the agent table `sessions` and with `bind` making the hook listener:
+/// the two things a test of the host's whole run has to hold on to.
+fn claim_and_serve_with(
+    config: &HostConfig,
+    check: &dyn ServerCheck,
+    policy: &'static str,
+    sessions: &Arc<Sessions>,
+    bind: &dyn Fn() -> io::Result<H1Listener>,
+) -> Result<RunOutcome, HostError> {
+    claim_and_serve_over(config, check, policy, sessions, bind, &agent_identity)
+}
+
+/// Makes the `identity` stage of a host from what reads its processes, its agent table and the
+/// desktop app's program.
+type MakeIdentity<'a> =
+    &'a dyn Fn(&Arc<OsPeerIdentity>, &Arc<Sessions>, Option<PathBuf>) -> Identity;
+
+/// [`claim_and_serve_with`] with `make_identity` making the `identity` stage. It is called after
+/// the host's job is made (the peer check reads it), so it takes what reads the processes and not
+/// a stage made before. Only a test passes another: a client in the host's own process is in the
+/// host's job on Windows, which the real check refuses, and production has no such client.
+fn claim_and_serve_over(
+    config: &HostConfig,
+    check: &dyn ServerCheck,
+    policy: &'static str,
+    sessions: &Arc<Sessions>,
+    bind: &dyn Fn() -> io::Result<H1Listener>,
+    make_identity: MakeIdentity<'_>,
+) -> Result<RunOutcome, HostError> {
     let (events, inbox) = mpsc::channel();
-    let terms = Terms {
-        proto: config.proto,
-        check_every: config.inode_check_every,
-        changes: claim_events(&events),
-    };
     // Opened before the claim, so that a log that cannot be used stops the host before it takes
     // its place. A host that loses the claim writes nothing.
     let log = Arc::new(HostLog::open(&config.paths).map_err(HostError::Log)?);
-    let claim = Instance::claim(
-        &config.paths,
-        &config.endpoint,
-        check,
-        notice_log(Arc::clone(&log)),
-        terms,
-    )?;
-    let Some(instance) = claim else {
+    let Some(instance) = claim_place(config, check, policy, &log, &events)? else {
         return Ok(RunOutcome::AnotherHostRunning);
     };
-    // Only the winner of the claim says it started, and it says so before anything else.
-    log.write(LogEvent::Started {
-        version: env!("CARGO_PKG_VERSION"),
-        pid: std::process::id(),
-    });
-    log_hardening(&log, policy, cfg!(target_os = "linux"), yama_ptrace_scope());
     let owner = current_owner().map_err(FsError::from)?;
-    let identity = os_identity(config.app_exe.clone());
+    // Only Windows can fail here: the host has no job, and is then stopped.
+    #[cfg(unix)]
+    let peers = host_peers();
+    #[cfg(windows)]
+    let peers = host_peers()?;
+    let identity = make_identity(&peers, sessions, config.app_exe.clone());
     let limits = ServerLimits {
         idle_close: config.conn_idle,
         ..ServerLimits::default()
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    // The one limiter of the host: the `rate` stage counts with it, and an agent that ends lets go
+    // of its buckets through the exit observer.
+    let limiter = limiter_over(Arc::clone(&clock));
+    // Bound after the claim, so a host that loses it binds nothing. Declared after `instance`, so
+    // every way out of here (the outcome, a `?`) drops it first: the holds are let go with `{}`
+    // while the host's own files are still in place, and before the process ends.
+    let hooks = Hooks::start(
+        Arc::clone(sessions),
+        Arc::clone(&clock),
+        Arc::clone(&log),
+        config.hold_timeout,
+        bind(),
+    )?;
+    let spawner = Arc::new(
+        Spawning {
+            config,
+            sessions,
+            peers: &peers,
+            hooks: &hooks,
+            limiter: &limiter,
+            log: &log,
+            clock: &clock,
+            events: &events,
+            owner: &owner,
+        }
+        .spawner(),
+    );
     let server = Arc::new(
-        assemble(owner, config.proto, identity, Arc::clone(&clock))
-            .limited(limits)
-            .app_peers(app_peers(config.app_exe.clone()))
-            .watched(connection_events(events.clone()))
-            .stopped_by(shutdown_events(events))
-            .refusing_to(refusal_log(log, clock)),
+        assemble_over(
+            sessions,
+            owner,
+            config.proto,
+            identity,
+            limiter,
+            Some(&spawner),
+            Some(hooks.channel()),
+        )
+        .limited(limits)
+        .app_peers(app_peers(config.app_exe.clone()))
+        .watched(connection_events(events.clone()))
+        .stopped_by(shutdown_events(events))
+        .refusing_to(refusal_log(log, clock)),
     );
     accept(&server, instance.listener())?;
     // `instance` is dropped on the way out, which removes what is still the host's own.
-    wait(&inbox, &server, config.idle_exit)
+    wait(&inbox, &server, sessions, config.idle_exit)
+}
+
+/// The host's claim of its place, with what must come before it and right after it: the host's
+/// job, the claim, and the first line of the log. `None` when another host holds the place.
+fn claim_place(
+    config: &HostConfig,
+    check: &dyn ServerCheck,
+    policy: &'static str,
+    log: &Arc<HostLog>,
+    events: &Sender<Event>,
+) -> Result<Option<Instance>, HostError> {
+    let terms = Terms {
+        proto: config.proto,
+        check_every: config.inode_check_every,
+        changes: claim_events(events),
+    };
+    // After the hardening and before the listener binds: what the host starts must not outlive it,
+    // and the peer check needs the host's job to tell an agent's stray process from the user's.
+    // Windows only: elsewhere this does nothing. A host that cannot be put in it stops.
+    host_job_kill_on_close().map_err(|error| host_job_failure(&error))?;
+    let claim = Instance::claim(
+        &config.paths,
+        &config.endpoint,
+        check,
+        notice_log(Arc::clone(log)),
+        terms,
+    )?;
+    if claim.is_some() {
+        // Only the winner of the claim says it started, and it says so before anything else.
+        log.write(LogEvent::Started {
+            version: env!("CARGO_PKG_VERSION"),
+            pid: std::process::id(),
+        });
+        log_hardening(log, policy, cfg!(target_os = "linux"), yama_ptrace_scope());
+    }
+    Ok(claim)
+}
+
+/// What the spawner of a host is made of: the host's own pieces, which it lends for the moment of
+/// building.
+struct Spawning<'a> {
+    config: &'a HostConfig,
+    sessions: &'a Arc<Sessions>,
+    peers: &'a OsPeerIdentity,
+    hooks: &'a Hooks,
+    limiter: &'a Arc<RateLimiter>,
+    log: &'a Arc<HostLog>,
+    clock: &'a Arc<dyn Clock>,
+    events: &'a Sender<Event>,
+    owner: &'a Owner,
+}
+
+impl Spawning<'_> {
+    /// The spawner that records agents in the host's table, starts them in the host's terminals
+    /// and, when one has ended, tells the one exit observer: the hook router, the rate limiter and
+    /// what the peer check keeps for the agent.
+    fn spawner(&self) -> AgentSpawner {
+        // A program whose path cannot be read has no trusted path to `nika`: every spawn is then
+        // refused as unavailable, and the rest of the host serves as usual.
+        let own_exe = own_exe_realpath().unwrap_or_default();
+        let (projects, claude) = projects_and_claude(self.config, &own_exe);
+        let start = self.start_ports();
+        let world = SpawnPorts {
+            projects,
+            claude,
+            bin: Arc::new(self.run_bin(own_exe)),
+            env: Arc::new(PathedEnv::of_process()),
+            hooks: Arc::new(self.hooks.wiring(self.config.transport)),
+        };
+        AgentSpawner::new(Arc::clone(self.sessions), start, world)
+    }
+}
+
+impl Spawning<'_> {
+    /// The ports of the start road, with the one exit observer it tells when an agent has ended
+    /// (Ruling T6-2): the hook router, then the rate limiter, then what the peer check keeps for
+    /// the agent. They are made here, and not inline in [`Self::spawner`], so that a test reaches
+    /// what the running host really hands the start road.
+    fn start_ports(&self) -> StartPorts {
+        StartPorts {
+            runtime: Arc::new(ClaudeRuntime),
+            pty: Arc::new(PortablePtySpawn::new(self.peers)),
+            minter: Arc::new(RandomMinter),
+            exit: exit_observer(self.hooks.exit(), self.limiter, peer_exit(self.peers)),
+            log: lifecycle_log(Arc::clone(self.log), self.events.clone()),
+            clock: Arc::clone(self.clock),
+        }
+    }
+
+    /// The link to `nika` an agent runs. On Unix it says in the host's log how much it swept out
+    /// of its folder; Windows has no folder of links.
+    fn run_bin(&self, own_exe: PathBuf) -> RunBinNika {
+        let bin = RunBinNika::new(self.config.paths.clone(), own_exe, self.owner.clone());
+        #[cfg(unix)]
+        let bin = {
+            let log = Arc::clone(self.log);
+            bin.with_log(Arc::new(move |event| log.write(event)))
+        };
+        bin
+    }
+}
+
+/// The projects the host knows and the `claude` it runs: the ones a test names and the fake
+/// `claude` beside the host's program.
+#[cfg(feature = "test-fakes")]
+fn projects_and_claude(
+    config: &HostConfig,
+    own_exe: &Path,
+) -> (Arc<dyn ProjectDirectory>, Arc<dyn ClaudeLocator>) {
+    (
+        Arc::new(MemoryProjects::new(config.seed_projects.clone())),
+        Arc::new(SiblingFakeClaude::beside(own_exe)),
+    )
+}
+
+/// The projects the host knows and the `claude` it runs: none yet, so every `agent.spawn` is
+/// refused.
+#[cfg(not(feature = "test-fakes"))]
+fn projects_and_claude(
+    _config: &HostConfig,
+    _own_exe: &Path,
+) -> (Arc<dyn ProjectDirectory>, Arc<dyn ClaudeLocator>) {
+    (Arc::new(NoProjects), Arc::new(NoClaude))
+}
+
+/// The log of the start road: it writes every event to the host's log, and an agent that starts or
+/// ends also wakes the main thread, which reads the agent table again for the idle clock. Every
+/// agent that is put in the table says `agent_started` and, when it is over, `agent_ended`, so the
+/// two are never apart.
+fn lifecycle_log(log: Arc<HostLog>, events: Sender<Event>) -> StartLog {
+    Arc::new(move |event| {
+        let lifecycle = matches!(
+            event,
+            LogEvent::AgentStarted { .. } | LogEvent::AgentEnded { .. }
+        );
+        log.write(event);
+        if lifecycle {
+            // The main thread has gone when the run is over, and there is nobody to wake.
+            let _ = events.send(Event::Agents);
+        }
+    })
 }
 
 /// Writes each notice of the claim's watcher to the log.
@@ -232,11 +459,14 @@ fn accept(server: &Arc<Server>, listener: Arc<Listener>) -> Result<(), HostError
     Ok(())
 }
 
-/// Waits until no connection has been open for `limit`, until a shutdown or until the claim ends.
-/// A listener the watcher binds again is served like the first.
+/// Waits until no connection has been open and no agent has run for `limit`, until a shutdown or
+/// until the claim ends. A listener the watcher binds again is served like the first. Each time an
+/// agent starts or ends it reads how many run from `sessions`, so the host stays up for as long as
+/// an agent does.
 fn wait(
     inbox: &Receiver<Event>,
     server: &Arc<Server>,
+    sessions: &Sessions,
     limit: Duration,
 ) -> Result<RunOutcome, HostError> {
     let mut clock = IdleClock::new(Instant::now());
@@ -248,6 +478,10 @@ fn wait(
         match event {
             Ok(Event::Connection(Connection::Opened)) => clock.opened(),
             Ok(Event::Connection(Connection::Closed)) => clock.closed(Instant::now()),
+            Ok(Event::Agents) => {
+                let live = usize::try_from(sessions.agent_count()).unwrap_or(usize::MAX);
+                clock.agents_changed(live, Instant::now());
+            }
             Ok(Event::Claim(Change::Rebound(listener))) => accept(server, listener)?,
             Ok(Event::Claim(Change::Replaced)) => return Ok(RunOutcome::AnotherHostRunning),
             Ok(Event::Claim(Change::Failed(error))) => return Err(error),
@@ -258,50 +492,166 @@ fn wait(
     }
 }
 
-/// The `identity` stage that reads this machine's processes and takes `app_exe` for the desktop
-/// app. The host starts no agent yet, so there is no agent to know and no root process: E1.4
-/// passes its agent table and its roots here.
-fn os_identity(app_exe: Option<PathBuf>) -> Identity {
+/// What reads this machine's processes to tell who a client is, for a server that starts no agent
+/// (`serve`): it knows no host, so a client in this process reads as the OS says. Windows uses the
+/// host's job when there is one.
+fn os_peers() -> Arc<OsPeerIdentity> {
+    let peers = OsPeerIdentity::default();
+    // On Windows the host's job holds every process of the host, so a client that is in it and in
+    // no agent's job is not the user's.
+    #[cfg(windows)]
+    if let Some(job) = host_job() {
+        peers.jobs().set_host_job(job);
+    }
+    Arc::new(peers)
+}
+
+/// What reads this machine's processes for the running host, which starts agents: a client whose
+/// process tree reaches the host's own process without meeting an agent is unresolved on every OS
+/// (Unix reads the tree, Windows asks the host's job). Unix has nothing here that can fail, so it
+/// answers with the adapter itself; Windows can, and has its own `host_peers`.
+#[cfg(unix)]
+fn host_peers() -> Arc<OsPeerIdentity> {
+    Arc::new(OsPeerIdentity::for_host())
+}
+
+/// What reads this machine's processes for the running host, which starts agents: a client whose
+/// process tree reaches the host's own process without meeting an agent is unresolved on every OS
+/// (Unix reads the tree, Windows asks the host's job). The host's job must exist by now
+/// (`claim_place` makes it): without it every client of the host's own processes would read as the
+/// user's, so a host without one stops as a hardening failure.
+#[cfg(windows)]
+fn host_peers() -> Result<Arc<OsPeerIdentity>, HostError> {
+    let peers = OsPeerIdentity::default();
+    peers.jobs().set_host_job(require_host_job(host_job())?);
+    Ok(Arc::new(peers))
+}
+
+/// The host's job, or the hardening failure of a host that has none (fail closed: no job would
+/// leave a client in an agent's stray process taken for the user).
+#[cfg(any(windows, test))]
+fn require_host_job<T>(job: Option<T>) -> Result<T, HostError> {
+    job.ok_or_else(|| host_job_failure(&io::Error::from(io::ErrorKind::NotFound)))
+}
+
+/// The `identity` stage of a host that starts agents: it reads this machine's processes through
+/// `peers`, knows the agents of `sessions`, and takes their live processes as the roots under which
+/// a client counts as an agent's. `app_exe` is the desktop app.
+fn agent_identity(
+    peers: &Arc<OsPeerIdentity>,
+    sessions: &Arc<Sessions>,
+    app_exe: Option<PathBuf>,
+) -> Identity {
+    identity_over(Arc::clone(peers) as _, sessions, app_exe)
+}
+
+/// [`agent_identity`] over any reader of processes: what a test of the wiring puts in place of the
+/// OS, so that it fails when the stage is built with no agents or with no roots.
+fn identity_over(
+    peers: Arc<dyn PeerIdentity>,
+    sessions: &Arc<Sessions>,
+    app_exe: Option<PathBuf>,
+) -> Identity {
+    let table = Arc::clone(sessions);
     Identity::new(
-        Arc::new(OsPeerIdentity::default()),
-        Arc::new(NoAgents),
-        Box::new(Vec::new),
+        peers,
+        Arc::clone(sessions) as _,
+        Arc::new(move || table.roots()),
         app_exe,
     )
 }
 
-/// Whether a client's process runs `app_exe`, which is what gives it one of the app's slots. The
-/// program is read as `identity` reads it, as a real path. With no app, no client runs it.
+/// The `identity` stage of a server that starts no agent (`serve`, and the tests of the stages):
+/// it reads this machine's processes, and there is no agent to know and no root process. `app_exe`
+/// is the desktop app.
+fn os_identity(app_exe: Option<PathBuf>) -> Identity {
+    Identity::new(os_peers(), Arc::new(NoAgents), Arc::new(Vec::new), app_exe)
+}
+
+/// Why the host stops when it cannot put itself in its job: the job is part of what keeps its
+/// agents' processes apart from the user's, so it is reported as a hardening failure, which
+/// leaves the host nothing claimed or bound, with the kind and the number the OS gave.
+fn host_job_failure(error: &io::Error) -> HostError {
+    HostError::Hardening(HardeningError {
+        kind: error.kind(),
+        code: error.raw_os_error(),
+    })
+}
+
+/// Whether a client runs `app_exe`, which is what gives it one of the app's slots. It is judged
+/// by the facts read at the accept, from the process pinned there: the client has to be alive,
+/// outside every agent's tree, and started no later than the accept, as `hello` asks of the app
+/// too. With no app, no client runs it.
 fn app_peers(app_exe: Option<PathBuf>) -> AppCheck {
-    Arc::new(move |pid| {
-        app_exe
-            .as_deref()
-            .is_some_and(|app| executable(pid).is_ok_and(|exe| exe == app))
+    Arc::new(move |facts| {
+        facts.alive
+            && facts.chain == ChainResult::Root
+            && facts.start.is_some_and(|start| start <= facts.accepted_at)
+            && app_exe.is_some()
+            && facts.exe == app_exe
     })
 }
 
 /// The server for `owner`: the host's ops and the stages in front of them, announcing `proto`,
 /// with `identity` deciding who each connection is and the rate limit counting by `clock`.
 fn assemble(owner: Owner, proto: Proto, identity: Identity, clock: Arc<dyn Clock>) -> Server {
-    let sessions = Arc::new(Sessions::new());
+    assemble_over(
+        &Arc::new(Sessions::new()),
+        owner,
+        proto,
+        identity,
+        limiter_over(clock),
+        None,
+        None,
+    )
+}
+
+/// The rate limiter a host counts with (S7), by the time of `clock`.
+fn limiter_over(clock: Arc<dyn Clock>) -> Arc<RateLimiter> {
+    Arc::new(RateLimiter::new(RATE_PER_SEC, RATE_BURST, clock))
+}
+
+/// [`assemble`] over the agent table `sessions`, which the host's hook listener shares, and the
+/// rate `limiter`, which the host keeps a hand on. With a `spawner` the table also has
+/// `agent.spawn`, and with a `hooks` channel `hook.deliver`.
+fn assemble_over(
+    sessions: &Arc<Sessions>,
+    owner: Owner,
+    proto: Proto,
+    identity: Identity,
+    limiter: Arc<RateLimiter>,
+    spawner: Option<&Arc<AgentSpawner>>,
+    hooks: Option<HookChannel>,
+) -> Server {
     let info = HostInfo {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         pid: std::process::id(),
     };
-    let service = Arc::new(HostService::new(info, Arc::clone(&sessions), proto));
-    let table = Arc::new(host::register(OpTable::new(), &service));
-    let pipeline = Arc::new(pipeline(&table, &sessions, proto, identity, clock));
+    let service = Arc::new(HostService::new(info, Arc::clone(sessions), proto));
+    let mut ops = host::register(OpTable::new(), &service);
+    if let Some(spawner) = spawner {
+        ops = agents::register(ops, spawner);
+    }
+    if let Some(channel) = hooks {
+        ops = hook_ops::register(ops, sessions, channel);
+    }
+    let table = Arc::new(ops);
+    // The server reads each client at its accept as the `identity` stage reads processes.
+    let arrivals = identity.clone();
+    let pipeline = Arc::new(pipeline(&table, sessions, proto, identity, limiter));
     Server::new(owner, pipeline, table)
+        .arriving(Arc::new(move |accepted| arrivals.arrive(accepted)))
 }
 
 /// The stages, in the fixed order of the spec's chain: decode, protocol version, caller identity,
-/// role cap, rate limit, argument check. The frame size is checked before the pipeline.
+/// role cap, rate limit (counting with `limiter`), argument check. The frame size is checked
+/// before the pipeline.
 fn pipeline(
     table: &Arc<OpTable>,
     sessions: &Arc<Sessions>,
     proto: Proto,
     identity: Identity,
-    clock: Arc<dyn Clock>,
+    limiter: Arc<RateLimiter>,
 ) -> Pipeline {
     let live = Arc::clone(sessions);
     Pipeline::new(vec![
@@ -309,13 +659,19 @@ fn pipeline(
         Box::new(Version::new(proto, Box::new(move || live.agent_count()))),
         Box::new(identity),
         Box::new(Caps),
-        Box::new(Rate::new(RateLimiter::new(RATE_PER_SEC, RATE_BURST, clock))),
+        Box::new(Rate::new(limiter)),
         Box::new(Args::new(Arc::clone(table))),
     ])
 }
 
 #[cfg(test)]
+mod h2_tests;
+
+#[cfg(test)]
 mod hello_tests;
+
+#[cfg(test)]
+mod idle_tests;
 
 #[cfg(test)]
 mod limits_tests;
@@ -329,12 +685,15 @@ mod tests {
     use std::fs;
     use std::io;
 
+    use nika_kernel::ids::AgentId;
     use nika_kernel::ops::OpName;
+    use nika_kernel::proc::ProcStart;
     use nika_platform::channel::{Endpoint, FakeServerCheck};
     use nika_platform::private_fs::ensure_private_dir;
     use nika_platform::testing::TempDir;
 
     use super::*;
+    use crate::features::sessions::PeerFacts;
 
     /// Folders of a host inside `temp`.
     pub(super) fn temp_paths(temp: &TempDir) -> Paths {
@@ -363,6 +722,10 @@ mod tests {
             proto: PROTO,
             app_exe: None,
             conn_idle: Duration::from_secs(60),
+            hold_timeout: crate::DEFAULT_HOLD_TIMEOUT,
+            transport: crate::Transport::H1,
+            #[cfg(feature = "test-fakes")]
+            seed_projects: Vec::new(),
         }
     }
 
@@ -629,20 +992,75 @@ mod tests {
         assert_eq!(resolved_app(&host), None);
     }
 
+    /// A live client outside every agent's tree that started before its accept and runs `exe`.
+    fn client_running(exe: PathBuf) -> PeerFacts {
+        PeerFacts {
+            pid: 900,
+            alive: true,
+            start: Some(ProcStart(10)),
+            accepted_at: ProcStart(20),
+            chain: ChainResult::Root,
+            outside_claude: false,
+            exe: Some(exe),
+        }
+    }
+
     #[test]
     fn pos_the_process_that_runs_the_app_is_an_app_peer() {
-        let own = own_exe_realpath().unwrap();
-        assert!(app_peers(Some(own))(std::process::id()));
+        let app = own_exe_realpath().unwrap();
+        assert!(app_peers(Some(app.clone()))(&client_running(app.clone())));
+        // Started in the very tick of the accept.
+        let at_accept = PeerFacts {
+            start: Some(ProcStart(20)),
+            ..client_running(app.clone())
+        };
+        assert!(app_peers(Some(app))(&at_accept));
     }
 
     #[test]
     fn neg_no_peer_is_an_app_peer_without_an_app_or_with_another_program() {
         let temp = TempDir::new().unwrap();
-        assert!(!app_peers(None)(std::process::id()));
-        assert!(!app_peers(Some(temp.path().join(APP_NAME)))(
-            std::process::id()
-        ));
-        assert!(!app_peers(Some(own_exe_realpath().unwrap()))(0));
+        let app = own_exe_realpath().unwrap();
+        let other = temp.path().join(APP_NAME);
+        assert!(!app_peers(None)(&client_running(app.clone())));
+        assert!(!app_peers(Some(other))(&client_running(app.clone())));
+        let unnamed = PeerFacts {
+            exe: None,
+            ..client_running(app.clone())
+        };
+        assert!(!app_peers(Some(app))(&unnamed));
+    }
+
+    #[test]
+    fn neg_a_peer_that_the_facts_do_not_prove_is_not_an_app_peer() {
+        let app = own_exe_realpath().unwrap();
+        let proven = client_running(app.clone());
+        let unproven = [
+            PeerFacts {
+                alive: false,
+                ..proven.clone()
+            },
+            PeerFacts {
+                start: None,
+                ..proven.clone()
+            },
+            // Started after the accept: not the process that connected.
+            PeerFacts {
+                start: Some(ProcStart(21)),
+                ..proven.clone()
+            },
+            PeerFacts {
+                chain: ChainResult::Unresolved,
+                ..proven.clone()
+            },
+            PeerFacts {
+                chain: ChainResult::Agent(AgentId::from_bytes([1; 8])),
+                ..proven
+            },
+        ];
+        for facts in unproven {
+            assert!(!app_peers(Some(app.clone()))(&facts), "{facts:?}");
+        }
     }
 
     #[test]
@@ -655,9 +1073,76 @@ mod tests {
         // Read only by a wait that went past the shutdown; it ends that wait with another outcome.
         events.send(Event::Claim(Change::Replaced)).unwrap();
 
-        let outcome = wait(&inbox, &server, Duration::from_secs(60));
+        let outcome = wait(&inbox, &server, &Sessions::new(), Duration::from_secs(60));
 
         assert!(matches!(outcome, Ok(RunOutcome::Exited)), "{outcome:?}");
+    }
+
+    #[test]
+    fn neg_a_host_job_that_cannot_be_made_stops_the_host_as_a_hardening_failure() {
+        // 2 is `ENOENT` on Unix and `ERROR_FILE_NOT_FOUND` on Windows: `NotFound` on both.
+        assert_eq!(
+            host_job_failure(&io::Error::from_raw_os_error(2)),
+            HostError::Hardening(HardeningError {
+                kind: io::ErrorKind::NotFound,
+                code: Some(2),
+            })
+        );
+        assert_eq!(
+            host_job_failure(&io::Error::from(io::ErrorKind::PermissionDenied)),
+            HostError::Hardening(HardeningError {
+                kind: io::ErrorKind::PermissionDenied,
+                code: None,
+            })
+        );
+    }
+
+    /// This process, as a client the host has just accepted.
+    #[cfg(unix)]
+    fn this_process() -> crate::features::sessions::AcceptedView {
+        crate::features::sessions::AcceptedView {
+            pid: std::process::id(),
+            at: nika_kernel::proc::ProcStart(u64::MAX),
+            start: nika_platform::procinfo::start_time(std::process::id()).ok(),
+            exe: None,
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn neg_the_host_reads_a_client_in_its_own_tree_as_unresolved_and_serve_does_not() {
+        // The adapter of the running host knows the host's own process: this one.
+        let host = host_peers();
+        assert_eq!(
+            host.facts(&this_process(), &[]).chain,
+            ChainResult::Unresolved
+        );
+        // `serve` starts no agent, so nothing of its process is an agent's stray: the plain
+        // adapter reads the same client as the user's.
+        assert_eq!(
+            os_peers().facts(&this_process(), &[]).chain,
+            ChainResult::Root
+        );
+    }
+
+    #[test]
+    fn neg_a_host_with_no_job_is_refused_as_a_hardening_failure_not_taken_for_a_root() {
+        assert_eq!(
+            require_host_job(None::<u8>),
+            Err(HostError::Hardening(HardeningError {
+                kind: io::ErrorKind::NotFound,
+                code: None,
+            }))
+        );
+        assert_eq!(require_host_job(Some(7_u8)), Ok(7));
+    }
+
+    #[test]
+    fn pos_the_host_job_is_made_once_and_asking_again_is_not_an_error() {
+        // On Windows the first call puts this test process in the job, and the second changes
+        // nothing; elsewhere both do nothing.
+        assert!(host_job_kill_on_close().is_ok());
+        assert!(host_job_kill_on_close().is_ok());
     }
 
     #[test]
@@ -675,7 +1160,7 @@ mod tests {
     }
 
     #[test]
-    fn pos_the_host_serves_exactly_its_four_ops() {
+    fn pos_the_host_feature_registers_exactly_its_four_ops() {
         let table = Arc::new(host::register(
             OpTable::new(),
             &Arc::new(HostService::new(
@@ -696,7 +1181,7 @@ mod tests {
                 OpName::Shutdown
             ]
         );
-        // The ops without a handler in E1.2 are not served.
+        // The ops of the other features are not among them: they register their own.
         assert!(table.get(OpName::AgentSpawn).is_none());
         assert!(table.get(OpName::HookDeliver).is_none());
     }

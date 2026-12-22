@@ -17,9 +17,21 @@ test-fakes = []
 name = "hardening"
 required-features = ["test-fakes"]
 
+# tests/pty.rs takes its folders from `testing` too.
+[[test]]
+name = "pty"
+required-features = ["test-fakes"]
+
+# tests/pin.rs takes its folders from `testing` too.
+[[test]]
+name = "pin"
+required-features = ["test-fakes"]
+
 [dependencies]
 getrandom.workspace = true
 nika-kernel.workspace = true
+# pty.rs runs an agent in a pseudo-terminal the host owns (ConPTY on Windows).
+portable-pty.workspace = true
 sha2.workspace = true
 
 # paths.rs asks macOS for the user's private temp folder (confstr). The spike test
@@ -33,9 +45,12 @@ libc.workspace = true
 # (Win32_Storage_FileSystem), and read the process token (Win32_System_Threading).
 # channel/windows.rs makes and joins the named pipe (Win32_System_Pipes), does its overlapped I/O
 # (Win32_System_IO), waits on events and reads a peer's process token (Win32_System_Threading) and
-# gives the pipe its user-only security attributes (Win32_Security). hardening/windows.rs reads,
-# merges and sets the DACL of the process (Win32_Security_Authorization), and testing/windows.rs
-# (the prober of the hardening tests, here and in nika-cli) opens a process with each denied right
-# (Win32_System_Threading).
+# gives the pipe its user-only security attributes (Win32_Security). hardening/windows.rs builds
+# the DACL of the process and its threads and sets it (Win32_Security_Authorization), and lists the
+# threads of the process (Win32_System_Diagnostics_ToolHelp). process/windows.rs hands the DACL to
+# CreateProcessW (Win32_System_Threading, Win32_Security). testing/windows.rs (the prober of the
+# hardening tests, here and in nika-cli) opens a process or a thread with each denied right
+# (Win32_System_Threading) and attaches a debugger to a process to see whether it may
+# (Win32_System_Diagnostics_Debug).
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

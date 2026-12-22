@@ -22,6 +22,10 @@ use nika_platform::paths::Paths;
 use nika_platform::paths::{SocketFallback, unix_socket_path};
 use nika_platform::process::HOST_ENV_KEEP;
 use nika_platform::testing::TempDir;
+#[cfg(unix)]
+use nika_platform::trust::{Untrusted, trusted_chain};
+#[cfg(unix)]
+use nika_platform::user::current_owner;
 use serde_json::{Value, from_slice};
 
 pub(crate) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -35,15 +39,59 @@ const POLL: Duration = Duration::from_millis(10);
 /// The variable that names the home folder.
 const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
+/// The folder a [`Sandbox`] is made in: the first of the system temp folder and
+/// `CARGO_TARGET_TMPDIR` whose chain of folders the current user alone controls. When neither is,
+/// the error names each candidate and the first folder of its chain that was refused, which is
+/// what a CI log needs to show.
+#[cfg(unix)]
+fn trusted_parent() -> TestResult<PathBuf> {
+    let owner = current_owner()?;
+    let mut refused = Vec::new();
+    for candidate in [
+        std::env::temp_dir(),
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")),
+    ] {
+        match trusted_chain(&candidate, &owner) {
+            Ok(()) => return Ok(candidate),
+            Err(Untrusted::Folder(folder)) => refused.push(format!(
+                "{} (refused at {})",
+                candidate.display(),
+                folder.display()
+            )),
+            Err(Untrusted::NotChecked) => {
+                refused.push(format!("{} (not checked)", candidate.display()));
+            }
+        }
+    }
+    Err(format!(
+        "no folder to make the test's sandbox in is trusted (S12): {}",
+        refused.join("; ")
+    )
+    .into())
+}
+
+/// Windows has no folder-chain check, so the system temp folder serves.
+#[cfg(not(unix))]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the signature of the Unix function, which can fail"
+)]
+fn trusted_parent() -> TestResult<PathBuf> {
+    Ok(std::env::temp_dir())
+}
+
 /// A temp folder that holds the whole world of one test's host.
 pub(crate) struct Sandbox {
     tmp: TempDir,
 }
 
 impl Sandbox {
+    /// A new folder for the world of one test. On Unix its parent is the first of the system temp
+    /// folder and the target's temp folder that the user alone controls, because the agents'
+    /// `run/bin` must pass the folder-chain check (S12), which refuses a world-writable `/tmp`.
     pub(crate) fn new() -> TestResult<Self> {
         Ok(Self {
-            tmp: TempDir::new()?,
+            tmp: TempDir::new_in(&trusted_parent()?)?,
         })
     }
 

@@ -11,14 +11,24 @@ name = "nika"
 # Cargo finds `src/main.rs` by itself only for a binary named like the package.
 path = "src/main.rs"
 
+# The scripted stand-in for claude: built only with `test-fakes`, so a shipped build has no copy.
+[[bin]]
+name = "fake-claude"
+path = "src/bin/fake-claude.rs"
+required-features = ["test-fakes"]
+# The library `fake_claude` is documented; the binary would write the same output file.
+doc = false
+
 [features]
 test-fakes = [
     "nika-host/test-fakes",
     "nika-platform/test-fakes",
     "dep:serde",
+    "dep:fake-claude",
 ]
 
 [dependencies]
+fake-claude = { workspace = true, optional = true }
 nika-host.workspace = true
 nika-kernel.workspace = true
 nika-platform.workspace = true
@@ -29,6 +39,10 @@ serde_json.workspace = true
 nika-platform = { workspace = true, features = ["test-fakes"] }
 
 [[test]]
+name = "agent_spawn"
+required-features = ["test-fakes"]
+
+[[test]]
 name = "app_check"
 required-features = ["test-fakes"]
 
@@ -37,11 +51,23 @@ name = "cli"
 required-features = ["test-fakes"]
 
 [[test]]
+name = "hook"
+required-features = ["test-fakes"]
+
+[[test]]
 name = "host"
 required-features = ["test-fakes"]
 
 [[test]]
 name = "limits"
+required-features = ["test-fakes"]
+
+[[test]]
+name = "spawn"
+required-features = ["test-fakes"]
+
+[[test]]
+name = "demo"
 required-features = ["test-fakes"]
 
 [lints]

@@ -5,23 +5,18 @@
 //! It fails closed. Whatever is not proven is `forbidden`, and a token never establishes identity
 //! alone: it has to belong to the agent the process tree maps to.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use nika_kernel::error::ErrorCode;
 use nika_kernel::ids::{AgentId, AgentName, ProjectKey};
 use nika_kernel::proc::ProcStart;
 use nika_kernel::proto::ClientKind;
 
+pub(crate) use crate::shared::caller::{AcceptedView, ChainResult, PeerFacts};
 use crate::shared::caller::{AgentRole, Caller};
 
-/// The most parents [`walk_chain`] reads before it gives up.
-#[cfg_attr(
-    all(windows, not(test)),
-    allow(
-        dead_code,
-        reason = "only `walk_chain` reads it, which Windows does not call"
-    )
-)]
+/// The most parents [`walk_chain`] reads before it gives up. Unix and the tests only, like the walk.
+#[cfg(any(unix, test))]
 pub(crate) const MAX_CHAIN_STEPS: usize = 64;
 
 /// The process an agent runs in. A process below it belongs to the agent.
@@ -35,45 +30,25 @@ pub(crate) struct AgentRoot {
     pub(crate) start: ProcStart,
 }
 
-/// Where the walk up a process tree ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ChainResult {
-    /// It reached the top of the tree (pid 1 or 0) without meeting an agent.
-    Root,
-    /// It met the process of this agent.
-    Agent(AgentId),
-    /// It could not tell: a process could not be read, an id was reused during the walk, or the
-    /// tree is too deep or loops.
-    Unresolved,
-}
-
-/// What the host read about the process on the other end of a connection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PeerFacts {
-    /// The process id of the client.
+/// The host's own process. A process of the host's tree that no agent holds is not the user's, so
+/// a walk that reaches the host before it meets an agent is [`ChainResult::Unresolved`]. Windows
+/// has no walk (it asks the host's job), so this is there on Unix and in the tests only.
+#[cfg(any(unix, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HostProcess {
+    /// The id of the host's process.
     pub(crate) pid: u32,
-    /// Whether the process was there when the host looked.
-    pub(crate) alive: bool,
-    /// When the process started, if that could be read.
+    /// When it started; `None` when that could not be read. The id then names the host alone, which
+    /// refuses more chains and never fewer.
     pub(crate) start: Option<ProcStart>,
-    /// When the host accepted the connection, on the same clock as `start`.
-    pub(crate) accepted_at: ProcStart,
-    /// Where the walk up its process tree ended.
-    pub(crate) chain: ChainResult,
-    /// Whether a claude that nika does not own is in that tree or on its terminal. Every E1
-    /// adapter says `false`; E6 tells.
-    pub(crate) outside_claude: bool,
-    /// The program the process runs, if that could be read.
-    pub(crate) exe: Option<PathBuf>,
 }
 
-/// What the host knows of a client when it has just accepted its connection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AcceptedView {
-    /// The process id of the client.
-    pub(crate) pid: u32,
-    /// When the connection was accepted, on the clock of the process start times.
-    pub(crate) at: ProcStart,
+#[cfg(any(unix, test))]
+impl HostProcess {
+    /// Whether the process `pid`, which started at `start`, is the host.
+    fn is(&self, pid: u32, start: ProcStart) -> bool {
+        self.pid == pid && self.start.is_none_or(|known| known == start)
+    }
 }
 
 /// The port that reads the facts of a client's process.
@@ -83,7 +58,7 @@ pub(crate) trait PeerIdentity: Send + Sync {
     fn facts(&self, accepted: &AcceptedView, roots: &[AgentRoot]) -> PeerFacts;
 }
 
-/// What the rule needs to know of the agents the host started. E1.4's table implements it.
+/// What the rule needs to know of the agents the host started. The agent table implements it.
 pub(crate) trait AgentLookup: Send + Sync {
     /// The agent `token` belongs to, compared in constant time. A token that was revoked, as when
     /// its agent ended, belongs to none.
@@ -92,11 +67,16 @@ pub(crate) trait AgentLookup: Send + Sync {
     /// The role of an agent; `None` when the table does not know the agent.
     fn role(&self, id: AgentId) -> Option<AgentRole>;
 
+    /// Whether the agent still runs. An agent that has ended, or that the table does not know,
+    /// does not.
+    fn is_live(&self, id: &AgentId) -> bool;
+
     /// The project and the name of an agent; `None` when the table does not know the agent.
     fn label(&self, id: AgentId) -> Option<(ProjectKey, AgentName)>;
 }
 
-/// The table of a host that starts no agent, which knows none: E1.4 puts its agent table here.
+/// The table of a host that starts no agent, which knows none. `serve` and the tests use it; the
+/// host that runs agents gives its own table.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NoAgents;
 
@@ -107,6 +87,10 @@ impl AgentLookup for NoAgents {
 
     fn role(&self, _: AgentId) -> Option<AgentRole> {
         None
+    }
+
+    fn is_live(&self, _: &AgentId) -> bool {
+        false
     }
 
     fn label(&self, _: AgentId) -> Option<(ProjectKey, AgentName)> {
@@ -141,18 +125,19 @@ impl IdentityError {
 /// [`MAX_CHAIN_STEPS`] steps, so a tree that loops or is deeper than that is
 /// [`ChainResult::Unresolved`], as is one with a process that cannot be read.
 /// A parent that started later than its child is a reused id (`Unresolved`); equal starts walk on.
-#[cfg_attr(
-    all(windows, not(test)),
-    allow(
-        dead_code,
-        reason = "Windows asks the agents' jobs, not the process tree; only the tests walk one there"
-    )
-)]
+///
+/// With the `host` given, a walk that reaches the host's process (its id and its start) without
+/// meeting an agent first is [`ChainResult::Unresolved`] too: an agent's root is below the host, so
+/// it is met first, and a process of the host's tree that is in no agent is not the user's.
+///
+/// Unix and the tests only: Windows asks the agents' jobs and the host's job, not the tree.
+#[cfg(any(unix, test))]
 pub(crate) fn walk_chain(
     pid: u32,
     start: ProcStart,
     parent_of: &dyn Fn(u32) -> Result<(u32, ProcStart), ()>,
     roots: &[AgentRoot],
+    host: Option<&HostProcess>,
 ) -> ChainResult {
     let (mut pid, mut start) = (pid, start);
     let mut steps = 0;
@@ -162,6 +147,9 @@ pub(crate) fn walk_chain(
         }
         if let Some(root) = roots.iter().find(|r| r.pid == pid && r.start == start) {
             return ChainResult::Agent(root.id.clone());
+        }
+        if host.is_some_and(|host| host.is(pid, start)) {
+            return ChainResult::Unresolved;
         }
         if steps == MAX_CHAIN_STEPS {
             return ChainResult::Unresolved;
@@ -184,11 +172,11 @@ pub(crate) fn walk_chain(
 /// the host, as a real path; `None` when none is installed, and then no client is the verified app.
 /// The checks run in this order:
 ///
-/// 1. A remote client is refused, before any fact is read.
+/// 1. A remote client is refused, before any fact is looked at.
 /// 2. The process id must not be 0 or 1: no client is the kernel or init. The process must be
 ///    alive, have started no later than the connection was accepted, and have a resolved tree.
-/// 3. In an agent's tree it is that agent, or its hook for a `hook` client. A token must be that
-///    agent's.
+/// 3. In an agent's tree it is that agent, or its hook for a `hook` client, and only while the
+///    agent still runs. A token must be that agent's.
 /// 4. Outside every agent's tree a token is refused. An outside claude is
 ///    [`Caller::OutsideAgent`], a hook is refused, and a `cli` or `app` client is the user. The
 ///    app is verified only when its program is `app_exe`.
@@ -215,6 +203,10 @@ pub(crate) fn resolve_caller(
     match &facts.chain {
         ChainResult::Unresolved => Err(IdentityError::Forbidden),
         ChainResult::Agent(id) => {
+            // The connection may have waited since its accept: its agent may have ended since.
+            if !agents.is_live(id) {
+                return Err(IdentityError::Forbidden);
+            }
             if agent_token.is_some_and(|token| agents.by_token(token).as_ref() != Some(id)) {
                 return Err(IdentityError::Forbidden);
             }
@@ -246,6 +238,7 @@ pub(crate) fn resolve_caller(
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::path::PathBuf;
 
     use super::*;
 
@@ -288,6 +281,11 @@ mod tests {
         fn role(&self, id: AgentId) -> Option<AgentRole> {
             let found = self.roles.iter().find(|(known, _)| *known == id);
             found.map(|(_, role)| *role)
+        }
+
+        // Every agent the table knows runs; the end of one is tested on the real table.
+        fn is_live(&self, id: &AgentId) -> bool {
+            self.roles.iter().any(|(known, _)| known == id)
         }
 
         // The rule does not read the label: the identity stage does.
@@ -672,12 +670,12 @@ mod tests {
         let parents = tree(&[(900, 800, 8), (800, 700, 5), (700, 1, 0)]);
         let roots = [agent_root(a(), 700, 5)];
         assert_eq!(
-            walk_chain(900, ProcStart(9), &parents, &roots),
+            walk_chain(900, ProcStart(9), &parents, &roots, None),
             ChainResult::Agent(a())
         );
         // The agent's own process is the agent.
         assert_eq!(
-            walk_chain(700, ProcStart(5), &parents, &roots),
+            walk_chain(700, ProcStart(5), &parents, &roots, None),
             ChainResult::Agent(a())
         );
     }
@@ -687,7 +685,7 @@ mod tests {
         let parents = tree(&[(900, 800, 8), (800, 700, 5), (700, 1, 0)]);
         let roots = [agent_root(a(), 700, 5), agent_root(b(), 800, 8)];
         assert_eq!(
-            walk_chain(900, ProcStart(9), &parents, &roots),
+            walk_chain(900, ProcStart(9), &parents, &roots, None),
             ChainResult::Agent(b())
         );
     }
@@ -697,18 +695,18 @@ mod tests {
         let parents = tree(&[(900, 800, 8), (800, 700, 6), (700, 1, 0)]);
         let roots = [agent_root(a(), 700, 5)];
         assert_eq!(
-            walk_chain(900, ProcStart(9), &parents, &roots),
+            walk_chain(900, ProcStart(9), &parents, &roots, None),
             ChainResult::Root
         );
         // The client's own start counts too.
         assert_eq!(
-            walk_chain(700, ProcStart(6), &parents, &roots),
+            walk_chain(700, ProcStart(6), &parents, &roots, None),
             ChainResult::Root
         );
         // Nor does the start alone make a process the agent's.
         let elsewhere = [agent_root(a(), 750, 6)];
         assert_eq!(
-            walk_chain(900, ProcStart(9), &parents, &elsewhere),
+            walk_chain(900, ProcStart(9), &parents, &elsewhere, None),
             ChainResult::Root
         );
     }
@@ -727,19 +725,19 @@ mod tests {
         };
         // 65 processes above pid 1: one step too many.
         assert_eq!(
-            walk_chain(66, ProcStart(1), &line, &[]),
+            walk_chain(66, ProcStart(1), &line, &[], None),
             ChainResult::Unresolved
         );
         assert_eq!(reads.replace(0), MAX_CHAIN_STEPS);
         assert_eq!(
-            walk_chain(1000, ProcStart(1), &endless, &[]),
+            walk_chain(1000, ProcStart(1), &endless, &[], None),
             ChainResult::Unresolved
         );
         assert_eq!(reads.get(), MAX_CHAIN_STEPS);
         // 900 -> 800 -> 900, all started in one tick, so only the limit ends the loop.
         let loop_of_two = tree(&[(900, 800, 9), (800, 900, 9)]);
         assert_eq!(
-            walk_chain(900, ProcStart(9), &loop_of_two, &[]),
+            walk_chain(900, ProcStart(9), &loop_of_two, &[], None),
             ChainResult::Unresolved
         );
     }
@@ -749,19 +747,19 @@ mod tests {
         // 900 started at 10, its parent 800 at 11: the parent's id was reused during the walk.
         let parents = tree(&[(900, 800, 11), (800, 1, 0)]);
         assert_eq!(
-            walk_chain(900, ProcStart(10), &parents, &[]),
+            walk_chain(900, ProcStart(10), &parents, &[], None),
             ChainResult::Unresolved
         );
         // Not even when the younger process is an agent's.
         let roots = [agent_root(a(), 800, 11)];
         assert_eq!(
-            walk_chain(900, ProcStart(10), &parents, &roots),
+            walk_chain(900, ProcStart(10), &parents, &roots, None),
             ChainResult::Unresolved
         );
         // A later step: 700 is younger than 800, though older than the client.
         let later = tree(&[(900, 800, 8), (800, 700, 9), (700, 1, 0)]);
         assert_eq!(
-            walk_chain(900, ProcStart(10), &later, &[]),
+            walk_chain(900, ProcStart(10), &later, &[], None),
             ChainResult::Unresolved
         );
     }
@@ -771,7 +769,7 @@ mod tests {
         let parents = tree(&[(900, 800, 10), (800, 700, 10), (700, 1, 0)]);
         let roots = [agent_root(a(), 700, 10)];
         assert_eq!(
-            walk_chain(900, ProcStart(10), &parents, &roots),
+            walk_chain(900, ProcStart(10), &parents, &roots, None),
             ChainResult::Agent(a())
         );
     }
@@ -779,11 +777,14 @@ mod tests {
     #[test]
     fn pos_walk_resolves_a_chain_of_exactly_64_steps() {
         let line = |pid: u32| -> Result<(u32, ProcStart), ()> { Ok((pid - 1, ProcStart(1))) };
-        assert_eq!(walk_chain(65, ProcStart(1), &line, &[]), ChainResult::Root);
+        assert_eq!(
+            walk_chain(65, ProcStart(1), &line, &[], None),
+            ChainResult::Root
+        );
         // An agent that the last step reaches is still found.
         let roots = [agent_root(a(), 2, 1)];
         assert_eq!(
-            walk_chain(66, ProcStart(1), &line, &roots),
+            walk_chain(66, ProcStart(1), &line, &roots, None),
             ChainResult::Agent(a())
         );
     }
@@ -794,7 +795,7 @@ mod tests {
         let parents = tree(&[(900, 800, 8)]);
         for pid in [900, 700] {
             assert_eq!(
-                walk_chain(pid, ProcStart(9), &parents, &[]),
+                walk_chain(pid, ProcStart(9), &parents, &[], None),
                 ChainResult::Unresolved,
                 "{pid}"
             );
@@ -812,16 +813,92 @@ mod tests {
                 }
             };
             assert_eq!(
-                walk_chain(900, ProcStart(9), &parents, &[]),
+                walk_chain(900, ProcStart(9), &parents, &[], None),
                 ChainResult::Root,
                 "{top}"
             );
             // The walk never asks for the parent of pid 1 or 0.
             assert_eq!(
-                walk_chain(top, ProcStart(0), &parents, &[]),
+                walk_chain(top, ProcStart(0), &parents, &[], None),
                 ChainResult::Root,
                 "{top}"
             );
         }
+    }
+
+    /// The host: process 500, started at 4.
+    fn host() -> HostProcess {
+        HostProcess {
+            pid: 500,
+            start: Some(ProcStart(4)),
+        }
+    }
+
+    #[test]
+    fn neg_chain_through_the_host_without_an_agent_is_unresolved() {
+        // 900 -> 800 -> 500 (the host) -> 1: a process of the host's own tree that no agent holds.
+        let parents = tree(&[(900, 800, 8), (800, 500, 4), (500, 1, 0)]);
+        assert_eq!(
+            walk_chain(900, ProcStart(9), &parents, &[], Some(&host())),
+            ChainResult::Unresolved
+        );
+        // A client that is the host's own process is in its tree too.
+        assert_eq!(
+            walk_chain(500, ProcStart(4), &parents, &[], Some(&host())),
+            ChainResult::Unresolved
+        );
+        // A root of an agent that is not on the way changes nothing.
+        let elsewhere = [agent_root(a(), 700, 5)];
+        assert_eq!(
+            walk_chain(900, ProcStart(9), &parents, &elsewhere, Some(&host())),
+            ChainResult::Unresolved
+        );
+    }
+
+    #[test]
+    fn pos_an_agent_below_the_host_is_found_before_the_host() {
+        // 900 -> 800 (agent A) -> 500 (the host): the agent is met first.
+        let parents = tree(&[(900, 800, 8), (800, 500, 4), (500, 1, 0)]);
+        let roots = [agent_root(a(), 800, 8)];
+        assert_eq!(
+            walk_chain(900, ProcStart(9), &parents, &roots, Some(&host())),
+            ChainResult::Agent(a())
+        );
+    }
+
+    #[test]
+    fn pos_a_chain_that_does_not_meet_the_host_is_root_with_or_without_one() {
+        // 900 -> 800 -> 1: nothing of the host's tree.
+        let parents = tree(&[(900, 800, 8), (800, 1, 0)]);
+        for host in [Some(host()), None] {
+            assert_eq!(
+                walk_chain(900, ProcStart(9), &parents, &[], host.as_ref()),
+                ChainResult::Root
+            );
+        }
+    }
+
+    #[test]
+    fn neg_the_host_is_named_by_its_id_and_its_start_together() {
+        // A process with the host's id and another start is not the host: the id was reused.
+        let parents = tree(&[(900, 800, 8), (800, 500, 3), (500, 1, 0)]);
+        assert_eq!(
+            walk_chain(900, ProcStart(9), &parents, &[], Some(&host())),
+            ChainResult::Root
+        );
+    }
+
+    #[test]
+    fn neg_a_host_whose_start_is_unknown_is_named_by_its_id_alone() {
+        // The start of the host could not be read: refusing more is the only safe way to be wrong.
+        let unknown = HostProcess {
+            pid: 500,
+            start: None,
+        };
+        let parents = tree(&[(900, 800, 8), (800, 500, 3), (500, 1, 0)]);
+        assert_eq!(
+            walk_chain(900, ProcStart(9), &parents, &[], Some(&unknown)),
+            ChainResult::Unresolved
+        );
     }
 }

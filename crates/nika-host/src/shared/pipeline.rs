@@ -5,39 +5,37 @@
 //! answer, and no later stage and no handler runs. The frame size is checked before the pipeline,
 //! by `read_frame`.
 
+use std::cell::Cell;
+
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::ids::{AgentName, ProjectKey};
 use nika_kernel::ops::OpName;
-use nika_kernel::proc::ProcStart;
 use nika_kernel::proto::{Answer, Request};
-#[cfg(windows)]
-use nika_platform::procinfo::ProcessHandle;
+use nika_platform::procinfo::PinnedPeer;
+use serde_json::Value;
 
-use crate::shared::caller::Caller;
+use crate::shared::caller::{Caller, PeerFacts};
 use crate::shared::limiter::CallerKey;
 use crate::shared::optable::OpTable;
 
 /// What the pipeline knows about the connection a request came in on.
 pub(crate) struct ConnInfo {
-    /// The process id of the client.
-    pub(crate) peer_pid: u32,
-    /// When the connection was accepted, on the clock of the process start times.
-    pub(crate) at: ProcStart,
-    /// The client's process, held open for as long as the connection is: while it is, Windows
-    /// gives the client's id to no other process. Nothing reads it.
-    #[cfg(windows)]
-    pub(crate) _process: ProcessHandle,
+    /// What the host read about the client's process at the accept. `hello` decides who the
+    /// connection is with these, and nothing is read again.
+    pub(crate) facts: PeerFacts,
+    /// The client's process, pinned at the accept and held for as long as the connection is
+    /// (while it is, Windows gives the client's id to no other process). `None` only in a test.
+    pub(crate) _pin: Option<PinnedPeer>,
 }
 
 #[cfg(test)]
 impl ConnInfo {
-    /// A connection of the test's own process, accepted now.
+    /// A connection of the test's own process, accepted now, with nothing read of it.
     pub(crate) fn test() -> Self {
+        let at = nika_platform::procinfo::clock_now();
         Self {
-            peer_pid: std::process::id(),
-            at: nika_platform::procinfo::clock_now(),
-            #[cfg(windows)]
-            _process: ProcessHandle::open(std::process::id()).unwrap(),
+            facts: PeerFacts::unread(std::process::id(), at),
+            _pin: None,
         }
     }
 }
@@ -65,6 +63,27 @@ pub(crate) struct RequestCtx {
     pub(crate) req: Option<Request>,
     /// The op of the request, once `decode` has found it among the ops the host serves.
     pub(crate) op: Option<OpName>,
+    /// Set by a handler that answers later: its returned value is then not sent.
+    pub(crate) deferred: Cell<Option<Deferred>>,
+}
+
+/// Writes the one answer of a deferred request on its connection, and then ends the connection.
+pub(crate) type AnswerWriter = Box<dyn FnOnce(Result<Value, ErrorBody>) + Send>;
+
+/// A request whose answer comes later. The connection leaves its thread and gives back its slots,
+/// and whoever holds the [`AnswerWriter`] it is handed writes the answer.
+pub(crate) struct Deferred(Box<dyn FnOnce(AnswerWriter) + Send>);
+
+impl Deferred {
+    /// `take` gets the writer once the connection has left its thread.
+    pub(crate) fn new(take: impl FnOnce(AnswerWriter) + Send + 'static) -> Self {
+        Self(Box::new(take))
+    }
+
+    /// Gives the connection's `write` to the one that answers.
+    pub(crate) fn hand_over(self, write: AnswerWriter) {
+        (self.0)(write);
+    }
 }
 
 impl RequestCtx {
@@ -79,6 +98,7 @@ impl RequestCtx {
             id: 0,
             req: None,
             op: None,
+            deferred: Cell::new(None),
         }
     }
 
@@ -88,6 +108,7 @@ impl RequestCtx {
         self.id = 0;
         self.req = None;
         self.op = None;
+        self.deferred.set(None);
     }
 }
 

@@ -27,6 +27,7 @@ use serde_json::{Value, from_slice, json, to_vec};
 use super::tests::{log_events, temp_paths};
 use super::*;
 use crate::features::sessions::{AgentLookup, AgentRole, ChainResult, FakePeerIdentity, PeerFacts};
+use crate::shared::caller::AcceptedView;
 use crate::shared::clock::{Clock, FakeClock};
 
 /// How long a client waits for the host before a test fails instead of hanging.
@@ -45,6 +46,10 @@ impl AgentLookup for Agents {
 
     fn role(&self, _: AgentId) -> Option<AgentRole> {
         Some(AgentRole::Agent)
+    }
+
+    fn is_live(&self, _: &AgentId) -> bool {
+        true
     }
 
     fn label(&self, _: AgentId) -> Option<(ProjectKey, AgentName)> {
@@ -90,7 +95,7 @@ struct Host {
 }
 
 impl Host {
-    /// A host that reads the client of each `hello` as the next of `facts`.
+    /// A host that reads the client of each accept as the next of `facts`.
     fn start(facts: Vec<PeerFacts>, limits: ServerLimits) -> Self {
         Self::clocked(facts, limits, Arc::new(SystemClock))
     }
@@ -130,7 +135,7 @@ impl Host {
         let identity = Identity::new(
             Arc::new(FakePeerIdentity::sequence(facts)),
             Arc::new(Agents),
-            Box::new(Vec::new),
+            Arc::new(Vec::new),
             Some(PathBuf::from(APP)),
         );
         let app_peer = Arc::new(AtomicBool::new(false));
@@ -225,7 +230,8 @@ fn no_slot(running: u32, max: u32) -> Answer {
 fn pos_s7_the_app_gets_in_while_32_agent_connections_are_tried() {
     // Sixteen agents try two connections each: the first fifteen get theirs.
     let mut peers: Vec<PeerFacts> = (1..=15).flat_map(|n| [agent(n), agent(n)]).collect();
-    peers.push(app());
+    // The two that get no slot are read at their accept too.
+    peers.extend([user(), user(), app()]);
     let host = Host::start(peers, ServerLimits::default());
     let mut served = Vec::new();
     for n in 0..32 {
@@ -249,7 +255,8 @@ fn pos_s7_the_app_gets_in_while_32_agent_connections_are_tried() {
 
 #[test]
 fn pos_s7_the_app_gets_in_while_two_refusals_are_pending() {
-    let mut peers = vec![user(); 30];
+    // The 30 that are served and the two that are refused are each read at their accept.
+    let mut peers = vec![user(); 32];
     peers.push(app());
     // The clients that get no slot are still waiting when the app comes, however slow the machine.
     let limits = ServerLimits {
@@ -314,6 +321,143 @@ fn pos_an_agent_may_connect_again_once_one_of_its_connections_closed() {
         );
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Six threads, two of them the app's: four ordinary slots. Nothing is closed for being quiet or
+/// slow while a test looks.
+fn four_ordinary_slots() -> ServerLimits {
+    ServerLimits {
+        max_threads: 6,
+        idle_close: Duration::from_secs(600),
+        refusal_wait: Duration::from_secs(600),
+        ..ServerLimits::default()
+    }
+}
+
+#[test]
+fn neg_an_agent_that_never_says_hello_holds_at_most_2_slots() {
+    let mut peers = vec![agent(1); 40];
+    peers.push(user());
+    let host = Host::start(peers, four_ordinary_slots());
+    // One agent process opens 40 connections and sends nothing on them.
+    let mut silent: Vec<Client> = (0..40).map(|_| host.connect()).collect();
+
+    // The user's CLI still gets in: the agent holds its two, and one thread that refuses it.
+    let mut cli = host.welcomed("cli");
+    assert!(is_ok(&cli.send(OpName::Status, json!({}))));
+
+    // Everything after the third was closed unread.
+    for (n, client) in silent.iter_mut().enumerate().skip(3) {
+        assert!(client.closed(), "{n}");
+    }
+    assert_eq!(silent[2].hello("cli"), no_slot(2, 2));
+    assert!(silent[2].closed());
+    for client in &mut silent[..2] {
+        assert!(is_ok(&client.hello("cli")));
+    }
+}
+
+#[test]
+fn pos_a_peer_outside_every_agent_tree_counts_against_the_ordinary_slots() {
+    let host = Host::start(vec![user(); 5], four_ordinary_slots());
+
+    // More than an agent may have, and as many as there are ordinary slots.
+    let mut silent: Vec<Client> = (0..4).map(|_| host.connect()).collect();
+    let mut over = host.connect();
+
+    assert_eq!(over.hello("cli"), no_slot(4, 4));
+    for client in &mut silent {
+        assert!(is_ok(&client.hello("cli")));
+    }
+}
+
+#[test]
+fn neg_an_agents_connection_never_takes_one_of_the_apps_slots() {
+    let limits = ServerLimits {
+        max_threads: 3,
+        ..four_ordinary_slots()
+    };
+    let host = Host::start(vec![agent(1), agent(2)], limits);
+    // The agent runs the app's program.
+    host.app_peer.store(true, Ordering::SeqCst);
+
+    let mut first = host.welcomed("cli");
+    let mut second = host.connect();
+
+    assert_eq!(second.hello("cli"), no_slot(1, 1));
+    assert!(is_ok(&first.send(OpName::Status, json!({}))));
+}
+
+/// A process whose tree could not be read.
+fn unresolved() -> PeerFacts {
+    facts(ChainResult::Unresolved, None)
+}
+
+#[test]
+fn neg_connections_with_an_unresolved_tree_share_one_count_of_2() {
+    let mut peers = vec![unresolved(); 40];
+    peers.push(user());
+    let host = Host::start(peers, four_ordinary_slots());
+    let mut silent: Vec<Client> = (0..40).map(|_| host.connect()).collect();
+    // All 40 are accepted once the next client has its answer.
+    let _cli = host.welcomed("cli");
+
+    // Everything after the third was closed unread, and the third is told why.
+    for (n, client) in silent.iter_mut().enumerate().skip(3) {
+        assert!(client.closed(), "{n}");
+    }
+    assert_eq!(silent[2].hello("cli"), no_slot(2, 2));
+    assert!(silent[2].closed());
+    for client in &mut silent[..2] {
+        let answer = client.hello("cli");
+        assert!(matches!(answer, Answer::Err { err, .. } if err.code == ErrorCode::Forbidden));
+        assert!(client.closed());
+    }
+}
+
+#[test]
+fn pos_a_user_gets_in_while_unresolved_connections_are_held() {
+    let mut peers = vec![unresolved(); 40];
+    peers.push(user());
+    let host = Host::start(peers, four_ordinary_slots());
+    let _silent: Vec<Client> = (0..40).map(|_| host.connect()).collect();
+
+    let mut cli = host.welcomed("cli");
+
+    assert!(is_ok(&cli.send(OpName::Status, json!({}))));
+}
+
+#[test]
+fn neg_a_connection_with_an_unresolved_tree_never_takes_one_of_the_apps_slots() {
+    let limits = ServerLimits {
+        max_threads: 3,
+        ..four_ordinary_slots()
+    };
+    let host = Host::start(vec![unresolved(), unresolved()], limits);
+    // The client runs the app's program.
+    host.app_peer.store(true, Ordering::SeqCst);
+
+    let _first = host.connect();
+    let mut second = host.connect();
+
+    assert_eq!(second.hello("cli"), no_slot(1, 1));
+}
+
+#[test]
+fn neg_an_agent_at_a_full_host_has_one_refusing_thread() {
+    let mut peers = vec![user(); 4];
+    peers.extend([agent(1), agent(1), agent(1), user()]);
+    let host = Host::start(peers, four_ordinary_slots());
+    let _served: Vec<Client> = (0..4).map(|_| host.welcomed("cli")).collect();
+    let mut agents: Vec<Client> = (0..3).map(|_| host.connect()).collect();
+
+    // Another client is still told why it gets no slot: the agent holds one of the two threads
+    // that are left.
+    assert_eq!(host.connect().hello("cli"), no_slot(4, 4));
+
+    assert!(agents[1].closed());
+    assert!(agents[2].closed());
+    assert_eq!(agents[0].hello("cli"), no_slot(4, 4));
 }
 
 #[test]
@@ -504,6 +648,40 @@ fn pos_a_hello_that_is_forbidden_names_no_caller() {
             caller: "none"
         }]
     );
+}
+
+/// The app check over what the OS says of a client a real listener accepted: this process.
+#[test]
+fn pos_the_client_of_a_real_accept_that_runs_the_app_is_an_app_peer() {
+    #[cfg(unix)]
+    let tmp = TempDir::new().unwrap();
+    #[cfg(unix)]
+    let endpoint = {
+        let run = tmp.path().join("run");
+        ensure_private_dir(&run, &current_owner().unwrap()).unwrap();
+        Endpoint::Unix(run.join("host.sock"))
+    };
+    #[cfg(windows)]
+    let endpoint = Endpoint::Pipe(format!(
+        r"\\.\pipe\nika-test-{:016x}",
+        u64::from_be_bytes(random_bytes::<8>().unwrap())
+    ));
+    let listener = Listener::bind(&endpoint).unwrap();
+    let _client = Conn::connect(&endpoint).unwrap();
+    let accepted = listener.accept().unwrap();
+    let view = AcceptedView {
+        pid: accepted.peer.pid,
+        at: accepted.at,
+        start: accepted.pin.start(),
+        exe: accepted.pin.verified_program(accepted.at),
+    };
+
+    // No host job: the test process is in the host's job when another test of this binary made it.
+    let read = OsPeerIdentity::default().facts(&view, &[]);
+
+    let app = nika_platform::procinfo::own_exe_realpath().unwrap();
+    assert!(app_peers(Some(app))(&read), "{read:?}");
+    assert!(!app_peers(Some(PathBuf::from(APP)))(&read));
 }
 
 #[test]
