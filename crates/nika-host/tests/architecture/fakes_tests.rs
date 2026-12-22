@@ -1,5 +1,6 @@
 //! The rule `test-fakes-only`: the text of `nika _host`'s test hook is named only below a module
-//! that a release build does not compile.
+//! that a release build does not compile, and a module named `fakes` is declared only behind the
+//! same gate, so the adapters of a test build never reach a release build.
 
 use crate::{check, rules_hit, spot, spots};
 
@@ -53,6 +54,69 @@ fn neg_a_comment_names_the_test_config_too() {
             spot(STATUS, 3, "test-fakes-only")
         ]
     );
+}
+
+#[test]
+fn neg_a_fakes_module_declared_without_the_gate() {
+    for declared in [
+        "mod fakes;\n",
+        "pub(crate) mod fakes;\n",
+        "pub mod fakes;\n",
+        "#[cfg(feature = \"other\")]\npub(crate) mod fakes;\n",
+        "#[cfg(not(feature = \"test-fakes\"))]\nmod fakes;\n",
+        "#[cfg(test)]\npub(crate) mod fakes;\n",
+        "#[cfg(feature = \"test-fakes\")]\nmod status;\nmod fakes;\n",
+    ] {
+        let v = check(&[(COMMANDS, declared)]).unwrap();
+        assert_eq!(rules_hit(&v), ["test-fakes-only"], "{declared}");
+    }
+}
+
+#[test]
+fn neg_an_ungated_fakes_module_is_named_by_its_line() {
+    let declared =
+        "//! Commands.\nmod status;\n#[cfg(feature = \"other\")]\npub(crate) mod fakes;\n";
+    let v = check(&[(COMMANDS, declared)]).unwrap();
+    assert_eq!(spots(&v), [spot(COMMANDS, 4, "test-fakes-only")]);
+}
+
+#[test]
+fn neg_each_ungated_fakes_declaration_is_named_even_when_another_is_gated() {
+    let gated = "#[cfg(feature = \"test-fakes\")]\nmod fakes;\n";
+    let ungated = "mod fakes;\n";
+    let v = check(&[
+        (COMMANDS, gated),
+        ("crates/nika-cli/src/other/mod.rs", ungated),
+    ])
+    .unwrap();
+    assert_eq!(
+        spots(&v),
+        [spot(
+            "crates/nika-cli/src/other/mod.rs",
+            1,
+            "test-fakes-only"
+        )]
+    );
+}
+
+#[test]
+fn pos_a_fakes_module_declared_behind_the_gate() {
+    for declared in [
+        "#[cfg(feature = \"test-fakes\")]\nmod fakes;\n",
+        "#[cfg(feature = \"test-fakes\")]\npub(crate) mod fakes;\n",
+        "#[cfg(feature = \"test-fakes\")] pub(crate) mod fakes;\n",
+        "#[cfg(feature = \"test-fakes\")]\n#[allow(dead_code, reason = \"x\")]\npub mod fakes;\n",
+    ] {
+        let v = check(&[(COMMANDS, declared)]).unwrap();
+        assert!(v.is_empty(), "{declared}: {v:#?}");
+    }
+}
+
+#[test]
+fn pos_modules_with_other_names_are_not_the_fakes_rule() {
+    let declared = "mod fake;\nmod fakes_tests;\nmod host_fakes;\n#[cfg(test)]\nmod fakeset;\n";
+    let v = check(&[(COMMANDS, declared)]).unwrap();
+    assert!(v.is_empty(), "{v:#?}");
 }
 
 #[test]

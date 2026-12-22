@@ -60,6 +60,115 @@ fn neg_fake_claude_as_a_normal_or_build_dependency() {
     assert_eq!(rules_hit(&v), ["fake-claude-dev-only"; 2]);
 }
 
+/// Where `nika-cli`'s manifest lives in a synthetic workspace.
+const CLI_MANIFEST: &str = "crates/nika-cli/Cargo.toml";
+
+/// The manifest of `nika-cli` as it is meant to carry `fake-claude`: one optional line, turned on
+/// by `test-fakes` and by nothing else. The `dep:` entry is on line 6.
+const CLI_WITH_FAKE_CLAUDE: &str = "[dependencies]\n\
+    fake-claude = { workspace = true, optional = true }\n\
+    [features]\n\
+    test-fakes = [\n  \"nika-host/test-fakes\",\n  \"dep:fake-claude\",\n]\n";
+
+/// The violations of a synthetic workspace that holds the manifest `text` at `file` and nothing
+/// else.
+fn check_one(file: &str, text: &str) -> io::Result<Vec<Violation>> {
+    let dir = TempDir::new()?;
+    write(dir.path(), file, text)?;
+    Ok(check_manifests(dir.path()))
+}
+
+#[test]
+fn pos_fake_claude_optional_in_nika_cli_behind_test_fakes() {
+    let v = check_one(CLI_MANIFEST, CLI_WITH_FAKE_CLAUDE).unwrap();
+    assert!(v.is_empty(), "{v:#?}");
+    // A path instead of the workspace pin is the same dependency.
+    let by_path = CLI_WITH_FAKE_CLAUDE.replace("workspace = true", "path = \"../fake-claude\"");
+    let v = check_one(CLI_MANIFEST, &by_path).unwrap();
+    assert!(v.is_empty(), "{v:#?}");
+}
+
+#[test]
+fn neg_fake_claude_optional_but_turned_on_by_default() {
+    let rule = "fake-claude-dev-only";
+    // The `default` line (8) breaks the rule, not the dependency's own line.
+    let direct = format!("{CLI_WITH_FAKE_CLAUDE}default = [\"dep:fake-claude\"]\n");
+    let v = check_one(CLI_MANIFEST, &direct).unwrap();
+    assert_eq!(spots(&v), [spot(CLI_MANIFEST, 8, rule)]);
+    // Through another feature, the list that holds `dep:` is the one reported.
+    let through =
+        format!("{CLI_WITH_FAKE_CLAUDE}default = [\"demo\"]\ndemo = [\"dep:fake-claude\"]\n");
+    let v = check_one(CLI_MANIFEST, &through).unwrap();
+    assert_eq!(spots(&v), [spot(CLI_MANIFEST, 9, rule)]);
+    // Through `test-fakes`, which is the rule that keeps it out of `default` already.
+    let forwarded = format!("{CLI_WITH_FAKE_CLAUDE}default = [\"test-fakes\"]\n");
+    let v = check_one(CLI_MANIFEST, &forwarded).unwrap();
+    assert_eq!(spots(&v), [spot(CLI_MANIFEST, 8, "test-fakes-not-default")]);
+}
+
+#[test]
+fn neg_fake_claude_optional_anywhere_but_nika_cli_dependencies() {
+    let rule = "fake-claude-dev-only";
+    let host = "crates/nika-host/Cargo.toml";
+    let optional = "fake-claude = { workspace = true, optional = true }";
+    let cases: [(&str, String, Vec<usize>); 7] = [
+        // Another crate with the very lines that nika-cli has: the line and the `dep:` entry.
+        (host, CLI_WITH_FAKE_CLAUDE.to_owned(), vec![2, 6]),
+        // A build dependency, or one for a target only.
+        (CLI_MANIFEST, format!("[build-dependencies]\n{optional}\n"), vec![2]),
+        (
+            CLI_MANIFEST,
+            format!("[target.'cfg(unix)'.dependencies]\n{optional}\n"),
+            vec![2],
+        ),
+        // Not optional: a shipped build has it.
+        (CLI_MANIFEST, "[dependencies]\nfake-claude.workspace = true\n".to_owned(), vec![2]),
+        // A table of its own and a renamed dependency are not the one line that is allowed.
+        (
+            CLI_MANIFEST,
+            "[dependencies.fake-claude]\nworkspace = true\noptional = true\n".to_owned(),
+            vec![1],
+        ),
+        (
+            CLI_MANIFEST,
+            "[dependencies]\nfake = { package = \"fake-claude\", workspace = true, optional = true }\n"
+                .to_owned(),
+            vec![2],
+        ),
+        // A feature that names it with no dependency of that form to turn on.
+        (CLI_MANIFEST, "[features]\ntest-fakes = [\"dep:fake-claude\"]\n".to_owned(), vec![2]),
+    ];
+    for (file, text, lines) in cases {
+        let v = check_one(file, &text).unwrap();
+        let want: Vec<_> = lines.iter().map(|&line| spot(file, line, rule)).collect();
+        assert_eq!(spots(&v), want, "{file}: {text}");
+    }
+}
+
+#[test]
+fn neg_fake_claude_optional_without_dep_prefix_has_an_implicit_feature() {
+    // With no `dep:` for it anywhere, cargo makes a feature `fake-claude` that `--features` could
+    // turn on, so the dependency line is the one reported.
+    let text = "[dependencies]\nfake-claude = { workspace = true, optional = true }\n\
+                [features]\ntest-fakes = [\"nika-host/test-fakes\"]\n";
+    let v = check_one(CLI_MANIFEST, text).unwrap();
+    assert_eq!(spots(&v), [spot(CLI_MANIFEST, 2, "fake-claude-dev-only")]);
+}
+
+#[test]
+fn neg_fake_claude_feature_forms_other_than_dep_in_test_fakes() {
+    for value in ["fake-claude", "fake-claude/x", "fake-claude?/x"] {
+        let text = CLI_WITH_FAKE_CLAUDE.replace("dep:fake-claude", value);
+        let v = check_one(CLI_MANIFEST, &text).unwrap();
+        // The entry itself, and the implicit feature that no `dep:` prevents.
+        assert!(v.iter().any(|x| x.line == 6), "{value}: {v:#?}");
+        assert!(
+            v.iter().all(|x| x.rule == "fake-claude-dev-only"),
+            "{value}: {v:#?}"
+        );
+    }
+}
+
 #[test]
 fn neg_every_form_of_a_fake_claude_dependency_outside_dev() {
     let forms = [

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use crate::features::sessions::domain::identity::{
-    AcceptedView, AgentRoot, ChainResult, PeerFacts, PeerIdentity,
+    AcceptedView, AgentRoot, PeerFacts, PeerIdentity,
 };
 
 /// Answers each question with the next of the facts it was given, whoever asks. When they are
@@ -39,15 +39,7 @@ impl PeerIdentity for FakePeerIdentity {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .pop_front();
-        next.unwrap_or(PeerFacts {
-            pid: accepted.pid,
-            alive: false,
-            start: None,
-            accepted_at: accepted.at,
-            chain: ChainResult::Unresolved,
-            outside_claude: false,
-            exe: None,
-        })
+        next.unwrap_or_else(|| PeerFacts::unread(accepted.pid, accepted.at))
     }
 }
 
@@ -76,6 +68,8 @@ mod tests {
         AcceptedView {
             pid,
             at: ProcStart(50),
+            start: None,
+            exe: None,
         }
     }
 

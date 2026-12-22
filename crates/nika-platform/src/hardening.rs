@@ -14,8 +14,14 @@ use std::io;
 // The Linux parser is a pure function of bytes, so it is built for the tests of every OS.
 #[cfg(any(target_os = "linux", test))]
 mod linux;
+// The descriptor of the DACL is also the one the start of the host gives `CreateProcessW`
+// (`process::windows`), and the tests of Windows ask it for thread ids (`testing::windows`).
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
+// What a DACL says is read from the bytes of its ACL by a pure function, which is built for the
+// tests of every OS and for Windows.
+#[cfg(any(windows, test))]
+mod dacl;
 
 /// What [`harden_host`] does to this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +30,10 @@ pub enum HardeningPolicy {
     None,
     /// Denies the user, on this process, the rights to use its memory (operate on it, read it,
     /// write it), to copy its handles, to start threads in it and to create a process from it as
-    /// its parent. Windows only.
+    /// its parent, to suspend it, and to rewrite its DACL or take its ownership; and, on each of
+    /// its threads, the rights to set its context, to suspend it and to rewrite its DACL or take
+    /// its ownership. The user keeps the rights to ask what the process is and to wait for it.
+    /// Windows only.
     WindowsDacl,
 }
 
@@ -80,13 +89,24 @@ fn os_error(error: &io::Error) -> HardeningError {
 /// Applies `policy` to this process. It is for the whole process and nothing in nika takes it
 /// back, so a test applies it to a process of its own.
 ///
-/// [`HardeningPolicy::WindowsDacl`] is a speed bump, not a boundary: the user owns the process and
-/// may rewrite its DACL again.
+/// [`HardeningPolicy::WindowsDacl`] is a speed bump, not a boundary. It sets the DACL that the
+/// start of the host (`spawn_detached`) gave the process and its first thread from the first
+/// instruction, on the process and on every thread that exists now, so a host that was started
+/// some other way gets it here, and one that was started by `spawn_detached` has the same DACL
+/// already: an object that has it is left as it is (the DACL takes `WRITE_DAC` from the user, so
+/// writing it again may be refused), which makes a second call `Ok` and changes nothing. It takes
+/// the owner's implicit right to rewrite the DACL away, so a program of the user
+/// can no longer undo it with its own rights; a privilege in the caller's token that skips the
+/// DACL (the debug privilege, which the tests remove from their prober) still can.
 ///
-/// Two ways in stay open, whatever the policy (E1.4 Task 11 records them in ADR 0023):
+/// Ways in stay open (ADR 0023 records them):
 ///
-/// - Windows: a handle opened before this call keeps its rights. `nika status` starts the host, so
-///   a program of the user can start it that way and open it first.
+/// - Windows: a handle opened before the DACL was set keeps its rights. The host that
+///   `spawn_detached` starts has the DACL before any program can open it, but a host started by
+///   another program has none until this call, and a program of the user can open it first. A
+///   thread made after this call takes the token's default DACL, which is not changed (the tests
+///   measure that upgrade and `testing` holds it, but it is not applied: it would reach every
+///   pipe and every other object the host makes).
 /// - Linux: Yama at 1 lets an ancestor attach. The processes that started the host, the ones that
 ///   ran `nika status` among them, are its ancestors until that command ends, and longer when one
 ///   of them is a child subreaper.

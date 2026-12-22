@@ -13,6 +13,7 @@ workspace = true
 test-fakes = ["nika-platform/test-fakes"]
 
 [dependencies]
+nika-claude.workspace = true
 nika-kernel.workspace = true
 nika-platform.workspace = true
 serde.workspace = true

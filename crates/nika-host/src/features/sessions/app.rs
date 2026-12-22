@@ -1,59 +1,290 @@
 //! Who a connection is, what it may ask and how often: the `identity`, `caps` and `rate` stages of
 //! the pipeline, and the table of agents.
 //!
-//! `identity` reads the client's process once, at `hello`, and fixes the connection's caller for as
-//! long as the connection lasts. `caps` applies the role table of `domain::caps` to every request,
-//! and `rate` counts it for the caller.
+//! `identity` reads the client's process once, when its connection is accepted, and at `hello`
+//! fixes the connection's caller from that reading for as long as the connection lasts. `caps`
+//! applies the role table of `domain::caps` to every request, and `rate` counts it for the caller.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use nika_kernel::error::ErrorCode;
-use nika_kernel::ids::{AgentName, AgentToken, ProjectKey};
+use nika_kernel::error::{ConflictReason, ErrorCode};
+use nika_kernel::ids::{AgentId, AgentName, AgentToken, ProjectKey};
 use nika_kernel::ops::OpName;
-use nika_kernel::proto::{AgentRow, ClientKind, HelloArgs};
+use nika_kernel::proc::ProcStart;
+use nika_kernel::proto::{AgentRow, AgentStatus, ClientKind, HelloArgs};
 use serde_json::from_value;
 
+use crate::features::sessions::domain::agent::AgentRecord;
 use crate::features::sessions::domain::caps;
 use crate::features::sessions::domain::identity::{
-    AcceptedView, AgentLookup, AgentRoot, IdentityError, PeerIdentity, resolve_caller,
+    AcceptedView, AgentLookup, AgentRoot, IdentityError, PeerFacts, PeerIdentity, resolve_caller,
 };
-use crate::shared::caller::Caller;
+use crate::features::sessions::domain::runtime::{AgentRuntime, HookOutcome, RawHook};
+use crate::features::sessions::domain::status::{AgentEvent, AgentState, next_state};
+use crate::shared::caller::{AgentRole, Caller};
 use crate::shared::limiter::{CallerKey, RateLimiter};
-use crate::shared::pipeline::{ConnInfo, RequestCtx, Stage, StageResult, refusal};
+use crate::shared::pipeline::{RequestCtx, Stage, StageResult, refusal};
 
-/// The agents the host knows. The table is empty until E1.4 starts agents.
+mod start;
+
+pub(crate) use start::{StartLog, StartPorts};
+
+/// The agents the host started, kept after they end so `status` can still list them.
+///
+/// The table is shared behind an `Arc` by the pipeline, the hook router and the spawner. One lock
+/// guards it, and no method holds the lock while it calls out of the table.
+///
+/// A token finds an agent only while the agent is live and its tokens were not taken back with
+/// [`revoke`](Self::revoke): an agent that ended has no token that works, whether or not anyone
+/// revoked it.
 pub(crate) struct Sessions {
-    table: Vec<AgentRow>,
+    slots: Mutex<Vec<Slot>>,
+}
+
+/// An agent of the table, and whether its tokens were taken back.
+struct Slot {
+    record: AgentRecord,
+    revoked: bool,
+}
+
+impl Slot {
+    /// Whether the tokens still prove the agent: it runs and they were not taken back.
+    const fn trusts_tokens(&self) -> bool {
+        self.record.is_live() && !self.revoked
+    }
 }
 
 impl Sessions {
     /// A host that knows no agent.
     pub(crate) const fn new() -> Self {
-        Self { table: Vec::new() }
+        Self {
+            slots: Mutex::new(Vec::new()),
+        }
     }
 
-    /// The agents `caller` may see. E1.4 narrows this by who is asking.
-    pub(crate) fn rows(&self, _caller: &Caller) -> Vec<AgentRow> {
-        self.table.clone()
+    fn slots(&self) -> MutexGuard<'_, Vec<Slot>> {
+        // A panic of another thread leaves the table whole: no method stops half way.
+        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What starting agents, hooks and the hook listener use: the start road inserts, sets the process
+/// and revokes, the hook router applies the events, the hook listener looks hook tokens up and
+/// the identity stage asks for the roots.
+impl Sessions {
+    /// Adds `record` to the table.
+    ///
+    /// # Errors
+    ///
+    /// [`ConflictReason::NameTaken`] when a live agent of the same project has the same name, and
+    /// when the table knows the id already, which would be a mistake of the caller.
+    pub(crate) fn insert(&self, record: AgentRecord) -> Result<(), ConflictReason> {
+        let mut slots = self.slots();
+        let taken = slots.iter().any(|slot| {
+            let known = &slot.record;
+            known.id == record.id
+                || (known.is_live() && known.project == record.project && known.name == record.name)
+        });
+        if taken {
+            return Err(ConflictReason::NameTaken);
+        }
+        slots.push(Slot {
+            record,
+            revoked: false,
+        });
+        Ok(())
     }
 
-    /// How many agents the host runs.
+    /// Lets `event` happen to the agent `id` at `now_ms` and gives its new state; `None` when the
+    /// table does not know the agent. `hook` is Claude's name for the event, when a hook brought
+    /// it (see [`next_state`]).
+    pub(crate) fn apply(
+        &self,
+        id: &AgentId,
+        event: AgentEvent,
+        hook: Option<&'static str>,
+        now_ms: u64,
+    ) -> Option<AgentState> {
+        let mut slots = self.slots();
+        let record = &mut slots.iter_mut().find(|slot| slot.record.id == *id)?.record;
+        record.state = next_state(&record.state, &event, hook, now_ms);
+        Some(record.state.clone())
+    }
+
+    /// What a hook of the agent `id` does to the table, at `now_ms`.
+    ///
+    /// `runtime` says what the hook means; the event is then applied with Claude's name for it as
+    /// the reason (see [`apply`](Self::apply)). The outcome is [`HookOutcome::Hold`] for a
+    /// permission request of a running agent, which the caller keeps open, and
+    /// [`HookOutcome::Ignored`] when nothing was applied: the runtime has no meaning for the
+    /// event, the table does not know the agent, or the agent has ended or failed, so a late hook
+    /// changes nothing and holds nothing.
+    pub(crate) fn on_hook(
+        &self,
+        id: &AgentId,
+        raw: &RawHook,
+        runtime: &dyn AgentRuntime,
+        now_ms: u64,
+    ) -> HookOutcome {
+        let Some(event) = runtime.map_hook(raw) else {
+            return HookOutcome::Ignored;
+        };
+        let Some(state) = self.apply(id, event, Some(raw.event), now_ms) else {
+            return HookOutcome::Ignored;
+        };
+        // A hook never ends an agent, so a state that is not running was not running before, and
+        // `apply` left it as it was.
+        if !matches!(state.status, AgentStatus::Working | AgentStatus::Waiting) {
+            return HookOutcome::Ignored;
+        }
+        if event == AgentEvent::PermissionAsked {
+            HookOutcome::Hold
+        } else {
+            HookOutcome::Applied
+        }
+    }
+
+    /// Notes the root process of the agent `id`, once the host has started it. `false` when the
+    /// table does not know the agent.
+    pub(crate) fn set_process(&self, id: &AgentId, pid: u32, start: ProcStart) -> bool {
+        let mut slots = self.slots();
+        let Some(slot) = slots.iter_mut().find(|slot| slot.record.id == *id) else {
+            return false;
+        };
+        slot.record.process = Some((pid, start));
+        true
+    }
+
+    /// Takes back both tokens of the agent `id`: from now on neither finds an agent. The agent
+    /// keeps its row and its state.
+    ///
+    /// Revoking is a flag on the record, not a removal: in E1 an ended or failed agent stays in
+    /// the table, with its row and its (unusable) tokens, for as long as the host runs.
+    pub(crate) fn revoke(&self, id: &AgentId) {
+        if let Some(slot) = self.slots().iter_mut().find(|slot| slot.record.id == *id) {
+            slot.revoked = true;
+        }
+    }
+
+    /// Whether the tokens of the agent `id` were taken back with [`revoke`](Self::revoke). An
+    /// agent that ended has no working token either way, so only this tells the order of the two.
+    #[cfg(test)]
+    pub(crate) fn is_revoked(&self, id: &AgentId) -> bool {
+        self.slots()
+            .iter()
+            .any(|slot| slot.record.id == *id && slot.revoked)
+    }
+
+    /// The agent whose hook token is `token`, compared in constant time.
+    pub(crate) fn by_hook_token(&self, token: &str) -> Option<AgentId> {
+        self.find_by_token(|record| record.hook_token.ct_eq(token))
+    }
+
+    /// The root processes of the live agents that have one.
+    pub(crate) fn roots(&self) -> Vec<AgentRoot> {
+        let slots = self.slots();
+        slots
+            .iter()
+            .filter(|slot| slot.record.is_live())
+            .filter_map(|slot| {
+                let (pid, start) = slot.record.process?;
+                Some(AgentRoot {
+                    id: slot.record.id.clone(),
+                    pid,
+                    start,
+                })
+            })
+            .collect()
+    }
+}
+
+impl Sessions {
+    /// The id of the agent whose record `matches`, looking only at agents whose tokens still
+    /// count.
+    ///
+    /// Every such agent is compared, also after a match, so the time does not tell which agent
+    /// the token belongs to, or whether it belongs to one.
+    fn find_by_token(&self, matches: impl Fn(&AgentRecord) -> bool) -> Option<AgentId> {
+        let slots = self.slots();
+        let mut found = None;
+        for slot in slots.iter().filter(|slot| slot.trusts_tokens()) {
+            if matches(&slot.record) {
+                found = Some(slot.record.id.clone());
+            }
+        }
+        found
+    }
+
+    /// The agents `caller` may see, ended and failed ones included: the user and the app see all
+    /// of them, an agent only itself, and an outside agent or a hook none.
+    pub(crate) fn rows(&self, caller: &Caller) -> Vec<AgentRow> {
+        let slots = self.slots();
+        let records = slots.iter().map(|slot| &slot.record);
+        match caller {
+            Caller::User | Caller::VerifiedApp => records.map(AgentRecord::row).collect(),
+            Caller::Agent { id, .. } => records
+                .filter(|record| record.id == *id)
+                .map(AgentRecord::row)
+                .collect(),
+            Caller::Hook { .. } | Caller::OutsideAgent => Vec::new(),
+        }
+    }
+
+    /// Whether the agent `id` still runs: it is Working or Waiting. An agent the table does not
+    /// know does not.
+    pub(crate) fn is_live(&self, id: &AgentId) -> bool {
+        self.slots()
+            .iter()
+            .any(|slot| slot.record.id == *id && slot.record.is_live())
+    }
+
+    /// How many agents run: those that are Working or Waiting.
     pub(crate) fn agent_count(&self) -> u32 {
-        u32::try_from(self.table.len()).unwrap_or(u32::MAX)
+        let live = self
+            .slots()
+            .iter()
+            .filter(|slot| slot.record.is_live())
+            .count();
+        u32::try_from(live).unwrap_or(u32::MAX)
+    }
+}
+
+impl AgentLookup for Sessions {
+    fn by_token(&self, token: &str) -> Option<AgentId> {
+        self.find_by_token(|record| record.agent_token.ct_eq(token))
+    }
+
+    fn role(&self, id: AgentId) -> Option<AgentRole> {
+        let slots = self.slots();
+        slots
+            .iter()
+            .find(|slot| slot.record.id == id)
+            .map(|slot| slot.record.role)
+    }
+
+    fn is_live(&self, id: &AgentId) -> bool {
+        Sessions::is_live(self, id)
+    }
+
+    fn label(&self, id: AgentId) -> Option<(ProjectKey, AgentName)> {
+        let slots = self.slots();
+        let record = &slots.iter().find(|slot| slot.record.id == id)?.record;
+        Some((record.project.clone(), record.name.clone()))
     }
 }
 
 /// The agents' root processes as they are at the moment of asking.
-pub(crate) type Roots = Box<dyn Fn() -> Vec<AgentRoot> + Send + Sync>;
+pub(crate) type Roots = Arc<dyn Fn() -> Vec<AgentRoot> + Send + Sync>;
 
-/// Decides who the connection is, from its `hello` and the client's process.
+/// Decides who the connection is, from its `hello` and what was read of the client's process.
 ///
-/// Any op but `hello` before a `hello` is `forbidden`. At `hello` the process is read once and
-/// [`resolve_caller`] makes the caller of the connection; an agent's caller also takes the agent's
-/// project and name. A `remote` client is `unsupported` before anything is read, a client that the
-/// facts do not prove is `forbidden` and its connection ends, and a second `hello` is `invalid`. A
-/// refused `hello` makes no caller.
+/// The process is read once, when the connection is accepted ([`arrive`](Self::arrive)). Any op
+/// but `hello` before a `hello` is `forbidden`. At `hello` [`resolve_caller`] makes the caller of
+/// the connection from those facts; an agent's caller also takes the agent's project and name. A
+/// `remote` client is `unsupported`, a client that the facts do not prove is `forbidden` and its
+/// connection ends, and a second `hello` is `invalid`. A refused `hello` makes no caller.
+#[derive(Clone)]
 pub(crate) struct Identity {
     peers: Arc<dyn PeerIdentity>,
     agents: Arc<dyn AgentLookup>,
@@ -78,20 +309,21 @@ impl Identity {
         }
     }
 
+    /// What the host reads of a client it has just accepted, traced to the agents' processes as
+    /// they are now.
+    pub(crate) fn arrive(&self, accepted: &AcceptedView) -> PeerFacts {
+        self.peers.facts(accepted, &(self.roots)())
+    }
+
     /// The caller the client's process makes it and, for an agent or its hook, that agent's
     /// project and name. An agent the table cannot name is not proven: `forbidden`.
     fn identify(
         &self,
-        conn: &ConnInfo,
+        facts: &PeerFacts,
         args: &HelloArgs,
     ) -> Result<(Caller, Option<(ProjectKey, AgentName)>), IdentityError> {
-        let accepted = AcceptedView {
-            pid: conn.peer_pid,
-            at: conn.at,
-        };
-        let facts = self.peers.facts(&accepted, &(self.roots)());
         let caller = resolve_caller(
-            &facts,
+            facts,
             args.client,
             args.agent_token.as_ref().map(AgentToken::as_str),
             self.app_exe.as_deref(),
@@ -130,11 +362,11 @@ impl Stage for Identity {
         let Ok(args) = from_value::<HelloArgs>(req.args.clone()) else {
             return StageResult::Reject(refusal(ErrorCode::Invalid));
         };
-        // The rule refuses a remote client too, but only once the facts are read.
+        // The rule refuses a remote client too; refused here, the connection stays open.
         if args.client == ClientKind::Remote {
             return StageResult::Reject(refusal(ErrorCode::Unsupported));
         }
-        match self.identify(&ctx.conn, &args) {
+        match self.identify(&ctx.conn.facts, &args) {
             Ok((caller, label)) => {
                 ctx.caller = Some(caller);
                 ctx.label = label;
@@ -161,12 +393,13 @@ fn key_of(caller: &Caller) -> CallerKey {
 /// token from that caller's bucket, and with none left it is `rate_limited`. It also notes the
 /// caller's key on the request, where the server reads it for the connection limits.
 pub(crate) struct Rate {
-    limiter: RateLimiter,
+    limiter: Arc<RateLimiter>,
 }
 
 impl Rate {
-    /// A stage that counts with `limiter`.
-    pub(crate) fn new(limiter: RateLimiter) -> Self {
+    /// A stage that counts with `limiter`, which the host keeps a hand on to let go of the buckets
+    /// of an agent that has ended.
+    pub(crate) fn new(limiter: Arc<RateLimiter>) -> Self {
         Self { limiter }
     }
 }
@@ -211,6 +444,15 @@ impl Stage for Caps {
 }
 
 #[cfg(test)]
+mod runtime_tests;
+
+#[cfg(test)]
+mod start_tests;
+
+#[cfg(test)]
+mod table_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Mutex;
 
@@ -243,7 +485,7 @@ mod tests {
     /// The stage of a host with no agent and no app, that reads its client as a user's.
     fn identity() -> Identity {
         let peers = Arc::new(Recording::default());
-        Identity::new(peers, Arc::new(NoAgents), Box::new(Vec::new), None)
+        Identity::new(peers, Arc::new(NoAgents), Arc::new(Vec::new), None)
     }
 
     /// A port that reads every client as a user's, and keeps what it was asked: the accept's
@@ -261,6 +503,7 @@ mod tests {
 
     fn ctx(op: OpName, args: Value) -> RequestCtx {
         let mut ctx = RequestCtx::new(ConnInfo::test());
+        ctx.conn.facts = user_facts();
         ctx.begin(Vec::new());
         ctx.op = Some(op);
         ctx.req = Some(nika_kernel::proto::Request::new(1, op.as_str(), args));
@@ -303,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn pos_the_port_is_asked_with_the_accept_facts_and_the_roots_of_that_moment() {
+    fn pos_arrive_asks_the_port_with_the_accept_facts_and_the_roots_of_that_moment() {
         let root = AgentRoot {
             id: AgentId::from_bytes([0x11; 8]),
             pid: 700,
@@ -315,20 +558,44 @@ mod tests {
         let identity = Identity::new(
             Arc::clone(&peers) as _,
             Arc::new(NoAgents),
-            Box::new(move || now.lock().unwrap().clone()),
+            Arc::new(move || now.lock().unwrap().clone()),
             None,
         );
         // An agent that starts after the stage was built is still asked about.
         started.lock().unwrap().push(root.clone());
-        let mut ctx = hello_as("cli");
-
-        identity.run(&mut ctx);
-
         let accepted = AcceptedView {
-            pid: ctx.conn.peer_pid,
-            at: ctx.conn.at,
+            pid: 900,
+            at: ProcStart(20),
+            start: Some(ProcStart(10)),
+            exe: None,
         };
+
+        let facts = identity.arrive(&accepted);
+
+        assert_eq!(facts, user_facts());
         assert_eq!(*peers.0.lock().unwrap(), [(accepted, vec![root])]);
+    }
+
+    #[test]
+    fn pos_hello_decides_with_the_facts_of_the_accept_and_reads_none_again() {
+        let peers = Arc::new(Recording::default());
+        let identity = Identity::new(
+            Arc::clone(&peers) as _,
+            Arc::new(NoAgents),
+            Arc::new(Vec::new),
+            None,
+        );
+        let mut ctx = hello_as("cli");
+        // Facts that differ from what the port would answer: a client that is gone.
+        ctx.conn.facts = PeerFacts::unread(900, ProcStart(20));
+
+        let got = identity.run(&mut ctx);
+
+        assert_eq!(
+            got,
+            StageResult::RejectAndClose(refusal(ErrorCode::Forbidden))
+        );
+        assert_eq!(*peers.0.lock().unwrap(), []);
     }
 
     #[test]
@@ -442,7 +709,7 @@ mod tests {
     /// The host's `rate` stage on a clock that stands still.
     fn rate() -> Rate {
         let clock = Arc::new(FakeClock::new());
-        Rate::new(RateLimiter::new(RATE_PER_SEC, RATE_BURST, clock))
+        Rate::new(Arc::new(RateLimiter::new(RATE_PER_SEC, RATE_BURST, clock)))
     }
 
     fn asks(rate: &Rate, caller: &Caller) -> (StageResult, Option<CallerKey>) {

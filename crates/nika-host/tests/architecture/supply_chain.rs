@@ -1,11 +1,12 @@
 //! Supply-chain checks (S21): no HTTP or TLS client crate in the lock, `fake-claude` only as a
-//! dev-dependency, and `test-fakes` neither a default feature nor turned on by a shipped
-//! dependency.
+//! dev-dependency or as the optional dependency of `nika-cli` that only `test-fakes` turns on, and
+//! `test-fakes` neither a default feature nor turned on by a shipped dependency.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::manifest::{Entry, declared, dependency_table, entries, lines};
+use crate::manifest::{Entry, declared, dependency_table, entries, lines, unquoted};
 use crate::rules::{Violation, violation};
 use crate::scan;
 
@@ -62,8 +63,8 @@ pub(crate) fn manifests(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// `fake-claude` is a dev-dependency only and `test-fakes` stays out of shipped builds, in the
-/// workspace's manifest and in every crate's below `root`.
+/// `fake-claude` stays out of shipped builds and `test-fakes` too, in the workspace's manifest and
+/// in every crate's below `root`.
 pub(crate) fn check_manifests(root: &Path) -> Vec<Violation> {
     // Any crate may take a shared dependency of the workspace, with the features it turns on.
     let workspace = fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
@@ -80,17 +81,77 @@ pub(crate) fn check_manifests(root: &Path) -> Vec<Violation> {
 /// The violations of one crate's manifest.
 fn check_manifest(file: &Path, text: &str) -> Vec<Violation> {
     let mut out = Vec::new();
+    // The line of the one dependency that may carry `fake-claude` outside dev-dependencies.
+    let mut optional = None;
     for (line, table, code) in lines(text) {
         if let Some((false, named)) = dependency_table(table)
             && declared(code, named) == Some("fake-claude")
         {
-            out.push(violation(file, line, "fake-claude-dev-only", code));
+            if is_cli(file) && is_optional_line(table, code) {
+                optional = Some(line);
+            } else {
+                out.push(violation(file, line, "fake-claude-dev-only", code));
+            }
         }
     }
     let entries = entries(text);
+    out.extend(fake_claude_features(file, optional, &entries));
     out.extend(fakes_in_dependencies(file, &entries));
     out.extend(fakes_in_default(file, &entries));
     out
+}
+
+/// The manifest is `nika-cli`'s, the only crate that may carry `fake-claude` as an optional
+/// dependency.
+fn is_cli(file: &Path) -> bool {
+    file.parent().and_then(Path::file_name) == Some(OsStr::new("nika-cli"))
+}
+
+/// A line of `[dependencies]` that is `fake-claude = { …, optional = true }` under its own name:
+/// the one form that is allowed. A table of its own, a rename and a target table are not.
+fn is_optional_line(table: &str, code: &str) -> bool {
+    let key = code.split('=').next().map(unquoted);
+    let compact = code.replace(' ', "");
+    table == "dependencies"
+        && key == Some("fake-claude")
+        && compact.contains("optional=true")
+        && !compact.contains("package=")
+}
+
+/// The feature entries that turn on `fake-claude`: only `dep:fake-claude` in `test-fakes`, and
+/// only for the optional dependency of `nika-cli`. Without any `dep:` entry cargo adds an implicit
+/// feature `fake-claude`, which `--features` could turn on in a shipped build.
+fn fake_claude_features(
+    file: &Path,
+    optional: Option<usize>,
+    entries: &[Entry<'_>],
+) -> Vec<Violation> {
+    let named = |e: &&Entry<'_>| e.table == "features" && names_fake_claude(e.value);
+    let allowed = |e: &Entry<'_>| {
+        optional.is_some() && e.list == "test-fakes" && e.value == "dep:fake-claude"
+    };
+    let mut out: Vec<Violation> = entries
+        .iter()
+        .filter(named)
+        .filter(|e| !allowed(e))
+        .map(|e| violation(file, e.line, "fake-claude-dev-only", e.value))
+        .collect();
+    let has_dep = entries
+        .iter()
+        .any(|e| e.table == "features" && e.value == "dep:fake-claude");
+    if let Some(line) = optional.filter(|_| !has_dep) {
+        let detail = "no `dep:fake-claude` in `test-fakes`: cargo adds a feature `fake-claude`";
+        out.push(violation(file, line, "fake-claude-dev-only", detail));
+    }
+    out
+}
+
+/// A feature entry that is `fake-claude`, as `dep:fake-claude`, `fake-claude/<feature>` or
+/// `fake-claude?/<feature>`.
+fn names_fake_claude(value: &str) -> bool {
+    let value = value.strip_prefix("dep:").unwrap_or(value);
+    let package = value.split('/').next().unwrap_or_default();
+    package.strip_suffix('?').unwrap_or(package) == "fake-claude"
 }
 
 /// `test-fakes` turned on by a dependency that is not a dev-dependency.

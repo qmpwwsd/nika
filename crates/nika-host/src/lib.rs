@@ -11,6 +11,8 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
+#[cfg(feature = "test-fakes")]
+use nika_kernel::ids::ProjectKey;
 use nika_kernel::proto::Proto;
 use nika_platform::channel::{Endpoint, Listener, ServerCheck};
 use nika_platform::paths::{Paths, PathsError};
@@ -23,6 +25,10 @@ pub use features::host::HardeningError;
 /// it, unless the host is given another time.
 pub const DEFAULT_CONN_IDLE: Duration = Duration::from_secs(60);
 
+/// How long a held permission request waits before the host lets it go with an empty answer,
+/// unless the host is given another time: what Claude itself waits for the hook (spec 3.7).
+pub const DEFAULT_HOLD_TIMEOUT: Duration = features::hooks::HOLD_TIMEOUT;
+
 /// What a host runs with.
 #[derive(Debug, Clone)]
 pub struct HostConfig {
@@ -31,7 +37,8 @@ pub struct HostConfig {
     /// Where the host listens. A Windows pipe name is the base name: when it is taken the host
     /// binds a suffixed one.
     pub endpoint: Endpoint,
-    /// How long the host stays up with no connection open.
+    /// How long the host stays up with no connection open and no live agent: a live agent keeps
+    /// it up.
     pub idle_exit: Duration,
     /// How often the host looks whether its lock and its socket are still at their paths.
     pub inode_check_every: Duration,
@@ -45,6 +52,26 @@ pub struct HostConfig {
     /// How long a connection may send nothing before the host closes it, unless it is the
     /// verified app's. [`serve`] takes [`DEFAULT_CONN_IDLE`].
     pub conn_idle: Duration,
+    /// How long a held permission request waits before the host lets it go: [`DEFAULT_HOLD_TIMEOUT`]
+    /// unless a test gives a shorter time. [`serve`] starts no hook listener, so it holds no
+    /// request and takes no such time.
+    pub hold_timeout: Duration,
+    /// How the hooks of the agents the host starts reach it.
+    pub transport: Transport,
+    /// The projects the host knows, by key, with the folder of each. Only a build for tests has
+    /// this: the host of a release build knows no project yet.
+    #[cfg(feature = "test-fakes")]
+    pub seed_projects: Vec<(ProjectKey, PathBuf)>,
+}
+
+/// How the hooks of an agent reach the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Transport {
+    /// Over HTTP to the host's listener on the loopback (`H1`).
+    #[default]
+    H1,
+    /// Through a command that runs the host's own `nika` (`H2`).
+    H2,
 }
 
 /// The desktop app that belongs to this program: the real path of `nika-app` (`nika-app.exe` on
@@ -79,6 +106,9 @@ pub enum HostError {
     Log(FsError),
     /// The host process could not be hardened, so nothing was claimed or bound.
     Hardening(HardeningError),
+    /// The hook listener could not be bound or started. The host does not serve then: an agent
+    /// would be given hook URLs for a port that nobody listens on.
+    Hooks(io::ErrorKind),
 }
 
 impl fmt::Display for HostError {
@@ -89,6 +119,7 @@ impl fmt::Display for HostError {
             Self::Channel(kind) => write!(f, "channel error: {kind}"),
             Self::Log(error) => write!(f, "log error: {error}"),
             Self::Hardening(error) => write!(f, "{error}"),
+            Self::Hooks(kind) => write!(f, "hook listener error: {kind}"),
         }
     }
 }

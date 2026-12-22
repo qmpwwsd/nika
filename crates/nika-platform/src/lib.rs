@@ -10,8 +10,10 @@ pub mod paths;
 pub mod private_fs;
 pub mod process;
 pub mod procinfo;
+pub mod pty;
 pub mod rand;
 pub mod sha;
 #[cfg(any(test, feature = "test-fakes"))]
 pub mod testing;
+pub mod trust;
 pub mod user;

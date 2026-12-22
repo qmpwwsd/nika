@@ -17,7 +17,7 @@ use std::ffi::c_void;
 use std::io;
 use std::iter;
 use std::mem::size_of;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -40,9 +40,9 @@ use ::windows::Win32::Storage::FileSystem::{
 };
 use ::windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use ::windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
-    GetNamedPipeServerProcessId, NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId,
+    NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
 };
 use ::windows::Win32::System::Threading::{
     CreateEventW, INFINITE, OpenProcessToken, WaitForSingleObject,
@@ -51,7 +51,7 @@ use ::windows::core::PCWSTR;
 
 use super::{Accepted, ChannelError, Conn as PublicConn, PeerCred, wait_millis};
 use crate::private_fs::{user_only_acl, with_sid};
-use crate::procinfo::{ProcError, ProcessHandle, clock_now};
+use crate::procinfo::{PinnedPeer, ProcError, ProcessHandle, clock_now};
 use crate::user::{Owner, win};
 
 /// Every pipe name starts with this, so a name can never reach a file.
@@ -156,12 +156,16 @@ impl Listener {
         // A client whose process cannot be read is dropped here, the connection with it; the
         // listener is untouched.
         let conn = Conn::new(instance);
-        let (pid, process, owner) = conn.peer(client_pid)?;
+        let pin = PinnedPeer::of_pipe(conn.handle.as_handle(), at)
+            .map_err(|e| ChannelError::Peer(e.kind()))?;
+        let pid = pin.pid();
+        // The user is read from the pinned process, not by opening the id again.
+        let owner = owner_of_process(pin.process()).map_err(|e| ChannelError::Peer(e.kind()))?;
         Ok(Accepted {
             conn: PublicConn(conn),
             peer: PeerCred { pid, owner },
             at,
-            process,
+            pin,
         })
     }
 
@@ -197,14 +201,28 @@ impl Listener {
     }
 }
 
-/// One end of a connection: an overlapped pipe handle and the read timeout it shares with its
-/// clones.
+/// One end of a connection: an overlapped pipe handle and the read and write timeouts it shares
+/// with its clones.
 #[derive(Debug)]
 pub(super) struct Conn {
     /// The pipe end; the Windows tests read its flags and its DACL back from the OS.
     pub(super) handle: OwnedHandle,
     /// The milliseconds a read waits, `INFINITE` for no limit.
     read_timeout: Arc<AtomicU32>,
+    /// The milliseconds a write waits, `INFINITE` for no limit.
+    write_timeout: Arc<AtomicU32>,
+}
+
+/// `timeout` as the milliseconds of the wait of an operation; `None` is `INFINITE`.
+fn limit_millis(timeout: Option<Duration>) -> io::Result<u32> {
+    match timeout {
+        None => Ok(INFINITE),
+        Some(timeout) if timeout.is_zero() => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cannot set a timeout of zero",
+        )),
+        Some(timeout) => Ok(wait_millis(timeout)),
+    }
 }
 
 impl Conn {
@@ -212,6 +230,7 @@ impl Conn {
         Self {
             handle,
             read_timeout: Arc::new(AtomicU32::new(INFINITE)),
+            write_timeout: Arc::new(AtomicU32::new(INFINITE)),
         }
     }
 
@@ -263,22 +282,21 @@ impl Conn {
         Ok(Self {
             handle: self.handle.try_clone()?,
             read_timeout: Arc::clone(&self.read_timeout),
+            write_timeout: Arc::clone(&self.write_timeout),
         })
     }
 
     /// The timeout is shared with every clone.
     pub(super) fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        let millis = match timeout {
-            None => INFINITE,
-            Some(timeout) if timeout.is_zero() => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "cannot set a read timeout of zero",
-                ));
-            }
-            Some(timeout) => wait_millis(timeout),
-        };
-        self.read_timeout.store(millis, Ordering::Relaxed);
+        self.read_timeout
+            .store(limit_millis(timeout)?, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// The timeout is shared with every clone.
+    pub(super) fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.write_timeout
+            .store(limit_millis(timeout)?, Ordering::Relaxed);
         Ok(())
     }
 
@@ -311,7 +329,8 @@ impl Conn {
         }
     }
 
-    /// Writes at most `buf.len()` bytes; a write has no timeout.
+    /// Writes at most `buf.len()` bytes. A wait of the write timeout cancels the write, as for a
+    /// read, and is `TimedOut`.
     #[allow(
         unsafe_code,
         reason = "WriteFile reads the caller's buffer through an overlapped operation"
@@ -322,7 +341,8 @@ impl Conn {
         }
         let buf = &buf[..buf.len().min(MAX_IO)];
         let pipe = raw(&self.handle);
-        let bytes = run_overlapped(pipe, INFINITE, |overlapped| {
+        let timeout = self.write_timeout.load(Ordering::Relaxed);
+        let bytes = run_overlapped(pipe, timeout, |overlapped| {
             // SAFETY: as for `ReadFile` in `read`: `buf`, the `OVERLAPPED` and the handle outlive
             // the operation, which `run_overlapped` waits out on every path.
             unsafe { WriteFile(pipe, Some(buf), None, Some(overlapped)) }
@@ -612,18 +632,6 @@ fn wait_for_instance(name: &[u16], left: Duration) -> Result<(), ChannelError> {
     } else {
         Err(e.into())
     }
-}
-
-/// The process id of the client of the server handle `pipe`.
-#[allow(
-    unsafe_code,
-    reason = "GetNamedPipeClientProcessId fills an integer this function owns"
-)]
-fn client_pid(pipe: HANDLE) -> io::Result<u32> {
-    let mut pid = 0_u32;
-    // SAFETY: `pipe` is a pipe handle that the caller keeps open, and `pid` is a live out pointer.
-    unsafe { GetNamedPipeClientProcessId(pipe, &raw mut pid) }?;
-    Ok(pid)
 }
 
 /// The process id of the server of the client handle `pipe`.

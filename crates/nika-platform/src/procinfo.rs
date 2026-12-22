@@ -22,6 +22,7 @@ pub use nika_kernel::proc::ProcStart;
 mod linux;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
+mod pin;
 #[cfg(windows)]
 mod windows;
 
@@ -29,6 +30,7 @@ mod windows;
 use self::linux as sys;
 #[cfg(target_os = "macos")]
 use self::macos as sys;
+pub use self::pin::PinnedPeer;
 #[cfg(windows)]
 use self::windows as sys;
 #[cfg(windows)]
@@ -129,8 +131,9 @@ pub fn parent(pid: u32) -> Result<(u32, ProcStart), ProcError> {
 ///   after that moment, not between the connect and the accept. A Windows process handle pins an
 ///   id only from the moment it is opened, which is after the accept, and a Windows creation
 ///   stamp is coarse (up to a tick behind), so a process created just after the accept and before
-///   that open can pass too. Linux `SO_PEERPIDFD` would tie a socket to its process, and is not
-///   used; macOS `LOCAL_PEERPID` has no such tie.
+///   that open can pass too. [`PinnedPeer`] takes what ties a connection to its process where the
+///   OS has it (the macOS audit token, Linux `SO_PEERPIDFD`); macOS `LOCAL_PEERPID` has no such
+///   tie.
 #[must_use]
 pub fn clock_now() -> ProcStart {
     sys::clock_now()

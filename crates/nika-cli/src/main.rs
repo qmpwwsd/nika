@@ -12,7 +12,8 @@ use std::process::ExitCode;
 use crate::args::Command;
 
 /// What a usage error says: one line.
-const USAGE_LINE: &str = "usage: nika <status [--json] | help | --version>";
+const USAGE_LINE: &str =
+    "usage: nika <status [--json] | spawn <name> <model> <brief> | help | --version>";
 
 /// What `nika help` prints.
 const HELP: &str = "\
@@ -20,6 +21,9 @@ nika: the agents of this machine, from a terminal
 
 usage:
   nika status [--json]   list the agents; starts the host when none runs
+  nika spawn <name> <model> <brief>
+                         start an agent in the project of this folder;
+                         <brief> is a file, or - to read stdin
   nika help              show this text
   nika --version         show the version
 ";
@@ -32,7 +36,9 @@ fn main() -> ExitCode {
             out::stdout(|w| writeln!(w, "nika {}", env!("CARGO_PKG_VERSION")))
         }
         Some(Command::Status { json }) => cmd::status::run(json),
+        Some(Command::Spawn(args)) => cmd::spawn::run(&args),
         Some(Command::Host(timing)) => cmd::host::run(timing),
+        Some(Command::Hook(args)) => cmd::hook::run(&args),
         None => {
             out::error(format_args!("{USAGE_LINE}"));
             exit::USAGE

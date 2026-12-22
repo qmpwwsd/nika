@@ -282,7 +282,7 @@ fn pos_accept_time_is_read_on_the_start_clock() {
     #[cfg(windows)]
     {
         let job = JobHandle::create().unwrap();
-        assert!(!job.contains(&accepted.process).unwrap());
+        assert!(!job.contains(accepted.pin.process()).unwrap());
     }
 }
 
@@ -480,6 +480,51 @@ fn neg_a_zero_read_timeout_is_refused() {
     let place = Place::new();
     let (_listener, client, _accepted) = connected(&place);
     let e = client.set_read_timeout(Some(Duration::ZERO)).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+}
+
+/// Writes to `conn`, whose peer reads nothing, until a write fails, on a thread of its own so
+/// that a write with no limit fails the test and does not hang it. At most 64 MiB, far more than
+/// any buffer of a socket or a pipe holds.
+fn fill_until_error(mut conn: Conn) -> io::Error {
+    let (done, failed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let chunk = vec![0_u8; 64 * 1024];
+        for _ in 0..1024 {
+            if let Err(e) = conn.write_all(&chunk) {
+                let _ = done.send(e);
+                return;
+            }
+        }
+    });
+    failed
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the write neither ended nor failed")
+}
+
+#[test]
+fn neg_a_write_to_a_peer_that_never_reads_times_out() {
+    let place = Place::new();
+    let (_listener, client, accepted) = connected(&place);
+    let server = accepted.conn;
+    // Set on a clone: the original shares it.
+    server
+        .try_clone()
+        .unwrap()
+        .set_write_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    let started = Instant::now();
+    let e = fill_until_error(server);
+    assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+    assert!(started.elapsed() >= Duration::from_millis(150));
+    drop(client);
+}
+
+#[test]
+fn neg_a_zero_write_timeout_is_refused() {
+    let place = Place::new();
+    let (_listener, client, _accepted) = connected(&place);
+    let e = client.set_write_timeout(Some(Duration::ZERO)).unwrap_err();
     assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
 }
 

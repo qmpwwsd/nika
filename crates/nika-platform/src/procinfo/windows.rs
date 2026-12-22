@@ -32,7 +32,7 @@ const PATH_UNITS: usize = 32_768;
 
 /// What an OS error of a process call says about the process. `OpenProcess` answers
 /// `ERROR_INVALID_PARAMETER` for an id that names no process.
-fn error_of(e: &::windows::core::Error) -> ProcError {
+pub(super) fn error_of(e: &::windows::core::Error) -> ProcError {
     if e.code() == ERROR_INVALID_PARAMETER.to_hresult() {
         ProcError::Gone
     } else if e.code() == ERROR_ACCESS_DENIED.to_hresult() {
@@ -47,13 +47,29 @@ fn filetime_to_u64(time: FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
-/// A handle to a process that is still running, closed when dropped.
-///
-/// The right to wait on the handle is what shows that the process has exited: the handle of an
-/// exited process is signalled.
+/// Whether the process `handle` is for still runs. `handle` needs the right to wait: the handle
+/// of an exited process stays valid and is signalled.
 #[allow(
     unsafe_code,
-    reason = "OpenProcess and WaitForSingleObject take and return plain values and a handle"
+    reason = "WaitForSingleObject takes a handle and a time and returns a plain value"
+)]
+pub(super) fn running(handle: HANDLE) -> Result<(), ProcError> {
+    // SAFETY: the handle is valid, was opened with the right to wait, and a wait of 0 ms only
+    // asks whether it is signalled.
+    let waited = unsafe { WaitForSingleObject(handle, 0) };
+    if waited == WAIT_OBJECT_0 {
+        Err(ProcError::Gone)
+    } else if waited == WAIT_TIMEOUT {
+        Ok(())
+    } else {
+        Err(ProcError::Unreadable)
+    }
+}
+
+/// A handle to a process that is still running, closed when dropped.
+#[allow(
+    unsafe_code,
+    reason = "OpenProcess takes plain values and returns a handle"
 )]
 fn open_running(pid: u32) -> Result<Owned<HANDLE>, ProcError> {
     // SAFETY: `OpenProcess` takes plain values and returns a new handle or an error.
@@ -67,25 +83,16 @@ fn open_running(pid: u32) -> Result<Owned<HANDLE>, ProcError> {
     .map_err(|e| error_of(&e))?;
     // SAFETY: the handle is new and owned only here; `Owned` closes it on every path out.
     let handle = unsafe { Owned::new(handle) };
-    // SAFETY: the handle is valid, was opened with the right to wait, and a wait of 0 ms only
-    // asks whether it is signalled.
-    let waited = unsafe { WaitForSingleObject(*handle, 0) };
-    if waited == WAIT_OBJECT_0 {
-        Err(ProcError::Gone)
-    } else if waited == WAIT_TIMEOUT {
-        Ok(handle)
-    } else {
-        Err(ProcError::Unreadable)
-    }
+    running(*handle)?;
+    Ok(handle)
 }
 
-/// See [`crate::procinfo::start_time`].
+/// When the process `handle` is for was created. `handle` needs the query right.
 #[allow(
     unsafe_code,
     reason = "GetProcessTimes fills four caller-owned FILETIME values"
 )]
-pub(super) fn start_time(pid: u32) -> Result<ProcStart, ProcError> {
-    let handle = open_running(pid)?;
+pub(super) fn start_of_handle(handle: HANDLE) -> Result<ProcStart, ProcError> {
     let mut created = FILETIME::default();
     let mut exited = FILETIME::default();
     let mut kernel = FILETIME::default();
@@ -94,7 +101,7 @@ pub(super) fn start_time(pid: u32) -> Result<ProcStart, ProcError> {
     // pointers are live for the call.
     unsafe {
         GetProcessTimes(
-            *handle,
+            handle,
             &raw mut created,
             &raw mut exited,
             &raw mut kernel,
@@ -105,20 +112,20 @@ pub(super) fn start_time(pid: u32) -> Result<ProcStart, ProcError> {
     Ok(ProcStart(filetime_to_u64(created)))
 }
 
-/// See [`crate::procinfo::executable`].
+/// The real path of the program the process `handle` is for runs. `handle` needs the query
+/// right.
 #[allow(
     unsafe_code,
     reason = "QueryFullProcessImageNameW fills a caller-owned UTF-16 buffer"
 )]
-pub(super) fn executable(pid: u32) -> Result<PathBuf, ProcError> {
-    let handle = open_running(pid)?;
+pub(super) fn executable_of_handle(handle: HANDLE) -> Result<PathBuf, ProcError> {
     let mut buf = vec![0_u16; PATH_UNITS];
     let mut len = u32::try_from(buf.len()).map_err(|_| ProcError::Unreadable)?;
     // SAFETY: the handle is valid and was opened with the query right; `buf` is writable for
     // `len` UTF-16 units, and `len` is a live in/out pointer.
     unsafe {
         QueryFullProcessImageNameW(
-            *handle,
+            handle,
             PROCESS_NAME_WIN32,
             PWSTR(buf.as_mut_ptr()),
             &raw mut len,
@@ -128,6 +135,18 @@ pub(super) fn executable(pid: u32) -> Result<PathBuf, ProcError> {
     let written = buf.get(..len as usize).ok_or(ProcError::Unreadable)?;
     // A path that does not resolve is a deleted program, not a missing process.
     std::fs::canonicalize(OsString::from_wide(written)).map_err(|_| ProcError::Unreadable)
+}
+
+/// See [`crate::procinfo::start_time`].
+pub(super) fn start_time(pid: u32) -> Result<ProcStart, ProcError> {
+    let handle = open_running(pid)?;
+    start_of_handle(*handle)
+}
+
+/// See [`crate::procinfo::executable`].
+pub(super) fn executable(pid: u32) -> Result<PathBuf, ProcError> {
+    let handle = open_running(pid)?;
+    executable_of_handle(*handle)
 }
 
 /// See [`crate::procinfo::clock_now`]. std reads the precise system time, on the clock of a
@@ -172,6 +191,25 @@ impl ProcessHandle {
         // SAFETY: `OpenProcess` takes plain values and returns a new handle or an error.
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
             .map_err(|e| error_of(&e))?;
+        Ok(Self(own(handle)))
+    }
+
+    /// Like [`ProcessHandle::open`], with the right to wait on the handle too, which shows
+    /// whether the process still runs.
+    #[allow(
+        unsafe_code,
+        reason = "OpenProcess takes plain values and returns a handle"
+    )]
+    pub(crate) fn open_waitable(pid: u32) -> Result<Self, ProcError> {
+        // SAFETY: `OpenProcess` takes plain values and returns a new handle or an error.
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                false,
+                pid,
+            )
+        }
+        .map_err(|e| error_of(&e))?;
         Ok(Self(own(handle)))
     }
 
@@ -228,6 +266,44 @@ impl JobHandle {
         Ok(())
     }
 
+    /// Makes the OS end every process in the job when its last handle closes
+    /// (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), and sets no other limit. The host's own job is one:
+    /// what the host started does not outlive it. So is each agent's: what an agent started does
+    /// not outlive the host's hold on its job.
+    ///
+    /// # Errors
+    ///
+    /// The error of the OS when it refuses the limit.
+    #[allow(
+        unsafe_code,
+        reason = "SetInformationJobObject reads a structure this function owns"
+    )]
+    pub fn set_kill_on_close(&self) -> io::Result<()> {
+        use std::ffi::c_void;
+        use std::mem::size_of;
+
+        use ::windows::Win32::System::JobObjects::{
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+            .map_err(|_| io::Error::other("limits too large"))?;
+        // SAFETY: the handle is open for the call, and `limits` is readable for `size` bytes, the
+        // size of the structure of its class.
+        unsafe {
+            SetInformationJobObject(
+                self.raw(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast::<c_void>(),
+                size,
+            )
+        }?;
+        Ok(())
+    }
+
     /// Whether `process` is in this job, itself or through the process that started it.
     ///
     /// # Errors
@@ -281,8 +357,23 @@ impl JobHandle {
 #[cfg(test)]
 mod tests {
     use ::windows::Win32::Foundation::FILETIME;
+    use ::windows::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 
-    use super::filetime_to_u64;
+    use super::{JobHandle, filetime_to_u64};
+
+    #[test]
+    fn pos_kill_on_close_is_the_one_limit_the_setter_sets() {
+        let job = JobHandle::create().unwrap();
+        assert_eq!(job.limit_flags().unwrap(), 0);
+
+        job.set_kill_on_close().unwrap();
+
+        // Breakaway stays refused: it is not among the flags.
+        assert_eq!(
+            job.limit_flags().unwrap(),
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.0
+        );
+    }
 
     #[test]
     fn pos_filetime_halves_make_one_number() {

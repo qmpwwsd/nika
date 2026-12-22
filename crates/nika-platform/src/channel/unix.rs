@@ -11,15 +11,20 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::{Accepted, ChannelError, Conn as PublicConn, PeerCred};
+use super::{Accepted, ChannelError, Conn as PublicConn, PeerCred, wait_millis};
 use crate::private_fs::{FileId, file_identity};
-use crate::procinfo::clock_now;
+use crate::procinfo::{PinnedPeer, clock_now};
 use crate::user::Owner;
 
 /// The mode of the socket file.
 const SOCKET_MODE: u32 = 0o600;
+
+/// The most bytes one write with a timeout hands to a socket that `poll` calls writable. macOS
+/// says so when `SO_SNDLOWAT` bytes, 2048, are free; Linux when three quarters of the send
+/// buffer are.
+const WRITABLE_ROOM: usize = 2048;
 
 /// A listening socket and the identity of its file.
 #[derive(Debug)]
@@ -49,11 +54,17 @@ impl Listener {
             }
         };
         let at = clock_now();
-        let (pid, owner) = peer_of(&stream)?;
+        // The pin names the process and the socket's options name its user. One source for each:
+        // `peer.pid` is the pin's.
+        let (_, owner) = peer_of(&stream)?;
+        let pin =
+            PinnedPeer::of_unix_stream(&stream, at).map_err(|e| ChannelError::Peer(e.kind()))?;
+        let pid = pin.pid();
         Ok(Accepted {
             conn: PublicConn(Conn(stream)),
             peer: PeerCred { pid, owner },
             at,
+            pin,
         })
     }
 
@@ -119,12 +130,27 @@ impl Conn {
         self.0.set_read_timeout(timeout)
     }
 
+    /// The timeout belongs to the socket, which a clone shares.
+    pub(super) fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.0.set_write_timeout(timeout)
+    }
+
     pub(super) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.0.read(buf).map_err(timed_out)
     }
 
+    /// Without a timeout the socket's own blocking write. With one, a single blocking write is
+    /// not bounded by it: the kernel starts the socket's timeout anew each time the peer takes
+    /// some bytes. So this waits for room for the whole timeout at once, then writes only what
+    /// the room holds, which cannot wait. A clone that writes at the same time can use up the
+    /// room; the socket's timeout then still ends each wait.
     pub(super) fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf)
+        let Some(limit) = self.0.write_timeout()? else {
+            return self.0.write(buf);
+        };
+        wait_writable(self.0.as_raw_fd(), limit)?;
+        let piece = &buf[..buf.len().min(WRITABLE_ROOM)];
+        self.0.write(piece).map_err(timed_out)
     }
 
     pub(super) fn flush(&mut self) -> io::Result<()> {
@@ -132,13 +158,48 @@ impl Conn {
     }
 }
 
-/// A read that ran into the socket's timeout fails with `WouldBlock` on Unix; the channel says
-/// `TimedOut` on every OS.
+/// A read or a write that ran into the socket's timeout fails with `WouldBlock` on Unix; the
+/// channel says `TimedOut` on every OS.
 fn timed_out(e: io::Error) -> io::Error {
     if e.kind() == io::ErrorKind::WouldBlock {
         io::Error::from(io::ErrorKind::TimedOut)
     } else {
         e
+    }
+}
+
+/// Waits until `fd` can take [`WRITABLE_ROOM`] bytes without waiting, or has failed (the write
+/// that follows then says how), for `limit` at most; `TimedOut` when the limit passed first.
+#[allow(
+    unsafe_code,
+    reason = "poll reads and writes one pollfd this function owns"
+)]
+fn wait_writable(fd: RawFd, limit: Duration) -> io::Result<()> {
+    let deadline = Instant::now() + limit;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let millis = i32::try_from(wait_millis(left)).unwrap_or(i32::MAX);
+        let mut fds = libc::pollfd {
+            fd,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: `fds` is one live `pollfd`, as the count says, for the length of the call;
+        // `fd` is a socket borrowed from a `UnixStream` that outlives the call.
+        let ready = unsafe { libc::poll(&raw mut fds, 1, millis) };
+        match ready {
+            0 => return Err(io::ErrorKind::TimedOut.into()),
+            n if n > 0 => return Ok(()),
+            _ => {
+                let e = io::Error::last_os_error();
+                if e.kind() != io::ErrorKind::Interrupted {
+                    return Err(e);
+                }
+            }
+        }
     }
 }
 

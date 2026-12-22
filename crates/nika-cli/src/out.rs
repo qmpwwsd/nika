@@ -33,6 +33,17 @@ pub(crate) fn print_json(w: &mut dyn Write, v: &Value) -> io::Result<()> {
     writeln!(w, "{}", to_ascii_safe_json(v))
 }
 
+/// Writes `v` as [`print_json`] does, on one line: for a program that reads a line.
+///
+/// # Errors
+///
+/// The error of `w`.
+pub(crate) fn print_json_line(w: &mut dyn Write, v: &Value) -> io::Result<()> {
+    // Every newline of the text is between two tokens: a string has its own written as `\n`.
+    let line: String = to_ascii_safe_json(v).lines().map(str::trim_start).collect();
+    writeln!(w, "{line}")
+}
+
 /// Writes to stdout what `write` writes, and returns the exit code.
 pub(crate) fn stdout(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> u8 {
     write_to(&mut io::stdout().lock(), write)

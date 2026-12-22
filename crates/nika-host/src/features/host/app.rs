@@ -58,8 +58,9 @@ impl HostService {
     }
 
     /// The reply to `shutdown`, which `caps` lets only the verified app ask. The server stops the
-    /// host once it has sent a reply that allows it. `end_agents` has no effect yet: there is no
-    /// agent table, and E1.4 wires it.
+    /// host once it has sent a reply that allows it. While an agent runs and `end_agents` is not
+    /// set, the answer is `conflict` `not-idle` and the host keeps running (T8-2): the agents and
+    /// the holds the host keeps for them stay as they are.
     pub(crate) fn shutdown(&self, args: ShutdownArgs) -> Result<Value, ErrorBody> {
         domain::shutdown_reply(self.sessions.agent_count(), args)
     }
@@ -70,10 +71,13 @@ mod tests {
     use std::cell::RefCell;
     use std::io;
 
+    use nika_kernel::error::ErrorCode;
+    use nika_kernel::ids::{AgentId, AgentToken, HookToken, ModelId, SessionId};
     use nika_kernel::proto::{CallerKind, PROTO};
     use serde_json::json;
 
     use super::*;
+    use crate::features::sessions::{AgentRecord, AgentRole, AgentState};
 
     /// Records that it was applied and answers `result`.
     struct Recording<'a> {
@@ -154,5 +158,43 @@ mod tests {
             let reply = service().shutdown(ShutdownArgs { end_agents });
             assert_eq!(reply, Ok(json!({})), "{end_agents}");
         }
+    }
+
+    /// A running agent of the table's own, for the tests of `shutdown`.
+    fn running_agent() -> AgentRecord {
+        AgentRecord {
+            id: AgentId::from_bytes([1; 8]),
+            project: ProjectKey::parse("2222222222222222").unwrap(),
+            name: AgentName::parse("demo").unwrap(),
+            model: ModelId::parse("claude-haiku-5-5").unwrap(),
+            role: AgentRole::Agent,
+            session: SessionId::from_random([1; 16]),
+            process: None,
+            agent_token: AgentToken::from_bytes([1; 32]),
+            hook_token: HookToken::from_bytes([2; 32]),
+            state: AgentState::started(1_000),
+        }
+    }
+
+    #[test]
+    fn neg_shutdown_without_end_agents_while_an_agent_lives_is_not_idle() {
+        let sessions = Arc::new(Sessions::new());
+        sessions.insert(running_agent()).unwrap();
+        let info = HostInfo {
+            version: "1.0.0-dev.1".to_owned(),
+            pid: 4242,
+        };
+        let service = HostService::new(info, sessions, PROTO);
+
+        let kept = service.shutdown(ShutdownArgs { end_agents: false });
+        let ended = service.shutdown(ShutdownArgs { end_agents: true });
+
+        let not_idle = ErrorBody {
+            code: ErrorCode::Conflict,
+            reason: Some("not-idle".to_owned()),
+            detail: None,
+        };
+        assert_eq!(kept, Err(not_idle));
+        assert_eq!(ended, Ok(json!({})));
     }
 }
