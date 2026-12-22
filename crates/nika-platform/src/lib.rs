@@ -11,6 +11,7 @@ pub mod paths;
 pub mod private_fs;
 pub mod process;
 pub mod procinfo;
+pub mod project_fs;
 pub mod pty;
 pub mod rand;
 pub mod safe_read;

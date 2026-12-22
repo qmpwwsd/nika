@@ -146,8 +146,36 @@ fn write_via_temp(
     dir_handle: &File,
     next_suffix: impl FnMut() -> io::Result<u64>,
 ) -> Result<(), FsError> {
+    write_temp_then(
+        dir,
+        name,
+        bytes,
+        next_suffix,
+        |_| Ok(()),
+        |temp| {
+            sys::replace(temp, &dir.join(name))?;
+            sys::sync_dir(dir_handle)?;
+            Ok(())
+        },
+    )
+}
+
+/// The one temp-file writer of the crate: creates the temp file of `name` in `dir`, lets
+/// `prepare` set it up through its open handle, writes and flushes `bytes`, closes it and hands
+/// its path to `publish`, which renames it into place. The temp file is removed on every failure
+/// after it was created.
+pub(crate) fn write_temp_then(
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+    next_suffix: impl FnMut() -> io::Result<u64>,
+    prepare: impl FnOnce(&File) -> io::Result<()>,
+    publish: impl FnOnce(&Path) -> Result<(), FsError>,
+) -> Result<(), FsError> {
     let (temp, file) = create_temp_file(dir, name, next_suffix)?;
-    let written = write_and_replace(file, bytes, &temp, &dir.join(name), dir_handle);
+    let written = fill(file, bytes, prepare)
+        .map_err(FsError::from)
+        .and_then(|()| publish(&temp));
     if written.is_err() {
         // Best effort: the write already failed, and a leftover temp name is harmless.
         let _ = std::fs::remove_file(&temp);
@@ -155,20 +183,20 @@ fn write_via_temp(
     written
 }
 
-/// Writes and flushes `file`, then renames it (`temp`) over `target` and flushes the folder.
-fn write_and_replace(
+/// Prepares, writes and flushes `file`, and closes it.
+fn fill(
     mut file: File,
     bytes: &[u8],
-    temp: &Path,
-    target: &Path,
-    dir_handle: &File,
-) -> Result<(), FsError> {
+    prepare: impl FnOnce(&File) -> io::Result<()>,
+) -> io::Result<()> {
+    prepare(&file)?;
     file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    sys::replace(temp, target)?;
-    sys::sync_dir(dir_handle)?;
-    Ok(())
+    file.sync_all()
+}
+
+/// The name of the temp file of `name` that carries `suffix`.
+pub(crate) fn temp_name(name: &str, suffix: u64) -> String {
+    format!(".{name}.{suffix:016x}.tmp")
 }
 
 /// Reads the file at `path`, at most `max` bytes.
@@ -231,6 +259,29 @@ pub(crate) fn link_count(file: &File) -> Result<u64, FsError> {
     sys::link_count(file)
 }
 
+/// An existing target of a write must be a regular file with one link, owned by `owner`; no
+/// target is fine.
+pub(crate) fn check_target(path: &Path, owner: &Owner) -> Result<(), FsError> {
+    sys::check_target(path, owner)
+}
+
+/// Renames `from` over `to`.
+pub(crate) fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    sys::replace(from, to)
+}
+
+/// Flushes the entries of the open folder `dir` to disk.
+#[cfg(unix)]
+pub(crate) fn sync_dir(dir: &File) -> io::Result<()> {
+    sys::sync_dir(dir)
+}
+
+/// The file's `uid` is `owner`'s.
+#[cfg(unix)]
+pub(crate) fn check_uid(uid: u32, owner: &Owner) -> Result<(), FsError> {
+    sys::check_owner(uid, owner)
+}
+
 /// Opens the file at `path` for reading without following a link or blocking on a FIFO: a regular
 /// file of `owner`, and its size. Windows checks more before and after its open, so it has its own.
 #[cfg(unix)]
@@ -263,7 +314,7 @@ fn check_plain_name(name: &str) -> Result<(), FsError> {
 }
 
 /// 8 random bytes from the OS as the number a temp name carries.
-fn random_suffix() -> io::Result<u64> {
+pub(crate) fn random_suffix() -> io::Result<u64> {
     random_bytes::<8>().map(u64::from_be_bytes)
 }
 
@@ -275,7 +326,7 @@ fn create_temp_file(
     mut next_suffix: impl FnMut() -> io::Result<u64>,
 ) -> Result<(PathBuf, File), FsError> {
     for _ in 0..TEMP_TRIES {
-        let path = dir.join(format!(".{name}.{:016x}.tmp", next_suffix()?));
+        let path = dir.join(temp_name(name, next_suffix()?));
         match sys::create_temp(&path) {
             Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
