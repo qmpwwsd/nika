@@ -28,6 +28,10 @@ use self::windows as sys;
 #[cfg(windows)]
 pub(crate) use self::windows::{user_only_acl, with_sid};
 
+/// The open of a file or folder itself and the facts of its handle, which the safe reads share.
+#[cfg(windows)]
+pub(crate) use self::windows::{handle_info, is_dir, is_link, open_handle};
+
 /// How often a temp file name is drawn again when it is taken.
 const TEMP_TRIES: u32 = 8;
 
@@ -227,6 +231,13 @@ pub(crate) fn link_count(file: &File) -> Result<u64, FsError> {
     sys::link_count(file)
 }
 
+/// Opens the file at `path` for reading without following a link or blocking on a FIFO: a regular
+/// file of `owner`, and its size. Windows checks more before and after its open, so it has its own.
+#[cfg(unix)]
+pub(crate) fn open_for_read(path: &Path, owner: &Owner) -> Result<(File, u64), FsError> {
+    sys::open_for_read(path, owner)
+}
+
 /// What a refused no-follow open of the file at `path` means: [`FsError::Link`] when the path is
 /// a link, else the error as it is. Windows opens a link as itself and judges the handle, so
 /// only the Unix side needs this.
@@ -276,7 +287,7 @@ fn create_temp_file(
 
 /// Reads `reader` whole, refusing more than `max` bytes. `len_hint` is the size the file had when
 /// it was opened.
-fn read_bounded(reader: impl Read, len_hint: u64, max: u64) -> Result<Vec<u8>, FsError> {
+pub(crate) fn read_bounded(reader: impl Read, len_hint: u64, max: u64) -> Result<Vec<u8>, FsError> {
     if len_hint > max {
         return Err(FsError::TooLarge);
     }

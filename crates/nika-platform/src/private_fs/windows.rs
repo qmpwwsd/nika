@@ -46,7 +46,7 @@ pub(super) fn create_dir_all_private(path: &Path) -> Result<(), FsError> {
 
 /// Opens `path` itself (a link is not followed, a folder can be opened) with the access rights
 /// `access`.
-fn open_handle(path: &Path, access: u32) -> io::Result<File> {
+pub(crate) fn open_handle(path: &Path, access: u32) -> io::Result<File> {
     OpenOptions::new()
         .access_mode(access)
         .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
@@ -57,7 +57,7 @@ fn open_handle(path: &Path, access: u32) -> io::Result<File> {
     unsafe_code,
     reason = "GetFileInformationByHandle fills a struct the caller owns"
 )]
-fn handle_info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+pub(crate) fn handle_info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle is borrowed from `file`, which stays open for the call, and `info` is a
     // live out struct.
@@ -66,12 +66,12 @@ fn handle_info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
 }
 
 /// The handle names a link (a reparse point).
-fn is_link(info: &BY_HANDLE_FILE_INFORMATION) -> bool {
+pub(crate) fn is_link(info: &BY_HANDLE_FILE_INFORMATION) -> bool {
     info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
 }
 
 /// The handle names a folder.
-fn is_dir(info: &BY_HANDLE_FILE_INFORMATION) -> bool {
+pub(crate) fn is_dir(info: &BY_HANDLE_FILE_INFORMATION) -> bool {
     info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
 }
 

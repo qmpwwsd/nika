@@ -13,6 +13,11 @@
 //!   `harden_host` finds, step by step and thread by thread.
 //! - [`harden_beside_foreign_thread`] hardens its own process while one of its threads has a DACL
 //!   that `harden_host` did not set, and says what `harden_host` answered.
+//! - [`make_junction`] makes a junction for the tests of the safe reads.
+
+mod files;
+
+pub use self::files::make_junction;
 
 use std::ffi::c_void;
 use std::io::{self, Read, Write};

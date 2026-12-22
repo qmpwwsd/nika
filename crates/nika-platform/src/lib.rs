@@ -13,6 +13,7 @@ pub mod process;
 pub mod procinfo;
 pub mod pty;
 pub mod rand;
+pub mod safe_read;
 pub mod sha;
 #[cfg(any(test, feature = "test-fakes"))]
 pub mod testing;

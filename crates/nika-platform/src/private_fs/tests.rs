@@ -58,7 +58,7 @@ fn make_dir_with_mode(path: &Path, mode: u32) {
 }
 
 #[cfg(unix)]
-fn make_fifo(path: &Path) {
+pub(crate) fn make_fifo(path: &Path) {
     let status = std::process::Command::new("mkfifo")
         .arg(path)
         .status()
@@ -743,4 +743,36 @@ fn neg_file_identity_of_a_missing_path() {
         file_identity(&tmp.path().join("nope")),
         Err(FsError::Io(io::ErrorKind::NotFound))
     );
+}
+
+/// A measurement for the safe writes: what a replace answers over a target another handle holds
+/// with no sharing. It is printed past the test capture.
+#[cfg(windows)]
+#[test]
+fn probe_replace_over_a_held_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let (target, new) = (tmp.path().join("target"), tmp.path().join("new"));
+    fs::write(&target, b"old").unwrap();
+    fs::write(&new, b"new").unwrap();
+    let mut held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&target)
+        .unwrap();
+    let outcome = super::sys::replace(&new, &target);
+    let word = match &outcome {
+        Ok(()) => "ok".to_owned(),
+        Err(e) => e
+            .raw_os_error()
+            .map_or_else(|| "none".to_owned(), |code| code.to_string()),
+    };
+    writeln!(io::stdout(), "probe movefile-held {word}").unwrap();
+    if outcome.is_err() {
+        // Read through the held handle: nobody else may open the target.
+        let mut content = Vec::new();
+        held.read_to_end(&mut content).unwrap();
+        assert_eq!(content, b"old");
+    }
 }
