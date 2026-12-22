@@ -489,9 +489,9 @@ same menu. Removed and hidden commands are left out.
 
 ## 6. Models
 
-- Latest: `claude-fable-5-1`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`.
-- Older, confirmed in the docs: `claude-fable-5`, `claude-opus-5`, `claude-sonnet-5`, `claude-opus-4-6`,
-  `claude-sonnet-4-6`, `claude-sonnet-4-5`, `claude-haiku-4-5`.
+- Latest: `claude-fable-5-1`, `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-haiku-5-5`.
+- Older, confirmed in the docs: `claude-fable-5`, `claude-opus-5-5`, `claude-opus-5`, `claude-sonnet-5-5`,
+  `claude-sonnet-5`, `claude-opus-4-6`, `claude-sonnet-4-6`, `claude-sonnet-4-5`, `claude-haiku-4-5`.
 - Aliases: `best`, `fable`, `opus`, `sonnet`, `haiku`, `opusplan`, `opus[1m]`, `sonnet[1m]`. What an alias resolves to
   depends on the provider (for example `sonnet` is Sonnet 4.5 on some cloud providers).
 

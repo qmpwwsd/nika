@@ -775,7 +775,7 @@ describe('settings', () => {
     assert.equal('projects' in r.body, false);
     assert.equal(r.body.limits.maxAgents, 2);
     assert.equal(r.body.models.scout, 'haiku');
-    assert.equal(r.body.models.builder, 'claude-sonnet-5-5');
+    assert.equal(r.body.models.builder, 'claude-sonnet-5-6');
     const disk = (await loadConfig(w.env)).config;
     assert.equal(disk.limits.maxAgents, 2);
     assert.equal(disk.projects.length, 1);
@@ -2206,7 +2206,7 @@ describe('spawn and orchestrator', () => {
       const r = await rigSpawn();
       const asked = await r.post({ name: 'reviewer-1', kind: 'reviewer' });
       assert.deepEqual([asked.status, asked.body.kind], [200, 'reviewer'], asked.raw);
-      const derived = await r.post({ name: 'builder-1', model: 'claude-sonnet-5-5' });
+      const derived = await r.post({ name: 'builder-1', model: 'claude-sonnet-5-6' });
       assert.deepEqual([derived.status, derived.body.kind], [200, 'coder'], derived.raw);
       assert.deepEqual(r.exec.panes.filter((p) => p.id !== '%1').map((p) => p.kind), ['reviewer', 'coder']);
     });

@@ -254,7 +254,7 @@ describe('Choose models dialog: open and load', () => {
     const r = rig({ modelsStatus: 500, stateModels: SYNTH });
     await r.open();
     assert.equal(r.node('#md-note').hidden, true);
-    assert.ok(optionTexts(r.sel('builder')).includes('Sonnet 5.5 (claude-sonnet-5-5)'));
+    assert.ok(optionTexts(r.sel('builder')).includes('Sonnet 5.6 (claude-sonnet-5-6)'));
   });
 
   test('(−) load error: the config call fails, or the settings call, or a call throws: the alert, Retry instead of Save, focus on the alert', async () => {

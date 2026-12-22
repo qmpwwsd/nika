@@ -27,7 +27,7 @@ const newRun = () => crypto.randomBytes(8).toString('hex');
 
 export function defaults() {
   return {
-    models: { orchestrator: 'claude-fable-5-1', reasoner: 'claude-opus-5-5', builder: 'claude-sonnet-5-5', scout: 'claude-haiku-5-5' },
+    models: { orchestrator: 'claude-fable-5-1', reasoner: 'claude-opus-5-6', builder: 'claude-sonnet-5-6', scout: 'claude-haiku-5-5' },
     remoteControl: { enabled: false, prefix: '' },
     permissionMode: 'default',
     panePlacement: 'beside',

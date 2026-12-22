@@ -1141,7 +1141,7 @@ describe('spawn --kind (0.5, W9)', () => {
   test('(+) without --kind the output names the kind nika derived from the model: coder for the Builder model, agent for an alias', async () => {
     const a = await world();
     const execA = tmuxExec();
-    const derived = await cli(['spawn', 'builder-1', 'claude-sonnet-5-5', '-'], at(a, execA));
+    const derived = await cli(['spawn', 'builder-1', 'claude-sonnet-5-6', '-'], at(a, execA));
     assert.equal(derived.code, 0, derived.err);
     assert.match(derived.out, /^kind: coder$/m);
     assert.deepEqual(kindCalls(execA), ['coder']);
