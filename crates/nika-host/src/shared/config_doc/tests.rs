@@ -114,17 +114,46 @@ impl Setup {
         };
         let owner = current_owner().unwrap();
         ensure_private_dir(&paths.config, &owner).unwrap();
-        let store = ConfigStore::new(
-            &paths,
-            owner,
-            vec![Arc::new(Num), Arc::new(Txt), Arc::new(List)],
-            Arc::new(FakeClock::new()),
-        );
+        let store = Self::store_over(&paths, vec![Arc::new(Num), Arc::new(Txt), Arc::new(List)]);
         Self {
             _tmp: tmp,
             paths,
             store,
         }
+    }
+
+    fn store_over(paths: &Paths, sections: Vec<Arc<dyn Section>>) -> ConfigStore {
+        let owner = current_owner().unwrap();
+        ConfigStore::new(paths, owner, sections, Arc::new(FakeClock::new()))
+    }
+
+    /// The store of the next start of the host, over the same folders.
+    fn next_start(&self) -> ConfigStore {
+        Self::store_over(
+            &self.paths,
+            vec![Arc::new(Num), Arc::new(Txt), Arc::new(List)],
+        )
+    }
+
+    /// The names of the backup folders of the migration.
+    fn sets(&self) -> Vec<String> {
+        let dir = self.paths.migration_dir();
+        if !dir.is_dir() {
+            return Vec::new();
+        }
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Puts a file where the folder of the copies belongs, so that no copy can be made.
+    fn block_the_copies(&self) {
+        let owner = current_owner().unwrap();
+        ensure_private_dir(&self.paths.state, &owner).unwrap();
+        fs::write(self.paths.migration_dir(), "in the way").unwrap();
     }
 
     fn file(&self) -> PathBuf {
@@ -425,4 +454,353 @@ fn pos_update_reads_the_file_again_first() {
     s.set("t", &json!("z")).unwrap();
     let written: Value = serde_json::from_str(&s.text()).unwrap();
     assert_eq!((&written["n"], &written["t"]), (&json!(4), &json!("z")));
+}
+
+// --- the migration of a file with no version ---------------------------------------------------
+
+const NOTICE: &str = "Your nika 0.x settings were carried over. Fit and pane placement no longer \
+                      exist and were removed.";
+const NOT_MIGRATED: &str = "config.json from nika 0.x could not be copied or rewritten; it was \
+                            left as it is";
+
+/// A 0.x file: no version, `old` is a setting that no longer exists.
+const OLD_FILE: &str = r#"{"n":4,"t":"b","old":true}"#;
+
+const MIGRATED_TEXT: &str = "{\n  \"version\": 2,\n  \"n\": 4,\n  \"t\": \"b\",\n  \"l\": []\n}\n";
+
+fn migrated(state: FileState) -> (PathBuf, Vec<&'static str>) {
+    match state {
+        FileState::Migrated { copy, dropped } => (copy, dropped),
+        other => panic!("not migrated: {other:?}"),
+    }
+}
+
+/// Owns nothing and drops `aa` and `old`, whatever the file holds.
+struct Older;
+
+impl Section for Older {
+    fn keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn normalize(
+        &self,
+        _doc: &Map<String, Value>,
+        _warnings: &mut Vec<String>,
+        dropped: &mut Vec<&'static str>,
+    ) -> Map<String, Value> {
+        dropped.extend(["aa", "old"]);
+        Map::new()
+    }
+}
+
+#[test]
+fn pos_a_file_with_no_version_is_copied_byte_for_byte_and_written_as_version_2() {
+    let s = Setup::new();
+    s.write(OLD_FILE);
+    assert_eq!(s.store.notices(), [] as [&str; 0]);
+
+    let l = s.store.load();
+
+    let (copy, dropped) = migrated(l.state);
+    assert_eq!(dropped, ["old"]);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), OLD_FILE);
+    assert_eq!(
+        copy.parent().unwrap().parent().unwrap(),
+        s.paths.migration_dir()
+    );
+    assert_eq!(l.warnings, Vec::<String>::new());
+    assert_eq!(l.doc["n"], json!(4));
+    assert_eq!(s.text(), MIGRATED_TEXT);
+    assert_eq!(s.store.notices(), [NOTICE]);
+    assert_eq!(MIGRATION_NOTICE, NOTICE);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode =
+            |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode(&copy), 0o600);
+        assert_eq!(mode(copy.parent().unwrap()), 0o700);
+        assert_eq!(mode(&s.paths.migration_dir()), 0o700);
+        assert_eq!(mode(&s.file()), 0o600);
+    }
+}
+
+#[test]
+fn neg_a_second_load_and_a_second_start_migrate_nothing() {
+    let s = Setup::new();
+    s.write(OLD_FILE);
+    s.store.load();
+    assert_eq!(s.store.load().state, FileState::Read);
+
+    let again = s.next_start();
+    assert_eq!(again.load().state, FileState::Read);
+    assert_eq!(again.notices(), [] as [&str; 0]);
+    assert_eq!(s.text(), MIGRATED_TEXT);
+    assert_eq!(s.sets().len(), 1);
+}
+
+#[test]
+fn pos_a_0x_file_with_nothing_to_drop_gives_no_notice() {
+    let s = Setup::new();
+    s.write(r#"{"n":4}"#);
+    let (_, dropped) = migrated(s.store.load().state);
+    assert_eq!(dropped, [] as [&str; 0]);
+    assert_eq!(s.store.notices(), [] as [&str; 0]);
+}
+
+#[test]
+fn pos_dropped_names_are_each_once_in_the_order_first_seen() {
+    let s = Setup::new();
+    s.write(r#"{"old":1}"#);
+    let store = Setup::store_over(&s.paths, vec![Arc::new(Num), Arc::new(Older)]);
+    let l = store.load();
+    let (_, dropped) = migrated(l.state);
+    assert_eq!(dropped, ["old", "aa"]);
+    assert_eq!(l.warnings, Vec::<String>::new());
+}
+
+#[test]
+fn pos_a_0x_file_saved_after_a_migration_is_migrated_again() {
+    let s = Setup::new();
+    s.write(OLD_FILE);
+    s.store.load();
+
+    s.write(r#"{"n":7}"#);
+    let l = s.store.load();
+
+    let (copy, dropped) = migrated(l.state);
+    assert_eq!(dropped, [] as [&str; 0]);
+    assert_eq!(fs::read_to_string(copy).unwrap(), r#"{"n":7}"#);
+    assert_eq!(s.sets().len(), 2);
+    // What the first migration dropped is still said.
+    assert_eq!(s.store.notices(), [NOTICE]);
+}
+
+#[test]
+fn pos_update_over_a_0x_file_migrates_first_and_then_changes() {
+    let s = Setup::new();
+    s.write(OLD_FILE);
+
+    let doc = s.set("n", &json!(5)).unwrap();
+
+    assert_eq!((&doc["n"], &doc["t"]), (&json!(5), &json!("b")));
+    let written: Value = serde_json::from_str(&s.text()).unwrap();
+    assert_eq!((&written["version"], &written["n"]), (&json!(2), &json!(5)));
+    let sets = s.sets();
+    assert_eq!(sets.len(), 1);
+    let copy = s.paths.migration_dir().join(&sets[0]).join("config.json");
+    assert_eq!(fs::read_to_string(copy).unwrap(), OLD_FILE);
+    assert_eq!(s.store.notices(), [NOTICE]);
+}
+
+#[test]
+fn pos_loads_from_ten_threads_migrate_once() {
+    let s = Setup::new();
+    s.write(OLD_FILE);
+    let states: Vec<FileState> = thread::scope(|scope| {
+        let loads: Vec<_> = (0..10)
+            .map(|_| scope.spawn(|| s.store.load().state))
+            .collect();
+        loads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let done = states
+        .iter()
+        .filter(|state| matches!(state, FileState::Migrated { .. }))
+        .count();
+    assert_eq!(done, 1, "{states:?}");
+    assert_eq!(s.sets().len(), 1);
+}
+
+#[test]
+fn neg_a_failed_copy_leaves_the_0x_file_and_refuses_writes() {
+    let s = Setup::new();
+    s.write(OLD_FILE);
+    s.block_the_copies();
+
+    let l = s.store.load();
+
+    assert_eq!(l.state, FileState::MigrationFailed);
+    assert_eq!(l.warnings, [NOT_MIGRATED]);
+    assert_eq!((&l.doc["n"], &l.doc["t"]), (&json!(4), &json!("b")));
+    assert_eq!(s.text(), OLD_FILE);
+    assert_eq!(s.store.notices(), [] as [&str; 0]);
+    assert_eq!(
+        s.set("n", &json!(2)).unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+    assert_eq!(s.text(), OLD_FILE);
+    // The failure is remembered until the process ends; the next start tries again.
+    fs::remove_file(s.paths.migration_dir()).unwrap();
+    assert_eq!(s.store.load().state, FileState::MigrationFailed);
+    assert_eq!(s.sets(), Vec::<String>::new());
+    migrated(s.next_start().load().state);
+    assert_eq!(s.text(), MIGRATED_TEXT);
+}
+
+/// A compact 0.x file of exactly the cap: the copy fits, the version 2 text does not.
+#[test]
+fn neg_a_failed_rewrite_makes_one_copy_however_often_it_is_loaded() {
+    let s = Setup::new();
+    let empty = r#"{"t":""}"#;
+    let text = format!(r#"{{"t":"{}"}}"#, "a".repeat(262_144 - empty.len()));
+    assert_eq!(text.len(), 262_144);
+    s.write(&text);
+
+    for _ in 0..2 {
+        let l = s.store.load();
+        assert_eq!(l.state, FileState::MigrationFailed);
+        assert_eq!(l.warnings, [NOT_MIGRATED]);
+    }
+    assert_eq!(
+        s.set("n", &json!(2)).unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+
+    assert_eq!(s.sets().len(), 1);
+    assert_eq!(s.text(), text);
+}
+
+/// A store that has just failed to carry [`OLD_FILE`] over.
+fn after_a_failed_migration() -> Setup {
+    let s = Setup::new();
+    s.write(OLD_FILE);
+    s.block_the_copies();
+    assert_eq!(s.store.load().state, FileState::MigrationFailed);
+    s
+}
+
+#[test]
+fn pos_after_a_failed_migration_a_later_version_2_file_is_read_and_written() {
+    let s = after_a_failed_migration();
+    s.write(r#"{"version":2,"n":6}"#);
+
+    let l = s.store.load();
+    assert_eq!(l.state, FileState::Read);
+    assert_eq!(l.warnings, Vec::<String>::new());
+    assert_eq!(l.doc["n"], json!(6));
+
+    s.set("n", &json!(2)).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&s.text()).unwrap()["n"], 2);
+}
+
+#[test]
+fn pos_after_a_failed_migration_a_removed_file_is_missing_and_can_be_written() {
+    let s = after_a_failed_migration();
+    fs::remove_file(s.file()).unwrap();
+
+    let l = s.store.load();
+    assert_eq!(l.state, FileState::Missing);
+    assert_eq!(l.warnings, Vec::<String>::new());
+
+    s.set("n", &json!(2)).unwrap();
+    let written: Value = serde_json::from_str(&s.text()).unwrap();
+    assert_eq!((&written["version"], &written["n"]), (&json!(2), &json!(2)));
+}
+
+#[test]
+fn neg_after_a_failed_migration_an_oversize_file_is_named_as_oversize() {
+    let s = after_a_failed_migration();
+    let text = "a".repeat(262_145);
+    s.write(&text);
+
+    let l = s.store.load();
+    assert_eq!(l.state, FileState::Oversize);
+    assert_eq!(l.warnings, [TOO_BIG]);
+
+    let e = s.set("n", &json!(2)).unwrap_err();
+    assert_eq!(
+        (e.code, e.reason.as_deref()),
+        (ErrorCode::Conflict, Some("config-full"))
+    );
+    assert_eq!(s.text(), text);
+}
+
+#[test]
+fn neg_after_a_failed_migration_a_0x_file_that_turns_up_again_is_not_tried() {
+    let s = after_a_failed_migration();
+    s.write(r#"{"version":2,"n":6}"#);
+    assert_eq!(s.store.load().state, FileState::Read);
+    // A copy would work now.
+    fs::remove_file(s.paths.migration_dir()).unwrap();
+    s.write(OLD_FILE);
+
+    assert_eq!(s.store.load().state, FileState::MigrationFailed);
+    assert_eq!(
+        s.set("n", &json!(2)).unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+    assert_eq!(s.sets(), Vec::<String>::new());
+    assert_eq!(s.text(), OLD_FILE);
+}
+
+// --- the cap of the warnings --------------------------------------------------------------------
+
+/// A version 2 file with `count` keys no section knows.
+fn unknown_keys(count: usize) -> String {
+    let mut object = Map::new();
+    object.insert("version".to_owned(), json!(2));
+    for i in 0..count {
+        object.insert(format!("k{i:04}"), json!(1));
+    }
+    Value::Object(object).to_string()
+}
+
+#[test]
+fn pos_50_warnings_are_all_given() {
+    let s = Setup::new();
+    s.write(&unknown_keys(50));
+    let warnings = s.store.load().warnings;
+    assert_eq!(warnings.len(), 50);
+    assert_eq!(warnings[49], "unknown key k0049 dropped");
+}
+
+#[test]
+fn neg_more_than_50_warnings_are_counted_in_one_last_line() {
+    for (count, last) in [
+        (51, "and 1 more problems in config.json"),
+        (5000, "and 4950 more problems in config.json"),
+    ] {
+        let s = Setup::new();
+        s.write(&unknown_keys(count));
+        let warnings = s.store.load().warnings;
+        assert_eq!(warnings.len(), 51, "{count}");
+        assert_eq!(warnings[49], "unknown key k0049 dropped", "{count}");
+        assert_eq!(warnings[50], last, "{count}");
+    }
+}
+
+#[test]
+fn neg_the_warning_of_the_file_is_among_the_lines_shown() {
+    let s = Setup::new();
+    let mut object = Map::new();
+    for i in 0..60 {
+        object.insert(format!("k{i:04}"), json!(1));
+    }
+    s.write(&Value::Object(object).to_string());
+    s.block_the_copies();
+
+    let warnings = s.store.load().warnings;
+
+    assert_eq!(warnings.len(), 51);
+    assert_eq!(warnings[0], NOT_MIGRATED);
+    assert_eq!(warnings[50], "and 11 more problems in config.json");
+}
+
+#[test]
+fn neg_the_warnings_of_a_refused_change_are_capped_too() {
+    let s = Setup::new();
+    let e = s
+        .store
+        .update(&|d| {
+            for i in 0..60 {
+                d.insert(format!("k{i:04}"), json!(1));
+            }
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Invalid);
+    let warnings = e.detail.unwrap()["warnings"].as_array().unwrap().clone();
+    assert_eq!(warnings.len(), 51);
+    assert_eq!(warnings[50], json!("and 10 more problems in config.json"));
 }

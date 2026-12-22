@@ -52,6 +52,7 @@ use crate::shared::stages::{Args, Decode, Version};
 use crate::shared::throttle::Throttle;
 use crate::{HostConfig, HostError, RunOutcome};
 
+mod config;
 mod exit;
 mod hooks;
 
@@ -191,6 +192,9 @@ fn claim_and_serve_over(
         ..ServerLimits::default()
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    // After the claim: the first load carries a 0.x file over, which only the host that won its
+    // place may do. No op reads the store yet.
+    let _store = config::start(&config.paths, owner.clone(), Arc::clone(&clock), &log);
     // The one limiter of the host: the `rate` stage counts with it, and an agent that ends lets go
     // of its buckets through the exit observer.
     let limiter = limiter_over(Arc::clone(&clock));
