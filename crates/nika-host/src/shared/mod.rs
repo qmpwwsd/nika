@@ -3,6 +3,11 @@
 
 pub(crate) mod caller;
 pub(crate) mod clock;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Task 6 of E2.2 builds the store in compose")
+)]
+pub(crate) mod config_doc;
 pub(crate) mod idle;
 pub(crate) mod instance;
 pub(crate) mod limiter;

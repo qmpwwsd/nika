@@ -135,10 +135,6 @@ pub(crate) fn invalid_field(field: &'static str, why: &'static str) -> ErrorBody
 }
 
 /// A `conflict` error with its reason, and the facts of it when there are any.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 3 of E2.2 answers config-full with it")
-)]
 pub(crate) fn conflict(reason: ConflictReason, detail: Option<Value>) -> ErrorBody {
     ErrorBody {
         reason: Some(reason.as_str().to_owned()),
