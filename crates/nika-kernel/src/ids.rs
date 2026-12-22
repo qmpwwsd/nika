@@ -54,8 +54,13 @@ fn is_lower_hex_of(text: &str, len: usize) -> bool {
 
 /// 1 to 40 characters of `a-z`, `0-9` and `-`, the first not `-` (`AGENT_NAME` of 0.x).
 fn is_agent_name(text: &str) -> bool {
+    is_lower_name(text, 40)
+}
+
+/// 1 to `max` characters of `a-z`, `0-9` and `-`, the first not `-`.
+fn is_lower_name(text: &str, max: usize) -> bool {
     let bytes = text.as_bytes();
-    (1..=40).contains(&bytes.len())
+    (1..=max).contains(&bytes.len())
         && bytes.first().is_some_and(|b| is_lower_alnum(*b))
         && bytes.iter().all(|b| is_lower_alnum(*b) || *b == b'-')
 }
@@ -220,6 +225,16 @@ macro_rules! token {
     };
 }
 
+// Declared after the macros, which they use.
+mod choices;
+mod names;
+
+pub use choices::{BUILTIN_KINDS, KindIcon, ModelRole, PermissionMode, PluginState, SkillState};
+pub use names::{
+    CommandName, ImageRef, KindName, PluginName, RcName, RcPrefix, RunId, Sig, SkillName,
+    SubagentId, TemplateName, ToolUseId,
+};
+
 text_id! {
     /// The name of a spawned agent: 1 to 40 characters of `a-z`, `0-9` and `-`, the first not `-`.
     AgentName, "agent name",
@@ -242,7 +257,7 @@ text_id! {
 text_id! {
     /// The id the host gives an agent: 16 lowercase hex digits. A request names an agent by this
     /// id, never by an OS handle.
-    AgentId, "agent id", "must be 16 lowercase hex digits", is_agent_id
+    AgentId, "agent id", "must be 16 lowercase hex digits", is_hex16
 }
 
 text_id! {
@@ -251,7 +266,7 @@ text_id! {
 }
 
 /// 16 lowercase hex digits.
-fn is_agent_id(text: &str) -> bool {
+fn is_hex16(text: &str) -> bool {
     is_lower_hex_of(text, 16)
 }
 
@@ -459,6 +474,40 @@ mod tests {
             "",
         ] {
             assert!(AgentId::parse(s).is_err(), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn pos_agent_id_has_one_spelling() {
+        for t in [
+            "0000000000000000",
+            "0000000000000005",
+            "1111111111111111",
+            "0123456789abcdef",
+        ] {
+            assert_eq!(AgentId::parse(t).unwrap().as_str(), t);
+        }
+    }
+
+    #[test]
+    fn neg_agent_id_refuses_pane_ids_and_other_spellings() {
+        for t in [
+            "%5",
+            "%0",
+            "",
+            "111111111111111",
+            "11111111111111111",
+            "111111111111111A",
+            " 1111111111111111",
+            "1111111111111111 ",
+            "1111111111111111\n",
+            "11111111111111\u{0}1",
+            "+111111111111111",
+            "-111111111111111",
+            "0x11111111111111",
+            "1111111111111111;2",
+        ] {
+            assert!(AgentId::parse(t).is_err(), "{t:?}");
         }
     }
 
