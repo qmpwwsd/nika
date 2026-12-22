@@ -103,6 +103,22 @@ fn neg_s20_a_process_younger_than_the_file_is_not_its_writer() {
 }
 
 #[test]
+fn pos_s20_a_start_equal_to_the_second_wins_over_an_old_updated_at() {
+    for text in ["Mon Dec 15 12:00:00 2025", "2025-12-15T12:00:00Z"] {
+        let set_back = e(Some(text), Some(T - 60_001));
+        assert_eq!(judge(&set_back, Ok(UnixMs(T + 999))), Same, "{text}");
+    }
+}
+
+#[test]
+fn neg_s20_a_start_that_only_nearly_matches_does_not_win_over_an_old_updated_at() {
+    for text in ["Mon Dec 15 11:45:00 2025", "2025-12-15T12:00:01Z"] {
+        let set_back = e(Some(text), Some(T - 60_001));
+        assert_eq!(judge(&set_back, Ok(UnixMs(T))), Ended, "{text}");
+    }
+}
+
+#[test]
 fn pos_what_cannot_be_compared_stays_live() {
     let cases = [
         (None, Ok(UnixMs(T))),
@@ -180,7 +196,15 @@ impl Helper {
         let name = format!("{module}::helper_waits_for_stdin_to_close");
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
-            .args(["--ignored", "--exact", &name, "--nocapture"])
+            // One test thread, as on a one-CPU machine: libtest then prints the test's name in
+            // front of the ready line.
+            .args([
+                "--ignored",
+                "--exact",
+                &name,
+                "--nocapture",
+                "--test-threads=1",
+            ])
             .env_clear()
             .env(HELPER_VAR, "1");
         // A Windows process started with no environment at all may fail to load its libraries.
@@ -204,7 +228,7 @@ impl Helper {
         // The thread reads to the end, so the child never writes into a closed pipe.
         thread::spawn(move || {
             for line in stdout.lines().map_while(Result::ok) {
-                if line == READY {
+                if line.ends_with(READY) {
                     let _ = ready.send(());
                 }
             }
@@ -213,14 +237,22 @@ impl Helper {
         helper
     }
 
-    /// Kills the child and waits for its end.
-    fn end(&mut self) {
+    /// Kills the child and waits for its end; false when it did not end in time.
+    fn kill_and_wait(&mut self) -> bool {
         let _ = self.child.kill();
         let deadline = Instant::now() + WAIT;
-        while self.child.try_wait().unwrap().is_none() {
-            assert!(Instant::now() < deadline, "the helper did not end");
-            thread::sleep(Duration::from_millis(10));
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return true,
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                _ => return false,
+            }
         }
+    }
+
+    /// Ends the child, and fails the test when it does not end.
+    fn end(&mut self) {
+        assert!(self.kill_and_wait(), "the helper did not end");
     }
 
     /// The entry Claude would have written for this child now, and its start in Unix
@@ -238,7 +270,8 @@ impl Helper {
 
 impl Drop for Helper {
     fn drop(&mut self) {
-        self.end();
+        // No panic here: a second one while a test unwinds would abort the whole test binary.
+        let _ = self.kill_and_wait();
     }
 }
 

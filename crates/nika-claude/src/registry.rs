@@ -20,6 +20,9 @@ use crate::dirs::ClaudeDir;
 /// The most bytes of a registry file.
 pub const REGISTRY_FILE_MAX: u64 = 65_536;
 
+/// The most registry files read, the first by name: an agent can fill the folder.
+pub const REGISTRY_FILES_MAX: usize = 1024;
+
 /// A time in Unix milliseconds counts only below this, the end of the calendar of 0.x.
 const TIME_END: u64 = 8_640_000_000_000_000;
 
@@ -27,19 +30,21 @@ const TIME_END: u64 = 8_640_000_000_000_000;
 const JOB_ID_MAX: usize = 64;
 
 /// What one registry file says about a process.
+///
+/// Every `String` here is raw text that an agent can write: `clean()` it before it is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistryEntry {
     /// The process id the file holds. The file's name is not trusted.
     pub pid: u32,
     /// The session the process runs.
     pub session: SessionId,
-    /// The folder the session runs in.
+    /// The folder the session runs in, raw.
     pub cwd: Option<String>,
-    /// The session's name, not yet cleaned for display.
+    /// The session's name, raw.
     pub name: Option<String>,
     /// The user gave the name (`nameSource` is `user`).
     pub name_by_user: bool,
-    /// What Claude says it is doing.
+    /// What Claude says it is doing, raw.
     pub status: Option<String>,
     /// A background job (`kind` is `bg`).
     pub background: bool,
@@ -47,15 +52,16 @@ pub struct RegistryEntry {
     pub job: Option<JobId>,
     /// The job this process handed its session to.
     pub parked_job: Option<JobId>,
-    /// Claude's version.
+    /// Claude's version, raw.
     pub version: Option<String>,
     /// When the session started, Unix milliseconds.
     pub started_at: Option<u64>,
     /// When the file was last written, Unix milliseconds.
     pub updated_at: Option<u64>,
-    /// When the process started, in Claude's own words.
+    /// When the process started, in Claude's own words, raw.
     pub proc_start: Option<String>,
-    /// The id of the session on claude.ai.
+    /// The id of the session on claude.ai, raw: check it as an id before it is used, in a link
+    /// above all. `clean()` is not that check.
     pub bridge: Option<String>,
 }
 
@@ -78,7 +84,7 @@ impl JobId {
 pub struct Registry {
     /// The entries, in the order of their file names.
     pub entries: Vec<RegistryEntry>,
-    /// Files with a registry name that gave no entry.
+    /// Files with a registry name that gave no entry, or that are past [`REGISTRY_FILES_MAX`].
     pub skipped: u32,
     /// The `sessions` folder is there, is no link, and could be listed.
     pub readable: bool,
@@ -115,6 +121,9 @@ pub fn read_registry(dir: &ClaudeDir, owner: &Owner) -> Registry {
         .filter(|name| is_registry_name(name))
         .collect();
     names.sort();
+    let over = names.len().saturating_sub(REGISTRY_FILES_MAX);
+    registry.skipped = u32::try_from(over).unwrap_or(u32::MAX);
+    names.truncate(REGISTRY_FILES_MAX);
     for name in names {
         match read_one(&sessions.join(name), owner) {
             Read::Entry(entry) => registry.entries.push(*entry),

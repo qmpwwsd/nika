@@ -126,6 +126,28 @@ fn neg_a_file_that_is_no_entry_is_skipped_and_counted() {
 }
 
 #[test]
+fn neg_files_past_the_first_1024_by_name_are_not_read_and_are_counted() {
+    let f = ClaudeFixture::new();
+    // Names of one width, so that the order by name is the order by pid.
+    for pid in 1000..=2024 {
+        f.registry(pid, &minimal(pid));
+    }
+    let registry = read(&f);
+    assert_eq!((registry.entries.len(), registry.skipped), (1024, 1));
+    assert_eq!(registry.entries.last().map(|e| e.pid), Some(2023));
+}
+
+#[test]
+fn pos_a_file_of_exactly_the_size_limit_is_read() {
+    let f = ClaudeFixture::new();
+    let mut full = minimal(1).to_string();
+    full.push_str(&" ".repeat(65_536 - full.len()));
+    f.raw("sessions/1.json", full.as_bytes());
+    let registry = read(&f);
+    assert_eq!((registry.entries.len(), registry.skipped), (1, 0));
+}
+
+#[test]
 fn neg_a_pid_over_32_bits_and_a_missing_field_are_skipped() {
     let f = ClaudeFixture::new();
     f.registry(1, &json!({"pid": 4_294_967_296_u64, "sessionId": S1}));
