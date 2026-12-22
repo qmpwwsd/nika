@@ -63,6 +63,10 @@ impl AgentLookup for OneAgent {
         (id == agent_id()).then_some(self.role)
     }
 
+    fn is_live(&self, id: &AgentId) -> bool {
+        *id == agent_id()
+    }
+
     fn label(&self, id: AgentId) -> Option<(ProjectKey, AgentName)> {
         self.label.clone().filter(|_| id == agent_id())
     }

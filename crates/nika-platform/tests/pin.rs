@@ -355,7 +355,16 @@ mod rig {
     /// The pin of the process at the other end of `conn`.
     #[cfg(windows)]
     pub(crate) fn pin(conn: &Conn) -> io::Result<PinnedPeer> {
-        PinnedPeer::of_pipe(conn.as_handle(), nika_platform::procinfo::clock_now())
+        pin_accepted_at(conn, nika_platform::procinfo::clock_now())
+    }
+
+    /// The pin of the peer of `conn`, for a connection accepted at `accepted`.
+    #[cfg(windows)]
+    pub(crate) fn pin_accepted_at(
+        conn: &Conn,
+        accepted: nika_platform::procinfo::ProcStart,
+    ) -> io::Result<PinnedPeer> {
+        PinnedPeer::of_pipe(conn.as_handle(), accepted)
     }
 
     /// A program path as a row shows it: its file name, or the error.
@@ -478,8 +487,63 @@ fn pin_grandchild_hold() {
     rig::hold_until(std::path::Path::new(&own[1]));
 }
 
+/// Connects to the address in its first argument, waits for the file named by its second, and
+/// ends with exit code 259, the code Windows also gives for a process that still runs.
+#[cfg(windows)]
+#[test]
+#[ignore = "helper process of the pin tests, started by them"]
+#[allow(clippy::exit, reason = "the exit code is what this helper is for")]
+fn pin_child_connect_then_exit_259() {
+    let own = rig::own_args();
+    let _conn = rig::connect(&own[0]);
+    rig::hold_until(std::path::Path::new(&own[1]));
+    std::process::exit(259);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Tests.
+
+/// The pipe pin refuses a client that started after the accept. One tick before this process
+/// started stands for that accept.
+#[cfg(windows)]
+#[test]
+fn neg_a_pipe_client_that_started_after_the_accept_is_not_pinned() {
+    let dir = TempDir::new().unwrap();
+    let mut server = rig::Server::new(dir.path());
+    let _client = rig::connect(server.address());
+    let conn = server.accept();
+    let mut before_this_process = start_time(std::process::id()).unwrap();
+    before_this_process.0 -= 1;
+
+    let got = rig::pin_accepted_at(&conn, before_this_process);
+
+    assert_eq!(got.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[cfg(windows)]
+#[test]
+fn neg_a_process_that_exited_with_code_259_counts_as_gone() {
+    let dir = TempDir::new().unwrap();
+    let go = dir.path().join("go");
+    let mut server = rig::Server::new(dir.path());
+    let mut child = Reaper(
+        rig::own_command(
+            "pin_child_connect_then_exit_259",
+            [server.address(), go.to_str().unwrap()],
+        )
+        .spawn()
+        .unwrap(),
+    );
+    let conn = server.accept();
+    let pin = rig::pin(&conn).unwrap();
+    assert_eq!(pin.executable(), Ok(own_exe_realpath().unwrap()));
+
+    rig::write_marker(&go, "go");
+    let status = rig::wait_exit(&mut child.0, "the child");
+
+    assert_eq!(status.code(), Some(259));
+    assert_eq!(pin.executable(), Err(ProcError::Gone));
+}
 
 #[test]
 fn pos_the_pin_of_a_connection_from_this_process_names_this_process() {

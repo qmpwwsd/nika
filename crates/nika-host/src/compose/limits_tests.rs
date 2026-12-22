@@ -48,6 +48,10 @@ impl AgentLookup for Agents {
         Some(AgentRole::Agent)
     }
 
+    fn is_live(&self, _: &AgentId) -> bool {
+        true
+    }
+
     fn label(&self, _: AgentId) -> Option<(ProjectKey, AgentName)> {
         let project = ProjectKey::parse("2222222222222222").unwrap();
         Some((project, AgentName::parse("demo").unwrap()))
@@ -91,7 +95,7 @@ struct Host {
 }
 
 impl Host {
-    /// A host that reads the client of each `hello` as the next of `facts`.
+    /// A host that reads the client of each accept as the next of `facts`.
     fn start(facts: Vec<PeerFacts>, limits: ServerLimits) -> Self {
         Self::clocked(facts, limits, Arc::new(SystemClock))
     }
@@ -384,6 +388,61 @@ fn neg_an_agents_connection_never_takes_one_of_the_apps_slots() {
     assert!(is_ok(&first.send(OpName::Status, json!({}))));
 }
 
+/// A process whose tree could not be read.
+fn unresolved() -> PeerFacts {
+    facts(ChainResult::Unresolved, None)
+}
+
+#[test]
+fn neg_connections_with_an_unresolved_tree_share_one_count_of_2() {
+    let mut peers = vec![unresolved(); 40];
+    peers.push(user());
+    let host = Host::start(peers, four_ordinary_slots());
+    let mut silent: Vec<Client> = (0..40).map(|_| host.connect()).collect();
+    // All 40 are accepted once the next client has its answer.
+    let _cli = host.welcomed("cli");
+
+    // Everything after the third was closed unread, and the third is told why.
+    for (n, client) in silent.iter_mut().enumerate().skip(3) {
+        assert!(client.closed(), "{n}");
+    }
+    assert_eq!(silent[2].hello("cli"), no_slot(2, 2));
+    assert!(silent[2].closed());
+    for client in &mut silent[..2] {
+        let answer = client.hello("cli");
+        assert!(matches!(answer, Answer::Err { err, .. } if err.code == ErrorCode::Forbidden));
+        assert!(client.closed());
+    }
+}
+
+#[test]
+fn pos_a_user_gets_in_while_unresolved_connections_are_held() {
+    let mut peers = vec![unresolved(); 40];
+    peers.push(user());
+    let host = Host::start(peers, four_ordinary_slots());
+    let _silent: Vec<Client> = (0..40).map(|_| host.connect()).collect();
+
+    let mut cli = host.welcomed("cli");
+
+    assert!(is_ok(&cli.send(OpName::Status, json!({}))));
+}
+
+#[test]
+fn neg_a_connection_with_an_unresolved_tree_never_takes_one_of_the_apps_slots() {
+    let limits = ServerLimits {
+        max_threads: 3,
+        ..four_ordinary_slots()
+    };
+    let host = Host::start(vec![unresolved(), unresolved()], limits);
+    // The client runs the app's program.
+    host.app_peer.store(true, Ordering::SeqCst);
+
+    let _first = host.connect();
+    let mut second = host.connect();
+
+    assert_eq!(second.hello("cli"), no_slot(1, 1));
+}
+
 #[test]
 fn neg_an_agent_at_a_full_host_has_one_refusing_thread() {
     let mut peers = vec![user(); 4];
@@ -617,7 +676,8 @@ fn pos_the_client_of_a_real_accept_that_runs_the_app_is_an_app_peer() {
         exe: accepted.pin.verified_program(accepted.at),
     };
 
-    let read = os_peers().facts(&view, &[]);
+    // No host job: the test process is in the host's job when another test of this binary made it.
+    let read = OsPeerIdentity::default().facts(&view, &[]);
 
     let app = nika_platform::procinfo::own_exe_realpath().unwrap();
     assert!(app_peers(Some(app))(&read), "{read:?}");

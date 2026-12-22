@@ -110,7 +110,7 @@ jobs:
         run: cargo test -p nika-platform --test spike_dumpable --locked -- --nocapture
       - name: Workspace tests
         working-directory: .
-        run: cargo gate-test
+        run: cargo gate-test --no-fail-fast
       - name: A release build refuses --test-config
         shell: bash
         working-directory: .

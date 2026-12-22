@@ -147,9 +147,18 @@ mod os {
 
     impl Pin {
         pub(crate) fn of_unix_stream(stream: &UnixStream, accepted: ProcStart) -> io::Result<Self> {
-            let socket = stream.as_raw_fd();
-            let pid = peer_pid(socket)?;
-            let (pidfd, checked_by_start) = pidfd_or_open(peer_pidfd(socket), || pidfd_open(pid))?;
+            Self::with_option(stream, accepted, peer_pidfd(stream.as_raw_fd()))
+        }
+
+        /// The pin of the peer of `stream`, with `option` as what the socket answered when it was
+        /// asked for `SO_PEERPIDFD`. A test gives the answer of a kernel without the option.
+        fn with_option(
+            stream: &UnixStream,
+            accepted: ProcStart,
+            option: io::Result<OwnedFd>,
+        ) -> io::Result<Self> {
+            let pid = peer_pid(stream.as_raw_fd())?;
+            let (pidfd, checked_by_start) = pidfd_or_open(option, || pidfd_open(pid))?;
             let mut pin = Self {
                 pid,
                 pidfd,
@@ -204,6 +213,45 @@ mod os {
             })?;
             // A deleted program reads as `<path> (deleted)`, which does not resolve.
             fs::canonicalize(target).map_err(|_| ProcError::Unreadable)
+        }
+    }
+
+    /// The fallback of a kernel without `SO_PEERPIDFD`, over a real socket whose peer is this
+    /// process. The kernel of the CI runner has the option, so the answer of the option is given.
+    #[cfg(test)]
+    mod tests {
+        use std::io;
+        use std::os::unix::net::UnixStream;
+
+        use super::Pin;
+        use crate::procinfo::{ProcStart, own_exe_realpath, start_time};
+
+        /// What a kernel before 6.5 answers when it is asked for the option.
+        fn no_such_option() -> io::Error {
+            io::Error::from_raw_os_error(libc::ENOPROTOOPT)
+        }
+
+        #[test]
+        fn pos_without_so_peerpidfd_the_pin_has_the_pid_the_start_and_the_program() {
+            let (ours, _peer) = UnixStream::pair().unwrap();
+            let own = std::process::id();
+            let accepted = crate::procinfo::clock_now();
+
+            let pin = Pin::with_option(&ours, accepted, Err(no_such_option())).unwrap();
+
+            assert_eq!(pin.pid(), own);
+            assert_eq!(pin.start(), Some(start_time(own).unwrap()));
+            assert_eq!(pin.executable(), Ok(own_exe_realpath().unwrap()));
+        }
+
+        #[test]
+        fn neg_without_so_peerpidfd_a_peer_that_started_after_the_accept_is_not_pinned() {
+            let (ours, _peer) = UnixStream::pair().unwrap();
+            let ProcStart(started) = start_time(std::process::id()).unwrap();
+
+            let got = Pin::with_option(&ours, ProcStart(started - 1), Err(no_such_option()));
+
+            assert_eq!(got.unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
     }
 }

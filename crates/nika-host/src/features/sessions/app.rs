@@ -262,6 +262,10 @@ impl AgentLookup for Sessions {
             .map(|slot| slot.record.role)
     }
 
+    fn is_live(&self, id: &AgentId) -> bool {
+        Sessions::is_live(self, id)
+    }
+
     fn label(&self, id: AgentId) -> Option<(ProjectKey, AgentName)> {
         let slots = self.slots();
         let record = &slots.iter().find(|slot| slot.record.id == id)?.record;

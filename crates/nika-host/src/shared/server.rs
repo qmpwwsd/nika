@@ -10,8 +10,8 @@
 //! It holds its clients to the limits of S7 ([`ServerLimits`]): at most 32 connection threads,
 //! two of them kept for the app (up to 34 while refusals run, so that refusals cannot take the
 //! app's two);
-//! two connections for an agent and its hooks together; and an idle close for every connection
-//! that is not the app's. A client with no slot is told `conflict` `limit`, and one for which
+//! two connections for an agent and its hooks together, and two for all the clients whose
+//! process tree could not be read; and an idle close for every connection that is not the app's. A client with no slot is told `conflict` `limit`, and one for which
 //! there is not even a thread is closed unread.
 //!
 //! Each client is read once, when it is accepted ([`Arrival`]), and counted then, before a frame
@@ -26,7 +26,6 @@ use std::time::{Duration, Instant};
 
 use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
 use nika_kernel::frame::{read_frame, write_frame};
-use nika_kernel::ids::AgentId;
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{Answer, PROTO_REASON};
 use nika_platform::channel::{Accepted, ChannelError, Conn, Listener};
@@ -38,7 +37,7 @@ use crate::shared::caller::{AcceptedView, Caller, ChainResult, PeerFacts};
 use crate::shared::limiter::CallerKey;
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::{ConnInfo, Pipeline, PipelineOutcome, RequestCtx, refusal};
-use crate::shared::slots::{Admission, AgentSlot, Slot, Slots};
+use crate::shared::slots::{Admission, Counted, CountedSlot, Slot, Slots};
 
 /// How long the accept loop waits after a failure that is not about one client, so a fault that
 /// lasts (no descriptors left) does not make it spin.
@@ -59,7 +58,8 @@ const REFUSAL_WAIT: Duration = Duration::from_secs(2);
 ///
 /// `per_agent` counts a connection at its accept, by the agent's process tree it comes from,
 /// whether or not it ever sends a `hello`. Beyond it an agent holds at most one refusing thread,
-/// for at most `refusal_wait`.
+/// for at most `refusal_wait`. All the clients whose process tree could not be read share one
+/// such count and one such thread ([`Counted::Unresolved`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ServerLimits {
     /// Connection threads at once: a client that would need one more is closed unread, unless it
@@ -67,7 +67,8 @@ pub(crate) struct ServerLimits {
     pub(crate) max_threads: u32,
     /// How many of those are kept for the desktop app.
     pub(crate) app_reserved: u32,
-    /// How many connections one agent and its hooks may have between them.
+    /// How many connections one agent and its hooks may have between them, and how many all the
+    /// clients with an unread process tree may have between them.
     pub(crate) per_agent: u32,
     /// How long a connection may send nothing before it is closed, unless its `hello` made it
     /// the app.
@@ -136,7 +137,7 @@ pub(crate) type RefusalSink = Arc<dyn Fn(Refused) + Send + Sync>;
 /// The `reason` of the `conflict` that refuses a connection for want of a slot.
 const LIMIT_REASON: &str = ConflictReason::Limit.as_str();
 
-/// A connection refused for the limit: no slot, no thread, or no place left in its agent's count.
+/// A connection refused for the limit: no slot, no thread, or no place left in its count.
 const LIMIT_REFUSED: Refused = Refused::Connection {
     reason: LIMIT_REASON,
 };
@@ -233,8 +234,9 @@ impl Server {
     ///
     /// This is the one place where a connection is counted, before any frame of it is read: an
     /// agent's process tree (its hooks among them) takes a place in that agent's count, and never
-    /// one of the app's slots. A host with every thread and the app's slots taken reads nothing of
-    /// the client.
+    /// one of the app's slots. So does a client whose tree could not be read, in the one count of
+    /// all such clients; its `hello` is then answered `forbidden`. A host with every thread and
+    /// the app's slots taken reads nothing of the client.
     ///
     /// The client is read on the accept loop, before it has a thread. The reading is a bounded
     /// walk up its process tree and no read from the connection, so a client that sends nothing
@@ -248,40 +250,40 @@ impl Server {
                 start: accepted.pin.start(),
                 exe: accepted.pin.verified_program(accepted.at),
             });
-            let app = (self.is_app)(&read) && agent_of(&read).is_none();
+            let app = (self.is_app)(&read) && counted_as(&read).is_none();
             facts = Some(read);
             app
         });
         // Not read only by a host that is full, which does not use them.
         let facts = facts.unwrap_or_else(|| PeerFacts::unread(accepted.peer.pid, accepted.at));
-        let agent = agent_of(&facts).cloned();
+        let counted = counted_as(&facts);
         match admission {
             Admission::Serve(slot) => {
-                let Some(agent) = agent else {
+                let Some(counted) = counted else {
                     return self.serve_one(accepted, facts, slot, None);
                 };
-                let Some(place) = self.slots.claim_agent(&agent) else {
+                let Some(place) = self.slots.claim_counted(&counted) else {
                     let max = self.slots.limits.per_agent;
                     let err = too_many_connections(max, max);
-                    return self.turn_away(accepted, slot, Some(&agent), err);
+                    return self.turn_away(accepted, slot, Some(&counted), err);
                 };
                 self.serve_one(accepted, facts, slot, Some(place));
             }
             Admission::Refuse { slot, running, max } => {
                 let err = too_many_connections(running, max);
-                self.turn_away(accepted, slot, agent.as_ref(), err);
+                self.turn_away(accepted, slot, counted.as_ref(), err);
             }
             // No thread for it either: the limit is what refuses it, with no answer to give.
             Admission::Full => (self.refusals)(LIMIT_REFUSED),
         }
     }
 
-    /// Answers `accepted` with `err` on a thread that holds `slot`. An `agent` gets one such
-    /// thread at a time: its further connections are closed unread.
-    fn turn_away(&self, accepted: Accepted, slot: Slot, agent: Option<&AgentId>, err: ErrorBody) {
+    /// Answers `accepted` with `err` on a thread that holds `slot`. A count (`counted`) gets one
+    /// such thread at a time: its further connections are closed unread.
+    fn turn_away(&self, accepted: Accepted, slot: Slot, counted: Option<&Counted>, err: ErrorBody) {
         (self.refusals)(LIMIT_REFUSED);
-        let turnaway = match agent {
-            Some(agent) => match self.slots.claim_turnaway(agent) {
+        let turnaway = match counted {
+            Some(counted) => match self.slots.claim_turnaway(counted) {
                 Some(turnaway) => Some(turnaway),
                 None => return,
             },
@@ -297,13 +299,14 @@ impl Server {
         });
     }
 
-    /// Serves `accepted`, which holds `slot` and, for an agent's, `place`, on a thread of its own.
+    /// Serves `accepted`, which holds `slot` and, for a counted one, `place`, on a thread of its
+    /// own.
     fn serve_one(
         &self,
         accepted: Accepted,
         facts: PeerFacts,
         slot: Slot,
-        place: Option<AgentSlot>,
+        place: Option<CountedSlot>,
     ) {
         let info = ConnInfo {
             facts,
@@ -450,12 +453,14 @@ fn welcome(conn: &Conn, key: Option<&CallerKey>) -> Result<(), ErrorBody> {
     }
 }
 
-/// The agent in whose process tree the walk at the accept found the client: its own connections
-/// and its hooks' count together.
-fn agent_of(facts: &PeerFacts) -> Option<&AgentId> {
+/// The count the client is part of, by where the walk at the accept found it: its agent's (the
+/// agent's own connections and its hooks' together), the one of the unread trees, or none for a
+/// client outside every agent.
+fn counted_as(facts: &PeerFacts) -> Option<Counted> {
     match &facts.chain {
-        ChainResult::Agent(id) => Some(id),
-        ChainResult::Root | ChainResult::Unresolved => None,
+        ChainResult::Agent(id) => Some(Counted::Agent(id.clone())),
+        ChainResult::Unresolved => Some(Counted::Unresolved),
+        ChainResult::Root => None,
     }
 }
 
@@ -519,6 +524,7 @@ fn stops_the_host(op: Option<OpName>, answer: &Answer) -> bool {
 #[cfg(test)]
 mod tests {
     use nika_kernel::error::ErrorCode;
+    use nika_kernel::ids::AgentId;
     use nika_platform::channel::Endpoint;
     #[cfg(unix)]
     use nika_platform::private_fs::ensure_private_dir;

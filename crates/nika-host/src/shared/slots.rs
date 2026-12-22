@@ -16,10 +16,21 @@ struct Held {
     ordinary: u32,
     /// Threads that are telling a client that it gets no slot.
     refusing: u32,
-    /// How many connections each agent has, its hooks' among them.
-    agents: HashMap<AgentId, u32>,
-    /// The agents that a thread is turning a connection away from.
-    turned_away: HashSet<AgentId>,
+    /// How many connections each count has: an agent's, its hooks' among them, or the one of all
+    /// clients whose tree could not be read.
+    counted: HashMap<Counted, u32>,
+    /// The counts that a thread is turning a connection away from.
+    turned_away: HashSet<Counted>,
+}
+
+/// Whose count a connection is part of, besides the slot it holds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum Counted {
+    /// The agent in whose process tree the client is.
+    Agent(AgentId),
+    /// Every client whose process tree could not be read, all together: an agent cannot leave
+    /// its count by making its own tree unreadable.
+    Unresolved,
 }
 
 /// Counts who holds what, and says what a new connection gets.
@@ -52,16 +63,16 @@ pub(super) struct Slot {
     kind: Kind,
 }
 
-/// One connection's place in its agent's count, given back when it is dropped.
-pub(super) struct AgentSlot {
+/// One connection's place in its [`Counted`] count, given back when it is dropped.
+pub(super) struct CountedSlot {
     slots: Arc<Slots>,
-    agent: AgentId,
+    counted: Counted,
 }
 
-/// The one thread that is turning a connection of an agent away, until it is dropped.
+/// The one thread that is turning a connection of a count away, until it is dropped.
 pub(super) struct Turnaway {
     slots: Arc<Slots>,
-    agent: AgentId,
+    counted: Counted,
 }
 
 impl Slots {
@@ -126,28 +137,29 @@ impl Slots {
         held.reserved + held.ordinary + held.refusing >= self.limits.max_threads
     }
 
-    /// A place for one more connection of `agent`; `None` when it has as many as it may.
-    pub(super) fn claim_agent(self: &Arc<Self>, agent: &AgentId) -> Option<AgentSlot> {
+    /// A place for one more connection in the count of `counted`; `None` when it has as many as
+    /// one agent may.
+    pub(super) fn claim_counted(self: &Arc<Self>, counted: &Counted) -> Option<CountedSlot> {
         let mut held = self.lock();
-        let count = held.agents.get(agent).copied().unwrap_or(0);
+        let count = held.counted.get(counted).copied().unwrap_or(0);
         if count >= self.limits.per_agent {
             return None;
         }
-        held.agents.insert(agent.clone(), count + 1);
-        Some(AgentSlot {
+        held.counted.insert(counted.clone(), count + 1);
+        Some(CountedSlot {
             slots: Arc::clone(self),
-            agent: agent.clone(),
+            counted: counted.clone(),
         })
     }
 
-    /// The right to turn a connection of `agent` away with an answer; `None` while another of its
-    /// connections is being answered, and then this one is closed unread. An agent therefore
+    /// The right to turn a connection of `counted` away with an answer; `None` while another of
+    /// its connections is being answered, and then this one is closed unread. A count therefore
     /// never holds more than one refusing thread.
-    pub(super) fn claim_turnaway(self: &Arc<Self>, agent: &AgentId) -> Option<Turnaway> {
-        let free = self.lock().turned_away.insert(agent.clone());
+    pub(super) fn claim_turnaway(self: &Arc<Self>, counted: &Counted) -> Option<Turnaway> {
+        let free = self.lock().turned_away.insert(counted.clone());
         free.then(|| Turnaway {
             slots: Arc::clone(self),
-            agent: agent.clone(),
+            counted: counted.clone(),
         })
     }
 
@@ -176,13 +188,13 @@ impl Drop for Slot {
     }
 }
 
-impl Drop for AgentSlot {
+impl Drop for CountedSlot {
     fn drop(&mut self) {
         let mut held = self.slots.lock();
-        if let Some(count) = held.agents.get_mut(&self.agent) {
+        if let Some(count) = held.counted.get_mut(&self.counted) {
             *count = count.saturating_sub(1);
             if *count == 0 {
-                held.agents.remove(&self.agent);
+                held.counted.remove(&self.counted);
             }
         }
     }
@@ -190,7 +202,7 @@ impl Drop for AgentSlot {
 
 impl Drop for Turnaway {
     fn drop(&mut self) {
-        self.slots.lock().turned_away.remove(&self.agent);
+        self.slots.lock().turned_away.remove(&self.counted);
     }
 }
 

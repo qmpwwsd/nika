@@ -3,7 +3,7 @@ use std::sync::{Arc, PoisonError};
 
 use nika_kernel::ids::AgentId;
 
-use super::{Admission, Slot, Slots};
+use super::{Admission, Counted, Slot, Slots};
 use crate::shared::server::ServerLimits;
 
 /// The slots of a host with the standard limits.
@@ -33,8 +33,8 @@ fn is_full(slots: &Arc<Slots>, app: bool) -> bool {
     matches!(slots.admit(|| app), Admission::Full)
 }
 
-fn agent(byte: u8) -> AgentId {
-    AgentId::from_bytes([byte; 8])
+fn agent(byte: u8) -> Counted {
+    Counted::Agent(AgentId::from_bytes([byte; 8]))
 }
 
 #[test]
@@ -105,13 +105,13 @@ fn pos_a_dropped_slot_is_free_again() {
 #[test]
 fn neg_an_agent_gets_two_connections_and_no_third() {
     let slots = slots();
-    let first = slots.claim_agent(&agent(1));
-    let second = slots.claim_agent(&agent(1));
+    let first = slots.claim_counted(&agent(1));
+    let second = slots.claim_counted(&agent(1));
     assert!(first.is_some() && second.is_some());
-    assert!(slots.claim_agent(&agent(1)).is_none());
-    assert!(slots.claim_agent(&agent(2)).is_some(), "another agent");
+    assert!(slots.claim_counted(&agent(1)).is_none());
+    assert!(slots.claim_counted(&agent(2)).is_some(), "another agent");
     drop(first);
-    assert!(slots.claim_agent(&agent(1)).is_some(), "after one closed");
+    assert!(slots.claim_counted(&agent(1)).is_some(), "after one closed");
 }
 
 #[test]
@@ -130,9 +130,9 @@ fn pos_an_agent_with_no_connection_left_is_not_counted() {
     let slots = slots();
     let counted = |slots: &Slots| {
         let held = slots.held.lock().unwrap_or_else(PoisonError::into_inner);
-        held.agents.clone()
+        held.counted.clone()
     };
-    let slot = slots.claim_agent(&agent(1));
+    let slot = slots.claim_counted(&agent(1));
     assert_eq!(counted(&slots), HashMap::from([(agent(1), 1)]));
     drop(slot);
     assert_eq!(counted(&slots), HashMap::new());

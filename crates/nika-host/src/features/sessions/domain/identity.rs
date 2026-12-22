@@ -67,6 +67,10 @@ pub(crate) trait AgentLookup: Send + Sync {
     /// The role of an agent; `None` when the table does not know the agent.
     fn role(&self, id: AgentId) -> Option<AgentRole>;
 
+    /// Whether the agent still runs. An agent that has ended, or that the table does not know,
+    /// does not.
+    fn is_live(&self, id: &AgentId) -> bool;
+
     /// The project and the name of an agent; `None` when the table does not know the agent.
     fn label(&self, id: AgentId) -> Option<(ProjectKey, AgentName)>;
 }
@@ -83,6 +87,10 @@ impl AgentLookup for NoAgents {
 
     fn role(&self, _: AgentId) -> Option<AgentRole> {
         None
+    }
+
+    fn is_live(&self, _: &AgentId) -> bool {
+        false
     }
 
     fn label(&self, _: AgentId) -> Option<(ProjectKey, AgentName)> {
@@ -167,8 +175,8 @@ pub(crate) fn walk_chain(
 /// 1. A remote client is refused, before any fact is looked at.
 /// 2. The process id must not be 0 or 1: no client is the kernel or init. The process must be
 ///    alive, have started no later than the connection was accepted, and have a resolved tree.
-/// 3. In an agent's tree it is that agent, or its hook for a `hook` client. A token must be that
-///    agent's.
+/// 3. In an agent's tree it is that agent, or its hook for a `hook` client, and only while the
+///    agent still runs. A token must be that agent's.
 /// 4. Outside every agent's tree a token is refused. An outside claude is
 ///    [`Caller::OutsideAgent`], a hook is refused, and a `cli` or `app` client is the user. The
 ///    app is verified only when its program is `app_exe`.
@@ -195,6 +203,10 @@ pub(crate) fn resolve_caller(
     match &facts.chain {
         ChainResult::Unresolved => Err(IdentityError::Forbidden),
         ChainResult::Agent(id) => {
+            // The connection may have waited since its accept: its agent may have ended since.
+            if !agents.is_live(id) {
+                return Err(IdentityError::Forbidden);
+            }
             if agent_token.is_some_and(|token| agents.by_token(token).as_ref() != Some(id)) {
                 return Err(IdentityError::Forbidden);
             }
@@ -269,6 +281,11 @@ mod tests {
         fn role(&self, id: AgentId) -> Option<AgentRole> {
             let found = self.roles.iter().find(|(known, _)| *known == id);
             found.map(|(_, role)| *role)
+        }
+
+        // Every agent the table knows runs; the end of one is tested on the real table.
+        fn is_live(&self, id: &AgentId) -> bool {
+            self.roles.iter().any(|(known, _)| known == id)
         }
 
         // The rule does not read the label: the identity stage does.

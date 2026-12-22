@@ -4,10 +4,13 @@
 use std::thread;
 
 use nika_kernel::ids::{HookToken, ModelId, SessionId};
-use nika_kernel::proto::AgentStatus;
+use nika_kernel::proto::{AgentStatus, Request};
+use serde_json::json;
 
 use super::*;
+use crate::features::sessions::domain::identity::ChainResult;
 use crate::features::sessions::domain::status::StatusReason;
+use crate::shared::pipeline::ConnInfo;
 
 const PROJECT: &str = "2222222222222222";
 const OTHER_PROJECT: &str = "3333333333333333";
@@ -56,6 +59,63 @@ fn agent(n: u8) -> Caller {
 
 fn exit(sessions: &Sessions, n: u8, code: Option<i32>) -> Option<AgentState> {
     sessions.apply(&id(n), AgentEvent::Exited { code }, None, 2_000)
+}
+
+/// A port that `hello` must not ask: the facts are those of the accept.
+struct NotAsked;
+
+impl PeerIdentity for NotAsked {
+    fn facts(&self, accepted: &AcceptedView, _: &[AgentRoot]) -> PeerFacts {
+        PeerFacts::unread(accepted.pid, accepted.at)
+    }
+}
+
+/// What `hello` as `client`, with `token` when given, gets from a host whose agent table is
+/// `sessions`, on a connection whose accept found it in the tree of agent 1.
+fn hello_in_agent_1(sessions: &Arc<Sessions>, client: &str, token: Option<&str>) -> StageResult {
+    let mut args = json!({"proto": [1, 0], "client": client, "version": "1"});
+    if let Some(token) = token {
+        args["agent_token"] = json!(token);
+    }
+    let identity = Identity::new(
+        Arc::new(NotAsked),
+        Arc::clone(sessions) as _,
+        Arc::new(Vec::new),
+        None,
+    );
+    let mut ctx = RequestCtx::new(ConnInfo::test());
+    ctx.conn.facts = PeerFacts {
+        pid: 900,
+        alive: true,
+        start: Some(ProcStart(10)),
+        accepted_at: ProcStart(20),
+        chain: ChainResult::Agent(id(1)),
+        outside_claude: false,
+        exe: None,
+    };
+    ctx.begin(Vec::new());
+    ctx.op = Some(OpName::Hello);
+    ctx.req = Some(Request::new(1, OpName::Hello.as_str(), args));
+    identity.run(&mut ctx)
+}
+
+#[test]
+fn neg_a_hello_after_its_agent_ended_is_forbidden() {
+    let sessions = Arc::new(table_with_demo());
+    for client in ["cli", "hook"] {
+        let live = hello_in_agent_1(&sessions, client, None);
+        assert_eq!(live, StageResult::Continue, "{client} while it runs");
+    }
+    exit(&sessions, 1, Some(0));
+
+    let forbidden = StageResult::RejectAndClose(refusal(ErrorCode::Forbidden));
+    let token = agent_token(1);
+    for client in ["cli", "hook"] {
+        for token in [None, Some(token.as_str())] {
+            let got = hello_in_agent_1(&sessions, client, token);
+            assert_eq!(got, forbidden, "{client} token={}", token.is_some());
+        }
+    }
 }
 
 #[test]
