@@ -73,6 +73,12 @@ impl RateLimiter {
     /// each agent that ever ran would otherwise leave two entries in the table for as long as the
     /// host lives. A bucket that is not there stays absent, and the agent's id is never used again
     /// (it is random), so a bucket made later is a new agent's.
+    ///
+    /// This does not close what the agent left open. A connection the agent opened while it lived
+    /// keeps its caller after the exit, and each call it makes there takes from the agent's bucket
+    /// and makes it again: at most one entry per such connection (the connections of one agent
+    /// share its two keys), so the table is bounded by the connection limits. It stays so until a
+    /// later task closes an ended agent's connections (spec 3.5).
     pub(crate) fn forget_agent(&self, agent: &AgentId) {
         let mut buckets = self.full_at.lock().unwrap_or_else(PoisonError::into_inner);
         buckets.remove(&CallerKey::Agent(agent.clone()));

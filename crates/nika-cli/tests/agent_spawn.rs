@@ -336,7 +336,9 @@ fn pos_an_agent_that_exits_after_a_while_keeps_the_host_up_until_then_and_not_af
     world.spawn("worker", "fake exit-after 2500 ms")?;
     let (_sandbox, _project, mut host) = world.disconnect();
 
-    thread::sleep(Duration::from_millis(SHORT_IDLE_MS * 4));
+    // Twice the idle time: long enough that a host that did not wait for its agent would have gone,
+    // and well short of the agent's end, whatever the start of the agent cost on a slow machine.
+    thread::sleep(Duration::from_millis(SHORT_IDLE_MS * 2));
     assert!(host.running()?, "the host left while its agent ran");
 
     host.exits_cleanly()
@@ -346,10 +348,11 @@ fn pos_an_agent_that_exits_after_a_while_keeps_the_host_up_until_then_and_not_af
 fn pos_an_agent_that_exits_on_its_own_after_a_while_ends_with_code_0() -> TestResult {
     let mut world = World::start(NEVER_IDLE_MS)?;
 
-    let reply = world.spawn("worker", "fake exit-after 1000 ms")?;
+    let reply = world.spawn("worker", "fake exit-after 2000 ms")?;
 
     let id = text(&reply, "id")?;
-    // It runs first: the exit comes with the time the brief names, not with the start.
+    // It runs first: the exit comes with the time the brief names, not with the start. The time is
+    // long enough that the first look, which comes after the spawn's own reply, is not late.
     let rows = world.rows()?;
     let running = rows.iter().find(|row| row.id.as_str() == id);
     assert!(

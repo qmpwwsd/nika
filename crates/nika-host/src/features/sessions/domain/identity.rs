@@ -14,14 +14,8 @@ use nika_kernel::proto::ClientKind;
 
 use crate::shared::caller::{AgentRole, Caller};
 
-/// The most parents [`walk_chain`] reads before it gives up.
-#[cfg_attr(
-    all(windows, not(test)),
-    allow(
-        dead_code,
-        reason = "only `walk_chain` reads it, which Windows does not call"
-    )
-)]
+/// The most parents [`walk_chain`] reads before it gives up. Unix and the tests only, like the walk.
+#[cfg(any(unix, test))]
 pub(crate) const MAX_CHAIN_STEPS: usize = 64;
 
 /// The process an agent runs in. A process below it belongs to the agent.
@@ -36,14 +30,9 @@ pub(crate) struct AgentRoot {
 }
 
 /// The host's own process. A process of the host's tree that no agent holds is not the user's, so
-/// a walk that reaches the host before it meets an agent is [`ChainResult::Unresolved`].
-#[cfg_attr(
-    all(windows, not(test)),
-    allow(
-        dead_code,
-        reason = "Windows asks the host's job, not the process tree; only the tests walk one there"
-    )
-)]
+/// a walk that reaches the host before it meets an agent is [`ChainResult::Unresolved`]. Windows
+/// has no walk (it asks the host's job), so this is there on Unix and in the tests only.
+#[cfg(any(unix, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HostProcess {
     /// The id of the host's process.
@@ -53,15 +42,9 @@ pub(crate) struct HostProcess {
     pub(crate) start: Option<ProcStart>,
 }
 
+#[cfg(any(unix, test))]
 impl HostProcess {
     /// Whether the process `pid`, which started at `start`, is the host.
-    #[cfg_attr(
-        all(windows, not(test)),
-        allow(
-            dead_code,
-            reason = "Windows asks the host's job, not the process tree; only the tests walk one there"
-        )
-    )]
     fn is(&self, pid: u32, start: ProcStart) -> bool {
         self.pid == pid && self.start.is_none_or(|known| known == start)
     }
@@ -178,13 +161,9 @@ impl IdentityError {
 /// With the `host` given, a walk that reaches the host's process (its id and its start) without
 /// meeting an agent first is [`ChainResult::Unresolved`] too: an agent's root is below the host, so
 /// it is met first, and a process of the host's tree that is in no agent is not the user's.
-#[cfg_attr(
-    all(windows, not(test)),
-    allow(
-        dead_code,
-        reason = "Windows asks the agents' jobs, not the process tree; only the tests walk one there"
-    )
-)]
+///
+/// Unix and the tests only: Windows asks the agents' jobs and the host's job, not the tree.
+#[cfg(any(unix, test))]
 pub(crate) fn walk_chain(
     pid: u32,
     start: ProcStart,

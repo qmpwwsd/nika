@@ -176,6 +176,10 @@ fn claim_and_serve_over(
         return Ok(RunOutcome::AnotherHostRunning);
     };
     let owner = current_owner().map_err(FsError::from)?;
+    // Only Windows can fail here: the host has no job, and is then stopped.
+    #[cfg(unix)]
+    let peers = host_peers();
+    #[cfg(windows)]
     let peers = host_peers()?;
     let identity = make_identity(&peers, sessions, config.app_exe.clone());
     let limits = ServerLimits {
@@ -289,14 +293,7 @@ impl Spawning<'_> {
         // refused as unavailable, and the rest of the host serves as usual.
         let own_exe = own_exe_realpath().unwrap_or_default();
         let (projects, claude) = projects_and_claude(self.config, &own_exe);
-        let start = StartPorts {
-            runtime: Arc::new(ClaudeRuntime),
-            pty: Arc::new(PortablePtySpawn::new(self.peers)),
-            minter: Arc::new(RandomMinter),
-            exit: exit_observer(self.hooks.exit(), self.limiter, peer_exit(self.peers)),
-            log: lifecycle_log(Arc::clone(self.log), self.events.clone()),
-            clock: Arc::clone(self.clock),
-        };
+        let start = self.start_ports();
         let world = SpawnPorts {
             projects,
             claude,
@@ -309,6 +306,21 @@ impl Spawning<'_> {
 }
 
 impl Spawning<'_> {
+    /// The ports of the start road, with the one exit observer it tells when an agent has ended
+    /// (Ruling T6-2): the hook router, then the rate limiter, then what the peer check keeps for
+    /// the agent. They are made here, and not inline in [`Self::spawner`], so that a test reaches
+    /// what the running host really hands the start road.
+    fn start_ports(&self) -> StartPorts {
+        StartPorts {
+            runtime: Arc::new(ClaudeRuntime),
+            pty: Arc::new(PortablePtySpawn::new(self.peers)),
+            minter: Arc::new(RandomMinter),
+            exit: exit_observer(self.hooks.exit(), self.limiter, peer_exit(self.peers)),
+            log: lifecycle_log(Arc::clone(self.log), self.events.clone()),
+            clock: Arc::clone(self.clock),
+        }
+    }
+
     /// The link to `nika` an agent runs. On Unix it says in the host's log how much it swept out
     /// of its folder; Windows has no folder of links.
     fn run_bin(&self, own_exe: PathBuf) -> RunBinNika {
@@ -494,25 +506,22 @@ fn os_peers() -> Arc<OsPeerIdentity> {
 
 /// What reads this machine's processes for the running host, which starts agents: a client whose
 /// process tree reaches the host's own process without meeting an agent is unresolved on every OS
-/// (Unix reads the tree, Windows asks the host's job). On Windows the host's job must exist by now
+/// (Unix reads the tree, Windows asks the host's job). Unix has nothing here that can fail, so it
+/// answers with the adapter itself; Windows can, and has its own `host_peers`.
+#[cfg(unix)]
+fn host_peers() -> Arc<OsPeerIdentity> {
+    Arc::new(OsPeerIdentity::for_host())
+}
+
+/// What reads this machine's processes for the running host, which starts agents: a client whose
+/// process tree reaches the host's own process without meeting an agent is unresolved on every OS
+/// (Unix reads the tree, Windows asks the host's job). The host's job must exist by now
 /// (`claim_place` makes it): without it every client of the host's own processes would read as the
 /// user's, so a host without one stops as a hardening failure.
-#[cfg_attr(
-    unix,
-    allow(
-        clippy::unnecessary_wraps,
-        reason = "only Windows can fail here, and the caller is the same on both"
-    )
-)]
+#[cfg(windows)]
 fn host_peers() -> Result<Arc<OsPeerIdentity>, HostError> {
-    #[cfg(unix)]
-    let peers = OsPeerIdentity::for_host();
-    #[cfg(windows)]
-    let peers = {
-        let peers = OsPeerIdentity::default();
-        peers.jobs().set_host_job(require_host_job(host_job())?);
-        peers
-    };
+    let peers = OsPeerIdentity::default();
+    peers.jobs().set_host_job(require_host_job(host_job())?);
     Ok(Arc::new(peers))
 }
 
@@ -1028,7 +1037,7 @@ mod tests {
         use crate::features::sessions::ChainResult;
 
         // The adapter of the running host knows the host's own process: this one.
-        let host = host_peers().unwrap();
+        let host = host_peers();
         assert_eq!(
             host.facts(&this_process(), &[]).chain,
             ChainResult::Unresolved

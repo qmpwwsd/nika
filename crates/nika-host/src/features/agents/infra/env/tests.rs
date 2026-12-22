@@ -829,7 +829,7 @@ mod run_bin {
     }
 
     #[test]
-    fn neg_a_stray_that_cannot_be_unlinked_refuses_the_spawn_and_is_not_followed() {
+    fn neg_a_stray_that_cannot_be_unlinked_makes_the_sweep_fail_with_io_and_stays() {
         if matches!(me(), Owner::Uid(0)) {
             return; // root can unlink in a folder it cannot write
         }
