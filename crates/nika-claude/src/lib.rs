@@ -12,3 +12,4 @@ pub mod registry;
 pub mod settings;
 #[cfg(any(test, feature = "test-fakes"))]
 pub mod testing;
+pub mod transcript;
