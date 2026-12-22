@@ -79,8 +79,8 @@ pub(crate) enum LogEvent {
     /// files and links were unlinked, `left` entries (folders and the like) were not touched. It
     /// names no entry (T5-8, S5).
     #[cfg_attr(
-        windows,
-        allow(
+        all(windows, not(test)),
+        expect(
             dead_code,
             reason = "only the Unix folder of links is swept; Windows has none"
         )

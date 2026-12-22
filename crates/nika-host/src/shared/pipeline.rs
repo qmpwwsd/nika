@@ -154,9 +154,12 @@ pub(crate) enum StageResult {
 /// One step of the pipeline.
 pub(crate) trait Stage: Send + Sync {
     /// The stage's name, as the fixed order lists it.
-    #[allow(
-        dead_code,
-        reason = "only the tests that pin the stage order read the names"
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only the test that pins the stage order reads the names"
+        )
     )]
     fn name(&self) -> &'static str;
 

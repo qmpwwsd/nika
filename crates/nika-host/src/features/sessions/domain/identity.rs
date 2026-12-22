@@ -265,8 +265,8 @@ mod tests {
         "22".repeat(32)
     }
 
-    /// The agent table of the tests. It compares tokens plainly; E1.4's table does it in constant
-    /// time.
+    /// The agent table of the tests. It compares tokens plainly; the host's table does it in
+    /// constant time.
     struct Table {
         tokens: Vec<(String, AgentId)>,
         roles: Vec<(AgentId, AgentRole)>,

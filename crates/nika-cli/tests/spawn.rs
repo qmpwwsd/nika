@@ -409,7 +409,7 @@ fn pos_a_held_permission_request_over_h1_is_answered_empty() -> TestResult {
     a_held_request_is_answered_empty("h1")
 }
 
-/// Over H2 the answer is what `nika hook` printed, which the agent reads (Task 9, M4): the record
+/// Over H2 the answer is what `nika hook` printed, which the agent reads (M4): the record
 /// says `(empty)` when it printed nothing.
 #[test]
 fn pos_a_held_permission_request_over_nika_hook_is_answered_empty() -> TestResult {

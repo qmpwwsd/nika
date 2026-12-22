@@ -299,9 +299,12 @@ fn pos_detached_child_gets_only_the_kept_env() {
 #[test]
 fn neg_detached_child_gets_no_name_that_is_not_set_here() {
     // A name on the list that this process does not have is not invented for the child.
-    #[allow(
-        unused_mut,
-        reason = "SystemRoot is added on Windows only, where a child with no environment may fail to load"
+    #[cfg_attr(
+        not(windows),
+        expect(
+            unused_mut,
+            reason = "SystemRoot is added on Windows only, where a child with no environment may fail to load"
+        )
     )]
     let mut keep = vec!["PATH", "NIKA_TEST_NAME_THAT_IS_NOT_SET"];
     #[cfg(windows)]

@@ -20,12 +20,12 @@ pub(crate) struct OpRule {
     /// The op.
     pub(crate) op: OpName,
     /// Whether the client's process is to be read again before the op runs, rather than taken as
-    /// it was at `hello`. No op of E1 asks for it.
+    /// it was at `hello`. No op asks for it yet.
     #[cfg_attr(
         not(test),
-        allow(
+        expect(
             dead_code,
-            reason = "E4 and E6 set it for some ops and read it; no op of E1 asks for it"
+            reason = "E4 and E6 set it for some ops and read it; no op asks for it yet"
         )
     )]
     pub(crate) recheck_peer: bool,
