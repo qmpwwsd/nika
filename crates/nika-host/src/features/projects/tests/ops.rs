@@ -112,6 +112,70 @@ fn pos_a_path_of_4096_bytes_passes_the_check() {
 }
 
 #[test]
+fn pos_the_two_settings_ops_answer_in_their_shape() {
+    let tmp = TempDir::new().unwrap();
+    let table = table(tmp.path());
+    let dir = tmp.path().join("demo");
+    std::fs::create_dir(&dir).unwrap();
+    let added = run(&table, OpName::ProjectsAdd, json!({"path": dir})).unwrap();
+    let key = added["project"]["key"].clone();
+    let own = |builder: Value, max_agents: Value| {
+        json!({
+            "models": {
+                "orchestrator": null, "reasoner": null, "builder": builder, "scout": null,
+            },
+            "permissionMode": null,
+            "maxAgents": max_agents,
+        })
+    };
+
+    assert_eq!(
+        run(&table, OpName::ProjectsSettingsGet, json!({"key": key})),
+        Ok(own(json!(null), json!(null)))
+    );
+    assert_eq!(
+        run(
+            &table,
+            OpName::ProjectsSettingsSet,
+            json!({"key": key, "maxAgents": 2})
+        ),
+        Ok(own(json!(null), json!(2)))
+    );
+    assert_eq!(
+        run(&table, OpName::ProjectsSettingsGet, json!({"key": key})),
+        Ok(own(json!(null), json!(2)))
+    );
+}
+
+#[test]
+fn neg_the_settings_ops_refuse_a_missing_or_stray_argument() {
+    let tmp = TempDir::new().unwrap();
+    let table = table(tmp.path());
+    for (op, args) in [
+        (OpName::ProjectsSettingsGet, json!({})),
+        (OpName::ProjectsSettingsGet, json!({"key": "short"})),
+        (
+            OpName::ProjectsSettingsGet,
+            json!({"key": "1111111111111111", "x": 1}),
+        ),
+        (
+            OpName::ProjectsSettingsSet,
+            json!({"key": "1111111111111111"}),
+        ),
+        (
+            OpName::ProjectsSettingsSet,
+            json!({"key": "1111111111111111", "maxAgents": 2, "x": 1}),
+        ),
+    ] {
+        assert_eq!(
+            run(&table, op, args.clone()),
+            Err(ErrorCode::Invalid),
+            "{args}"
+        );
+    }
+}
+
+#[test]
 fn neg_list_and_remove_refuse_other_args() {
     let tmp = TempDir::new().unwrap();
     let table = table(tmp.path());

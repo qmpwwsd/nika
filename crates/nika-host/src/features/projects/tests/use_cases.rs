@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Instant;
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
-use nika_kernel::ids::ProjectKey;
+use nika_kernel::ids::{ModelId, ModelRole, PermissionMode, ProjectKey};
 use nika_platform::paths::{Paths, project_key_for};
 use nika_platform::private_fs::{ensure_private_dir, write_private_atomic};
 use nika_platform::testing::TempDir;
@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 
 use crate::features::projects::app::{Added, Projects};
 use crate::features::projects::domain::folders::{Folder, FolderError, FolderResolver};
+use crate::features::projects::domain::schema::{OwnChange, OwnSettings};
 use crate::features::projects::infra::section::ProjectsSection;
 use crate::shared::clock::Clock;
 use crate::shared::config_doc::ConfigStore;
@@ -443,4 +444,167 @@ fn pos_add_stores_the_realpath_of_a_link_once() {
     assert!(!direct.added);
     assert_eq!(through_link.project.name, "demo");
     assert_eq!(projects.list(), [through_link.project]);
+}
+
+const SID: &str = "11111111-1111-4111-8111-111111111111";
+
+/// A version 2 file that lists the demo project, with `config` as its own config.
+fn with_own_config(setup: &Setup, config: &Value) {
+    let key = demo_project::key();
+    let doc = json!({"version": 2, "projects": [
+        {"key": key, "dir": demo_project::DIR, "name": "demo"},
+    ], "perProject": {key.as_str(): config}});
+    setup.write_config(doc.to_string().as_bytes());
+}
+
+fn view(settings: &OwnSettings) -> Value {
+    serde_json::to_value(settings).unwrap()
+}
+
+fn models(builder: Option<&str>) -> OwnChange {
+    let builder = builder.map(|model| ModelId::parse(model).unwrap());
+    OwnChange::Models(
+        ModelRole::ALL
+            .into_iter()
+            .map(|role| {
+                let model = (role == ModelRole::Builder).then(|| builder.clone());
+                (role, model.flatten())
+            })
+            .collect(),
+    )
+}
+
+fn unset() -> Value {
+    json!({
+        "models": {"orchestrator": null, "reasoner": null, "builder": null, "scout": null},
+        "permissionMode": null,
+        "maxAgents": null,
+    })
+}
+
+#[test]
+fn pos_get_of_a_project_with_no_entry_is_all_null() {
+    let setup = Setup::new();
+    let projects = setup.over(demo(), None);
+    projects.add(demo_project::DIR).unwrap();
+
+    let own = projects.settings(&demo_project::key()).unwrap();
+
+    assert_eq!(view(&own), unset());
+}
+
+#[test]
+fn pos_set_replace_and_clear_each_field() {
+    let setup = Setup::new();
+    let projects = setup.over(demo(), None);
+    projects.add(demo_project::DIR).unwrap();
+    let key = demo_project::key();
+    let set = |change| view(&projects.set_settings(&key, change).unwrap());
+
+    assert_eq!(set(OwnChange::MaxAgents(Some(2)))["maxAgents"], json!(2));
+    assert_eq!(set(OwnChange::MaxAgents(Some(3)))["maxAgents"], json!(3));
+    assert_eq!(set(OwnChange::MaxAgents(None)), unset());
+    let plan = OwnChange::PermissionMode(Some(PermissionMode::Plan));
+    assert_eq!(set(plan)["permissionMode"], json!("plan"));
+    assert_eq!(set(OwnChange::PermissionMode(None)), unset());
+    let picked = set(models(Some("sonnet")));
+    assert_eq!(picked["models"]["builder"], json!("sonnet"));
+    assert_eq!(picked["models"]["scout"], json!(null));
+    assert_eq!(set(models(None)), unset());
+
+    assert_eq!(setup.doc()["perProject"], json!({}));
+    assert_eq!(view(&projects.settings(&key).unwrap()), unset());
+}
+
+#[test]
+fn pos_fields_do_not_overwrite_each_other_or_the_pick() {
+    let setup = Setup::new();
+    let pick = json!({
+        "plugins": {"a@b": "on"},
+        "skills": {"s1": "off"},
+        "orchestratorSessionId": SID,
+    });
+    with_own_config(&setup, &pick);
+    let projects = setup.over(demo(), None);
+    let key = demo_project::key();
+
+    projects.set_settings(&key, models(Some("opus"))).unwrap();
+    let own = projects
+        .set_settings(&key, OwnChange::MaxAgents(Some(4)))
+        .unwrap();
+
+    assert_eq!(view(&own)["models"]["builder"], json!("opus"));
+    assert_eq!(view(&own)["maxAgents"], json!(4));
+    let mut expected = pick;
+    expected["models"] = json!({"builder": "opus"});
+    expected["maxAgents"] = json!(4);
+    assert_eq!(setup.doc()["perProject"][key.as_str()], expected);
+}
+
+#[test]
+fn neg_a_key_not_listed_is_not_found_and_writes_nothing() {
+    let setup = Setup::new();
+    let listed = demo_project::key();
+    let unlisted = ProjectKey::parse("2222222222222222").unwrap();
+    // A hand edit can leave the config of a project that is not listed.
+    let doc = json!({"version": 2, "projects": [
+        {"key": listed, "dir": demo_project::DIR, "name": "demo"},
+    ], "perProject": {unlisted.as_str(): {"maxAgents": 2}}});
+    setup.write_config(doc.to_string().as_bytes());
+    let projects = setup.over(demo(), None);
+    let bytes = setup.config();
+
+    assert_eq!(
+        projects.settings(&unlisted).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        projects
+            .set_settings(&unlisted, OwnChange::MaxAgents(Some(3)))
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(setup.config(), bytes);
+}
+
+#[test]
+fn neg_set_over_a_file_nika_cannot_use_is_unavailable() {
+    let setup = Setup::new();
+    setup.write_config(b"not json");
+    let projects = setup.over(demo(), None);
+
+    assert_eq!(
+        projects
+            .set_settings(&demo_project::key(), OwnChange::MaxAgents(Some(3)))
+            .unwrap_err()
+            .code,
+        ErrorCode::Unavailable
+    );
+    assert_eq!(setup.config(), Some(b"not json".to_vec()));
+}
+
+#[test]
+fn pos_concurrent_one_field_sets_of_one_project_all_land() {
+    let setup = Setup::new();
+    let projects = setup.over(demo(), None);
+    projects.add(demo_project::DIR).unwrap();
+    let key = demo_project::key();
+    let changes = [
+        models(Some("haiku")),
+        OwnChange::PermissionMode(Some(PermissionMode::Plan)),
+        OwnChange::MaxAgents(Some(6)),
+    ];
+
+    thread::scope(|scope| {
+        for change in changes {
+            let (projects, key) = (&projects, &key);
+            scope.spawn(move || projects.set_settings(key, change).unwrap());
+        }
+    });
+
+    let own = view(&projects.settings(&key).unwrap());
+    assert_eq!(own["models"]["builder"], json!("haiku"));
+    assert_eq!(own["permissionMode"], json!("plan"));
+    assert_eq!(own["maxAgents"], json!(6));
 }

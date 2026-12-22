@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::ids::{
     ModelId, ModelRole, PermissionMode, PluginName, PluginState, ProjectKey, RunId, SessionId,
     SkillName, SkillState,
@@ -14,6 +15,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::shared::fields;
+use crate::shared::pipeline::{invalid_field, refusal};
 
 /// The most projects the list may have.
 pub(crate) const PROJECTS_MAX: usize = 100;
@@ -362,6 +364,136 @@ pub(crate) fn projects_to(doc: &ProjectsDoc) -> Map<String, Value> {
         Ok(Value::Object(object)) => object,
         _ => Map::new(),
     }
+}
+
+impl ProjectsDoc {
+    /// Whether `key` is the key of a listed project.
+    pub(crate) fn lists(&self, key: &ProjectKey) -> bool {
+        self.projects.iter().any(|project| project.key == *key)
+    }
+}
+
+/// A project's own models, mode and agent limit, as they are read and changed; `None` is not set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OwnSettings {
+    /// Every role.
+    pub(crate) models: BTreeMap<ModelRole, Option<ModelId>>,
+    pub(crate) permission_mode: Option<PermissionMode>,
+    pub(crate) max_agents: Option<u8>,
+}
+
+impl OwnSettings {
+    /// What `config` sets; a project with no config sets nothing.
+    pub(crate) fn of(config: Option<&ProjectConfig>) -> Self {
+        Self {
+            models: ModelRole::ALL
+                .into_iter()
+                .map(|role| (role, config.and_then(|c| c.models.get(&role).cloned())))
+                .collect(),
+            permission_mode: config.and_then(|c| c.permission_mode),
+            max_agents: config.and_then(|c| c.max_agents),
+        }
+    }
+}
+
+/// A change of one of the [`OwnSettings`]; `None` clears.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OwnChange {
+    Models(BTreeMap<ModelRole, Option<ModelId>>),
+    PermissionMode(Option<PermissionMode>),
+    MaxAgents(Option<u8>),
+}
+
+impl OwnChange {
+    /// Makes the change in `config`.
+    pub(crate) fn apply(&self, config: &mut ProjectConfig) {
+        match self {
+            Self::Models(models) => {
+                config.models = models
+                    .iter()
+                    .filter_map(|(role, model)| Some((*role, model.clone()?)))
+                    .collect();
+            }
+            Self::PermissionMode(mode) => config.permission_mode = *mode,
+            Self::MaxAgents(max) => config.max_agents = *max,
+        }
+    }
+}
+
+/// The key of a project as a request names it.
+///
+/// # Errors
+///
+/// `invalid`, with no detail, for anything but a key.
+pub(crate) fn project_key(value: &Value) -> Result<ProjectKey, ErrorBody> {
+    value
+        .as_str()
+        .and_then(|text| ProjectKey::parse(text).ok())
+        .ok_or_else(|| refusal(ErrorCode::Invalid))
+}
+
+fn not_one_field() -> ErrorBody {
+    invalid_field("args", "exactly one of models, permissionMode, maxAgents")
+}
+
+/// `null` as `None`, anything else as `read` reads it.
+fn nullable<T>(
+    value: &Value,
+    read: impl FnOnce(&Value) -> Result<T, &'static str>,
+) -> Result<Option<T>, &'static str> {
+    if value.is_null() {
+        Ok(None)
+    } else {
+        read(value).map(Some)
+    }
+}
+
+/// The four roles, each with a model or `null`, and nothing else.
+fn four_models(value: &Value) -> Option<BTreeMap<ModelRole, Option<ModelId>>> {
+    let object = value
+        .as_object()
+        .filter(|object| object.len() == ModelRole::ALL.len())?;
+    ModelRole::ALL
+        .into_iter()
+        .map(|role| {
+            let model = nullable(object.get(role.as_str())?, fields::model).ok()?;
+            Some((role, model))
+        })
+        .collect()
+}
+
+fn change_of(field: &str, value: &Value) -> Result<OwnChange, ErrorBody> {
+    match field {
+        "models" => four_models(value).map(OwnChange::Models).ok_or_else(|| {
+            let why =
+                "must have orchestrator, reasoner, builder and scout, each a model id or null";
+            invalid_field("models", why)
+        }),
+        "permissionMode" => nullable(value, fields::permission_mode)
+            .map(OwnChange::PermissionMode)
+            .map_err(|why| invalid_field("permissionMode", why)),
+        "maxAgents" => nullable(value, fields::max_agents)
+            .map(OwnChange::MaxAgents)
+            .map_err(|why| invalid_field("maxAgents", why)),
+        _ => Err(not_one_field()),
+    }
+}
+
+/// The arguments of a change: `key` and exactly one of the fields of [`OwnSettings`].
+///
+/// # Errors
+///
+/// `invalid`: for another shape, for a key that is none, and for a bad value, which the detail
+/// names.
+pub(crate) fn own_change(args: &Value) -> Result<(ProjectKey, OwnChange), ErrorBody> {
+    let object = args.as_object().ok_or_else(not_one_field)?;
+    let mut given = object.iter().filter(|(name, _)| name.as_str() != "key");
+    let (Some((field, value)), None) = (given.next(), given.next()) else {
+        return Err(not_one_field());
+    };
+    let key = project_key(object.get("key").unwrap_or(&Value::Null))?;
+    Ok((key, change_of(field, value)?))
 }
 
 #[cfg(test)]

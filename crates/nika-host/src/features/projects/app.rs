@@ -1,4 +1,4 @@
-//! The use cases of the project list: list, add and remove.
+//! The use cases of the project list: list, add and remove, and a project's own settings.
 //!
 //! A path is judged and the disk read before the store is asked; what depends on the list (a
 //! duplicate, the cap) is decided inside the store's one update, so two adds at once can neither
@@ -16,7 +16,8 @@ use serde_json::{Map, Value, json};
 
 use crate::features::projects::domain::folders::{Folder, FolderError, FolderResolver};
 use crate::features::projects::domain::schema::{
-    NAME_MAX, PROJECTS_MAX, Project, ProjectsDoc, projects_from, projects_to,
+    NAME_MAX, OwnChange, OwnSettings, PROJECTS_MAX, Project, ProjectConfig, ProjectsDoc,
+    projects_from, projects_to,
 };
 use crate::shared::clock::{Clock, iso_now};
 use crate::shared::config_doc::ConfigStore;
@@ -136,6 +137,55 @@ impl Projects {
                 Ok(())
             })
             .map(drop)
+    }
+
+    /// The own settings of the project of `key`.
+    ///
+    /// # Errors
+    ///
+    /// `not_found` when no listed project has the key.
+    pub(crate) fn settings(&self, key: &ProjectKey) -> Result<OwnSettings, ErrorBody> {
+        let list = self.listed(&self.store.load().doc);
+        if !list.lists(key) {
+            return Err(refusal(ErrorCode::NotFound));
+        }
+        Ok(OwnSettings::of(list.per_project.get(key)))
+    }
+
+    /// Changes one of the project's own settings and gives them all as they then are. A config
+    /// that sets nothing any more is removed.
+    ///
+    /// # Errors
+    ///
+    /// `not_found` when no listed project has the key, and the errors of
+    /// [`ConfigStore::update`].
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a change is given away: the caller has no use for it after"
+    )]
+    pub(crate) fn set_settings(
+        &self,
+        key: &ProjectKey,
+        change: OwnChange,
+    ) -> Result<OwnSettings, ErrorBody> {
+        let outcome = Cell::new(None);
+        self.store.update(&|doc| {
+            let mut list = self.listed(doc);
+            if !list.lists(key) {
+                return Err(refusal(ErrorCode::NotFound));
+            }
+            let mut config = list.per_project.remove(key).unwrap_or_default();
+            change.apply(&mut config);
+            outcome.set(Some(OwnSettings::of(Some(&config))));
+            if config != ProjectConfig::default() {
+                list.per_project.insert(key.clone(), config);
+            }
+            doc.extend(projects_to(&list));
+            Ok(())
+        })?;
+        outcome
+            .into_inner()
+            .ok_or_else(|| refusal(ErrorCode::Internal))
     }
 
     /// The folder at `path`, if it can be listed. Nothing is asked of the disk for a path that is

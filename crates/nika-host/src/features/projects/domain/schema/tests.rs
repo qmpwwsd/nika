@@ -328,3 +328,116 @@ fn pos_an_empty_entry_is_not_kept() {
         assert_eq!(got.doc.per_project.len(), 0);
     }
 }
+
+const NOT_ONE_FIELD: &str = "exactly one of models, permissionMode, maxAgents";
+
+const NOT_FOUR_MODELS: &str =
+    "must have orchestrator, reasoner, builder and scout, each a model id or null";
+
+fn refused(args: &Value) -> ErrorBody {
+    own_change(args).unwrap_err()
+}
+
+fn four(builder: &Value) -> Value {
+    json!({"orchestrator": null, "reasoner": null, "builder": builder, "scout": null})
+}
+
+#[test]
+fn pos_each_field_is_read_as_its_change_and_null_clears() {
+    let key = demo_key();
+    let change = |field: &str, value: Value| {
+        let mut args = json!({"key": key});
+        args[field] = value;
+        let (read_key, change) = own_change(&args).unwrap();
+        assert_eq!(read_key.as_str(), key);
+        change
+    };
+
+    assert_eq!(change("maxAgents", json!(2)), OwnChange::MaxAgents(Some(2)));
+    assert_eq!(change("maxAgents", json!(null)), OwnChange::MaxAgents(None));
+    assert_eq!(
+        change("permissionMode", json!("plan")),
+        OwnChange::PermissionMode(Some(PermissionMode::Plan))
+    );
+    assert_eq!(
+        change("permissionMode", json!(null)),
+        OwnChange::PermissionMode(None)
+    );
+    let OwnChange::Models(models) = change("models", four(&json!("sonnet"))) else {
+        panic!("not a change of the models");
+    };
+    assert_eq!(models.len(), 4);
+    assert_eq!(
+        models[&ModelRole::Builder],
+        Some(ModelId::parse("sonnet").unwrap())
+    );
+    assert_eq!(models[&ModelRole::Scout], None);
+}
+
+#[test]
+fn neg_bad_values_are_refused_with_the_shared_texts() {
+    let key = demo_key();
+    for (field, value, why) in [
+        (
+            "permissionMode",
+            json!("bypassPermissions"),
+            "bypassPermissions is never allowed",
+        ),
+        (
+            "permissionMode",
+            json!("root"),
+            "must be default, manual, acceptEdits, plan, auto or dontAsk",
+        ),
+        ("maxAgents", json!(0), "must be an integer from 1 to 8"),
+        ("maxAgents", json!(9), "must be an integer from 1 to 8"),
+        ("maxAgents", json!("2"), "must be an integer from 1 to 8"),
+        ("models", json!(null), NOT_FOUR_MODELS),
+        ("models", json!({"builder": "opus"}), NOT_FOUR_MODELS),
+        (
+            "models",
+            json!({"orchestrator": null, "reasoner": null, "builder": null, "scout": null,
+                   "boss": null}),
+            NOT_FOUR_MODELS,
+        ),
+        (
+            "models",
+            json!({"orchestrator": null, "reasoner": null, "builder": null, "boss": null}),
+            NOT_FOUR_MODELS,
+        ),
+        ("models", four(&json!("gpt 4")), NOT_FOUR_MODELS),
+    ] {
+        let mut args = json!({"key": key});
+        args[field] = value;
+        assert_eq!(refused(&args), invalid_field(field, why), "{args}");
+    }
+}
+
+#[test]
+fn neg_shapes_other_than_one_field_are_invalid() {
+    let key = demo_key();
+    for args in [
+        json!({"key": key}),
+        json!({"key": key, "maxAgents": 2, "permissionMode": "plan"}),
+        json!({"key": key, "maxAgents": 2, "x": 1}),
+        json!({"key": key, "orchestratorSessionId": SID}),
+        json!({"key": key, "plugins": {}}),
+        json!([]),
+    ] {
+        assert_eq!(
+            refused(&args),
+            invalid_field("args", NOT_ONE_FIELD),
+            "{args}"
+        );
+    }
+}
+
+#[test]
+fn neg_a_bad_or_missing_key_is_invalid_with_no_detail() {
+    for args in [
+        json!({"key": "ZZ", "maxAgents": 2}),
+        json!({"key": 1, "maxAgents": 2}),
+        json!({"maxAgents": 2}),
+    ] {
+        assert_eq!(refused(&args), refusal(ErrorCode::Invalid), "{args}");
+    }
+}
