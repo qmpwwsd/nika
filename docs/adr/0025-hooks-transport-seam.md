@@ -28,7 +28,9 @@ Each agent gets the settings inline with `--settings`: one handler for each of t
   in `allowedEnvVars`. The host listens on a random loopback port: 16 workers, a queue of 64 (when full the connection
   is closed and logged), 2 s for the head, 10 s for the body, 2 s for a write, at most 32 header lines, 8 KiB of head
   and 1 MiB of body. It checks, in this order: head, path, method, `Host`, `Origin`, `Sec-Fetch-*`, token, content
-  type, length. Only then does it read the body. An accepted hook is answered `200` with `{}`.
+  type, length, `Transfer-Encoding` (refused), size. Only then does it read the body. An accepted hook is answered
+  `200` with `{}`. The log takes at most one refusal line in 10 s for all hook refusals together, a refused second hold
+  included, with the count of those left out.
 - **H2, command.** The absolute path of a trusted `nika`, with `args` `["hook", "<Event>"]` (the exec form, so no shell
   parses anything). `nika hook` needs `NIKA_HOOK_TOKEN` and `NIKA_AGENT_TOKEN`, connects to a running host and never
   starts one, says `hello` as `hook` and sends `hook.deliver`. It always exits 0 and prints nothing on an error. It
@@ -48,7 +50,7 @@ the variable, so no token is on Claude's command line. Both are revoked when the
 | `Stop` while background tasks run | Working |
 | `Stop` with none, `StopFailure`, `Notification` of `idle_prompt` | Waiting |
 | `PostToolUse`, `PostToolUseFailure`, `PreCompact`, `PostCompact`, other notifications | unchanged |
-| `PermissionRequest` | unchanged (a "needs you" status comes with E5) |
+| `PermissionRequest` | unchanged (there is no "needs you" status) |
 | `SessionEnd` | marked; the status changes when the process exits |
 | process exit with code 0, or after `SessionEnd` | Ended |
 | any other exit, or a failed spawn | Failed |
@@ -59,7 +61,7 @@ the variable, so no token is on Claude's command line. Both are revoked when the
 ### Holds
 
 The host holds a `PermissionRequest` and no other event, at most one per agent. A second one is answered at once: `{}`
-on H1, `conflict` `hook-pending` on H2, and it is logged. A hold ends in one of three ways, each answered `{}` and
+on H1, `conflict` `hook-pending` on H2, and it goes to the throttled refusal log. A hold ends in one of three ways, each answered `{}` and
 logged as `hold_released`:
 
 1. after 600 s (`timeout`);
@@ -73,7 +75,7 @@ A held H1 call leaves its worker for one parker thread. A held H2 call leaves it
 ### Limits of H2
 
 1. A request frame over 1 MiB is dropped (the channel's frame cap). H1 takes a body of 1 MiB, so a body near that size
-   passes H1 and not H2. Status then comes from the screen, once a later epic reads it.
+   passes H1 and not H2. The status then misses that event: nothing reads the screen for it.
 2. An agent and its hooks have two channel connections together. A third `nika hook` at the same moment gets
    `conflict` `limit` and prints nothing.
 3. A `nika hook` killed while its request is held leaves the hold until its timeout, as on H1.
@@ -86,8 +88,11 @@ A held H1 call leaves its worker for one parker thread. A held H2 call leaves it
    the 3 s the host gives its held calls at exit: a hold after them then gets no `{}`, and Claude asks by itself.
 7. `shutdown` with `end_agents: true` answers a held request and then ends the agent without waiting, so `nika hook` may
    end before it hands the `{}` on.
-8. `nika hook` finds the host by its own folders. A Claude whose environment lost `XDG_STATE_HOME` or
-   `NIKA_CONFIG_DIR` delivers nothing over H2, silently.
+8. `nika hook` finds the host by its own folders. On Unix the socket path comes from `XDG_STATE_HOME`, from `HOME`
+   when that is unset, and on Linux also from `XDG_RUNTIME_DIR` when the path under the state folder is too long. A
+   Claude whose environment lost or changed the one that applies delivers nothing over H2,
+   silently. The same happens without `HOME` when neither `NIKA_CONFIG_DIR` nor `XDG_CONFIG_HOME` is set, because
+   `nika hook` cannot work out its folders.
 
 ### Live check
 
@@ -114,4 +119,5 @@ Run with a real Claude 2.1.355 on macOS on 2026-12-22, on a test build:
 2. Three checks on the owner's Windows PC are open and can change this: **W2** (HTTP hooks on Windows: the default
    transport and the settings shape there), **W3** (command hooks on Windows: only the shell form was tried, so whether
    H2 works there) and **W5** (what Claude does with a held `{}` answer: the releases).
-3. A later epic that answers permission requests changes what a release sends, not how a hold is kept.
+3. Nothing answers a permission request today: every release sends `{}`. What a release sends is separate from how a
+   hold is kept.

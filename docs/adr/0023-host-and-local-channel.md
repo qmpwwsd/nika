@@ -26,8 +26,9 @@ This ADR describes the 1.0 host as built at the end of epic E1. It does not chan
 - **Single instance.** The host takes an exclusive lock on `host.lock` in the state folder's `run/`. It refuses to start while
   `host.json` names a process that is still the same process (start time) and runs the same program. `host.json` (at
   most 4 KiB: pid, start, version, protocol, endpoint) is information only.
-- The host checks the lock and the socket on a period. A replaced lock or socket is taken again and logged; a missing
-  or linked folder stops the host, which never recreates it.
+- The host checks the lock and the socket on a period. A replaced socket is bound again, and a replaced lock is taken
+  again, each logged. A replaced lock that another process already holds stops the host. A missing or linked folder
+  stops the host too, which never recreates it.
 
 ### The channel
 
@@ -81,23 +82,24 @@ Operations and who may call them in E1:
 | `agent.spawn` | yes | yes | no | no | no |
 | `hook.deliver` | no | no | no | no | yes |
 
-`Outside agent` (a Claude that nika does not run) is a seam only: the host does not detect one yet, so such a caller is
-the user. Agents get `agent.spawn` when nesting lands (E6). `shutdown` while an agent runs is refused as `conflict`
+`Outside agent` (a Claude that nika does not run) is a seam only: the host does not detect one, so such a caller is
+the user. An agent cannot call `agent.spawn`. `shutdown` while an agent runs is refused as `conflict`
 `not-idle` unless the request says to end the agents.
 
 ### Limits (S7)
 
 | Limit | Value |
 |---|---|
-| Connection threads | 32, of which 2 are kept for the app |
+| Connection threads | 32, of which 2 are kept for the app; up to 34 while refusals run |
 | Connections per agent | 2, counted at accept; all clients whose tree cannot be read share one such count |
 | Idle close | 60 s, never for the app |
 | Refusal | 2 s; a connection for which no thread is free is closed unread |
 | Request rate | 50 per second, burst 100, per caller |
-| Write of a held hook answer | 2 s for the whole frame |
+| Write of a held hook answer | 2 s for the whole frame; any other write on the channel has no time limit |
 
 A refused connection and a forbidden operation are each logged at most once in 10 s, with the count of those left out.
-No log line holds a brief, a hook body, a path or a token.
+No log line holds a brief, a hook body, a path or a token. The only text a user chooses in a line is an agent's name
+and model, both checked (`docs/security-1.0.md` HK-7).
 
 ### Hardening (S3 and S10)
 
@@ -126,6 +128,7 @@ No log line holds a brief, a hook body, a path or a token.
 | `pidfd_getfd` | descendant | no | `EPERM` |
 
   On macOS `proc_pidpath` of the host works from a sibling and from a descendant.
+- **macOS:** none. The host applies no hardening of its own there (RES-8).
 
 A non-dumpable host would hide its program from a sibling, so a client could not check the server (D1 is out). A
 dumpable host already refuses a descendant's memory and handle reads under Yama, so L2 keeps the full program check on
@@ -149,6 +152,7 @@ Each is accepted for 1.0.
 | RES-5 | A caller that leaves its agent's process tree (`setsid`, `launchctl`, `systemd-run --user`, `schtasks`, a parent-process attribute) and drops its token is no longer seen as that agent, and gets the user's CLI rights (owner, 2026-12-12). | The level of today's advisory tmux deny list, not a boundary (rule 12). | Running agents as another user or in a sandbox. |
 | RES-6 | Linux with `ptrace_scope` 0 or no Yama: a same-user process, an agent included, can read the host's memory and copy its descriptors. | An agent can then attach to its sibling agents too. | Yama at 1 or more, which the user sets. |
 | RES-7 | Windows: an agent's process, a child of the host, runs for a moment before it is in its job, because the terminal library cannot start a child suspended. A process started in that moment is in the host's job and in no agent's. | It fails closed: the peer check refuses it. | Starting the child suspended. |
+| RES-8 | macOS: the host adds no protection against a same-user process, an agent included, that tries to read its descriptors, memory or environment. What the OS itself refuses there was not measured. | Single-user trust model; the host's environment holds no secret. | Signing the host so that the OS refuses other programs access to it. |
 
 ## Live check
 
@@ -174,8 +178,9 @@ hex characters. Windows was not checked.
 ## Consequences
 
 1. The CLI, the app and the hooks share one protocol and one place that decides identity and rights.
-2. A later op must be added to the caps table, which refuses by default.
-3. An outside Claude is treated as the user until detection exists; the spec's `outside-agent` rules are not in force.
+2. A new op must be added to the caps table, which refuses by default.
+3. An outside Claude is treated as the user, because the host does not detect one; the spec's `outside-agent` rules are
+   not in force.
 4. The app check needs `nika-app` beside the host's binary; without it no caller is the verified app, so `shutdown` is
    refused to everyone.
 5. A later spawn epic must refuse as `invalid` a brief that does not fit a Windows command line (about 32,767
