@@ -9,10 +9,11 @@
 //! defaults. Every write over an unusable file is refused until the user fixes or removes it.
 //!
 //! A JSON object with no version is a 0.x file. Loading it carries it over: a byte copy of it
-//! goes to a new folder below the state folder, then version 2 is written over it. When that
-//! fails the file stays as it was, and until the process ends no 0.x file is tried again: each
-//! one loads as [`FileState::MigrationFailed`] and every write over it is refused. A file the
-//! user fixed, replaced or removed since then is judged as what it is now.
+//! goes to a new folder below the state folder, then version 2 is written over it. What could not
+//! be carried over is told again by every later load of this process. When the copy or the write
+//! fails, no 0.x file is tried again until the process ends: each one loads as
+//! [`FileState::MigrationFailed`] and every write over it is refused. A file the user fixed,
+//! replaced or removed since then is judged as what it is now.
 
 use std::io;
 use std::path::PathBuf;
@@ -61,6 +62,11 @@ const NOT_MIGRATED: &str = "config.json from nika 0.x could not be copied or rew
 /// over.
 pub(crate) const MIGRATION_NOTICE: &str = "Your nika 0.x settings were carried over. Fit and \
                                            pane placement no longer exist and were removed.";
+
+/// What the user is told after a 0.x file that could not be carried over whole.
+const MIGRATION_LOSS_NOTICE: &str = "Some nika 0.x settings could not be carried over; the \
+                                     warnings name them. The old file is kept in the migration \
+                                     folder of nika's state folder.";
 
 /// The most warnings that are given one by one.
 const WARNINGS_MAX: usize = 50;
@@ -146,6 +152,8 @@ struct Memory {
     failed: bool,
     /// A migration left a setting out.
     dropped_some: bool,
+    /// The capped warnings of the latest migration: what it could not carry over.
+    lost: Vec<String>,
 }
 
 /// What one read of the file gave.
@@ -172,8 +180,9 @@ impl Found {
 pub(crate) struct Loaded {
     /// The keys of every section, every value valid.
     pub(crate) doc: Map<String, Value>,
-    /// What was dropped or replaced, and why a file was not used; at most [`WARNINGS_MAX`]
-    /// lines and then one that counts the rest.
+    /// What was dropped or replaced, and why a file was not used: first what a migration of this
+    /// process could not carry over, then this read's own. Each of the two is at most
+    /// [`WARNINGS_MAX`] lines and then one that counts its rest.
     pub(crate) warnings: Vec<String>,
     /// What was found at the path.
     pub(crate) state: FileState,
@@ -227,11 +236,14 @@ impl ConfigStore {
         expect(dead_code, reason = "Task 9 of E2.2 answers them in settings.get")
     )]
     pub(crate) fn notices(&self) -> Vec<&'static str> {
-        if self.hold().dropped_some {
-            vec![MIGRATION_NOTICE]
-        } else {
-            Vec::new()
-        }
+        let memory = self.hold();
+        [
+            (memory.dropped_some, MIGRATION_NOTICE),
+            (!memory.lost.is_empty(), MIGRATION_LOSS_NOTICE),
+        ]
+        .into_iter()
+        .filter_map(|(holds, notice)| holds.then_some(notice))
+        .collect()
     }
 
     /// Reads the file again, lets `change` alter it and writes it, all under the lock. A change
@@ -282,12 +294,16 @@ impl ConfigStore {
         let found = self.read();
         let mut lines = Vec::new();
         let (doc, dropped) = self.normalize(&found.object, found.old.is_some(), &mut lines);
+        // Taken before a migration replaces them: the load that migrates gives its own once.
+        let mut told = memory.lost.clone();
         let state = match found.old {
             None => found.state,
             Some(_) if memory.failed => FileState::MigrationFailed,
             Some(bytes) => {
                 if let Some(copy) = self.migrate(&bytes, &doc) {
                     memory.dropped_some |= !dropped.is_empty();
+                    memory.lost = capped(lines.clone());
+                    told.clear();
                     FileState::Migrated { copy, dropped }
                 } else {
                     memory.failed = true;
@@ -297,15 +313,17 @@ impl ConfigStore {
         };
         let mut warnings: Vec<String> = state.warning().map(str::to_owned).into_iter().collect();
         warnings.append(&mut lines);
+        told.extend(capped(warnings));
         Loaded {
             doc,
-            warnings: capped(warnings),
+            warnings: told,
             state,
         }
     }
 
     /// Keeps a byte copy of the 0.x file and writes `doc` over it, and gives the copy's path.
-    /// `None` when either step fails; the file is then as it was.
+    /// `None` when either step fails. The file is then as it was, but for one case: when the sync
+    /// of the folder fails after the rename, it is version 2 already, and the copy exists.
     fn migrate(&self, old: &[u8], doc: &Map<String, Value>) -> Option<PathBuf> {
         let stamp = backup_stamp(self.clock.unix_ms() / 1000);
         let set = begin_backup(&self.copies, &stamp, &self.owner).ok()?;

@@ -804,3 +804,114 @@ fn neg_the_warnings_of_a_refused_change_are_capped_too() {
     assert_eq!(warnings.len(), 51);
     assert_eq!(warnings[50], json!("and 10 more problems in config.json"));
 }
+
+/// A 0.x file whose `n` cannot be carried over, with nothing to drop.
+const LOSSY_FILE: &str = r#"{"n":99}"#;
+
+const LOST: &str = "n: must be an integer from 0 to 9; default used";
+
+const LOSS_NOTICE: &str = "Some nika 0.x settings could not be carried over; the warnings name \
+                           them. The old file is kept in the migration folder of nika's state \
+                           folder.";
+
+#[test]
+fn pos_the_warnings_of_a_migration_are_given_by_every_later_load() {
+    let s = Setup::new();
+    s.write(LOSSY_FILE);
+
+    let first = s.store.load();
+
+    assert!(matches!(first.state, FileState::Migrated { .. }));
+    assert_eq!(first.warnings, [LOST]);
+    let later = s.store.load();
+    assert_eq!(later.state, FileState::Read);
+    assert_eq!(later.warnings, [LOST]);
+    assert_eq!(s.store.load().warnings, [LOST]);
+    // A new start of the host knows nothing of it.
+    assert_eq!(s.next_start().load().warnings, Vec::<String>::new());
+}
+
+#[test]
+fn pos_the_remembered_warnings_come_before_the_files_own() {
+    let s = Setup::new();
+    s.write(LOSSY_FILE);
+    s.store.load();
+
+    s.write(r#"{"version":2,"zz":1}"#);
+    assert_eq!(s.store.load().warnings, [LOST, "unknown key zz dropped"]);
+    s.write("not json");
+    assert_eq!(s.store.load().warnings, [LOST, NOT_AN_OBJECT]);
+}
+
+#[test]
+fn neg_the_remembered_warnings_never_refuse_an_update() {
+    let s = Setup::new();
+    s.write(LOSSY_FILE);
+
+    let doc = s.set("n", &json!(5)).unwrap();
+
+    assert_eq!(doc["n"], json!(5));
+    assert_eq!(s.set("n", &json!(6)).unwrap()["n"], json!(6));
+    assert_eq!(s.store.load().warnings, [LOST]);
+}
+
+#[test]
+fn pos_a_lossy_migration_gives_the_second_notice() {
+    let s = Setup::new();
+    s.write(LOSSY_FILE);
+    s.store.load();
+    assert_eq!(s.store.notices(), [LOSS_NOTICE]);
+
+    // With a dropped setting too, the notice of the drop comes first.
+    let both = Setup::new();
+    both.write(r#"{"n":99,"old":true}"#);
+    both.store.load();
+    assert_eq!(both.store.notices(), [NOTICE, LOSS_NOTICE]);
+}
+
+#[test]
+fn neg_a_second_migration_replaces_the_remembered_warnings() {
+    let s = Setup::new();
+    s.write(LOSSY_FILE);
+    s.store.load();
+
+    s.write(r#"{"t":"c","zz":1}"#);
+    assert_eq!(s.store.load().warnings, ["unknown key zz dropped"]);
+    assert_eq!(s.store.load().warnings, ["unknown key zz dropped"]);
+    assert_eq!(s.store.notices(), [LOSS_NOTICE]);
+
+    s.write(r#"{"n":3}"#);
+    assert_eq!(s.store.load().warnings, Vec::<String>::new());
+    assert_eq!(s.store.load().warnings, Vec::<String>::new());
+    assert_eq!(s.store.notices(), [] as [&str; 0]);
+}
+
+#[test]
+fn neg_a_failed_migration_remembers_nothing() {
+    let s = Setup::new();
+    s.write(LOSSY_FILE);
+    s.block_the_copies();
+
+    assert_eq!(s.store.load().warnings, [NOT_MIGRATED, LOST]);
+    assert_eq!(s.store.load().warnings, [NOT_MIGRATED, LOST]);
+    assert_eq!(s.store.notices(), [] as [&str; 0]);
+}
+
+#[test]
+fn neg_the_remembered_warnings_are_capped_apart_from_the_files_own() {
+    let s = Setup::new();
+    let mut old = Map::new();
+    for i in 0..60 {
+        old.insert(format!("k{i:04}"), json!(1));
+    }
+    s.write(&Value::Object(old).to_string());
+    assert_eq!(s.store.load().warnings.len(), 51);
+
+    s.write(&unknown_keys(52));
+    let warnings = s.store.load().warnings;
+
+    assert_eq!(warnings.len(), 102);
+    assert_eq!(warnings[50], "and 10 more problems in config.json");
+    assert_eq!(warnings[51], "unknown key k0000 dropped");
+    assert_eq!(warnings[101], "and 2 more problems in config.json");
+}

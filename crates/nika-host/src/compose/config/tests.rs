@@ -145,7 +145,35 @@ fn pos_migration_keeps_a_byte_copy_drops_fit_and_placement_with_one_notice() {
 fn pos_migration_keeps_max_agents_as_saved() {
     let s = Setup::new(&old_config());
     s.store().load();
+    assert_eq!(s.value()["version"], json!(2));
     assert_eq!(s.value()["limits"]["maxAgents"], json!(3));
+}
+
+#[test]
+fn pos_migration_carries_over_the_values_that_are_not_the_defaults() {
+    let mut config = old_config();
+    let groups = json!({
+        "models": {
+            "orchestrator": "opus", "reasoner": "sonnet",
+            "builder": "haiku", "scout": "claude-fable-5-1[1m]",
+        },
+        "remoteControl": {"enabled": true, "prefix": "demo"},
+        "rules": {"localTemplate": "my_rules-2.md"},
+        "ui": {"theme": "dark", "singleKeyShortcuts": false, "sidebar": "rail"},
+        "compaction": {"enabled": false, "pct": 55, "window": "model"},
+    });
+    for (key, value) in groups.as_object().unwrap() {
+        config[key] = value.clone();
+    }
+    let s = Setup::new(&config);
+
+    let l = s.store().load();
+
+    assert_eq!(l.warnings, Vec::<String>::new());
+    let v2 = s.value();
+    for (key, value) in groups.as_object().unwrap() {
+        assert_eq!(&v2[key], value, "{key}");
+    }
 }
 
 #[test]
@@ -196,7 +224,13 @@ fn neg_a_0x_file_with_bad_values_migrates_with_warnings() {
 
     let l = s.store().load();
 
-    assert_eq!(l.warnings.len(), 2, "{:?}", l.warnings);
+    assert_eq!(
+        l.warnings,
+        [
+            "limits.maxAgents: must be an integer from 1 to 8; default used",
+            "compaction.pct: must be an integer from 20 to 95; default used",
+        ]
+    );
     let (copy, _) = copy_of(l.state);
     assert_eq!(fs::read(copy).unwrap(), before);
     let v2 = s.value();
