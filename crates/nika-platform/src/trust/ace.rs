@@ -40,10 +40,12 @@ pub(crate) const FOLDER_SWAP: u32 =
 pub(crate) const FILE_SWAP: u32 = FOLDER_SWAP | 0x0000_0002 | 0x0000_0004 | 0x4000_0000;
 
 /// Who may hold those rights besides the user: SYSTEM, Administrators and `TrustedInstaller`.
+/// A service SID is `S-1-5-80-` and then the SHA-1 of the service name in upper case as
+/// UTF-16LE, read as five little-endian `u32`.
 pub(crate) const TRUSTED_SIDS: [&str; 3] = [
     "S-1-5-18",
     "S-1-5-32-544",
-    "S-1-5-80-956008885-3425870976-2464297239-3528596108-2350066066",
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
 ];
 
 /// No entry gives a right of `swap` to a SID outside `trusted`, and every entry is of a known

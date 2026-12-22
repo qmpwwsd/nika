@@ -114,6 +114,14 @@ mod windows {
         assert_eq!(trusted_chain(&root, &me()), Ok(()));
     }
 
+    /// Windows owns `cmd.exe` as `TrustedInstaller`, so this holds that SID against the real OS.
+    #[test]
+    fn pos_windows_trusted_chain_of_a_file_of_trusted_installer() {
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let cmd = system.join("System32").join("cmd.exe");
+        assert_eq!(trusted_chain(&cmd, &me()), Ok(()));
+    }
+
     #[test]
     fn neg_windows_trusted_chain_refuses_a_folder_others_can_delete() {
         let (_tmp, root) = tree();
