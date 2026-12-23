@@ -2,16 +2,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use nika_claude::history::{HistoryError, HistoryReader, RawEntry};
+use std::path::PathBuf;
+
+use nika_claude::history::{HistoryError, HistoryReader, PictureError as LineError, RawEntry};
 use nika_claude::subagents::{Subagent, read_subagents, transcripts};
 use nika_claude::transcript::TranscriptFile;
-use nika_kernel::ids::{SubagentId, ToolUseId};
+use nika_kernel::ids::{ImageRef, SubagentId, ToolUseId};
 use nika_kernel::view::{HistoryEntry, HistoryPage, PageRequest};
-use nika_platform::safe_read::open_regular;
+use nika_platform::safe_read::{SafeFile, open_regular};
 use nika_platform::user::Owner;
 
 use crate::features::index::{ReportFile, TranscriptRef};
-use crate::features::read::domain::{REPORT_MAX, ReadError, ReportText, Transcripts};
+use crate::features::read::domain::{
+    Picture, PictureError, REPORT_MAX, ReadError, ReportText, Transcripts,
+};
 
 /// Lists the metas of a session's subagents.
 pub(crate) type Metas = Box<dyn Fn(&TranscriptFile, &Owner) -> Vec<Subagent> + Send + Sync>;
@@ -89,20 +93,8 @@ impl Transcripts for ClaudeTranscripts {
         agent: Option<&SubagentId>,
         request: &PageRequest,
     ) -> Result<HistoryPage, ReadError> {
-        let file = TranscriptFile {
-            session: at.session.clone(),
-            path: at.path.clone(),
-            mtime_ms: at.mtime_ms,
-            size: at.size,
-        };
-        let path = match agent {
-            None => file.path.clone(),
-            Some(agent) => transcripts(&file)
-                .into_iter()
-                .find(|listed| listed.id == *agent)
-                .map(|listed| listed.path)
-                .ok_or(ReadError::NoSubagent)?,
-        };
+        let file = transcript_file(at);
+        let path = path_of(&file, agent).ok_or(ReadError::NoSubagent)?;
         let page = self
             .reader
             .page(&path, &self.owner, request)
@@ -122,21 +114,68 @@ impl Transcripts for ClaudeTranscripts {
         })
     }
 
-    fn report(&self, file: &ReportFile) -> Result<ReportText, ReadError> {
-        let unreadable = |_| ReadError::Unreadable;
-        let mut open = open_regular(&file.path, &self.owner).map_err(unreadable)?;
-        let truncated = open.len() > REPORT_MAX as u64;
-        let bytes = open.read_at(0, REPORT_MAX).map_err(unreadable)?;
-        let kept = if truncated {
-            whole_characters(&bytes)
-        } else {
-            &bytes
-        };
-        Ok(ReportText {
-            text: String::from_utf8_lossy(kept).into_owned(),
-            truncated,
-        })
+    fn picture(
+        &self,
+        at: &TranscriptRef,
+        agent: Option<&SubagentId>,
+        image: &ImageRef,
+    ) -> Result<Picture, PictureError> {
+        let file = transcript_file(at);
+        let path = path_of(&file, agent).ok_or(PictureError::NotThere)?;
+        match self.reader.picture(&path, &self.owner, image) {
+            Ok(found) => Ok(Picture {
+                kind: found.kind,
+                bytes: found.bytes,
+            }),
+            Err(LineError::NotThere) => Err(PictureError::NotThere),
+            Err(LineError::NotImage) => Err(PictureError::NotImage),
+            Err(LineError::TooLarge) => Err(PictureError::TooLarge),
+        }
     }
+
+    fn report(&self, file: &ReportFile) -> Result<ReportText, ReadError> {
+        let open = open_regular(&file.path, &self.owner).map_err(|_| ReadError::Unreadable)?;
+        report_text(open)
+    }
+}
+
+fn transcript_file(at: &TranscriptRef) -> TranscriptFile {
+    TranscriptFile {
+        session: at.session.clone(),
+        path: at.path.clone(),
+        mtime_ms: at.mtime_ms,
+        size: at.size,
+    }
+}
+
+/// The transcript of `file`, or of its subagent `agent` as the session's listing has it.
+fn path_of(file: &TranscriptFile, agent: Option<&SubagentId>) -> Option<PathBuf> {
+    match agent {
+        None => Some(file.path.clone()),
+        Some(agent) => transcripts(file)
+            .into_iter()
+            .find(|listed| listed.id == *agent)
+            .map(|listed| listed.path),
+    }
+}
+
+/// The text of the report `open`. Whether it is cut is judged by what was read, so a report that
+/// grows while it is read is flagged.
+pub(crate) fn report_text(mut open: SafeFile) -> Result<ReportText, ReadError> {
+    let mut bytes = open
+        .read_at(0, REPORT_MAX + 1)
+        .map_err(|_| ReadError::Unreadable)?;
+    let truncated = bytes.len() > REPORT_MAX;
+    bytes.truncate(REPORT_MAX);
+    let kept = if truncated {
+        whole_characters(&bytes)
+    } else {
+        &bytes
+    };
+    Ok(ReportText {
+        text: String::from_utf8_lossy(kept).into_owned(),
+        truncated,
+    })
 }
 
 /// `bytes` without the start of a character that the end of `bytes` cuts.

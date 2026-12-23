@@ -4,11 +4,14 @@
 use std::fs::{self, File};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime};
 
+use nika_kernel::base64::encode;
 use nika_kernel::frame::MAX_FRAME_BYTES;
-use nika_kernel::ids::SubagentId;
+use nika_kernel::ids::{ImageRef, SubagentId};
 use nika_kernel::proto::Answer;
 use nika_kernel::view::{
     EntryImage, EntryKind, HistoryEntry, HistoryPage, ImageType, LIMIT_DEFAULT, LIMIT_MAX,
@@ -20,7 +23,7 @@ use serde_json::{Value, json};
 
 use super::entries::{RawEntry, entries_of_line};
 use super::long::whole_line;
-use super::{HistoryError, HistoryReader, RawPage};
+use super::{HistoryError, HistoryReader, Picture, PictureError, RawPage};
 use crate::picture::{B64_MAX, IMAGE_MAX, base64_size, declared, sniff};
 
 /// The offset of every line.
@@ -551,7 +554,7 @@ fn firsts(lines: &[Vec<u8>]) -> Vec<String> {
     offsets(lines).iter().map(|&at| id(at, 0)).collect()
 }
 
-/// The bytes of the entries of `page` on the wire, every call linked to a subagent.
+/// The entries of `page` as they are on the wire, every call linked to a subagent.
 fn linked(page: &RawPage) -> Vec<HistoryEntry> {
     page.entries
         .iter()
@@ -1050,4 +1053,309 @@ fn neg_a_line_that_is_not_where_it_was_found_is_unreadable() {
         let got = whole_line(&mut source, start, end);
         assert_eq!(got.unwrap_err(), HistoryError::Unreadable, "{start} {end}");
     }
+}
+
+// Window boundaries.
+
+#[test]
+fn pos_a_line_of_exactly_a_window_is_read_alone() {
+    let lines = [say(1), bulky(MIB), say(2)];
+    let at = offsets(&lines);
+    let reader = HistoryReader::new();
+    let fx = Fx::of(&lines);
+    let page = ask(&reader, &fx, Some(at[2]), 50);
+    assert_eq!(ids(&page), [id(at[1], 0)]);
+    assert_eq!(page.next_before, Some(at[1]));
+    assert_eq!(reader.probe.long_reads.load(SeqCst), 1);
+    assert_eq!(walk(&reader, &fx, 50).0, firsts(&lines));
+}
+
+#[test]
+fn pos_a_line_at_the_start_of_a_window_is_on_the_page_before() {
+    let lines = [say(1), bulky(MIB / 2), bulky(MIB / 2)];
+    let at = offsets(&lines);
+    let fx = Fx::of(&lines);
+    assert_eq!(fx.size() - u64::try_from(MIB).unwrap(), at[1]);
+    let reader = HistoryReader::new();
+    let page = ask(&reader, &fx, None, 50);
+    assert_eq!(ids(&page), [id(at[2], 0)]);
+    assert_eq!(page.next_before, Some(at[2]));
+    assert_eq!(walk(&reader, &fx, 50).0, firsts(&lines));
+}
+
+#[test]
+fn neg_a_line_start_is_found_at_exactly_32_mib_back() {
+    const SCAN_MAX: u64 = 32 * 1024 * 1024;
+    // Lengths count the newline; one byte more and the start is not found.
+    for (len, past) in [(SCAN_MAX, 0), (SCAN_MAX + 1, 1)] {
+        let fx = Fx::of(&[say(1)]);
+        let head = fx.size();
+        let mut file = File::options().write(true).open(&fx.path).unwrap();
+        file.set_len(head + len - 1).unwrap();
+        file.seek(SeekFrom::End(0)).unwrap();
+        file.write_all(b"\n").unwrap();
+        let page = ask(&HistoryReader::new(), &fx, None, 50);
+        assert!(page.entries.is_empty());
+        assert_eq!(page.next_before, Some(head + past), "{len}");
+    }
+}
+
+// Pictures.
+
+/// The first bytes of each type, padded to `len`.
+fn magic(kind: ImageType, len: usize) -> Vec<u8> {
+    let head: &[u8] = match kind {
+        ImageType::Png => b"\x89PNG\r\n\x1a\n",
+        ImageType::Jpeg => b"\xff\xd8\xff",
+        ImageType::Gif => b"GIF89a",
+        ImageType::Webp => b"RIFF\x00\x00\x00\x00WEBP",
+    };
+    let mut bytes = head.to_vec();
+    bytes.resize(len.max(head.len()), 0);
+    bytes
+}
+
+/// An image block of `kind` that holds `bytes`.
+fn shot(kind: ImageType, bytes: &[u8]) -> Value {
+    let media = format!(
+        "image/{}",
+        serde_json::to_value(kind).unwrap().as_str().unwrap()
+    );
+    picture(&media, &encode(bytes))
+}
+
+fn png(len: usize) -> Value {
+    shot(ImageType::Png, &magic(ImageType::Png, len))
+}
+
+fn got(reader: &HistoryReader, fx: &Fx, at: &str) -> Result<Picture, PictureError> {
+    reader.picture(&fx.path, &me(), &ImageRef::parse(at).unwrap())
+}
+
+/// A user line of `len` bytes, newline included, whose first block is `block`.
+fn padded(block: &Value, len: usize) -> Vec<u8> {
+    let bare = line("user", &json!([block, text("")])).len();
+    let pad = "z".repeat(len - 1 - bare);
+    line("user", &json!([block, text(&pad)]))
+}
+
+#[test]
+fn pos_a_picture_by_its_ref() {
+    let reader = HistoryReader::new();
+    for kind in [
+        ImageType::Png,
+        ImageType::Jpeg,
+        ImageType::Gif,
+        ImageType::Webp,
+    ] {
+        let bytes = magic(kind, 100);
+        let fx = Fx::of(&[line("user", &json!([shot(kind, &bytes)]))]);
+        let want = Picture { kind, bytes };
+        assert_eq!(got(&reader, &fx, "0:0"), Ok(want), "{kind:?}");
+    }
+
+    let part = png(40);
+    let lines = [
+        say(1),
+        line(
+            "user",
+            &json!([text("see"), result(&json!([text("a"), part]))]),
+        ),
+    ];
+    let at = offsets(&lines)[1];
+    let fx = Fx::of(&lines);
+    assert_eq!(
+        got(&reader, &fx, &format!("{at}:1.1")).unwrap().bytes,
+        magic(ImageType::Png, 40)
+    );
+    let first = Fx::of(&[line("user", &json!([result(&json!([text("a"), png(9)]))]))]);
+    assert_eq!(got(&reader, &first, "0:0.1").unwrap().bytes.len(), 9);
+
+    // A line longer than a window.
+    let long = [say(1), line("assistant", &json!([png(2 * MIB)])), say(2)];
+    let at = offsets(&long)[1];
+    let fx = Fx::of(&long);
+    assert_eq!(
+        got(&reader, &fx, &format!("{at}:0")).unwrap().bytes,
+        magic(ImageType::Png, 2 * MIB)
+    );
+
+    // A last line without its newline.
+    let mut bytes = join(&[say(1)]);
+    let start = bytes.len();
+    bytes.extend(line("user", &json!([png(20)])));
+    let fx = Fx::new(&bytes);
+    assert_eq!(
+        got(&reader, &fx, &format!("{start}:0"))
+            .unwrap()
+            .bytes
+            .len(),
+        20
+    );
+
+    // Exactly the most bytes, and a line of exactly 16 MiB.
+    let max = usize::try_from(IMAGE_MAX).unwrap();
+    let fx = Fx::of(&[line("user", &json!([png(max)]))]);
+    assert_eq!(got(&reader, &fx, "0:0").unwrap().bytes.len(), max);
+    let fx = Fx::of(&[padded(&png(30), LINE_MAX)]);
+    assert_eq!(got(&reader, &fx, "0:0").unwrap().bytes.len(), 30);
+}
+
+#[test]
+fn neg_the_debug_of_a_picture_holds_no_bytes() {
+    let shown = format!(
+        "{:?}",
+        Picture {
+            kind: ImageType::Png,
+            bytes: b"secretbytes".to_vec(),
+        }
+    );
+    assert!(shown.contains("Png") && shown.contains("11"), "{shown}");
+    assert!(!shown.contains("115, 101"), "{shown}");
+}
+
+#[test]
+fn neg_a_ref_that_names_no_picture() {
+    let image = png(20);
+    let lines = [
+        line("user", &json!([image])),
+        line(
+            "user",
+            &json!([text("t"), result(&json!([text("a"), image]))]),
+        ),
+        line("summary", &json!([image])),
+        line("user", &json!("words")),
+        b"{".to_vec(),
+    ];
+    let at = offsets(&lines);
+    let reader = HistoryReader::new();
+    let fx = Fx::of(&lines);
+    for r in [
+        format!("{}:0", fx.size()),
+        format!("{}:0", fx.size() + 100),
+        "5:0".to_owned(),
+        format!("{}:0", at[1] - 1),
+        "0:1".to_owned(),
+        "0:0.0".to_owned(),
+        format!("{}:0", at[1]),
+        format!("{}:1", at[1]),
+        format!("{}:1.0", at[1]),
+        format!("{}:1.2", at[1]),
+        format!("{}:0.1", at[1]),
+        format!("{}:0", at[2]),
+        format!("{}:0", at[3]),
+        format!("{}:0", at[4]),
+    ] {
+        assert_eq!(got(&reader, &fx, &r), Err(PictureError::NotThere), "{r}");
+    }
+    let gone = Fx::of(&[]);
+    fs::remove_file(&gone.path).unwrap();
+    assert_eq!(got(&reader, &gone, "0:0"), Err(PictureError::NotThere));
+}
+
+#[test]
+fn neg_a_forged_picture() {
+    let jpeg = magic(ImageType::Jpeg, 20);
+    let over = usize::try_from(IMAGE_MAX).unwrap() + 1;
+    let not_image = [
+        picture("image/svg+xml", &encode(b"<svg/>")),
+        picture("image/bmp", "AAAA"),
+        json!({"type": "image", "source": {"type": "url", "url": "x"}}),
+        json!({"type": "image"}),
+        json!({"type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": 7}}),
+        picture("image/png", "@@@@"),
+        picture("image/png", "AAA"),
+        picture("image/png", &encode(&jpeg)),
+        picture("image/png", ""),
+    ];
+    let too_large = [picture("image/png", &"A".repeat(B64_MAX + 4)), png(over)];
+    let reader = HistoryReader::new();
+    for (blocks, want) in [
+        (&not_image[..], PictureError::NotImage),
+        (&too_large[..], PictureError::TooLarge),
+    ] {
+        for block in blocks {
+            let fx = Fx::of(&[line("user", &json!([block]))]);
+            let shown: String = block.to_string().chars().take(120).collect();
+            assert_eq!(got(&reader, &fx, "0:0"), Err(want), "{shown}");
+        }
+    }
+    let fx = Fx::of(&[padded(&png(30), LINE_MAX + 1)]);
+    assert_eq!(got(&reader, &fx, "0:0"), Err(PictureError::TooLarge));
+}
+
+/// When a wait has failed, far past what a loaded machine takes.
+const DEADLINE: Duration = Duration::from_secs(60);
+
+/// `count` results, each within [`DEADLINE`] of the one before.
+fn within<T>(from: &Receiver<T>, count: usize) -> Vec<T> {
+    (0..count)
+        .map(|_| from.recv_timeout(DEADLINE).unwrap())
+        .collect()
+}
+
+#[test]
+fn pos_queued_pictures_do_not_hold_up_a_page() {
+    let reader = Arc::new(HistoryReader::new());
+    let fx = Arc::new(Fx::of(&[say(1), line("user", &json!([png(30)]))]));
+    let at = fx.size() - u64::try_from(line("user", &json!([png(30)])).len()).unwrap() - 1;
+    let (held, holding) = mpsc::channel();
+    let (go, going) = mpsc::channel::<()>();
+    after_open(&reader, move || {
+        held.send(()).unwrap();
+        // Longer than the page is waited for, so that a page that waits for a picture fails.
+        let _ = going.recv_timeout(DEADLINE * 2);
+    });
+    let (done, pictures) = mpsc::channel();
+    for _ in 0..4 {
+        let (reader, fx, done) = (reader.clone(), fx.clone(), done.clone());
+        std::thread::spawn(move || {
+            let picture = got(&reader, &fx, &format!("{at}:0"));
+            done.send(picture.map(|picture| picture.bytes.len()))
+                .unwrap();
+        });
+    }
+    holding.recv_timeout(DEADLINE).unwrap();
+    let deadline = Instant::now() + DEADLINE;
+    while reader.pictures.waiting() < 3 {
+        assert!(Instant::now() < deadline, "the pictures did not queue");
+        std::thread::yield_now();
+    }
+
+    let (paged, page) = mpsc::channel();
+    let (r, f) = (reader.clone(), fx.clone());
+    std::thread::spawn(move || paged.send(ids(&ask(&r, &f, None, 50))).unwrap());
+    assert_eq!(within(&page, 1)[0].len(), 2);
+    assert!(pictures.try_recv().is_err(), "a picture ended first");
+    go.send(()).unwrap();
+    assert_eq!(within(&pictures, 4), [Ok(30), Ok(30), Ok(30), Ok(30)]);
+    assert!(reader.probe.max_open.load(SeqCst) <= 4);
+
+    // Two pictures and four long pages at once.
+    let long_line = bulky(3 * MIB / 2);
+    let lines = vec![long_line; 4];
+    let mut ends = offsets(&lines)[1..].to_vec();
+    let long = Arc::new(Fx::of(&lines));
+    ends.push(long.size());
+    let shots = Arc::new(Fx::of(&[line("user", &json!([png(2 * MIB)]))]));
+    let reader = Arc::new(HistoryReader::new());
+    reader.probe.meet.store(4, SeqCst);
+    let (done, finished) = mpsc::channel();
+    for n in 0..6 {
+        let (reader, long, shots, done) =
+            (reader.clone(), long.clone(), shots.clone(), done.clone());
+        let end = ends.get(n).copied();
+        std::thread::spawn(move || {
+            let ok = match end {
+                Some(end) => ask(&reader, &long, Some(end), 5).entries.len() == 1,
+                None => got(&reader, &shots, "0:0").is_ok(),
+            };
+            done.send(ok).unwrap();
+        });
+    }
+    assert_eq!(within(&finished, 6), [true; 6]);
+    assert_eq!(reader.probe.max_long.load(SeqCst), 1);
+    assert_eq!(reader.probe.max_open.load(SeqCst), 4);
+    assert_eq!(reader.probe.open_now(), 0);
 }

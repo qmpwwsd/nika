@@ -1,6 +1,7 @@
 //! What the index asks of Claude's files and of nika's own records.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::path::PathBuf;
 
 use nika_kernel::ids::SessionId;
@@ -9,12 +10,23 @@ use crate::features::index::domain::ReportFile;
 use crate::features::index::domain::facts::{Live, Reported, Seen, Sub};
 
 /// Where a transcript is, as the index listed it: a path never comes from a request (rule 5).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct TranscriptRef {
     pub(crate) session: SessionId,
     pub(crate) path: PathBuf,
     pub(crate) mtime_ms: u64,
     pub(crate) size: u64,
+}
+
+// By hand, so that the path reaches no log.
+impl fmt::Debug for TranscriptRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TranscriptRef")
+            .field("session", &self.session)
+            .field("mtime_ms", &self.mtime_ms)
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What Claude's files say at one moment.

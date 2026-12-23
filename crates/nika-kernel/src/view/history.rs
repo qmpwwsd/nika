@@ -1,5 +1,7 @@
 //! The wire shapes of a transcript's history, a page at a time.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use super::Speaker;
@@ -11,6 +13,33 @@ pub const LIMIT_DEFAULT: u16 = 50;
 pub const LIMIT_MAX: u16 = 200;
 /// The most encoded bytes of one page, so that its answer fits one frame.
 pub const PAGE_MAX: usize = 900_000;
+
+/// The most decoded bytes of one piece of a picture, so that its base64 fits one frame.
+pub const PIECE_MAX: usize = 196_608;
+
+/// A part of a picture: the client asks again with `offset` plus the piece until `size`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImagePiece {
+    /// What the picture is.
+    pub r#type: ImageType,
+    /// The bytes of the whole picture.
+    pub size: u64,
+    /// Where this piece starts.
+    pub offset: u64,
+    /// At most [`PIECE_MAX`] bytes, as base64.
+    pub data: String,
+}
+
+// By hand, so that the picture reaches no log.
+impl fmt::Debug for ImagePiece {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImagePiece")
+            .field("type", &self.r#type)
+            .field("size", &self.size)
+            .field("offset", &self.offset)
+            .finish_non_exhaustive()
+    }
+}
 
 /// Which page of a transcript is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +172,33 @@ mod tests {
     fn neg_other_words_are_no_kind_and_no_type() {
         assert!(serde_json::from_str::<EntryKind>("\"toolUse\"").is_err());
         assert!(serde_json::from_str::<ImageType>("\"svg\"").is_err());
+    }
+
+    fn piece() -> ImagePiece {
+        ImagePiece {
+            r#type: ImageType::Png,
+            size: 9,
+            offset: 3,
+            data: "c2VjcmV0".to_owned(),
+        }
+    }
+
+    #[test]
+    fn pos_a_piece_of_a_picture_survives_the_wire() {
+        let text = serde_json::to_string(&piece()).unwrap();
+        assert_eq!(
+            text,
+            r#"{"type":"png","size":9,"offset":3,"data":"c2VjcmV0"}"#
+        );
+        assert_eq!(serde_json::from_str::<ImagePiece>(&text).unwrap(), piece());
+        assert_eq!(PIECE_MAX, 196_608);
+    }
+
+    #[test]
+    fn neg_the_debug_of_a_piece_holds_no_data() {
+        let shown = format!("{:?}", piece());
+        assert!(!shown.contains("c2VjcmV0"), "{shown}");
+        assert!(shown.contains("Png") && shown.contains('9'), "{shown}");
     }
 
     #[test]

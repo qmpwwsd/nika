@@ -3,15 +3,16 @@
 
 use std::sync::Arc;
 
+use nika_kernel::base64::encode;
 use nika_kernel::error::{ErrorBody, ErrorCode};
-use nika_kernel::ids::{SessionId, SubagentId};
+use nika_kernel::ids::{ImageRef, SessionId, SubagentId};
 use nika_kernel::ops::OpName;
-use nika_kernel::view::{LIMIT_DEFAULT, LIMIT_MAX, PageRequest};
+use nika_kernel::view::{ImagePiece, LIMIT_DEFAULT, LIMIT_MAX, PIECE_MAX, PageRequest};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json, to_value};
 
 use crate::features::read::app::ReadService;
-use crate::features::read::domain::ReadError;
+use crate::features::read::domain::{PictureError, ReadError};
 use crate::shared::fields::integer;
 use crate::shared::op_args::{args, parsed};
 use crate::shared::optable::OpTable;
@@ -47,6 +48,25 @@ fn given<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D:
 #[serde(deny_unknown_fields)]
 struct ReportArgs {
     session: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageArgs {
+    session: Value,
+    #[serde(default, deserialize_with = "given")]
+    agent: Option<Value>,
+    r#ref: Value,
+    #[serde(default, deserialize_with = "given")]
+    offset: Option<Value>,
+}
+
+/// The piece of a picture that is asked for.
+struct PieceOf {
+    session: SessionId,
+    agent: Option<SubagentId>,
+    image: ImageRef,
+    offset: u64,
 }
 
 /// What a page is asked of.
@@ -102,6 +122,57 @@ fn report_args(args: &Value) -> Result<SessionId, ErrorBody> {
     id(&args.session, SessionId::parse)
 }
 
+fn image_args(args: &Value) -> Result<PieceOf, ErrorBody> {
+    let args: ImageArgs = parsed(args)?;
+    let session = id(&args.session, SessionId::parse)?;
+    let agent = args.agent.map(|agent| id(&agent, SubagentId::parse));
+    let agent = agent.transpose()?;
+    let image = id(&args.r#ref, ImageRef::parse)?;
+    let offset = args.offset.map_or(Ok(0), |offset| {
+        offset
+            .as_u64()
+            .ok_or_else(|| invalid_field("offset", "must be a byte offset"))
+    })?;
+    Ok(PieceOf {
+        session,
+        agent,
+        image,
+        offset,
+    })
+}
+
+fn refused_picture(error: PictureError) -> ErrorBody {
+    let unsupported = |reason: &str| ErrorBody {
+        reason: Some(reason.to_owned()),
+        ..refusal(ErrorCode::Unsupported)
+    };
+    match error {
+        PictureError::NotThere => refusal(ErrorCode::NotFound),
+        PictureError::NotImage => unsupported("not-image"),
+        PictureError::TooLarge => unsupported("too-large"),
+    }
+}
+
+/// At most [`PIECE_MAX`] bytes of the picture, from `offset`.
+fn piece(service: &ReadService, of: &PieceOf) -> Result<Value, ErrorBody> {
+    let picture = service
+        .picture(&of.session, of.agent.as_ref(), &of.image)
+        .map_err(refused_picture)?;
+    let size = picture.bytes.len();
+    let start = usize::try_from(of.offset)
+        .ok()
+        .filter(|&start| start < size);
+    let start = start.ok_or_else(|| invalid_field("offset", "is past the end of the picture"))?;
+    let end = size.min(start.saturating_add(PIECE_MAX));
+    let piece = ImagePiece {
+        r#type: picture.kind,
+        size: size as u64,
+        offset: of.offset,
+        data: encode(picture.bytes.get(start..end).unwrap_or_default()),
+    };
+    to_value(piece).map_err(|_| refusal(ErrorCode::Internal))
+}
+
 fn refused(error: ReadError) -> ErrorBody {
     match error {
         ReadError::BeforePastEnd => invalid_field("before", "is past the end of the transcript"),
@@ -114,7 +185,7 @@ fn page(service: &ReadService, of: &PageOf) -> Result<Value, ErrorBody> {
     to_value(page.map_err(refused)?).map_err(|_| refusal(ErrorCode::Internal))
 }
 
-/// Adds `history.page`, `subagent.page` and `report.get` to `table`.
+/// Adds `history.page`, `subagent.page`, `report.get` and `image.get` to `table`.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "Task 15 of E3.2 builds the host's table with it")
@@ -123,7 +194,13 @@ pub(crate) fn register(table: OpTable, service: &Arc<ReadService>) -> OpTable {
     let for_history = Arc::clone(service);
     let for_subagent = Arc::clone(service);
     let for_report = Arc::clone(service);
+    let for_image = Arc::clone(service);
     table
+        .with(
+            OpName::ImageGet,
+            |args| image_args(args).map(drop),
+            Box::new(move |ctx| piece(&for_image, &image_args(args(ctx)?)?)),
+        )
         .with(
             OpName::HistoryPage,
             |args| history_args(args).map(drop),

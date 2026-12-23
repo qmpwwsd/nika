@@ -1,7 +1,9 @@
 //! What the read ops take from Claude's files: the port to them and its refusals.
 
-use nika_kernel::ids::SubagentId;
-use nika_kernel::view::{HistoryPage, PageRequest};
+use std::fmt;
+
+use nika_kernel::ids::{ImageRef, SubagentId};
+use nika_kernel::view::{HistoryPage, ImageType, PageRequest};
 
 use crate::features::index::{ReportFile, TranscriptRef};
 
@@ -27,6 +29,34 @@ pub(crate) enum ReadError {
     Unreadable,
 }
 
+/// A picture out of a transcript.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Picture {
+    pub(crate) kind: ImageType,
+    pub(crate) bytes: Vec<u8>,
+}
+
+// By hand, so that the picture reaches no log.
+impl fmt::Debug for Picture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Picture")
+            .field("kind", &self.kind)
+            .field("size", &self.bytes.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why there is no picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PictureError {
+    /// Nothing that is listed and readable holds a picture at that place.
+    NotThere,
+    /// What is there is not one of the four types, or not what it declares.
+    NotImage,
+    /// It, or its line, is over the size limit.
+    TooLarge,
+}
+
 /// Reads Claude's files at the places the index listed.
 pub(crate) trait Transcripts: Send + Sync {
     /// The page `request` asks for of the transcript `at`, or of its subagent `agent`.
@@ -36,6 +66,15 @@ pub(crate) trait Transcripts: Send + Sync {
         agent: Option<&SubagentId>,
         request: &PageRequest,
     ) -> Result<HistoryPage, ReadError>;
+
+    /// The picture that `image` names in the transcript `at`, or in that of its subagent
+    /// `agent`.
+    fn picture(
+        &self,
+        at: &TranscriptRef,
+        agent: Option<&SubagentId>,
+        image: &ImageRef,
+    ) -> Result<Picture, PictureError>;
 
     /// At most [`REPORT_MAX`] bytes of the report `file`.
     fn report(&self, file: &ReportFile) -> Result<ReportText, ReadError>;

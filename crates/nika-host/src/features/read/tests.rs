@@ -3,16 +3,20 @@
 //!
 //! Over 400 lines: the cases of one service, which share their rig.
 
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::frame::MAX_FRAME_BYTES;
+use nika_kernel::ids::{ImageRef, SessionId};
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{Answer, Request};
-use nika_kernel::view::PAGE_MAX;
+use nika_kernel::view::{ImageType, PAGE_MAX, PIECE_MAX, PageRequest};
 use serde_json::{Value, json};
 
-use super::domain::{ReadError, ReportText};
+use super::domain::{Picture, PictureError, ReadError, ReportText};
 use super::infra::fake::FakeTranscripts;
 use super::{ReadService, register};
 use crate::features::index::{
@@ -27,6 +31,7 @@ use crate::shared::optable::OpTable;
 use crate::shared::pipeline::{ConnInfo, RequestCtx};
 
 const S1: &str = "11111111-1111-4111-8111-111111111111";
+const S2: &str = "22222222-2222-4222-8222-222222222222";
 const S9: &str = "99999999-9999-4999-8999-999999999999";
 
 /// An index over `source`, with nothing else behind it.
@@ -85,10 +90,13 @@ fn field(error: &ErrorBody) -> (ErrorCode, &str) {
     (error.code, field.unwrap_or_default())
 }
 
-/// The ops over a fake port, with the session `S1` and a report listed.
+/// The ops over a fake port, with the sessions `S1` and `S2` and a report of `S1` listed.
 struct Faked {
     _config: ConfigDir,
+    source: Arc<FakeSource>,
     files: Arc<FakeTranscripts>,
+    clock: Arc<FakeClock>,
+    service: Arc<ReadService>,
     table: OpTable,
 }
 
@@ -97,27 +105,318 @@ fn faked(files: FakeTranscripts) -> Faked {
     let source = Arc::new(FakeSource::default());
     {
         let mut sources = source.sources.lock().unwrap();
-        let session = nika_kernel::ids::SessionId::parse(S1).unwrap();
-        let file = TranscriptRef {
-            session: session.clone(),
-            path: "demo.jsonl".into(),
-            mtime_ms: 1,
-            size: 1,
-        };
-        sources.files.insert(session.clone(), file);
+        for id in [S1, S2] {
+            let session = SessionId::parse(id).unwrap();
+            let file = TranscriptRef {
+                session: session.clone(),
+                path: "demo.jsonl".into(),
+                mtime_ms: 1,
+                size: 1,
+            };
+            sources.files.insert(session, file);
+        }
         let report = ReportFile {
             name: "demo".to_owned(),
             path: "demo.md".into(),
         };
-        sources.report_files.insert(session, report);
+        sources
+            .report_files
+            .insert(SessionId::parse(S1).unwrap(), report);
     }
     let files = Arc::new(files);
-    let service = ReadService::new(index_of(&config, source), files.clone());
+    let clock = Arc::new(FakeClock::new());
+    let index = index_of(&config, source.clone());
+    let service = Arc::new(ReadService::new(index, files.clone(), clock.clone()));
+    let table = register(OpTable::new(), &service);
     Faked {
         _config: config,
+        source,
         files,
-        table: register(OpTable::new(), &Arc::new(service)),
+        clock,
+        service,
+        table,
     }
+}
+
+fn png(len: usize) -> Picture {
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend((0..len - 8).map(|n| u8::try_from(n % 251).unwrap()));
+    Picture {
+        kind: ImageType::Png,
+        bytes,
+    }
+}
+
+impl Faked {
+    fn image(&self, args: Value) -> Result<Value, ErrorBody> {
+        ask(&self.table, OpName::ImageGet, args)
+    }
+
+    /// The piece at `offset` of the picture at `r#ref` of `session`.
+    fn piece(&self, session: &str, r#ref: &str, offset: u64) -> Result<Value, ErrorBody> {
+        self.image(json!({"session": session, "ref": r#ref, "offset": offset}))
+    }
+}
+
+/// When a wait has failed, far past what a loaded machine takes.
+const DEADLINE: Duration = Duration::from_secs(60);
+
+/// The next result.
+fn within<T>(from: &Receiver<T>) -> T {
+    from.recv_timeout(DEADLINE).unwrap()
+}
+
+/// A port whose picture says that it began and then waits to be let go.
+fn held_picture() -> (FakeTranscripts, Receiver<()>, Sender<()>) {
+    let (started, starts) = mpsc::channel();
+    let (go, waits) = mpsc::channel::<()>();
+    let waits = Mutex::new(waits);
+    let hook = move || {
+        started.send(()).unwrap();
+        let _ = within_or_not(&waits.lock().unwrap());
+    };
+    let files = FakeTranscripts::picturing(png(100)).on_picture(Box::new(hook));
+    (files, starts, go)
+}
+
+/// Waits to be let go, longer than [`within`] waits, so that what waits behind it fails first.
+fn within_or_not(from: &Receiver<()>) -> bool {
+    from.recv_timeout(DEADLINE * 2).is_ok()
+}
+
+fn wait_until(what: impl Fn() -> bool) {
+    let deadline = Instant::now() + DEADLINE;
+    while !what() {
+        assert!(Instant::now() < deadline, "waited too long");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn neg_checks_come_in_order() {
+    let faked = faked(FakeTranscripts::picturing(png(100)));
+    for args in [
+        json!({"session": "x", "ref": "0:0", "offset": "a"}),
+        json!({"session": 1, "ref": "0:0"}),
+        json!({"session": S1, "agent": "a/b", "ref": "0:0", "offset": "a"}),
+        json!({"session": S1, "agent": null, "ref": "0:0"}),
+        json!({"session": S1, "ref": "0", "offset": "a"}),
+        json!({"session": S1, "ref": 1}),
+    ] {
+        let code = faked.image(args.clone()).map_err(|e| e.code);
+        assert_eq!(code, Err(ErrorCode::NotFound), "{args}");
+    }
+    assert_eq!(faked.source.reads.load(Ordering::SeqCst), 0);
+    for args in [
+        json!({"session": S1}),
+        json!({"ref": "0:0"}),
+        json!({"session": S1, "ref": "0:0", "x": 1}),
+    ] {
+        let code = faked.image(args.clone()).map_err(|e| e.code);
+        assert_eq!(code, Err(ErrorCode::Invalid), "{args}");
+    }
+    for offset in [json!(-1), json!(1.5), json!("0"), Value::Null] {
+        let error = faked.image(json!({"session": S1, "ref": "0:0", "offset": offset}));
+        assert_eq!(
+            field(&error.unwrap_err()),
+            (ErrorCode::Invalid, "offset"),
+            "{offset}"
+        );
+    }
+    assert_eq!(faked.files.calls(), 0);
+    for offset in [100, 101, u64::MAX] {
+        let error = faked.piece(S1, "0:0", offset).unwrap_err();
+        assert_eq!(field(&error), (ErrorCode::Invalid, "offset"), "{offset}");
+    }
+    assert_eq!(faked.piece(S1, "0:0", 99).unwrap()["offset"], 99);
+    let unknown = faked.piece(S9, "0:0", 0).map_err(|e| e.code);
+    assert_eq!(unknown, Err(ErrorCode::NotFound));
+}
+
+#[test]
+fn neg_each_refusal_of_a_picture_has_its_code() {
+    for (error, code, reason) in [
+        (PictureError::NotThere, ErrorCode::NotFound, None),
+        (
+            PictureError::NotImage,
+            ErrorCode::Unsupported,
+            Some("not-image"),
+        ),
+        (
+            PictureError::TooLarge,
+            ErrorCode::Unsupported,
+            Some("too-large"),
+        ),
+    ] {
+        let faked = faked(FakeTranscripts::refusing_pictures(error));
+        let answer = faked.piece(S1, "0:0", 0).unwrap_err();
+        let want = ErrorBody {
+            code,
+            reason: reason.map(str::to_owned),
+            detail: None,
+        };
+        assert_eq!(answer, want, "{error:?}");
+    }
+}
+
+#[test]
+fn neg_a_failed_read_is_not_kept() {
+    let faked = faked(FakeTranscripts::refusing_pictures(PictureError::NotImage));
+    for _ in 0..2 {
+        assert!(faked.piece(S1, "0:0", 0).is_err());
+    }
+    assert_eq!(faked.files.calls(), 2);
+    assert!(!faked.service.keeps_a_picture());
+}
+
+#[test]
+fn pos_the_pieces_of_a_picture_read_the_file_once_and_one_is_kept() {
+    let faked = faked(FakeTranscripts::picturing(png(PIECE_MAX * 2)));
+    for offset in [0, PIECE_MAX as u64] {
+        assert!(faked.piece(S1, "0:0", offset).is_ok());
+    }
+    assert_eq!(faked.files.calls(), 1);
+    // Another ref, session or agent is another picture, and only the last is kept.
+    let agent = json!({"session": S1, "agent": "a1", "ref": "0:0"});
+    for (args, calls) in [
+        (json!({"session": S1, "ref": "0:1"}), 2),
+        (json!({"session": S2, "ref": "0:1"}), 3),
+        (agent.clone(), 4),
+        (agent, 4),
+        (json!({"session": S1, "ref": "0:0"}), 5),
+    ] {
+        assert!(faked.image(args.clone()).is_ok(), "{args}");
+        assert_eq!(faked.files.calls(), calls, "{args}");
+    }
+}
+
+#[test]
+fn pos_a_kept_picture_lasts_10_seconds() {
+    let faked = faked(FakeTranscripts::picturing(png(100)));
+    let read = || {
+        assert!(faked.piece(S1, "0:0", 0).is_ok());
+        faked.files.calls()
+    };
+    assert_eq!(read(), 1);
+    faked.clock.advance(Duration::from_millis(9_999));
+    assert_eq!(read(), 1);
+    faked.clock.advance(Duration::from_millis(1));
+    assert_eq!(read(), 2);
+}
+
+#[test]
+fn neg_an_expired_picture_is_dropped_by_the_next_request_of_any_kind() {
+    let requests = [
+        (OpName::HistoryPage, json!({"session": S1})),
+        (OpName::ReportGet, json!({"session": S1})),
+        (OpName::ImageGet, json!({"session": S9, "ref": "0:0"})),
+    ];
+    for (op, args) in requests {
+        let faked = faked(FakeTranscripts::picturing(png(100)));
+        assert!(faked.piece(S1, "0:0", 0).is_ok());
+        assert!(faked.service.keeps_a_picture());
+        faked.clock.advance(Duration::from_secs(10));
+        let _ = ask(&faked.table, op, args);
+        assert!(!faked.service.keeps_a_picture(), "{op:?}");
+    }
+}
+
+#[test]
+fn pos_two_requests_for_one_picture_read_it_once() {
+    let (files, begun, go) = held_picture();
+    let faked = faked(files);
+    let (done, answered) = mpsc::channel();
+    let request = |done: Sender<usize>| {
+        let service = faked.service.clone();
+        std::thread::spawn(move || {
+            let session = SessionId::parse(S1).unwrap();
+            let r#ref = ImageRef::parse("0:0").unwrap();
+            let picture = service.picture(&session, None, &r#ref).unwrap();
+            done.send(picture.bytes.len()).unwrap();
+        });
+    };
+    request(done.clone());
+    within(&begun);
+    request(done);
+    wait_until(|| faked.service.pictures_waiting() == 1);
+    go.send(()).unwrap();
+    go.send(()).unwrap();
+    assert_eq!((within(&answered), within(&answered)), (100, 100));
+    assert_eq!(faked.files.calls(), 1);
+}
+
+#[test]
+fn neg_a_picture_that_expired_while_a_request_waited_is_read_again() {
+    let (files, begun, go) = held_picture();
+    let faked = faked(files.without_picture_at(ImageRef::parse("9:0").unwrap()));
+    let request = |r#ref: &'static str| {
+        let service = faked.service.clone();
+        std::thread::spawn(move || {
+            let session = SessionId::parse(S1).unwrap();
+            let r#ref = ImageRef::parse(r#ref).unwrap();
+            service.picture(&session, None, &r#ref).is_ok()
+        })
+    };
+    let first = request("0:0");
+    within(&begun);
+    let none = request("9:0");
+    wait_until(|| faked.service.pictures_waiting() == 1);
+    let second = request("0:0");
+    wait_until(|| faked.service.pictures_waiting() == 2);
+    go.send(()).unwrap();
+    within(&begun);
+    // The first picture is kept, and ages while the request that finds nothing is read.
+    faked.clock.advance(Duration::from_secs(10));
+    go.send(()).unwrap();
+    go.send(()).unwrap();
+    assert!(first.join().unwrap());
+    assert!(!none.join().unwrap());
+    assert!(second.join().unwrap());
+    assert_eq!(faked.files.calls(), 3);
+}
+
+#[test]
+fn pos_a_page_does_not_wait_for_a_picture_being_read() {
+    let (files, begun, go) = held_picture();
+    let faked = faked(files);
+    let service = faked.service.clone();
+    let reader = std::thread::spawn(move || {
+        let session = SessionId::parse(S1).unwrap();
+        let r#ref = ImageRef::parse("0:0").unwrap();
+        service.picture(&session, None, &r#ref).is_ok()
+    });
+    within(&begun);
+    let (done, answered) = mpsc::channel();
+    let service = faked.service.clone();
+    std::thread::spawn(move || {
+        let session = SessionId::parse(S1).unwrap();
+        let request = PageRequest {
+            before: None,
+            limit: 1,
+        };
+        done.send(service.page(&session, None, &request).is_ok())
+            .unwrap();
+    });
+    assert!(within(&answered));
+    go.send(()).unwrap();
+    assert!(reader.join().unwrap());
+}
+
+#[test]
+fn neg_the_debug_of_a_picture_and_a_transcript_holds_no_data() {
+    let shown = format!("{:?}", png(20));
+    assert!(
+        shown.contains("20") && !shown.contains("137, 80"),
+        "{shown}"
+    );
+    let file = TranscriptRef {
+        session: SessionId::parse(S1).unwrap(),
+        path: "secret-folder/demo.jsonl".into(),
+        mtime_ms: 1,
+        size: 2,
+    };
+    let shown = format!("{file:?}");
+    assert!(!shown.contains("secret-folder"), "{shown}");
 }
 
 #[test]
@@ -195,20 +494,23 @@ fn neg_a_short_report_is_not_cut() {
 #[cfg(feature = "test-fakes")]
 mod real {
     use std::fs;
+    use std::io::Write;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     use nika_claude::testing::ClaudeFixture;
+    use nika_kernel::base64::{decode, encode};
+    use nika_platform::safe_read::open_regular;
     use nika_platform::user::{Owner, current_owner};
 
     use super::*;
-    use crate::features::index::ClaudeSource;
+    use crate::features::index::{ClaudeSource, Removed};
     use crate::features::read::ClaudeTranscripts;
     use crate::features::read::domain::REPORT_MAX;
+    use crate::features::read::infra::claude::report_text;
     use crate::features::read::infra::fake::counted_metas;
 
     const SLUG: &str = "-w-demo";
-    const S2: &str = "22222222-2222-4222-8222-222222222222";
 
     fn not_found() -> ErrorBody {
         ErrorBody {
@@ -227,6 +529,7 @@ mod real {
         _config: ConfigDir,
         /// How often the metas of a session were listed.
         listed: Arc<AtomicUsize>,
+        index: Arc<Index>,
         table: OpTable,
     }
 
@@ -239,11 +542,13 @@ mod real {
             let listed = Arc::new(AtomicUsize::new(0));
             let files = ClaudeTranscripts::with_metas(me(), counted_metas(&listed));
             let index = index_of(&config, Arc::new(source));
-            let service = ReadService::new(index, Arc::new(files));
+            let service =
+                ReadService::new(index.clone(), Arc::new(files), Arc::new(FakeClock::new()));
             Self {
                 fixture,
                 _config: config,
                 listed,
+                index,
                 table: register(OpTable::new(), &Arc::new(service)),
             }
         }
@@ -379,19 +684,139 @@ mod real {
     #[test]
     fn pos_linked_pages_of_long_entries_fit_a_frame() {
         let rig = Rig::new();
-        let long = "a".repeat(32 * 1024);
-        let mut lines = Vec::new();
-        for n in 0..60 {
-            let tool_use = format!("{:t<64}", format!("toolu_{n}_"));
-            let agent = format!("{:a<64}", format!("{n}_"));
-            lines.push(call("Agent", &tool_use, &long));
-            rig.subagent(&agent, &tool_use, &[says("x")]);
+        // Many small calls: a link adds 62 bytes to each, so a page without room for them is
+        // over the bound.
+        let blocks: Vec<Value> = (0..500)
+            .map(|_| {
+                json!({"type": "tool_use", "id": "toolu_1", "name": "Agent",
+                    "input": {"a": "x".repeat(1700)}})
+            })
+            .collect();
+        rig.transcript(
+            S1,
+            &[json!({"type": "assistant", "message": {"content": blocks}})],
+        );
+        let agent = "a".repeat(64);
+        rig.subagent(&agent, "toolu_1", &[says("x")]);
+
+        let page = rig.page(json!({"session": S1, "limit": 200}));
+        assert!(entries(&page).len() > 400);
+        assert!(links(&page).iter().all(|l| l.as_str() == Some(&agent)));
+        assert!(serde_json::to_vec(&page).unwrap().len() <= PAGE_MAX);
+        assert!(frame(page) <= MAX_FRAME_BYTES as usize);
+    }
+
+    #[test]
+    fn neg_a_page_comes_without_links_when_the_subagents_cannot_be_listed() {
+        let rig = Rig::new();
+        rig.transcript(S1, &[call("Agent", "toolu_1", "go")]);
+        rig.subagent("a1", "toolu_1", &[says("x")]);
+        assert_eq!(links(&rig.latest()), [&json!("a1")]);
+
+        let session = rig.fixture.root().join("projects").join(SLUG).join(S1);
+        let folder = session.join("subagents");
+        fs::rename(&folder, session.join("moved")).unwrap();
+        fs::write(&folder, b"no folder").unwrap();
+        assert_eq!(links(&rig.latest()), [&Value::Null]);
+    }
+
+    #[test]
+    fn pos_a_session_removed_from_the_list_still_answers() {
+        let rig = Rig::new();
+        rig.transcript(S1, &[says("one")]);
+        let removed = Removed {
+            sessions: [(SessionId::parse(S1).unwrap(), u64::MAX)].into(),
+            ..Removed::default()
+        };
+        assert_eq!(rig.index.snapshot(&removed).hidden, 1);
+        assert_eq!(texts(&rig.latest()), ["one"]);
+    }
+
+    fn shot(media: &str, bytes: &[u8]) -> Value {
+        json!({"type": "user", "message": {"content": [
+            {"type": "image",
+                "source": {"type": "base64", "media_type": media, "data": encode(bytes)}},
+        ]}})
+    }
+
+    impl Rig {
+        fn piece_of(&self, agent: Option<&str>, offset: u64) -> Result<Value, ErrorBody> {
+            let mut args = json!({"session": S1, "ref": "0:0", "offset": offset});
+            if let Some(agent) = agent {
+                args["agent"] = json!(agent);
+            }
+            self.ask(OpName::ImageGet, args)
         }
-        rig.transcript(S1, &lines);
-        let (ids, pages) = walk(&rig, 200);
-        assert!(pages >= 2, "{pages}");
-        assert_eq!(ids.len(), 60);
-        assert!(links(&rig.latest()).iter().all(|l| l.as_str().is_some()));
+    }
+
+    fn data(piece: &Value) -> Vec<u8> {
+        decode(piece["data"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn pos_a_picture_comes_in_pieces() {
+        let rig = Rig::new();
+        let bytes = png(500_000).bytes;
+        let path = rig.transcript(S1, &[shot("image/png", &bytes)]);
+        let mut joined = Vec::new();
+        for (offset, len) in [(0, 196_608), (196_608, 196_608), (393_216, 106_784)] {
+            let piece = rig.piece_of(None, offset).unwrap();
+            assert_eq!(piece["type"], "png");
+            assert_eq!(
+                (piece["size"].as_u64(), piece["offset"].as_u64()),
+                (Some(500_000), Some(offset))
+            );
+            assert_eq!(data(&piece).len(), len);
+            joined.extend(data(&piece));
+            assert!(frame(piece) < MAX_FRAME_BYTES as usize);
+            // The pieces after the first come from the one read.
+            let _ = fs::remove_file(&path);
+        }
+        assert_eq!(joined, bytes);
+    }
+
+    #[test]
+    fn neg_a_refusal_carries_no_data() {
+        let rig = Rig::new();
+        let jpeg = b"\xff\xd8\xffsecretpicture";
+        rig.transcript(S1, &[shot("image/png", jpeg)]);
+        let error = rig.piece_of(None, 0).unwrap_err();
+        let want = ErrorBody {
+            code: ErrorCode::Unsupported,
+            reason: Some("not-image".to_owned()),
+            detail: None,
+        };
+        assert_eq!(error, want);
+        let sent = serde_json::to_string(&error).unwrap();
+        assert!(
+            !sent.contains(&encode(jpeg)) && !sent.contains(SLUG),
+            "{sent}"
+        );
+    }
+
+    #[test]
+    fn pos_a_subagents_picture_is_read_from_its_own_file() {
+        let rig = Rig::new();
+        let own = png(30).bytes;
+        let subs = b"\xff\xd8\xffsub".to_vec();
+        rig.transcript(S1, &[shot("image/png", &own)]);
+        rig.subagent("a1", "toolu_1", &[shot("image/jpeg", &subs)]);
+        assert_eq!(data(&rig.piece_of(Some("a1"), 0).unwrap()), subs);
+        assert_eq!(data(&rig.piece_of(None, 0).unwrap()), own);
+        assert_eq!(rig.piece_of(Some("a9"), 0), Err(not_found()));
+    }
+
+    #[test]
+    fn neg_a_report_that_grows_during_the_read_is_flagged() {
+        let rig = Rig::new();
+        for (before, truncated) in [(REPORT_MAX, true), (REPORT_MAX - 1, false)] {
+            let path = rig.fixture.raw("report.md", &vec![b'a'; before]);
+            let open = open_regular(&path, &me()).unwrap();
+            let mut file = fs::File::options().append(true).open(&path).unwrap();
+            file.write_all(b"a").unwrap();
+            let read = report_text(open).unwrap();
+            assert_eq!((read.text.len(), read.truncated), (REPORT_MAX, truncated));
+        }
     }
 
     #[test]
