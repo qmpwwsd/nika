@@ -55,6 +55,7 @@ fn host(timing: Timing, check: SiblingExeCheck) -> Result<RunOutcome, HostError>
         conn_idle: timing.conn_idle,
         hold_timeout: timing.hold_timeout,
         transport: timing.transport,
+        claude_dir: None,
         #[cfg(feature = "test-fakes")]
         seed_projects: timing.projects,
     };

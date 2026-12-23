@@ -99,6 +99,16 @@ impl Projects {
         (folder.is_dir && folder.key == *key).then(|| PathBuf::from(stored.dir))
     }
 
+    /// The key, name and stored folder of every listed project, in the order they were added. No
+    /// folder is opened: the path is as it was stored, and [`root`](Self::root) checks one.
+    pub(crate) fn listed_roots(&self) -> Vec<(ProjectKey, String, PathBuf)> {
+        self.listed(&self.store.load().doc)
+            .projects
+            .into_iter()
+            .map(|project| (project.key, project.name, PathBuf::from(project.dir)))
+            .collect()
+    }
+
     /// Lists the folder at `path`, unless it is listed already.
     ///
     /// # Errors

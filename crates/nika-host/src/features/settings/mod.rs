@@ -12,6 +12,10 @@ mod tests;
 
 pub(crate) use api::{register, register_lists};
 pub(crate) use app::{Lists, SettingsService};
+pub(crate) use domain::context::{compact_point, model_label, model_window};
+#[cfg(test)]
+pub(crate) use domain::schema::CompactWindow;
+pub(crate) use domain::schema::Compaction;
 pub(crate) use infra::kinds_file::KindsFile;
 pub(crate) use infra::section::SettingsSection;
 pub(crate) use infra::templates::OsTemplates;

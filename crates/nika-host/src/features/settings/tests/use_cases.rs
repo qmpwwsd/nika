@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use super::lists_of;
 use crate::features::settings::app::{SettingsService, modes_answer};
+use crate::features::settings::domain::schema::Compaction;
 use crate::features::settings::infra::section::SettingsSection;
 use crate::shared::clock::FakeClock;
 use crate::shared::config_fixture::ConfigDir;
@@ -21,6 +22,27 @@ fn service(dir: &ConfigDir) -> SettingsService {
 
 fn patch(value: &Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
+}
+
+#[test]
+fn pos_compaction_is_what_the_settings_hold() {
+    let dir = ConfigDir::new();
+    let service = service(&dir);
+    service
+        .set(&patch(
+            &json!({"compaction": {"enabled": false, "pct": 40}}),
+        ))
+        .unwrap();
+    let held = service.compaction();
+    assert_eq!((held.enabled, held.pct), (false, 40));
+}
+
+#[test]
+fn neg_compaction_without_a_file_is_the_default() {
+    assert_eq!(
+        service(&ConfigDir::new()).compaction(),
+        Compaction::default()
+    );
 }
 
 #[test]

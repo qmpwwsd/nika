@@ -4,6 +4,7 @@
 pub(crate) mod agents;
 pub(crate) mod hooks;
 pub(crate) mod host;
+pub(crate) mod index;
 pub(crate) mod projects;
 pub(crate) mod sessions;
 pub(crate) mod settings;

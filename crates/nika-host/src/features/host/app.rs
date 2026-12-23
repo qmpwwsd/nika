@@ -5,11 +5,14 @@ use std::sync::Arc;
 
 use nika_kernel::error::ErrorBody;
 use nika_kernel::ids::{AgentName, ProjectKey};
-use nika_kernel::proto::{HelloReply, HostInfo, Proto, StatusData};
-use serde_json::Value;
+use nika_kernel::proto::{HelloReply, HostInfo, Proto, StatusData, Topic};
+use nika_kernel::view::Snapshot;
+use serde_json::{Value, to_value};
 
 use crate::features::host::domain::{self, Hardening, HardeningError, ShutdownArgs};
+use crate::features::index::Index;
 use crate::features::sessions::{Caller, Sessions};
+use crate::shared::events::EventBus;
 
 /// Hardens the host and only then runs `listen`, which is what binds its listener (S3): a host
 /// that cannot be hardened never listens.
@@ -23,6 +26,36 @@ pub(crate) fn harden_then<T, E: From<HardeningError>>(
 ) -> Result<T, E> {
     hardening.apply()?;
     listen()
+}
+
+/// What the app is shown of the host: the list of sessions, asked for or pushed.
+pub(crate) struct ViewService {
+    index: Arc<Index>,
+    bus: Arc<EventBus>,
+}
+
+impl ViewService {
+    /// The views of `index`, pushed through `bus`.
+    pub(crate) const fn new(index: Arc<Index>, bus: Arc<EventBus>) -> Self {
+        Self { index, bus }
+    }
+
+    /// The list of sessions as it is now.
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        self.index.snapshot()
+    }
+
+    /// Publishes the list of sessions when a connection asked for it, and reads nothing when none
+    /// did. The bus sends a list only to a connection that does not have it yet.
+    pub(crate) fn tick(&self) {
+        if !self.bus.wanted(Topic::Agents) {
+            return;
+        }
+        // A snapshot is plain data with text keys, so it always encodes.
+        if let Ok(list) = to_value(self.snapshot()) {
+            self.bus.publish(Topic::Agents, list);
+        }
+    }
 }
 
 /// The host's view of itself and of the agents it runs.
@@ -67,17 +100,104 @@ impl HostService {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::cell::RefCell;
     use std::io;
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     use nika_kernel::error::ErrorCode;
     use nika_kernel::ids::{AgentId, AgentToken, HookToken, ModelId, SessionId};
-    use nika_kernel::proto::{CallerKind, PROTO};
+    use nika_kernel::proto::{CallerKind, Event, PROTO};
     use serde_json::json;
 
     use super::*;
+    use crate::features::index::{FakeGit, FakeSource, IndexPorts, NoGeneral};
+    use crate::features::projects::{OsFolders, Projects, ProjectsSection};
     use crate::features::sessions::{AgentRecord, AgentRole, AgentState};
+    use crate::features::settings::{SettingsSection, SettingsService};
+    use crate::shared::clock::FakeClock;
+    use crate::shared::config_fixture::ConfigDir;
+    use crate::shared::events::Mailbox;
+
+    /// A view service over a fake of Claude's files and a config folder of its own.
+    pub(crate) struct Views {
+        _config: ConfigDir,
+        pub(crate) source: Arc<FakeSource>,
+        pub(crate) bus: Arc<EventBus>,
+        pub(crate) service: Arc<ViewService>,
+    }
+
+    pub(crate) fn views() -> Views {
+        let config = ConfigDir::new();
+        let clock = Arc::new(FakeClock::new());
+        let store = Arc::new(config.store(
+            vec![Arc::new(SettingsSection), Arc::new(ProjectsSection)],
+            clock.clone(),
+        ));
+        let source = Arc::new(FakeSource::default());
+        let index = Index::new(IndexPorts {
+            source: source.clone(),
+            sessions: Arc::new(Sessions::new()),
+            projects: Arc::new(Projects::new(
+                store.clone(),
+                Arc::new(OsFolders),
+                clock.clone(),
+                None,
+            )),
+            settings: Arc::new(SettingsService::new(store)),
+            general: Arc::new(NoGeneral),
+            git: Arc::new(FakeGit::default()),
+            clock,
+            home: None,
+            temp_root: None,
+        });
+        let bus = EventBus::new();
+        let service = Arc::new(ViewService::new(Arc::new(index), Arc::clone(&bus)));
+        Views {
+            _config: config,
+            source,
+            bus,
+            service,
+        }
+    }
+
+    /// The events waiting in `mailbox`, with a limit so that a missing one fails the test.
+    fn events(mailbox: &Arc<Mailbox>) -> Vec<Event> {
+        let (send, receive) = mpsc::channel();
+        let taking = Arc::clone(mailbox);
+        std::thread::spawn(move || send.send(taking.next()));
+        receive
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn neg_a_tick_without_a_subscriber_reads_nothing() {
+        let views = views();
+        let unsubscribed = views.bus.mailbox();
+
+        views.service.tick();
+
+        assert_eq!(views.source.reads.load(Ordering::SeqCst), 0);
+        drop(unsubscribed);
+    }
+
+    #[test]
+    fn pos_a_tick_publishes_the_snapshot() {
+        let views = views();
+        let mailbox = views.bus.mailbox();
+        mailbox.subscribe(&[Topic::Agents]);
+
+        views.service.tick();
+
+        let events = events(&mailbox);
+        assert_eq!((events[0].ev.as_str(), events[0].seq), ("agents", 1));
+        let snapshot = serde_json::to_value(views.service.snapshot()).unwrap();
+        assert_eq!(events[0].data, snapshot);
+    }
 
     /// Records that it was applied and answers `result`.
     struct Recording<'a> {

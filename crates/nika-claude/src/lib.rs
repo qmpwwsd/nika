@@ -4,5 +4,14 @@
 #![forbid(unsafe_code)]
 
 pub mod argv;
+pub mod dates;
+pub mod dirs;
 pub mod hook;
+pub mod liveness;
+pub mod registry;
+pub mod reports;
 pub mod settings;
+pub mod subagents;
+#[cfg(any(test, feature = "test-fakes"))]
+pub mod testing;
+pub mod transcript;

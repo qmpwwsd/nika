@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::features::settings::domain::kinds::{Kind, builtins, kinds_for_save};
 use crate::features::settings::domain::patch::apply_patch;
-use crate::features::settings::domain::schema::{Settings, settings_from, settings_to};
+use crate::features::settings::domain::schema::{Compaction, Settings, settings_from, settings_to};
 use crate::shared::config_doc::ConfigStore;
 
 /// The settings as they are shown.
@@ -107,6 +107,11 @@ pub(crate) struct SettingsService {
 impl SettingsService {
     pub(crate) fn new(store: Arc<ConfigStore>) -> Self {
         Self { store }
+    }
+
+    /// The auto-compact settings as they are.
+    pub(crate) fn compaction(&self) -> Compaction {
+        self.get().settings.compaction
     }
 
     pub(crate) fn get(&self) -> SettingsView {

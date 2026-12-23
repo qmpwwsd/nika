@@ -1,0 +1,17 @@
+//! The `index` feature: the sessions on this machine and the project each one belongs to.
+
+mod app;
+mod domain;
+mod infra;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use app::{Index, IndexPorts};
+pub(crate) use infra::{
+    claude::{ClaudeSource, temp_root},
+    general::{NoGeneral, NoSource},
+    git::OsGit,
+};
+// For the tests of the view service and of the ticker, which are above this feature.
+#[cfg(test)]
+pub(crate) use infra::fake::{FakeGit, FakeSource};

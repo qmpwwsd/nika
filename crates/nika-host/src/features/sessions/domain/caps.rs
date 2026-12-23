@@ -29,8 +29,8 @@ pub(crate) const fn allowed(caller: &Caller, op: OpName) -> bool {
             Caller::VerifiedApp | Caller::User | Caller::Agent { .. } | Caller::OutsideAgent
         ),
         OpName::HookDeliver => matches!(caller, Caller::Hook { .. }),
-        // The app alone: it stops the host and holds the settings, models, modes, templates and
-        // kinds.
+        // The app alone: it stops the host, holds the settings, models, modes, templates and
+        // kinds, and is shown the list of sessions.
         OpName::Shutdown
         | OpName::SettingsGet
         | OpName::SettingsSet
@@ -38,7 +38,10 @@ pub(crate) const fn allowed(caller: &Caller, op: OpName) -> bool {
         | OpName::ModesList
         | OpName::TemplatesList
         | OpName::KindsList
-        | OpName::KindsSave => matches!(caller, Caller::VerifiedApp),
+        | OpName::KindsSave
+        | OpName::SnapshotGet
+        | OpName::Subscribe
+        | OpName::Unsubscribe => matches!(caller, Caller::VerifiedApp),
     }
 }
 
@@ -53,7 +56,8 @@ mod tests {
     use OpName::{
         AgentSpawn, Hello, HookDeliver, KindsList, KindsSave, ModelsList, ModesList, Ping,
         ProjectsAdd, ProjectsList, ProjectsRemove, ProjectsSettingsGet, ProjectsSettingsSet,
-        SettingsGet, SettingsSet, Shutdown, Status, TemplatesList,
+        SettingsGet, SettingsSet, Shutdown, SnapshotGet, Status, Subscribe, TemplatesList,
+        Unsubscribe,
     };
 
     const PROJECT_OPS: [OpName; 5] = [
@@ -73,6 +77,8 @@ mod tests {
         KindsList,
         KindsSave,
     ];
+
+    const VIEW_OPS: [OpName; 3] = [SnapshotGet, Subscribe, Unsubscribe];
 
     /// One cell for each of `callers` with each of `ops`.
     fn rows(callers: &[Caller], ops: &[OpName]) -> Vec<(Caller, OpName)> {
@@ -112,6 +118,7 @@ mod tests {
         let mut cells = e1_yes().to_vec();
         cells.extend(rows(&[VerifiedApp, User], &PROJECT_OPS));
         cells.extend(rows(&[VerifiedApp], &SETTINGS_OPS));
+        cells.extend(rows(&[VerifiedApp], &VIEW_OPS));
         cells
     }
 
@@ -128,6 +135,8 @@ mod tests {
         cells.extend(rows(&agents, &PROJECT_OPS));
         cells.extend(rows(&[User], &SETTINGS_OPS));
         cells.extend(rows(&agents, &SETTINGS_OPS));
+        cells.extend(rows(&[User], &VIEW_OPS));
+        cells.extend(rows(&agents, &VIEW_OPS));
         cells
     }
 
@@ -232,6 +241,23 @@ mod tests {
     }
 
     #[test]
+    fn neg_the_list_of_sessions_is_for_the_app_only() {
+        for op in VIEW_OPS {
+            assert!(allowed(&VerifiedApp, op));
+            for c in [
+                User,
+                orchestrator(),
+                sub_orchestrator(),
+                worker(),
+                OutsideAgent,
+                hook(),
+            ] {
+                assert!(!allowed(&c, op), "{op:?}");
+            }
+        }
+    }
+
+    #[test]
     fn neg_app_never_gets_hook_deliver_and_cli_never_gets_shutdown() {
         assert!(!allowed(&VerifiedApp, HookDeliver));
         assert!(!allowed(&User, Shutdown));
@@ -253,10 +279,11 @@ mod tests {
             .into_iter()
             .chain(PROJECT_OPS)
             .chain(SETTINGS_OPS)
+            .chain(VIEW_OPS)
             .collect();
-        assert_eq!(ops.len(), 18);
+        assert_eq!(ops.len(), 21);
         let cells: Vec<(Caller, OpName)> = yes().into_iter().chain(no()).collect();
-        assert_eq!(cells.len(), 126);
+        assert_eq!(cells.len(), 147);
         for caller in &callers {
             for &op in &ops {
                 let listed = cells.iter().filter(|(c, o)| c == caller && *o == op);

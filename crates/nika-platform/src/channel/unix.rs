@@ -7,10 +7,13 @@
 use std::fs;
 use std::io::{self, Read, Write};
 use std::mem::size_of;
+use std::net::Shutdown;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{Accepted, ChannelError, Conn as PublicConn, PeerCred, wait_millis};
@@ -61,7 +64,7 @@ impl Listener {
             PinnedPeer::of_unix_stream(&stream, at).map_err(|e| ChannelError::Peer(e.kind()))?;
         let pid = pin.pid();
         Ok(Accepted {
-            conn: PublicConn(Conn(stream)),
+            conn: PublicConn(Conn::new(stream)),
             peer: PeerCred { pid, owner },
             at,
             pin,
@@ -96,14 +99,25 @@ fn clear_stale_entry(path: &Path) -> Result<(), ChannelError> {
     }
 }
 
-/// One end of a connection.
+/// One end of a connection, and whether it was shut down, which it shares with its clones. The
+/// socket alone would answer a read after a shutdown with the end of the stream.
 #[derive(Debug)]
-pub(super) struct Conn(UnixStream);
+pub(super) struct Conn {
+    stream: UnixStream,
+    closed: Arc<AtomicBool>,
+}
 
 impl Conn {
+    fn new(stream: UnixStream) -> Self {
+        Self {
+            stream,
+            closed: Arc::default(),
+        }
+    }
+
     pub(super) fn connect(path: &Path) -> Result<Self, ChannelError> {
         match UnixStream::connect(path) {
-            Ok(stream) => Ok(Self(stream)),
+            Ok(stream) => Ok(Self::new(stream)),
             // No socket file, or a socket file nobody listens behind.
             Err(e)
                 if matches!(
@@ -118,25 +132,47 @@ impl Conn {
     }
 
     pub(super) fn server_peer(&self) -> Result<(u32, Owner), ChannelError> {
-        peer_of(&self.0)
+        peer_of(&self.stream)
     }
 
     pub(super) fn try_clone(&self) -> io::Result<Self> {
-        self.0.try_clone().map(Self)
+        Ok(Self {
+            stream: self.stream.try_clone()?,
+            closed: Arc::clone(&self.closed),
+        })
     }
 
     /// The timeout belongs to the socket, which a clone shares.
     pub(super) fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        self.0.set_read_timeout(timeout)
+        self.stream.set_read_timeout(timeout)
     }
 
     /// The timeout belongs to the socket, which a clone shares.
     pub(super) fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        self.0.set_write_timeout(timeout)
+        self.stream.set_write_timeout(timeout)
+    }
+
+    /// Ends both directions of the socket, which wakes a call that waits on it.
+    pub(super) fn shutdown(&self) -> io::Result<()> {
+        self.closed.store(true, Ordering::SeqCst);
+        match self.stream.shutdown(Shutdown::Both) {
+            // macOS says so for a socket that has ended already.
+            Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
+            done => done,
+        }
+    }
+
+    /// `NotConnected` once this end was shut down.
+    fn check_open(&self) -> io::Result<()> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        Ok(())
     }
 
     pub(super) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.read(buf).map_err(timed_out)
+        self.check_open()?;
+        self.stream.read(buf).map_err(timed_out)
     }
 
     /// Without a timeout the socket's own blocking write. With one, a single blocking write is
@@ -145,16 +181,17 @@ impl Conn {
     /// the room holds, which cannot wait. A clone that writes at the same time can use up the
     /// room; the socket's timeout then still ends each wait.
     pub(super) fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let Some(limit) = self.0.write_timeout()? else {
-            return self.0.write(buf);
+        self.check_open()?;
+        let Some(limit) = self.stream.write_timeout()? else {
+            return self.stream.write(buf);
         };
-        wait_writable(self.0.as_raw_fd(), limit)?;
+        wait_writable(self.stream.as_raw_fd(), limit)?;
         let piece = &buf[..buf.len().min(WRITABLE_ROOM)];
-        self.0.write(piece).map_err(timed_out)
+        self.stream.write(piece).map_err(timed_out)
     }
 
     pub(super) fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+        self.stream.flush()
     }
 }
 

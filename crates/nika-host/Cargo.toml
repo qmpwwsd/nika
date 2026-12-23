@@ -10,7 +10,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-test-fakes = ["nika-platform/test-fakes"]
+test-fakes = ["nika-claude/test-fakes", "nika-platform/test-fakes"]
 
 [dependencies]
 nika-claude.workspace = true

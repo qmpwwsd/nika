@@ -31,7 +31,7 @@ use crate::features::agents::{
 };
 use crate::features::hooks::{self as hook_ops, H1Listener, HookChannel};
 use crate::features::host::{
-    self, Hardening, HardeningError, HostService, PlatformHardening, harden_then,
+    self, Hardening, HardeningError, HostService, PlatformHardening, ViewService, harden_then,
 };
 use crate::features::projects::{self, OsFolders, Projects};
 use crate::features::sessions::{
@@ -57,6 +57,7 @@ use crate::{HostConfig, HostError, RunOutcome};
 mod config;
 mod exit;
 mod hooks;
+mod index;
 
 use exit::{exit_observer, peer_exit};
 use hooks::Hooks;
@@ -191,6 +192,7 @@ fn claim_and_serve_over(
     #[cfg(feature = "test-fakes")]
     config::seed(&config.seed_projects, &projects)?;
     let lists = settings_lists(&config.paths, owner.clone());
+    let views = index::views(config, sessions, &projects, &settings, &clock, &owner);
     // The one limiter of the host: the `rate` stage counts with it, and an agent that ends lets go
     // of its buckets through the exit observer.
     let limiter = limiter_over(Arc::clone(&clock));
@@ -226,15 +228,18 @@ fn claim_and_serve_over(
             config.proto,
             identity,
             limiter,
-            Extras::of_the_host(&spawner, hooks.channel(), &projects, &settings, &lists),
+            Extras::of_the_host(&spawner, hooks.channel(), &projects, &settings, &lists)
+                .showing(&views.service),
         )
+        .events(Arc::clone(&views.bus))
         .limited(limits(config.conn_idle))
         .app_peers(app_peers(config.app_exe.clone()))
         .watched(connection_events(events.clone()))
         .stopped_by(shutdown_events(events))
-        .refusing_to(refusal_log(log, clock)),
+        .refusing_to(refusal_log(Arc::clone(&log), clock)),
     );
     accept(&server, instance.listener())?;
+    index::start_ticker(views.service, views.bus, log)?;
     // `instance` is dropped on the way out, which removes what is still the host's own.
     wait(&inbox, &server, sessions, config.idle_exit)
 }
@@ -651,6 +656,8 @@ struct Extras<'a> {
     settings: Option<&'a Arc<SettingsService>>,
     /// Adds the ops of the lists the Settings page picks from.
     lists: Option<&'a Arc<Lists>>,
+    /// Adds `snapshot.get`, `subscribe` and `unsubscribe`.
+    views: Option<&'a Arc<ViewService>>,
 }
 
 impl<'a> Extras<'a> {
@@ -668,6 +675,15 @@ impl<'a> Extras<'a> {
             projects: Some(projects),
             settings: Some(settings),
             lists: Some(lists),
+            views: None,
+        }
+    }
+
+    /// These, and the ops that show the app the list of sessions.
+    fn showing(self, views: &'a Arc<ViewService>) -> Self {
+        Self {
+            views: Some(views),
+            ..self
         }
     }
 }
@@ -699,6 +715,9 @@ fn op_table(sessions: &Arc<Sessions>, proto: Proto, extras: Extras<'_>) -> OpTab
     }
     if let Some(lists) = extras.lists {
         ops = settings::register_lists(ops, lists);
+    }
+    if let Some(views) = extras.views {
+        ops = host::register_views(ops, views);
     }
     ops
 }
@@ -750,6 +769,10 @@ mod hello_tests;
 
 #[cfg(test)]
 mod idle_tests;
+
+#[cfg(test)]
+#[cfg(feature = "test-fakes")]
+mod index_tests;
 
 #[cfg(test)]
 mod limits_tests;
@@ -806,6 +829,7 @@ mod tests {
             conn_idle: Duration::from_secs(60),
             hold_timeout: crate::DEFAULT_HOLD_TIMEOUT,
             transport: crate::Transport::H1,
+            claude_dir: Some(temp.path().join("claude")),
             #[cfg(feature = "test-fakes")]
             seed_projects: Vec::new(),
         }
