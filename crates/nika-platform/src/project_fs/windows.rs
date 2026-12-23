@@ -4,6 +4,9 @@
 //! handle.
 //!
 //! This module compiles on every CI run but its tests run only on Windows.
+//!
+//! Over 400 lines: the folder checks, the access lists and the judging of a written file share
+//! the handle helpers and the imports.
 
 use std::ffi::c_void;
 use std::fs::{self, DirEntry, File};
@@ -14,19 +17,20 @@ use std::path::Path;
 use std::ptr;
 use std::slice;
 
-use ::windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
-use ::windows::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+use ::windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE};
 use ::windows::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, InitializeSecurityDescriptor,
-    PSECURITY_DESCRIPTOR, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED,
-    SECURITY_DESCRIPTOR, SECURITY_DESCRIPTOR_CONTROL, SetKernelObjectSecurity,
-    SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
+    ACL, DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetSecurityDescriptorControl,
+    GetSecurityDescriptorDacl, InitializeSecurityDescriptor, PSECURITY_DESCRIPTOR,
+    SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR,
+    SECURITY_DESCRIPTOR_CONTROL, SetKernelObjectSecurity, SetSecurityDescriptorControl,
+    SetSecurityDescriptorDacl,
 };
 use ::windows::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_NAME_NORMALIZED,
     FILE_READ_ATTRIBUTES, FileDispositionInfo, GetFinalPathNameByHandleW, READ_CONTROL,
     SetFileInformationByHandle,
 };
+use ::windows::core::BOOL;
 
 use super::{NodeKind, is_below};
 use crate::fsrules::{NameRules, key_text};
@@ -41,6 +45,9 @@ const MAX_FINAL_PATH_UNITS: usize = 32_768;
 
 /// The revision a security descriptor is initialised with (`SECURITY_DESCRIPTOR_REVISION`).
 const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+
+/// How often the stored descriptor is read while its size grows.
+const DESCRIPTOR_TRIES: u32 = 3;
 
 /// Windows has no primary group in the sense of the folder rules.
 pub(crate) fn primary_gid() -> Option<u32> {
@@ -144,50 +151,94 @@ pub(super) fn existing_access(target: &Path) -> Result<Option<Access>, FsError> 
     Ok(Some(access_of(&file)?))
 }
 
-/// The DACL of the open `file`, which was opened with `READ_CONTROL`.
-#[allow(
-    unsafe_code,
-    reason = "GetSecurityInfo allocates a descriptor that is read and freed here"
-)]
+/// The DACL of the open `file`, which was opened with `READ_CONTROL`, as it is stored.
 fn access_of(file: &File) -> io::Result<Access> {
-    let mut acl: *mut ACL = ptr::null_mut();
-    let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: the handle is borrowed from `file`, which stays open for the call and was opened
-    // with READ_CONTROL, and both out pointers are live.
-    unsafe {
-        GetSecurityInfo(
-            HANDLE(file.as_raw_handle()),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            None,
-            None,
-            Some(&raw mut acl),
-            None,
-            Some(&raw mut descriptor),
-        )
-    }
-    .ok()?;
-    let access = copy_access(acl, descriptor);
-    // SAFETY: the descriptor was allocated by the call above, the ACL points into it and has been
-    // copied out, and the descriptor is freed only here. A failed free leaks one small block, so
-    // the result is dropped.
-    let _ = unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
-    access
+    copy_access(&mut stored_descriptor(file)?)
 }
 
-/// Copies what [`Access`] keeps out of `descriptor`, whose DACL is `acl`; both come from one
-/// successful `GetSecurityInfo` and are not freed yet.
+/// The security descriptor of the open `file` with its DACL, self-relative and as it is stored,
+/// in 8-byte words so that it is aligned. `GetSecurityInfo` is not used for this: what it hands
+/// back for a list without `SE_DACL_AUTO_INHERITED` may be converted, and say "protected" of one
+/// that is not.
+#[allow(
+    unsafe_code,
+    reason = "GetKernelObjectSecurity fills a buffer the caller owns"
+)]
+fn stored_descriptor(file: &File) -> io::Result<Vec<u64>> {
+    let handle = HANDLE(file.as_raw_handle());
+    let mut needed = 0_u32;
+    // SAFETY: the handle is borrowed from `file`, which stays open for the call and was opened
+    // with READ_CONTROL; no buffer is given, and `needed` is live.
+    let sized = unsafe {
+        GetKernelObjectSecurity(
+            handle,
+            DACL_SECURITY_INFORMATION.0,
+            None,
+            0,
+            &raw mut needed,
+        )
+    };
+    match sized {
+        Err(e) if e.code() == ERROR_INSUFFICIENT_BUFFER.to_hresult() => {}
+        Err(e) => return Err(e.into()),
+        // No descriptor fits in no bytes.
+        Ok(()) => return Err(io::Error::from(io::ErrorKind::InvalidData)),
+    }
+    // The list can be replaced by a longer one between two calls, so the loop is bounded.
+    for _ in 0..DESCRIPTOR_TRIES {
+        let length = needed;
+        let words = usize::try_from(length)
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?
+            .div_ceil(size_of::<u64>());
+        let mut buffer = vec![0_u64; words];
+        let pointer = PSECURITY_DESCRIPTOR(buffer.as_mut_ptr().cast::<c_void>());
+        // SAFETY: the handle is as above, `buffer` holds at least `length` writable bytes, and
+        // `needed` is live.
+        let read = unsafe {
+            GetKernelObjectSecurity(
+                handle,
+                DACL_SECURITY_INFORMATION.0,
+                Some(pointer),
+                length,
+                &raw mut needed,
+            )
+        };
+        match read {
+            Ok(()) => return Ok(buffer),
+            Err(e) if e.code() == ERROR_INSUFFICIENT_BUFFER.to_hresult() => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(io::Error::other("the access list kept growing"))
+}
+
+/// Copies what [`Access`] keeps out of `stored`, which [`stored_descriptor`] filled.
 #[allow(
     unsafe_code,
     reason = "the descriptor and its ACL are read through raw pointers"
 )]
-fn copy_access(acl: *const ACL, descriptor: PSECURITY_DESCRIPTOR) -> io::Result<Access> {
+fn copy_access(stored: &mut [u64]) -> io::Result<Access> {
+    let descriptor = PSECURITY_DESCRIPTOR(stored.as_mut_ptr().cast::<c_void>());
     let mut bits = 0_u16;
     let mut revision = 0_u32;
-    // SAFETY: `descriptor` is live, as said above, and both out pointers are live.
+    // SAFETY: `descriptor` is the self-relative descriptor in `stored`, which outlives every use
+    // of it here, and both out pointers are live.
     unsafe { GetSecurityDescriptorControl(descriptor, &raw mut bits, &raw mut revision) }?;
     let control = SECURITY_DESCRIPTOR_CONTROL(bits) & (SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED);
-    if acl.is_null() {
+    let mut present = BOOL::default();
+    let mut defaulted = BOOL::default();
+    let mut acl: *mut ACL = ptr::null_mut();
+    // SAFETY: `descriptor` is as above, and the three out pointers are live.
+    unsafe {
+        GetSecurityDescriptorDacl(
+            descriptor,
+            &raw mut present,
+            &raw mut acl,
+            &raw mut defaulted,
+        )
+    }?;
+    // A list that is not there and a null list are both open to everyone.
+    if !present.as_bool() || acl.is_null() {
         return Ok(Access {
             dacl: None,
             control,

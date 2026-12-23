@@ -12,14 +12,14 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::rc::Rc;
 
-use ::windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
-use ::windows::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo};
+use ::windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE};
+use ::windows::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
 use ::windows::Win32::Security::{
     ACE_FLAGS, ACL, ACL_REVISION, AddAccessAllowedAceEx, AddAccessDeniedAceEx,
-    DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, InitializeAcl,
-    InitializeSecurityDescriptor, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-    SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR, SetKernelObjectSecurity,
-    SetSecurityDescriptorDacl, UNPROTECTED_DACL_SECURITY_INFORMATION,
+    DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetSecurityDescriptorControl,
+    InitializeAcl, InitializeSecurityDescriptor, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR,
+    SetKernelObjectSecurity, SetSecurityDescriptorDacl, UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use ::windows::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_DAC};
 
@@ -151,36 +151,52 @@ fn set_list_exactly(path: &Path, entries: &[Entry<'_>]) {
     .unwrap();
 }
 
-/// The bits of the DACL's control word that say how it inherits.
+/// The bits of the DACL's control word that say how it inherits, as they are stored:
+/// `GetSecurityInfo` may hand back a converted descriptor.
 #[allow(
     unsafe_code,
-    reason = "the descriptor GetSecurityInfo allocates is read and freed here"
+    reason = "the stored descriptor is read into a buffer the test owns"
 )]
 fn inheritance_bits(path: &Path) -> u16 {
     let object = private_fs::open_handle(path, READ_CONTROL.0).unwrap();
-    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    let handle = HANDLE(object.as_raw_handle());
+    let mut needed = 0_u32;
     // SAFETY: the handle is borrowed from `object`, which stays open for the call and was opened
-    // with READ_CONTROL, and the out pointer is live.
+    // with READ_CONTROL; no buffer is given, and `needed` is live.
+    let sized = unsafe {
+        GetKernelObjectSecurity(
+            handle,
+            DACL_SECURITY_INFORMATION.0,
+            None,
+            0,
+            &raw mut needed,
+        )
+    };
+    assert_eq!(
+        sized.unwrap_err().code(),
+        ERROR_INSUFFICIENT_BUFFER.to_hresult()
+    );
+    let length = needed;
+    // 8-byte words, so that the descriptor is aligned.
+    let words = usize::try_from(length).unwrap().div_ceil(size_of::<u64>());
+    let mut buffer = vec![0_u64; words];
+    let descriptor = PSECURITY_DESCRIPTOR(buffer.as_mut_ptr().cast::<c_void>());
+    // SAFETY: the handle is as above, `buffer` holds at least `length` writable bytes, and
+    // `needed` is live.
     unsafe {
-        GetSecurityInfo(
-            HANDLE(object.as_raw_handle()),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            None,
-            None,
-            None,
-            None,
-            Some(&raw mut descriptor),
+        GetKernelObjectSecurity(
+            handle,
+            DACL_SECURITY_INFORMATION.0,
+            Some(descriptor),
+            length,
+            &raw mut needed,
         )
     }
-    .ok()
     .unwrap();
     let (mut control, mut revision) = (0_u16, 0_u32);
-    // SAFETY: the descriptor is live, and both out pointers are live.
+    // SAFETY: the descriptor is in `buffer`, which is live, and both out pointers are live.
     unsafe { GetSecurityDescriptorControl(descriptor, &raw mut control, &raw mut revision) }
         .unwrap();
-    // SAFETY: the descriptor was allocated by GetSecurityInfo and is freed only here.
-    let _ = unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
     control & (SE_DACL_PROTECTED.0 | SE_DACL_AUTO_INHERITED.0)
 }
 
@@ -250,7 +266,8 @@ fn neg_windows_an_unprotected_list_without_the_folders_entries_gets_none() {
     set_list_exactly(&target, &[(&user(), FULL_CONTROL, 0)]);
     let before = dacl_of(&target).unwrap();
     let bits = inheritance_bits(&target);
-    assert!(!before.protected);
+    // Neither protected nor marked as inherited, as it is stored; `before` may say otherwise.
+    assert_eq!(bits, 0);
     assert!(before.aces.iter().all(|ace| ace.sid != USERS), "{before:?}");
 
     root.write("shared/a.txt", b"new", NewFile::Shared).unwrap();
