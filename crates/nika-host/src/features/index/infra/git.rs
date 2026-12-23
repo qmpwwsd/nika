@@ -62,10 +62,6 @@ pub(crate) struct OsGit<D = OsDisk> {
 
 impl OsGit {
     /// Reads the files of `owner` only.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 10 of E3.1 builds the index with it")
-    )]
     pub(crate) fn new(owner: Owner) -> Self {
         Self {
             disk: OsDisk { owner },

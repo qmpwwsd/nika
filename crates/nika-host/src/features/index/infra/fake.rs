@@ -2,8 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use nika_kernel::ids::{ProjectKey, SessionId};
 use nika_platform::paths::{project_key_for, project_key_of_text};
@@ -14,6 +15,7 @@ use crate::features::index::domain::rows::ACTIVE_WINDOW_MS;
 use crate::features::index::domain::sources::{
     GeneralRecords, SessionSource, Sources, TranscriptRef,
 };
+use crate::shared::clock::FakeClock;
 
 /// Claude's files as a test says them: `sources` is what a read gives, and `transcripts` are read
 /// by age as the real adapter does.
@@ -25,6 +27,8 @@ pub(crate) struct FakeSource {
     /// How many transcripts the last read took.
     pub(crate) taken: AtomicU32,
     pub(crate) panics: AtomicBool,
+    /// A read takes this long on this clock.
+    pub(crate) slow: Mutex<Option<(Arc<FakeClock>, Duration)>>,
 }
 
 impl FakeSource {
@@ -49,6 +53,9 @@ impl SessionSource for FakeSource {
     fn read(&self, now_ms: u64, owned: &BTreeSet<SessionId>) -> Sources {
         self.reads.fetch_add(1, Ordering::SeqCst);
         assert!(!self.panics.swap(false, Ordering::SeqCst), "asked to panic");
+        if let Some((clock, took)) = self.slow.lock().unwrap().as_ref() {
+            clock.advance(*took);
+        }
         let mut sources = self.sources.lock().unwrap().clone();
         let cutoff = now_ms.saturating_sub(ACTIVE_WINDOW_MS);
         let mut kept: BTreeSet<SessionId> = sources

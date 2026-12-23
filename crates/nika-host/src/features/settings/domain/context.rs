@@ -25,13 +25,6 @@ pub(crate) struct CompactPoint {
 
 /// The context window of `id` in tokens: the catalog's, else by a `[1m]` suffix, else by the
 /// generation in the id.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Task 8 of E3.1 is the first to reach it, through the join"
-    )
-)]
 pub(crate) fn model_window(id: &str) -> u64 {
     match listed(id) {
         Some(entry) => u64::from(entry.window),
@@ -42,13 +35,6 @@ pub(crate) fn model_window(id: &str) -> u64 {
 }
 
 /// The catalog's label of `id`, else the id as display text.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Task 8 of E3.1 is the first to reach it, through the join"
-    )
-)]
 pub(crate) fn model_label(id: &str) -> Option<String> {
     listed(id).map_or_else(
         || clean(id, LABEL_MAX),
@@ -57,13 +43,6 @@ pub(crate) fn model_label(id: &str) -> Option<String> {
 }
 
 /// Where a session on `model` compacts; `None` when auto-compact is off.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Task 8 of E3.1 is the first to reach it, through the join"
-    )
-)]
 pub(crate) fn compact_point(model: &str, setting: &Compaction) -> Option<CompactPoint> {
     if !setting.enabled {
         return None;

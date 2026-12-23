@@ -6,7 +6,8 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use nika_claude::dirs::ClaudeDir;
@@ -15,8 +16,9 @@ use nika_claude::registry::{JobId, RegistryEntry, read_registry};
 use nika_claude::reports::{index_reports, report_dirs};
 use nika_claude::subagents::{label, read_subagents};
 use nika_claude::transcript::{Facts, FactsCache, TranscriptFile, index_transcripts};
-use nika_kernel::ids::SessionId;
+use nika_kernel::ids::{ProjectKey, SessionId};
 use nika_kernel::view::{SubagentRow, SubagentState, TurnView};
+use nika_platform::safe_read::is_real_dir;
 use nika_platform::user::Owner;
 
 use crate::features::index::domain::facts::{Live, Reported, Seen, SeenContext, SeenFacts, Sub};
@@ -26,11 +28,10 @@ use crate::features::index::domain::sources::{SessionSource, Sources, Transcript
 /// The most transcripts one read takes the facts of.
 pub(crate) const TRANSCRIPTS_MAX: usize = 4096;
 
+/// The most of nika's project folders one read looks for reports in.
+const PROJECTS_MAX: usize = 4096;
+
 /// The folder Claude keeps the scratchpads of `owner` below; none on Windows.
-#[cfg_attr(
-    not(all(test, feature = "test-fakes")),
-    expect(dead_code, reason = "Task 10 of E3.1 builds the index with it")
-)]
 pub(crate) fn temp_root(owner: &Owner) -> Option<PathBuf> {
     let base = if cfg!(target_os = "macos") {
         "/private/tmp"
@@ -48,29 +49,25 @@ pub(crate) struct ClaudeSource {
     dir: ClaudeDir,
     owner: Owner,
     temp_root: Option<PathBuf>,
-    /// nika's own report folders.
-    own_reports: Vec<PathBuf>,
+    /// nika's `projects` folder: `<key>/reports` of each project holds nika's own reports.
+    projects: Option<PathBuf>,
     /// The most transcripts one read takes; a test sets a small one.
     max: usize,
     cache: Mutex<FactsCache>,
 }
 
 impl ClaudeSource {
-    #[cfg_attr(
-        not(all(test, feature = "test-fakes")),
-        expect(dead_code, reason = "Task 10 of E3.1 builds the index with it")
-    )]
     pub(crate) fn new(
         dir: ClaudeDir,
         owner: Owner,
         temp_root: Option<PathBuf>,
-        own_reports: Vec<PathBuf>,
+        projects: Option<PathBuf>,
     ) -> Self {
         Self {
             dir,
             owner,
             temp_root,
-            own_reports,
+            projects,
             max: TRANSCRIPTS_MAX,
             cache: Mutex::new(FactsCache::new()),
         }
@@ -117,7 +114,8 @@ impl ClaudeSource {
     }
 
     fn reports(&self, sessions: &BTreeSet<SessionId>) -> BTreeMap<SessionId, Reported> {
-        let dirs = report_dirs(self.temp_root.as_deref(), &self.own_reports);
+        let own = self.projects.as_deref().map(project_reports);
+        let dirs = report_dirs(self.temp_root.as_deref(), &own.unwrap_or_default());
         let index = index_reports(&dirs, &self.owner);
         let of = |session: &SessionId| {
             let report = index.get(session)?;
@@ -131,6 +129,28 @@ impl ClaudeSource {
         };
         sessions.iter().filter_map(of).collect()
     }
+}
+
+/// `<projects>/<key>/reports` for every real folder of `projects` that a project key names.
+/// `report_dirs` then keeps those whose `reports` is a real folder.
+fn project_reports(projects: &Path) -> Vec<PathBuf> {
+    // nika's folders are agent-writable (rule 9): a link is not followed.
+    if !is_real_dir(projects) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(projects) else {
+        return Vec::new();
+    };
+    entries
+        .take(PROJECTS_MAX)
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| {
+            let name = entry.file_name();
+            name.to_str().is_some_and(|n| ProjectKey::parse(n).is_ok())
+        })
+        .map(|entry| entry.path().join("reports"))
+        .collect()
 }
 
 impl SessionSource for ClaudeSource {

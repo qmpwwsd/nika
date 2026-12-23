@@ -112,10 +112,6 @@ impl Places<'_> {
 }
 
 impl Index {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 10 of E3.1 builds the index")
-    )]
     pub(crate) fn new(ports: IndexPorts) -> Self {
         Self {
             ports,
@@ -126,10 +122,6 @@ impl Index {
     /// The list the app is shown, at most [`SNAPSHOT_MAX`] bytes: rows of sessions that do not
     /// run go first, then subagents, then running rows that no agent owns. Only the running rows
     /// of nika's own agents can keep it above that.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 10 of E3.1 answers snapshot.get with it")
-    )]
     pub(crate) fn snapshot(&self) -> Snapshot {
         let sources = self.sources();
         let facts = self.facts(&sources, sources.seen.clone());
@@ -236,15 +228,15 @@ impl Index {
         let agents = self.ports.sessions.owned().into_iter();
         let owned: BTreeSet<SessionId> = agents.map(|agent| agent.session).collect();
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        let at = self.ports.clock.now();
         if let Some(held) = held.as_ref()
-            && at.duration_since(held.at) < SOURCE_TTL
+            && self.ports.clock.now().duration_since(held.at) < SOURCE_TTL
         {
             return Arc::clone(&held.sources);
         }
         let sources = Arc::new(self.ports.source.read(self.ports.clock.unix_ms(), &owned));
         *held = Some(Held {
-            at,
+            // After the read: a slow one is not old on arrival.
+            at: self.ports.clock.now(),
             sources: Arc::clone(&sources),
         });
         sources
@@ -340,6 +332,10 @@ fn key(row: &Row, places: &Places<'_>) -> GroupKey {
 /// row's `subagents_more`; the rows no agent owns. Within each step the least recently active
 /// goes first. Each row left out counts in `more`. A live row that an agent owns always stays.
 fn fit(snapshot: &mut Snapshot, live: &BTreeSet<SessionId>) {
+    // Most snapshots fit, and the ticker asks once a second: one encoding, not one per step.
+    if size(snapshot) <= SNAPSHOT_MAX {
+        return;
+    }
     drop_rows(snapshot, |row| !live.contains(&row.session));
     empty_subagents(snapshot);
     drop_rows(snapshot, |row| row.agent.is_none());

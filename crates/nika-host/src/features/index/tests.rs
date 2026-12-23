@@ -3,26 +3,29 @@
 //!
 //! Over 400 lines: the cases of one service, which share their rig.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use nika_kernel::frame::MAX_FRAME_BYTES;
 use nika_kernel::ids::{
     AgentId, AgentName, AgentToken, HookToken, ModelId, ProjectKey, SessionId, SubagentId,
 };
+use nika_kernel::proto::{Event, Topic};
 use nika_kernel::view::{
     GroupKey, GroupKind, RowState, SessionRow, Snapshot, SubagentRow, SubagentState,
 };
 use serde_json::json;
 
-use super::app::{Found, Index, IndexPorts, IndexUnreadable, SNAPSHOT_MAX};
+use super::app::{Found, Index, IndexPorts, IndexUnreadable, SNAPSHOT_MAX, SOURCE_TTL};
 use super::domain::facts::builders::{S1, S2, S3, id, live, seen};
 use super::domain::facts::{Live, Reported, Seen, SeenContext, Sub};
 use super::domain::folders::{GitEntry, slug};
-use super::domain::sources::GeneralRecords;
+use super::domain::sources::{GeneralRecords, SessionSource, TranscriptRef};
 use super::infra::fake::{FakeGeneral, FakeGit, FakeSource};
-use super::infra::general::NoGeneral;
+use super::infra::general::{NoGeneral, NoSource};
 use crate::features::projects::{OsFolders, Projects, ProjectsSection};
 use crate::features::sessions::{AgentEvent, AgentRecord, AgentRole, AgentState, Sessions};
 use crate::features::settings::{SettingsSection, SettingsService};
@@ -267,6 +270,16 @@ fn neg_a_reader_that_panics_does_not_stop_the_index() {
 
     assert_eq!(rows(&rig.index.snapshot()).len(), 1);
     assert_eq!(rig.reads(), 2);
+}
+
+#[test]
+fn neg_a_read_that_took_longer_than_the_ttl_is_not_stale_on_arrival() {
+    let rig = Setup::default().build();
+    *rig.source.slow.lock().unwrap() = Some((rig.clock.clone(), SOURCE_TTL));
+    rig.index.snapshot();
+    rig.index.snapshot();
+
+    assert_eq!(rig.reads(), 1);
 }
 
 #[test]
@@ -753,6 +766,33 @@ fn neg_live_rows_no_agent_owns_leave_last_and_oldest_first() {
 }
 
 #[test]
+fn neg_a_snapshot_cut_at_the_budget_still_fits_one_event_frame() {
+    let rig = Setup::default().build();
+    for n in 0..2_000 {
+        rig.transcript(&numbered(n), demo_project::DIR, u64::from(n) * 1_000);
+        rig.running(&numbered(n), demo_project::DIR, u64::from(n) * 1_000);
+    }
+    for seen in rig.source.transcripts.lock().unwrap().iter_mut() {
+        seen.facts.ai_title = Some("é".repeat(300));
+    }
+    let snapshot = rig.index.snapshot();
+    assert!(snapshot.more > 0);
+    assert!(encoded(&snapshot) <= SNAPSHOT_MAX);
+
+    let event = Event {
+        ev: Topic::Agents.name().to_owned(),
+        seq: u64::MAX,
+        data: serde_json::to_value(&snapshot).unwrap(),
+    };
+
+    let frame = serde_json::to_vec(&event).unwrap().len();
+    assert!(
+        frame <= usize::try_from(MAX_FRAME_BYTES).unwrap(),
+        "{frame}"
+    );
+}
+
+#[test]
 fn neg_a_folder_group_that_lost_all_its_rows_to_the_budget_is_gone() {
     let (folder, _) = other();
     let rig = Setup::default().build();
@@ -784,4 +824,27 @@ fn pos_each_folder_is_looked_up_once_per_snapshot() {
     };
 
     assert_eq!(count(50), count(1));
+}
+
+#[test]
+fn pos_no_claude_folder_is_a_read_that_lists_nothing_and_says_so() {
+    let owned = BTreeSet::from([id(S1)]);
+
+    let sources = NoSource.read(0, &owned);
+
+    assert!(sources.live.is_empty() && sources.seen.is_empty() && sources.files.is_empty());
+    assert!(!sources.sessions_readable && !sources.transcripts_readable);
+}
+
+#[test]
+fn neg_no_claude_folder_has_no_transcript_to_give() {
+    let file = TranscriptRef {
+        session: id(S1),
+        path: PathBuf::from("one.jsonl"),
+        mtime_ms: 1,
+        size: 1,
+    };
+
+    assert!(NoSource.all().is_empty());
+    assert!(NoSource.one(&file).is_none());
 }

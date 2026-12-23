@@ -93,10 +93,6 @@ pub(crate) struct EventBus {
 
 impl EventBus {
     /// A bus with no mailbox.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 10 of E3.1 makes the host's bus")
-    )]
     pub(crate) fn new() -> Arc<Self> {
         Arc::default()
     }
@@ -112,10 +108,6 @@ impl EventBus {
     }
 
     /// Stores `data` for every mailbox subscribed to `topic`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 10 of E3.1 publishes the agents")
-    )]
     pub(crate) fn publish(&self, topic: Topic, data: Value) {
         let data = Arc::new(data);
         for post in self.posts().iter() {
@@ -124,20 +116,12 @@ impl EventBus {
     }
 
     /// Whether an open mailbox is subscribed to `topic`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 10 of E3.1 reads nothing while unwanted")
-    )]
     pub(crate) fn wanted(&self, topic: Topic) -> bool {
         any_wants(&self.posts(), topic)
     }
 
     /// Waits until `topic` is wanted, for `limit` at most, and says whether it is. It returns at
     /// once when it already is.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 10 of E3.1 parks its ticker here")
-    )]
     pub(crate) fn wait_wanted(&self, topic: Topic, limit: Duration) -> bool {
         let (posts, _) = self
             .subscribed
@@ -164,10 +148,6 @@ pub(crate) struct Mailbox {
 impl Mailbox {
     /// Makes `topics` what this mailbox is subscribed to. One it was not subscribed to before
     /// gets the next value published, even one an earlier subscription had taken.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 10 of E3.1 serves the op `subscribe`")
-    )]
     pub(crate) fn subscribe(&self, topics: &[Topic]) {
         {
             let mut state = self.post.state();
@@ -190,10 +170,6 @@ impl Mailbox {
     }
 
     /// Subscribes to nothing.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 10 of E3.1 serves the op `unsubscribe`")
-    )]
     pub(crate) fn unsubscribe(&self) {
         self.subscribe(&[]);
     }

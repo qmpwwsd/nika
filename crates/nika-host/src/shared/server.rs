@@ -199,10 +199,6 @@ impl Server {
     }
 
     /// Gives every connection a mailbox on `bus`, and pushes to those that subscribe.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 10 of E3.1 gives the host its bus")
-    )]
     pub(crate) fn events(mut self, bus: Arc<EventBus>) -> Self {
         self.bus = Some(bus);
         self

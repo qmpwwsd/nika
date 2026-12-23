@@ -6,12 +6,12 @@ mod infra;
 #[cfg(test)]
 mod tests;
 
-// The tests here reach past the facade, so it is unused in every build until Task 10.
-#[expect(unused_imports, reason = "Task 10 of E3.1 builds the index")]
 pub(crate) use app::{Index, IndexPorts};
-#[expect(unused_imports, reason = "Task 10 of E3.1 builds the index")]
 pub(crate) use infra::{
     claude::{ClaudeSource, temp_root},
-    general::NoGeneral,
+    general::{NoGeneral, NoSource},
     git::OsGit,
 };
+// For the tests of the view service and of the ticker, which are above this feature.
+#[cfg(test)]
+pub(crate) use infra::fake::{FakeGit, FakeSource};

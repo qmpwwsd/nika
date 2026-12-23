@@ -40,6 +40,12 @@ pub enum OpName {
     KindsList,
     /// Save the user's agent kinds.
     KindsSave,
+    /// Read the list of sessions.
+    SnapshotGet,
+    /// Ask for events on this connection.
+    Subscribe,
+    /// Stop asking for events.
+    Unsubscribe,
 }
 
 impl OpName {
@@ -66,6 +72,9 @@ impl OpName {
             "templates.list" => Some(Self::TemplatesList),
             "kinds.list" => Some(Self::KindsList),
             "kinds.save" => Some(Self::KindsSave),
+            "snapshot.get" => Some(Self::SnapshotGet),
+            "subscribe" => Some(Self::Subscribe),
+            "unsubscribe" => Some(Self::Unsubscribe),
             _ => None,
         }
     }
@@ -92,6 +101,9 @@ impl OpName {
             Self::TemplatesList => "templates.list",
             Self::KindsList => "kinds.list",
             Self::KindsSave => "kinds.save",
+            Self::SnapshotGet => "snapshot.get",
+            Self::Subscribe => "subscribe",
+            Self::Unsubscribe => "unsubscribe",
         }
     }
 }
@@ -100,7 +112,7 @@ impl OpName {
 mod tests {
     use super::*;
 
-    const ALL: [(OpName, &str); 18] = [
+    const ALL: [(OpName, &str); 21] = [
         (OpName::Hello, "hello"),
         (OpName::Ping, "ping"),
         (OpName::Status, "status"),
@@ -119,6 +131,9 @@ mod tests {
         (OpName::TemplatesList, "templates.list"),
         (OpName::KindsList, "kinds.list"),
         (OpName::KindsSave, "kinds.save"),
+        (OpName::SnapshotGet, "snapshot.get"),
+        (OpName::Subscribe, "subscribe"),
+        (OpName::Unsubscribe, "unsubscribe"),
     ];
 
     #[test]

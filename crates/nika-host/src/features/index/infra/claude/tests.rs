@@ -36,7 +36,7 @@ fn owned(ids: &[&str]) -> BTreeSet<SessionId> {
 
 fn source(fixture: &ClaudeFixture, temp: Option<PathBuf>, max: usize) -> ClaudeSource {
     let owner = current_owner().unwrap();
-    let mut source = ClaudeSource::new(fixture.dir(), owner, temp, Vec::new());
+    let mut source = ClaudeSource::new(fixture.dir(), owner, temp, None);
     source.max = max;
     source
 }
@@ -126,6 +126,68 @@ fn pos_the_claude_source_reads_a_whole_folder() {
     );
     assert!(sources.sessions_readable && sources.transcripts_readable);
     assert_eq!((sources.skipped, sources.more), (0, 0));
+}
+
+/// A report of session [`S1`] in `<projects>/<project>/reports`.
+fn own_report(projects: &Path, project: &str) {
+    let reports = projects.join(project).join("reports");
+    fs::create_dir_all(&reports).unwrap();
+    fs::write(reports.join("demo.session"), S1).unwrap();
+    fs::write(reports.join("demo.md"), "STATUS: DONE\n").unwrap();
+}
+
+fn over_projects(fixture: &ClaudeFixture, projects: &Path) -> ClaudeSource {
+    let owner = current_owner().unwrap();
+    ClaudeSource::new(fixture.dir(), owner, None, Some(projects.to_path_buf()))
+}
+
+#[test]
+fn pos_the_reports_of_each_of_nikas_project_folders_are_read() {
+    let fixture = ClaudeFixture::new();
+    let _ = fixture.transcript("-w-demo", S1, &[prompt("go")]);
+    let state = TempDir::new().unwrap();
+    let projects = state.path().join("projects");
+    let source = over_projects(&fixture, &projects);
+    assert!(read(&source).reports.is_empty());
+
+    // Made after the source: each read lists the folders again.
+    own_report(&projects, "2222222222222222");
+
+    let reports = read(&source).reports;
+    let report = reports.get(&SessionId::parse(S1).unwrap()).unwrap();
+    assert_eq!(report.name, "demo");
+}
+
+#[test]
+fn neg_a_folder_that_no_project_key_names_holds_no_reports_of_nika() {
+    let fixture = ClaudeFixture::new();
+    let _ = fixture.transcript("-w-demo", S1, &[prompt("go")]);
+    let state = TempDir::new().unwrap();
+    let projects = state.path().join("projects");
+    own_report(&projects, "not-a-key");
+    #[cfg(unix)]
+    {
+        let elsewhere = state.path().join("elsewhere");
+        own_report(&elsewhere, "real");
+        std::os::unix::fs::symlink(elsewhere.join("real"), projects.join("3333333333333333"))
+            .unwrap();
+    }
+
+    assert!(read(&over_projects(&fixture, &projects)).reports.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_a_linked_projects_folder_is_not_listed() {
+    let fixture = ClaudeFixture::new();
+    let _ = fixture.transcript("-w-demo", S1, &[prompt("go")]);
+    let state = TempDir::new().unwrap();
+    let elsewhere = state.path().join("elsewhere");
+    own_report(&elsewhere, "2222222222222222");
+    let projects = state.path().join("projects");
+    std::os::unix::fs::symlink(&elsewhere, &projects).unwrap();
+
+    assert!(read(&over_projects(&fixture, &projects)).reports.is_empty());
 }
 
 #[test]
