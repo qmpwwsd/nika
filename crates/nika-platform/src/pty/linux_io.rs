@@ -63,10 +63,18 @@ fn set_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
     Ok(())
 }
 
-/// Waits until `terminal` is ready for `events` (or is hung up, which the next call on it
-/// tells) or the pipe is closed. `true` when the pipe is closed.
+/// What [`wait`] found.
+struct Ready {
+    /// The pipe is closed.
+    gone: bool,
+    /// The terminal is hung up or has an error.
+    hung: bool,
+}
+
+/// Waits until `terminal` is ready for `events`, is hung up or has an error, or the pipe is
+/// closed.
 #[allow(unsafe_code, reason = "poll fills an array this function owns")]
-fn wait(terminal: &File, events: libc::c_short, closed: &PipeReader) -> io::Result<bool> {
+fn wait(terminal: &File, events: libc::c_short, closed: &PipeReader) -> io::Result<Ready> {
     let watch = |fd: BorrowedFd<'_>, events| libc::pollfd {
         fd: fd.as_raw_fd(),
         events,
@@ -81,8 +89,11 @@ fn wait(terminal: &File, events: libc::c_short, closed: &PipeReader) -> io::Resu
         // open for as long as `terminal` and `closed` are borrowed.
         let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
         if ready >= 0 {
-            let [_, pipe] = fds;
-            return Ok(pipe.revents != 0);
+            let [terminal, pipe] = fds;
+            return Ok(Ready {
+                gone: pipe.revents != 0,
+                hung: terminal.revents & (libc::POLLHUP | libc::POLLERR) != 0,
+            });
         }
         let error = io::Error::last_os_error();
         if error.kind() != ErrorKind::Interrupted {
@@ -93,13 +104,22 @@ fn wait(terminal: &File, events: libc::c_short, closed: &PipeReader) -> io::Resu
 
 impl Read for TerminalReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         loop {
             // Asked before every read, so that output that never pauses cannot hide the end.
-            let gone = wait(&self.terminal, libc::POLLIN, &self.closed)?;
+            // A hang-up is not the end: the last output may still be there to read.
+            let gone = wait(&self.terminal, libc::POLLIN, &self.closed)?.gone;
             if gone && self.left == 0 {
                 return Ok(0);
             }
-            match self.terminal.read(buf) {
+            let most = if gone {
+                buf.len().min(self.left)
+            } else {
+                buf.len()
+            };
+            match self.terminal.read(&mut buf[..most]) {
                 Ok(read) => {
                     if gone {
                         self.left = self.left.saturating_sub(read);
@@ -123,8 +143,14 @@ impl Read for TerminalReader {
 impl Write for TerminalWriter {
     /// Writes what the terminal takes now, which may be less than `buf`.
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         loop {
-            if wait(&self.terminal, libc::POLLOUT, &self.closed)? {
+            let ready = wait(&self.terminal, libc::POLLOUT, &self.closed)?;
+            // A hung-up terminal that is full would else say "writable" and "would block" in turn
+            // for as long as the pipe is open.
+            if ready.gone || ready.hung {
                 return Err(ErrorKind::BrokenPipe.into());
             }
             match self.terminal.write(buf) {

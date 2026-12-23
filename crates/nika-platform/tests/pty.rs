@@ -222,10 +222,12 @@ fn say(text: &str) {
     let _ = out.flush();
 }
 
-/// Returns when `stop` exists, or when [`HOLD_CAP`] has passed.
+/// Returns when `stop` exists, when its folder is gone (the test is over and has removed it), or
+/// when [`HOLD_CAP`] has passed.
 fn hold_until(stop: &Path) {
     let until = Instant::now() + HOLD_CAP;
-    while !stop.exists() && Instant::now() < until {
+    let over = || stop.exists() || stop.parent().is_some_and(|folder| !folder.exists());
+    while !over() && Instant::now() < until {
         thread::sleep(Duration::from_millis(20));
     }
 }

@@ -75,7 +75,65 @@ fn neg_a_program_that_never_stops_printing_does_not_keep_the_reader() {
     });
 
     let total = ended.recv_timeout(LIMIT).unwrap().unwrap();
-    assert!(total <= LAST_MAX + 4096, "{total}");
+    assert!(total <= LAST_MAX, "{total}");
+}
+
+#[test]
+fn neg_the_reader_ends_after_its_last_bytes_though_more_is_there() {
+    let (mut reader, _writer, closing, mut program) = pair();
+    reader.left = 4;
+    program.write_all(b"0123456789").unwrap();
+    drop(closing);
+
+    let read = start(move || {
+        let mut buf = [0; 4];
+        let first = reader.read(&mut buf).map_err(|e| e.kind());
+        let second = reader.read(&mut buf).map_err(|e| e.kind());
+        (first, second)
+    });
+
+    assert_eq!(read.recv_timeout(LIMIT), Ok((Ok(4), Ok(0))));
+}
+
+#[test]
+fn neg_a_read_takes_no_more_than_is_left_after_the_end() {
+    let (mut reader, _writer, closing, mut program) = pair();
+    reader.left = 4;
+    program.write_all(b"0123456789").unwrap();
+    drop(closing);
+
+    let read = start(move || {
+        let mut buf = [0; 16];
+        let first = reader.read(&mut buf).map_err(|e| e.kind());
+        let second = reader.read(&mut buf).map_err(|e| e.kind());
+        (first, second)
+    });
+
+    assert_eq!(read.recv_timeout(LIMIT), Ok((Ok(4), Ok(0))));
+}
+
+#[test]
+fn neg_a_read_into_an_empty_buffer_does_not_wait() {
+    let (mut reader, _writer, _closing, _program) = pair();
+
+    let read = start(move || reader.read(&mut []).map_err(|e| e.kind()));
+
+    assert_eq!(read.recv_timeout(LIMIT), Ok(Ok(0)));
+}
+
+#[test]
+fn neg_a_write_of_nothing_does_not_wait_for_a_full_terminal() {
+    let (_reader, mut writer, _closing, _program) = pair();
+    let full = loop {
+        if let Err(error) = writer.terminal.write(&[b'a'; 4096]) {
+            break error.kind();
+        }
+    };
+    assert_eq!(full, ErrorKind::WouldBlock);
+
+    let written = start(move || writer.write(&[]).map_err(|e| e.kind()));
+
+    assert_eq!(written.recv_timeout(LIMIT), Ok(Ok(0)));
 }
 
 #[test]

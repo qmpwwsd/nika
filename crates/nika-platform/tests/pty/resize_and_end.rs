@@ -156,6 +156,20 @@ impl Drop for KillOnDrop {
 }
 
 #[test]
+fn neg_a_helper_lets_go_when_the_folder_of_its_file_is_gone() {
+    let temp = TempDir::new().unwrap();
+    let stop = temp.path().join("gone").join("stop");
+    let (tx, returned) = mpsc::channel();
+
+    thread::spawn(move || {
+        hold_until(&stop);
+        let _ = tx.send(());
+    });
+
+    assert_eq!(returned.recv_timeout(LIMIT), Ok(()));
+}
+
+#[test]
 fn pos_a_resize_reaches_the_program() {
     let temp = TempDir::new().unwrap();
     let stop = Stop::in_folder(temp.path());
@@ -220,6 +234,8 @@ fn neg_a_grandchild_that_holds_the_terminal_does_not_keep_the_reader() {
     // Declared after `stop`, so dropped before it: the sleeper is still there to be ended.
     let sleeper = KillOnDrop(fs::read_to_string(&pid_file).unwrap().parse().unwrap());
     assert_eq!(code, Some(0), "{}", drain.report());
+    // The sleeper is up: it prints nothing after this, so the closed terminal cannot fail it.
+    expect_within(&mut drain, READY);
 
     drop(child);
     drain.collect_for(LIMIT);
@@ -234,6 +250,37 @@ fn neg_a_grandchild_that_holds_the_terminal_does_not_keep_the_reader() {
     expect_within(&mut drain, LAST_WORDS);
     // The sleeper still runs, so it was not its end that ended the reader.
     assert!(start_time(u32::try_from(sleeper.0).unwrap()).is_ok());
+}
+
+/// Says [`LAST_WORDS`] and ends.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "helper process of the pty tests, started by them"]
+fn pty_child_says_last_words() {
+    say(LAST_WORDS);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pos_output_unread_when_the_child_is_dropped_still_arrives() {
+    let temp = TempDir::new().unwrap();
+    let mut child = start(&helper("pty_child_says_last_words"), &[], temp.path());
+    let mut drain = Drain::start_held(child.take_reader());
+    let (child, code) = ended_within(child, &mut drain);
+    assert_eq!(code, Some(0), "{}", drain.report());
+
+    drop(child);
+    drain.release();
+    drain.collect_for(LIMIT);
+
+    let closed = drain.closed.clone();
+    assert_eq!(
+        closed.as_deref(),
+        Some("the terminal ended"),
+        "{}",
+        drain.report()
+    );
+    expect_within(&mut drain, LAST_WORDS);
 }
 
 #[test]

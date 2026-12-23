@@ -11,8 +11,12 @@ use super::PtySize;
 /// The terminal itself, as the child holds it.
 pub(super) type Master = Mutex<Box<dyn MasterPty + Send>>;
 
-/// Changes the size of a terminal. It holds nothing open: after the child is dropped every call
-/// fails.
+/// Changes the size of a terminal. Between calls it holds nothing open, and after the child is
+/// dropped every call fails.
+///
+/// During a call it keeps the terminal open. A child dropped then leaves the closing of the
+/// terminal to that call, which on Windows can then wait. So a caller holds no shared lock while
+/// it calls [`PtyResizer::resize`].
 #[derive(Clone)]
 pub struct PtyResizer(Weak<Master>);
 
