@@ -21,6 +21,7 @@ use crate::features::extensions::app::ExtensionsService;
 use crate::features::extensions::domain::{Library, PluginError};
 use crate::features::extensions::infra::claude::{ClaudeLibrary, word};
 use crate::features::extensions::infra::fake::FakeLibrary;
+use crate::features::extensions::infra::project_files::OsProjectFiles;
 use crate::features::projects::{OsFolders, Projects, ProjectsSection};
 use crate::features::settings::{SettingsSection, SettingsService};
 use crate::shared::clock::FakeClock;
@@ -33,14 +34,14 @@ mod skills;
 
 const UNLISTED: &str = "0123456789abcdef";
 
-struct Setup {
-    dir: ConfigDir,
-    projects: Arc<Projects>,
-    settings: Arc<SettingsService>,
+pub(super) struct Setup {
+    pub(super) dir: ConfigDir,
+    pub(super) projects: Arc<Projects>,
+    pub(super) settings: Arc<SettingsService>,
 }
 
 impl Setup {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = ConfigDir::new();
         let clock = Arc::new(FakeClock::new());
         let store = Arc::new(dir.store(
@@ -62,7 +63,7 @@ impl Setup {
     }
 
     /// Lists a new project folder and gives its key and stored folder.
-    fn project(&self) -> (ProjectKey, PathBuf) {
+    pub(super) fn project(&self) -> (ProjectKey, PathBuf) {
         let folder = self.dir.tmp.path().join("demo");
         fs::create_dir(&folder).unwrap();
         let folder = folder.to_str().unwrap();
@@ -79,7 +80,7 @@ impl Setup {
         self.dir.write_config(doc.to_string().as_bytes());
     }
 
-    fn claude(&self) -> PathBuf {
+    pub(super) fn claude(&self) -> PathBuf {
         self.dir.tmp.path().join("claude")
     }
 
@@ -92,7 +93,7 @@ impl Setup {
     }
 
     /// Lists `id` as installed for the user and writes its manifest.
-    fn plugin(&self, id: &str, manifest: &str) -> PathBuf {
+    pub(super) fn plugin(&self, id: &str, manifest: &str) -> PathBuf {
         let folder = self.claude().join("plugins/cache/m/p");
         fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
         fs::write(folder.join(".claude-plugin/plugin.json"), manifest).unwrap();
@@ -101,10 +102,16 @@ impl Setup {
     }
 
     fn table_of(&self, library: Arc<dyn Library>) -> OpTable {
+        let files = OsProjectFiles::new(
+            self.dir.paths.clone(),
+            current_owner().unwrap(),
+            Arc::new(FakeClock::new()),
+        );
         let service = ExtensionsService::new(
             library,
             Arc::clone(&self.projects),
             Arc::clone(&self.settings),
+            Arc::new(files),
         );
         register(OpTable::new(), &Arc::new(service))
     }
@@ -117,7 +124,7 @@ impl Setup {
 }
 
 /// Runs `op` with `args` as the pipeline does, keeping the whole error.
-fn call(table: &OpTable, op: OpName, args: Value) -> Result<Value, ErrorBody> {
+pub(super) fn call(table: &OpTable, op: OpName, args: Value) -> Result<Value, ErrorBody> {
     let entry = table.get(op).unwrap();
     (entry.check)(&args)?;
     let mut ctx = RequestCtx::new(ConnInfo::test());
@@ -130,7 +137,7 @@ fn call(table: &OpTable, op: OpName, args: Value) -> Result<Value, ErrorBody> {
     (entry.run)(&ctx)
 }
 
-fn error(code: ErrorCode, reason: Option<&str>, detail: Option<Value>) -> ErrorBody {
+pub(super) fn error(code: ErrorCode, reason: Option<&str>, detail: Option<Value>) -> ErrorBody {
     ErrorBody {
         code,
         reason: reason.map(str::to_owned),

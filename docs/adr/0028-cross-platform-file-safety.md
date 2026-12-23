@@ -62,8 +62,8 @@ A project folder that the group can write is accepted only on Linux, and only fo
 others can write is never accepted. On Unix an existing file keeps its permissions minus group and other write. A new
 private file is 0600 and a new shared file 0644.
 
-No operation of the host writes into a project yet. The first one that does also decides which wire error `Escaped`
-becomes.
+The first operation that writes into a project is `skills.apply` (E3.2). There `Escaped` becomes the conflict
+`file-refused` with `why: "escaped"`, or a success with a note when the file holds the new text.
 
 ### Backups
 
@@ -216,6 +216,7 @@ Reads, and Windows.
 | RES-31 | A project folder swapped for a link before a listing opens it, and put back before the second check, gives the names and kinds of what the link leads to, never the content. |
 | RES-32 | When a rename fails on Windows and the old DACL denies delete, a temp file with the new bytes and that DACL can stay beside the old file. |
 | RES-33 | A plugin's folder in Claude's cache is judged by its real path before and after each read. A swap for a link that is put back before the second look is not seen, as in 0.x. |
+| RES-34 | A save by another program between the second read of `skills.apply` and its rename is replaced. The backup holds the bytes of the first read, not that save. |
 
 Other file systems, and file permissions.
 

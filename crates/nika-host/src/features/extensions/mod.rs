@@ -4,6 +4,8 @@
 mod api;
 mod app;
 mod domain;
+#[cfg(test)]
+mod edit_tests;
 mod infra;
 #[cfg(test)]
 mod tests;

@@ -210,7 +210,8 @@ fn write_via_temp(
 /// The one temp-file writer of the crate: creates the temp file of `name` in `dir`, lets
 /// `prepare` set it up through its open handle, writes and flushes `bytes`, closes it and hands
 /// its path and its identity (`None` when that cannot be read) to `publish`, which renames it
-/// into place. The temp file is removed on every failure after it was created.
+/// into place. A failure after the temp file was created removes it, as far as the OS allows: a
+/// list that denies the delete can leave it.
 pub(crate) fn write_temp_then(
     dir: &Path,
     name: &str,

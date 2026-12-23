@@ -18,6 +18,7 @@ use crate::features::extensions::infra::claude::ClaudeLibrary;
 use crate::features::extensions::infra::fake::FakeLibrary;
 
 mod frames;
+mod text;
 
 /// The most bytes of a text nika reads.
 const TEXT_BYTES: usize = 65_536;

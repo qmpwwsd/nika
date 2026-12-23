@@ -233,6 +233,7 @@ fn pos_windows_a_replaced_file_keeps_a_dacl_closed_to_others() {
     let before = dacl_of(&target).unwrap();
     let bits = inheritance_bits(&target);
     assert!(before.protected);
+    assert_ne!(bits & SE_DACL_PROTECTED.0, 0);
     assert!(
         before
             .aces
@@ -315,6 +316,8 @@ fn pos_windows_a_replaced_file_that_inherits_still_inherits() {
     set_dacl(&target, &[(EVERYONE, READ, 0)], false);
     let before = dacl_of(&target).unwrap();
     assert!(!before.protected);
+    let bits = inheritance_bits(&target);
+    assert_ne!(bits & SE_DACL_AUTO_INHERITED.0, 0);
     let has = |sid: &str, inherited: u8| {
         before
             .aces
@@ -327,6 +330,7 @@ fn pos_windows_a_replaced_file_that_inherits_still_inherits() {
 
     assert_eq!(fs::read(&target).unwrap(), b"new");
     assert_eq!(dacl_of(&target).unwrap(), before);
+    assert_eq!(inheritance_bits(&target), bits);
 }
 
 #[test]

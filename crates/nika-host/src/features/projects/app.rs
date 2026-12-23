@@ -5,8 +5,9 @@
 //! pass the cap nor list one folder twice.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
 use nika_kernel::ids::ProjectKey;
@@ -57,6 +58,8 @@ pub(crate) struct Projects {
     clock: Arc<dyn Clock>,
     /// The user's home folder, shown as `~`.
     home: Option<String>,
+    /// One lock for each project whose files were written.
+    write_locks: Mutex<HashMap<ProjectKey, Arc<Mutex<()>>>>,
 }
 
 impl Projects {
@@ -71,7 +74,17 @@ impl Projects {
             folders,
             clock,
             home,
+            write_locks: Mutex::default(),
         }
+    }
+
+    /// The lock of the project of `key`, which every writer of its files holds from its first
+    /// read to its last step. A writer that stopped in the middle left nothing to repair, so a
+    /// poisoned lock is taken as it is.
+    pub(crate) fn write_lock(&self, key: &ProjectKey) -> Arc<Mutex<()>> {
+        let locks = self.write_locks.lock();
+        let mut locks = locks.unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(locks.entry(key.clone()).or_default())
     }
 
     /// The listed projects, in the order they were added, and what was wrong with the file.

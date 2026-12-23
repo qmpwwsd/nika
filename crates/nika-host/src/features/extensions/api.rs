@@ -1,6 +1,6 @@
 //! The plugins' and skills' ops on the wire: `plugins.list`, `plugins.info`, `skills.list`,
-//! `skills.info` and `item.set`. It checks each op's arguments and maps the op to the use case
-//! that answers it.
+//! `skills.info` and `item.set`, and in `edit` those of a skill's text. It checks each op's
+//! arguments and maps the op to the use case that answers it.
 
 use std::sync::Arc;
 
@@ -17,6 +17,8 @@ use crate::shared::fitting::fitting;
 use crate::shared::op_args::{args, parsed};
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::{invalid_field, refusal};
+
+mod edit;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,7 +67,7 @@ struct SkillAsked {
 )]
 pub(crate) fn register(table: OpTable, extensions: &Arc<ExtensionsService>) -> OpTable {
     let table = register_skills(register_plugins(table, extensions), extensions);
-    register_items(table, extensions)
+    register_items(edit::register(table, extensions), extensions)
 }
 
 fn register_items(table: OpTable, extensions: &Arc<ExtensionsService>) -> OpTable {

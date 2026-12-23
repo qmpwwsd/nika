@@ -1,6 +1,7 @@
 //! The shapes of commands, plugins and skills, and of what is switched on.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
@@ -251,6 +252,78 @@ pub struct SkillInfo {
     pub editable: Option<bool>,
     /// Why it cannot.
     pub reason: Option<SkillReason>,
+}
+
+/// What a line of a diff is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiffKind {
+    /// It is in both texts.
+    Same,
+    /// It is in the new text only.
+    Added,
+    /// It is in the old text only.
+    Removed,
+}
+
+/// One line of a diff, without its line end. Its `Debug` leaves the line out: it is a word of the
+/// user's file.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffLine {
+    /// What it is.
+    pub kind: DiffKind,
+    /// The line.
+    pub text: String,
+    /// It is the last line of its text and has no line end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_newline: bool,
+}
+
+impl fmt::Debug for DiffLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiffLine")
+            .field("kind", &self.kind)
+            .field("no_newline", &self.no_newline)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One run of changed lines with the lines around it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffHunk {
+    /// The first line of the old text in the hunk, counted from 1. When the hunk has no line of
+    /// the old text: the line it comes after.
+    pub old_start: u32,
+    /// As `old_start`, for the new text.
+    pub new_start: u32,
+    /// The lines.
+    pub lines: Vec<DiffLine>,
+}
+
+/// What an edit of a project's skill would change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillPreview {
+    /// The file, from the project's folder.
+    pub file: String,
+    /// The changes, cut so that the answer fits a frame.
+    pub diff: Vec<DiffHunk>,
+    /// What an apply of this preview sends back. It covers the whole new text.
+    pub hash: String,
+    /// The new text is not the file's.
+    pub changed: bool,
+    /// The lines of the diff that are left out.
+    pub more: u32,
+}
+
+/// What an apply did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillApplied {
+    /// The files written, from the project's folder.
+    pub written: Vec<String>,
+    /// The old file is kept in nika's state folder.
+    pub backup: bool,
+    /// What did not go as it should, although the file was written.
+    pub notes: Vec<String>,
 }
 
 #[cfg(test)]

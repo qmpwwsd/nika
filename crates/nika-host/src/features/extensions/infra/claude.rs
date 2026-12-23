@@ -12,10 +12,8 @@ use nika_platform::private_fs::FsError;
 use nika_platform::project_fs::ProjectRoot;
 use nika_platform::user::Owner;
 
+use crate::features::extensions::domain::edit::TEXT_MAX;
 use crate::features::extensions::domain::{Library, PluginError, SkillEntry};
-
-/// The most bytes of a `SKILL.md` that is shown.
-const TEXT_MAX: u64 = 65_536;
 
 /// The plugins and skills of this machine.
 pub(crate) struct ClaudeLibrary {
@@ -67,7 +65,7 @@ impl Library for ClaudeLibrary {
         SkillName::parse(folder).map_err(|_| SkillReason::Refused)?;
         let rel = format!(".claude/skills/{folder}/SKILL.md");
         let bytes = ProjectRoot::open(root, &self.owner)
-            .and_then(|root| root.read(&rel, TEXT_MAX))
+            .and_then(|root| root.read(&rel, u64::try_from(TEXT_MAX).unwrap_or(u64::MAX)))
             .map_err(unread)?;
         let text = String::from_utf8(bytes).map_err(|_| SkillReason::NotUtf8)?;
         match edit_reason(&text) {

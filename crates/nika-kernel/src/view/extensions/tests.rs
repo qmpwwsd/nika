@@ -207,6 +207,31 @@ fn neg_another_word_is_no_option_kind() {
 }
 
 #[test]
+fn neg_a_debug_of_a_preview_holds_no_word_of_the_text() {
+    let line = DiffLine {
+        kind: DiffKind::Added,
+        text: "private words".to_owned(),
+        no_newline: true,
+    };
+    let preview = SkillPreview {
+        file: ".claude/skills/demo/SKILL.md".to_owned(),
+        diff: vec![DiffHunk {
+            old_start: 1,
+            new_start: 1,
+            lines: vec![line],
+        }],
+        hash: "h".to_owned(),
+        changed: true,
+        more: 0,
+    };
+
+    let shown = format!("{preview:?}");
+
+    assert!(shown.contains("Added"), "{shown}");
+    assert!(!shown.contains("private"), "{shown}");
+}
+
+#[test]
 fn neg_other_words_and_names_do_not_parse() {
     for word in [json!("Local"), json!("user"), json!("")] {
         assert!(from_value::<InstallScope>(word).is_err());

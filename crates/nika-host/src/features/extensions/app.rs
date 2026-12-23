@@ -9,16 +9,21 @@ use nika_kernel::ids::{PluginName, ProjectKey};
 use nika_kernel::view::{ItemStates, PluginInfo, PluginRow, SkillInfo, SkillRow, StatesView};
 use serde_json::json;
 
-use crate::features::extensions::domain::{Library, PluginError};
+use crate::features::extensions::domain::{Library, PluginError, ProjectFiles};
 use crate::features::projects::{ItemChange, Projects};
 use crate::features::settings::{SettingsService, effective};
 use crate::shared::pipeline::{conflict, refusal};
+
+mod edit;
+
+pub(crate) use edit::EditError;
 
 /// The use cases of plugins and skills.
 pub(crate) struct ExtensionsService {
     library: Arc<dyn Library>,
     projects: Arc<Projects>,
     settings: Arc<SettingsService>,
+    files: Arc<dyn ProjectFiles>,
 }
 
 impl ExtensionsService {
@@ -30,11 +35,13 @@ impl ExtensionsService {
         library: Arc<dyn Library>,
         projects: Arc<Projects>,
         settings: Arc<SettingsService>,
+        files: Arc<dyn ProjectFiles>,
     ) -> Self {
         Self {
             library,
             projects,
             settings,
+            files,
         }
     }
 
