@@ -8,9 +8,11 @@ use crate::ids::{ProjectKey, SessionId, SubagentId};
 use crate::proto::AgentRow;
 
 mod extensions;
+mod hidden;
 mod history;
 
 pub use extensions::*;
+pub use hidden::*;
 pub use history::*;
 
 /// The wire word of [`GroupKey::General`].

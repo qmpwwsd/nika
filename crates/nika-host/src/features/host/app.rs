@@ -167,7 +167,6 @@ pub(super) mod tests {
         let hidden = Arc::new(HiddenService::new(
             Arc::new(FakeHiddenFile::default()),
             index.clone(),
-            sessions.clone(),
             projects,
             clock,
         ));

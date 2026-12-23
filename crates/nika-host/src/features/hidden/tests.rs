@@ -87,13 +87,7 @@ fn rig_over(file: Arc<dyn HiddenFile>, log: Option<Arc<HostLog>>) -> Rig {
         home: None,
         temp_root: None,
     }));
-    let service = HiddenService::new(
-        file,
-        index.clone(),
-        sessions.clone(),
-        projects,
-        clock.clone(),
-    );
+    let service = HiddenService::new(file, index.clone(), projects, clock.clone());
     let service = match log {
         Some(log) => service.warning_to(log),
         None => service,
@@ -215,7 +209,7 @@ fn pos_expiry_and_caps() {
         ]),
         groups: BTreeMap::new(),
     };
-    assert_eq!(prune(&mut removed, &BTreeSet::new(), NOW), 1);
+    assert_eq!(prune(&mut removed, &BTreeSet::new(), NOW, None), 1);
     assert_eq!(listed(&removed).0, text(&[S1]));
 
     // 501 entries over both kinds: the oldest goes.
@@ -228,7 +222,7 @@ fn pos_expiry_and_caps() {
         full.groups
             .insert(numbered_key(n), NOW - 500 + u64::from(n));
     }
-    assert_eq!(prune(&mut full, &BTreeSet::new(), NOW), 1);
+    assert_eq!(prune(&mut full, &BTreeSet::new(), NOW, None), 1);
     assert_eq!(full.sessions.len() + full.groups.len(), MAX_ENTRIES);
     assert!(!full.sessions.contains_key(&numbered(0)));
     assert!(full.sessions.contains_key(&numbered(1)));
@@ -345,6 +339,38 @@ fn pos_writes_from_many_threads_keep_every_entry() {
 
     let removed = rig.hidden.removed();
     assert_eq!(removed.sessions.len(), 20);
+}
+
+#[test]
+fn neg_two_writes_at_once_lose_no_entry() {
+    let (rig, file) = rig();
+    file.meet.store(true, Ordering::SeqCst);
+
+    std::thread::scope(|scope| {
+        for n in 0..2 {
+            let hidden = &rig.hidden;
+            scope.spawn(move || hidden.remove(Target::Session(numbered(n))).unwrap());
+        }
+    });
+
+    assert_eq!(rig.hidden.removed().sessions.len(), 2);
+}
+
+#[test]
+fn neg_the_entry_just_added_is_never_the_one_the_cap_drops() {
+    let (rig, file) = rig();
+    let ahead = rig.now() + DAY_MS;
+    let mut full = Removed::default();
+    for n in 0..500 {
+        full.sessions.insert(numbered(n), ahead);
+    }
+    file.save(&encode(&full)).unwrap();
+
+    assert_eq!(rig.hidden.remove(Target::Session(session(S1))), Ok(1));
+
+    let kept = rig.hidden.removed();
+    assert_eq!(kept.sessions.len(), MAX_ENTRIES);
+    assert!(kept.sessions.contains_key(&session(S1)));
 }
 
 #[test]

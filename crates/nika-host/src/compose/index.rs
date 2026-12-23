@@ -80,7 +80,6 @@ pub(super) fn views(
     let hidden = HiddenService::new(
         Arc::new(HiddenStore::new(&config.paths, owner.clone())),
         Arc::clone(&index),
-        Arc::clone(sessions),
         Arc::clone(projects),
         Arc::clone(clock),
     );

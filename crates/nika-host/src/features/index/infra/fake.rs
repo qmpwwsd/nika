@@ -29,7 +29,16 @@ pub(crate) struct FakeSource {
     pub(crate) panics: AtomicBool,
     /// A read takes this long on this clock.
     pub(crate) slow: Mutex<Option<(Arc<FakeClock>, Duration)>>,
+    /// The walks over every transcript.
+    pub(crate) walks: AtomicU32,
+    /// A walk gives at most this many, as one that is cut at its bound.
+    pub(crate) walk_max: Mutex<Option<usize>>,
+    /// Run once in the middle of the next read.
+    pub(crate) during_read: Mutex<Option<Hook>>,
 }
+
+/// What a test runs inside a call.
+pub(crate) type Hook = Box<dyn FnOnce() + Send>;
 
 impl FakeSource {
     fn listed(&self) -> Vec<(Seen, TranscriptRef)> {
@@ -56,6 +65,10 @@ impl SessionSource for FakeSource {
         if let Some((clock, took)) = self.slow.lock().unwrap().as_ref() {
             clock.advance(*took);
         }
+        let hook = self.during_read.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
         let mut sources = self.sources.lock().unwrap().clone();
         let cutoff = now_ms.saturating_sub(ACTIVE_WINDOW_MS);
         let mut kept: BTreeSet<SessionId> = sources
@@ -79,7 +92,12 @@ impl SessionSource for FakeSource {
     }
 
     fn all(&self) -> Vec<(Seen, TranscriptRef)> {
-        self.listed()
+        self.walks.fetch_add(1, Ordering::SeqCst);
+        let mut listed = self.listed();
+        if let Some(max) = *self.walk_max.lock().unwrap() {
+            listed.truncate(max);
+        }
+        listed
     }
 
     fn one(&self, file: &TranscriptRef) -> Option<Seen> {

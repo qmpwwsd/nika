@@ -14,12 +14,19 @@ pub(crate) struct Removed {
     pub(crate) groups: BTreeMap<ProjectKey, u64>,
 }
 
+impl Row {
+    /// Whether the list shows the row whatever was removed: it runs and has an agent of nika's.
+    pub(crate) fn always_shown(&self) -> bool {
+        self.live && self.wire.agent.is_some()
+    }
+}
+
 impl Removed {
     /// Whether `row` is left out. `folder` is the key of its group when that group is a folder.
     /// A running agent of nika's is never left out. A folder's removal covers the sessions that
     /// had started by then, or, without a start, were last active by then.
     pub(crate) fn leaves_out(&self, row: &Row, folder: Option<&ProjectKey>) -> bool {
-        if row.live && row.wire.agent.is_some() {
+        if row.always_shown() {
             return false;
         }
         if self.sessions.contains_key(&row.wire.session)

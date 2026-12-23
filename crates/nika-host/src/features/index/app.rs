@@ -7,7 +7,8 @@
 //! it is taken alone, to read or to add one entry, never around a lookup. A reader that panics
 //! leaves both as they were, and the poison is ignored.
 //!
-//! Over 400 lines: the one service, with the size budget that only its snapshot uses.
+//! Over 400 lines: the one service, with the size budget that only its snapshot uses and the
+//! questions of the removed list, which join the same read.
 
 use std::cell::OnceCell;
 use std::cmp::{Ordering, Reverse};
@@ -16,14 +17,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use nika_kernel::ids::{AgentId, SessionId};
+use nika_kernel::ids::{AgentId, ProjectKey, SessionId};
 use nika_kernel::text::{clean, home_tilde};
 use nika_kernel::view::{GroupKey, GroupKind, SessionRow, Snapshot};
 
 use crate::features::index::domain::ReportFile;
 use crate::features::index::domain::facts::{Facts, Seen};
 use crate::features::index::domain::folders::{CWD_MAX, GitRead, Place, fold_scratchpad, place_of};
-use crate::features::index::domain::groups::{Listed, group, key_of};
+use crate::features::index::domain::groups::{Listed, group, key_of, new_group};
 use crate::features::index::domain::removed::Removed;
 use crate::features::index::domain::rows::{Row, is_running, merge};
 use crate::features::index::domain::sources::{
@@ -78,6 +79,31 @@ pub(crate) enum Found {
     },
     /// No file that could be read holds the session; one that could not be read may.
     Absent,
+}
+
+/// What is known of a folder that is no listed project's, or of a listed project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FolderInfo {
+    pub(crate) name: String,
+    /// The folder as it is shown; empty for one too long to climb.
+    pub(crate) dir: String,
+    /// The rows of the folder that a removal takes off the list; 0 for a listed project.
+    pub(crate) sessions: u32,
+}
+
+/// The folders asked for that were found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FoldersFound {
+    pub(crate) found: BTreeMap<ProjectKey, FolderInfo>,
+    /// Every transcript was looked at, so a key that is not in `found` has no folder.
+    pub(crate) readable: bool,
+}
+
+/// What a session is called and the group it is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SessionLabel {
+    pub(crate) name: String,
+    pub(crate) project: Option<String>,
 }
 
 /// The transcripts could not be listed, so no session can be said to be absent.
@@ -227,10 +253,6 @@ impl Index {
     /// # Errors
     ///
     /// [`IndexUnreadable`] when it is not found and the transcripts could not be listed.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E3.2 T14 asks who a session is with it")
-    )]
     pub(crate) fn find(&self, session: &SessionId) -> Result<Found, IndexUnreadable> {
         let taken = self.taken();
         let sources = &taken.sources;
@@ -255,6 +277,165 @@ impl Index {
         } else {
             Err(IndexUnreadable)
         }
+    }
+
+    /// The sessions of the rows that always show, and of their hosts: no removal of them would
+    /// take a row off the list.
+    pub(crate) fn always_shown(&self) -> BTreeSet<SessionId> {
+        let taken = self.taken();
+        let facts = self.facts(&taken, taken.sources.seen.clone());
+        let places = self.places(&taken);
+        let rows = self.rows(&facts, self.ports.clock.unix_ms(), &places);
+        rows.into_iter()
+            .filter(Row::always_shown)
+            .flat_map(|row| std::iter::once(row.wire.session).chain(row.host_id))
+            .collect()
+    }
+
+    /// The key of the folder of the sessions that have none.
+    pub(crate) fn unknown_folder(&self) -> ProjectKey {
+        self.ports.git.key(None)
+    }
+
+    /// The folders of `keys`: the listed projects and the folders of the last read, else those of
+    /// one walk over the transcripts of any age. The folder that is unknown is none.
+    pub(crate) fn folders(&self, keys: &[ProjectKey]) -> FoldersFound {
+        let taken = self.taken();
+        let places = self.places(&taken);
+        let mut found: BTreeMap<ProjectKey, FolderInfo> = places
+            .listed
+            .iter()
+            .filter(|listed| keys.contains(&listed.key))
+            .map(|listed| {
+                let info = FolderInfo {
+                    name: listed.name.clone(),
+                    dir: listed.dir.clone(),
+                    sessions: 0,
+                };
+                (listed.key.clone(), info)
+            })
+            .collect();
+        let mut readable = taken.sources.transcripts_readable;
+        let facts = self.facts(&taken, taken.sources.seen.clone());
+        let rows = self.rows(&facts, self.ports.clock.unix_ms(), &places);
+        self.count_folders(rows, keys, &places, &mut found);
+        let missing: Vec<ProjectKey> = keys
+            .iter()
+            .filter(|key| !found.contains_key(key))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            let seen: Vec<Seen> = (self.ports.source.all().into_iter())
+                .map(|(seen, _)| seen)
+                .collect();
+            // A walk that is cut at its bound, or that could not read a file, proves no absence.
+            let walked: BTreeSet<&SessionId> = seen.iter().map(|seen| &seen.session).collect();
+            readable &= taken.sources.files.keys().all(|id| walked.contains(id));
+            let facts = self.facts(&taken, seen);
+            // A time of 0 sets no age limit.
+            let rows = self.rows(&facts, 0, &places);
+            self.count_folders(rows, &missing, &places, &mut found);
+        }
+        FoldersFound { found, readable }
+    }
+
+    /// Adds to `found` the folders of `rows` whose key is in `wanted` and no listed project's.
+    fn count_folders(
+        &self,
+        rows: Vec<Row>,
+        wanted: &[ProjectKey],
+        places: &Places<'_>,
+        found: &mut BTreeMap<ProjectKey, FolderInfo>,
+    ) {
+        let home = self.ports.home.as_deref();
+        for row in rows {
+            let GroupKey::Project(own) = key(&row, places) else {
+                continue;
+            };
+            let place = places.of(row.place_cwd.as_deref());
+            let listed = places.listed.iter().any(|listed| listed.key == own);
+            if listed || place.root.is_none() || !wanted.contains(&own) {
+                continue;
+            }
+            let info = found.entry(own.clone()).or_insert_with(|| {
+                let group = new_group(GroupKey::Project(own), &place, home);
+                FolderInfo {
+                    name: group.name,
+                    dir: group.dir.unwrap_or_default(),
+                    sessions: 0,
+                }
+            });
+            if !row.always_shown() {
+                info.sessions = info.sessions.saturating_add(1);
+            }
+        }
+    }
+
+    /// What the sessions of `ids` are called, whatever their age. One that nika knows nothing of
+    /// has no entry.
+    pub(crate) fn labels(&self, ids: &[SessionId]) -> BTreeMap<SessionId, SessionLabel> {
+        let taken = self.taken();
+        let places = self.places(&taken);
+        let mut facts = self.facts(&taken, taken.sources.seen.clone());
+        let mut labels = BTreeMap::new();
+        let rows = self.rows(&facts, self.ports.clock.unix_ms(), &places);
+        self.label_rows(rows, ids, &places, &mut labels);
+        // Too old for the list: their own transcripts are read, and only those.
+        facts.seen = ids
+            .iter()
+            .filter(|id| !labels.contains_key(id))
+            .filter_map(|id| self.ports.source.one(taken.sources.files.get(id)?))
+            .collect();
+        if !facts.seen.is_empty() {
+            let rows = self.rows(&facts, 0, &places);
+            self.label_rows(rows, ids, &places, &mut labels);
+        }
+        labels
+    }
+
+    /// Adds to `labels` the rows that are a session of `ids`, or host one, and have none yet.
+    fn label_rows(
+        &self,
+        rows: Vec<Row>,
+        ids: &[SessionId],
+        places: &Places<'_>,
+        labels: &mut BTreeMap<SessionId, SessionLabel>,
+    ) {
+        let home = self.ports.home.as_deref();
+        for row in rows {
+            let sessions = std::iter::once(&row.wire.session).chain(&row.host_id);
+            for session in sessions.filter(|session| ids.contains(session)) {
+                labels.entry(session.clone()).or_insert_with(|| {
+                    let group = key(&row, places);
+                    let listed = places
+                        .listed
+                        .iter()
+                        .find(|listed| group == GroupKey::Project(listed.key.clone()));
+                    let project = match listed {
+                        Some(listed) => listed.name.clone(),
+                        None => new_group(group, &places.of(row.place_cwd.as_deref()), home).name,
+                    };
+                    SessionLabel {
+                        name: row.wire.name.clone(),
+                        project: Some(project),
+                    }
+                });
+            }
+        }
+    }
+
+    /// Panics a thread while it holds the folders of the last read.
+    #[cfg(test)]
+    pub(crate) fn poison_places(&self) {
+        let taken = self.taken();
+        std::thread::scope(|scope| {
+            let holder = scope.spawn(|| {
+                let _places = taken.places();
+                panic!("poisoned for a test");
+            });
+            assert!(holder.join().is_err());
+        });
+        assert!(taken.places.is_poisoned());
     }
 
     /// The last read of Claude's files, a new one when it is [`SOURCE_TTL`] old. A read takes the

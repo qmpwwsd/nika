@@ -115,17 +115,22 @@ pub(crate) fn drop_one(removed: &mut Removed, target: &Target) -> bool {
     .is_some()
 }
 
-/// Drops the entries past their age, those of the sessions in `live` and then the oldest beyond
-/// [`MAX_ENTRIES`]; the number dropped.
-pub(crate) fn prune(removed: &mut Removed, live: &BTreeSet<SessionId>, now_ms: u64) -> u32 {
+/// Drops the entries past their age, those of the sessions in `shown` and then the oldest beyond
+/// [`MAX_ENTRIES`], never the one of `keep`; the number dropped.
+pub(crate) fn prune(
+    removed: &mut Removed,
+    shown: &BTreeSet<SessionId>,
+    now_ms: u64,
+    keep: Option<&Target>,
+) -> u32 {
     let before = count(removed);
     let fresh = |at: u64| now_ms.saturating_sub(at) <= MAX_AGE_MS;
     removed
         .sessions
-        .retain(|id, at| !live.contains(id) && fresh(*at));
+        .retain(|id, at| !shown.contains(id) && fresh(*at));
     removed.groups.retain(|_, at| fresh(*at));
     if count(removed) > MAX_ENTRIES {
-        keep_newest(removed);
+        keep_newest(removed, keep);
     }
     u32::try_from(before - count(removed)).unwrap_or(u32::MAX)
 }
@@ -134,15 +139,16 @@ fn count(removed: &Removed) -> usize {
     removed.sessions.len() + removed.groups.len()
 }
 
-/// Leaves the [`MAX_ENTRIES`] newest entries of both kinds.
-fn keep_newest(removed: &mut Removed) {
+/// Leaves the [`MAX_ENTRIES`] newest entries of both kinds. The one of `keep` counts as the
+/// newest: entries of the file may be dated ahead of the clock.
+fn keep_newest(removed: &mut Removed, keep: Option<&Target>) {
     let sessions = std::mem::take(&mut removed.sessions);
     let groups = std::mem::take(&mut removed.groups);
     let mut all: Vec<(u64, Target)> = (sessions.into_iter())
         .map(|(id, at)| (at, Target::Session(id)))
         .chain((groups.into_iter()).map(|(key, at)| (at, Target::Group(key))))
         .collect();
-    all.sort_by_key(|(at, target)| (Reverse(*at), target.clone()));
+    all.sort_by_key(|(at, target)| (Some(target) != keep, Reverse(*at), target.clone()));
     for (at, target) in all.into_iter().take(MAX_ENTRIES) {
         add(removed, target, at);
     }

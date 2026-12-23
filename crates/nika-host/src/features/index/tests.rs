@@ -1178,3 +1178,204 @@ fn neg_a_folder_over_the_limit_is_not_stated() {
 
     assert!(git.longest_stat.load(Ordering::SeqCst) <= CWD_MAX);
 }
+
+impl Rig {
+    fn walks(&self) -> u32 {
+        self.source.walks.load(Ordering::SeqCst)
+    }
+}
+
+/// An outside host of the demo project that stays in its pane, parked on the job its child runs.
+fn host_and_child(rig: &Rig, host_session: &str, child_session: &str) {
+    let mut host = live(host_session);
+    host.cwd = Some(demo_project::DIR.to_owned());
+    host.parked_job = Some("job".to_owned());
+    rig.entry(host);
+    let mut child = live(child_session);
+    child.cwd = Some(demo_project::DIR.to_owned());
+    child.background = true;
+    child.job = Some("job".to_owned());
+    rig.entry(child);
+}
+
+#[test]
+fn pos_find_answers_the_group_of_each_row() {
+    let (folder, folder_key) = other();
+    let rig = Setup {
+        general: Some(vec![id(S3)]),
+        ..Setup::default()
+    }
+    .build();
+    rig.transcript(S1, demo_project::DIR, 10);
+    rig.transcript(S2, &folder, 10);
+    let (gone, _) = demo_project::sibling("elsewhere");
+    rig.transcript(S3, &gone, 10);
+
+    let group = |session| match rig.index.find(&id(session)) {
+        Ok(Found::Row { group, .. }) => group,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(group(S1), demo());
+    assert_eq!(group(S2), GroupKey::Project(folder_key));
+    assert_eq!(group(S3), GroupKey::General);
+}
+
+#[test]
+fn neg_the_agents_are_read_before_claudes_files() {
+    let rig = Setup::default().build();
+    let agent = rig.agent(1, S1);
+    rig.running(S1, demo_project::DIR, 10_000);
+    let (sessions, now) = (rig.sessions.clone(), rig.now());
+    *rig.source.during_read.lock().unwrap() = Some(Box::new(move || {
+        let ended = AgentEvent::Exited { code: Some(0) };
+        sessions.apply(&agent, ended, None, now).unwrap();
+    }));
+
+    // The entry is the ended process's own: it was there when the agent still ran.
+    assert_eq!(rig.index.find(&id(S1)), row_of(false, true, false, demo()));
+}
+
+#[test]
+fn pos_the_sessions_that_always_show_are_the_running_rows_of_agents() {
+    let rig = Setup::default().build();
+    rig.agent(1, S3);
+    host_and_child(&rig, S3, S4);
+    let ended = rig.agent(2, S1);
+    rig.end(&ended);
+    rig.clock.advance(SOURCE_TTL);
+    rig.running(S1, demo_project::DIR, 10);
+    rig.running(S2, demo_project::DIR, 10);
+
+    assert_eq!(
+        rig.index.always_shown(),
+        BTreeSet::from([id(S1), id(S3), id(S4)]),
+        "a resumed agent, a host and its child, not an outside session"
+    );
+}
+
+#[test]
+fn neg_an_ended_agent_and_an_outside_session_can_be_left_out() {
+    let rig = Setup::default().build();
+    let ended = rig.agent(1, S1);
+    rig.end(&ended);
+    rig.running(S2, demo_project::DIR, 10);
+    host_and_child(&rig, S3, S4);
+
+    assert_eq!(rig.index.always_shown(), BTreeSet::new());
+}
+
+#[test]
+fn pos_folders_of_the_last_sources_need_no_walk() {
+    let (folder, key) = other();
+    let rig = Setup::default().build();
+    for session in [S1, S2] {
+        rig.transcript(session, &folder, 10);
+    }
+    rig.transcript(S3, &folder, 20);
+
+    let found = rig.index.folders(std::slice::from_ref(&key));
+
+    let info = &found.found[&key];
+    assert_eq!((info.name.as_str(), info.sessions), ("other", 3));
+    assert_eq!(info.dir, folder);
+    assert!(found.readable);
+    assert_eq!(rig.walks(), 0);
+}
+
+#[test]
+fn pos_a_listed_project_is_known_without_a_walk() {
+    let rig = Setup::default().build();
+
+    let found = rig.index.folders(&[demo_project::key()]);
+
+    let info = &found.found[&demo_project::key()];
+    assert_eq!((info.name.as_str(), info.sessions), ("demo", 0));
+    assert_eq!(rig.walks(), 0);
+}
+
+#[test]
+fn pos_an_old_folder_is_found_by_one_walk() {
+    let (folder, key) = other();
+    let (older, older_key) = demo_project::sibling("older");
+    let rig = Setup::default().build();
+    rig.transcript(S1, &folder, 60 * DAY_MS);
+    rig.transcript(S2, &older, 90 * DAY_MS);
+
+    let found = rig.index.folders(&[key.clone(), older_key.clone()]);
+
+    assert_eq!(found.found[&key].sessions, 1);
+    assert_eq!(found.found[&older_key].sessions, 1);
+    assert_eq!(rig.walks(), 1);
+}
+
+#[test]
+fn neg_a_missing_folder_is_absent_only_when_the_walk_was_whole() {
+    let (folder, _) = other();
+    let (_, missing) = demo_project::sibling("missing");
+    let rig = Setup::default().build();
+    rig.transcript(S1, &folder, 60 * DAY_MS);
+    rig.transcript(S2, &folder, 61 * DAY_MS);
+    let ask = || rig.index.folders(std::slice::from_ref(&missing));
+
+    assert!(ask().found.is_empty() && ask().readable);
+    *rig.source.walk_max.lock().unwrap() = Some(1);
+    assert!(!ask().readable, "the walk was cut");
+    *rig.source.walk_max.lock().unwrap() = None;
+    rig.source.sources.lock().unwrap().transcripts_readable = false;
+    rig.clock.advance(SOURCE_TTL);
+    assert!(!ask().readable, "the folder was not listed");
+}
+
+#[test]
+fn neg_the_unknown_folder_is_no_folder() {
+    let rig = Setup::default().build();
+    rig.transcript(S1, "relative", 10);
+    let unknown = rig.index.unknown_folder();
+
+    let found = rig.index.folders(std::slice::from_ref(&unknown));
+
+    assert!(found.found.is_empty());
+}
+
+#[test]
+fn pos_labels_name_sessions_of_any_age_and_their_project() {
+    let rig = Setup {
+        general: Some(vec![id(S3)]),
+        ..Setup::default()
+    }
+    .build();
+    let (gone, _) = demo_project::sibling("elsewhere");
+    rig.transcript(S1, demo_project::DIR, 10);
+    rig.transcript(S2, demo_project::DIR, 60 * DAY_MS);
+    rig.transcript(S3, &gone, 10);
+    for seen in rig.source.transcripts.lock().unwrap().iter_mut() {
+        seen.facts.custom_title = Some("fix\u{7}  it".to_owned());
+    }
+
+    let labels = rig.index.labels(&[id(S1), id(S2), id(S3)]);
+
+    for (session, project) in [(S1, "demo"), (S2, "demo"), (S3, "general")] {
+        let label = &labels[&id(session)];
+        assert_eq!(label.name, "fix it", "{session}");
+        assert_eq!(label.project.as_deref(), Some(project), "{session}");
+    }
+}
+
+#[test]
+fn neg_labels_say_nothing_of_a_session_nobody_knows() {
+    let rig = three_sessions();
+
+    let labels = rig.index.labels(&[id(S4)]);
+
+    assert!(labels.is_empty());
+}
+
+#[test]
+fn neg_a_poisoned_cache_of_folders_still_answers() {
+    let rig = three_sessions();
+    let before = rows(&rig.index.snapshot(&Removed::default()));
+
+    rig.index.poison_places();
+
+    assert_eq!(rows(&rig.index.snapshot(&Removed::default())), before);
+}

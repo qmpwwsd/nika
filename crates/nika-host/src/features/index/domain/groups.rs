@@ -160,7 +160,7 @@ fn project_group(listed: &Listed) -> Group {
 
 /// The General group, or the one of the folder of `place`. A folder too long to climb is not
 /// shown, and its name is cut.
-fn new_group(key: GroupKey, place: &Place, home: Option<&str>) -> Group {
+pub(crate) fn new_group(key: GroupKey, place: &Place, home: Option<&str>) -> Group {
     if key == GroupKey::General {
         return empty_group(key, GroupKind::General, GENERAL.to_owned(), None);
     }
