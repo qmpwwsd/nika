@@ -56,10 +56,6 @@ pub(crate) fn cell_width(c: char) -> usize {
 }
 
 /// The terminal cells of a text.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 6 of E4.1 checks row widths with it")
-)]
 pub(crate) fn width(text: &str) -> usize {
     text.chars().map(cell_width).sum()
 }

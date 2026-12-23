@@ -28,24 +28,33 @@ pub(crate) struct ModelDialog {
     pub(crate) rule: Option<usize>,
 }
 
-/// Whether the row ends the footer of a question step: navigation hint, hints of a preview step,
-/// editor hint and `Esc to cancel`, in that order.
-fn is_ask_footer(text: &str) -> bool {
+/// The hints of a question step's footer.
+#[derive(Clone, Copy)]
+pub(crate) struct AskFooter {
+    /// The navigation hint is the up and down arrows, not `Tab/Arrow keys`.
+    pub(crate) updown: bool,
+    /// It offers `n to add notes`.
+    pub(crate) notes: bool,
+    /// It offers `Tab to switch questions`.
+    pub(crate) switch: bool,
+}
+
+/// The footer of a question step: navigation hint, hints of a preview step, editor hint and
+/// `Esc to cancel`, in that order.
+pub(crate) fn ask_footer(text: &str) -> Option<AskFooter> {
     let rest = text.strip_prefix("-- INSERT -- \u{b7} ").unwrap_or(text);
-    let Some(rest) = rest.strip_prefix("Enter to select \u{b7} ") else {
-        return false;
-    };
-    let Some(rest) = rest
-        .strip_prefix("\u{2191}/\u{2193}")
-        .or_else(|| rest.strip_prefix("Tab/Arrow keys"))
-        .and_then(|rest| rest.strip_prefix(" to navigate"))
-    else {
-        return false;
-    };
-    let rest = rest.strip_prefix(" \u{b7} n to add notes").unwrap_or(rest);
-    let rest = rest
-        .strip_prefix(" \u{b7} Tab to switch questions")
-        .unwrap_or(rest);
+    let rest = rest.strip_prefix("Enter to select \u{b7} ")?;
+    let arrows = rest.strip_prefix("\u{2191}/\u{2193}");
+    let updown = arrows.is_some();
+    let rest = arrows
+        .or_else(|| rest.strip_prefix("Tab/Arrow keys"))?
+        .strip_prefix(" to navigate")?;
+    let after = rest.strip_prefix(" \u{b7} n to add notes");
+    let notes = after.is_some();
+    let rest = after.unwrap_or(rest);
+    let after = rest.strip_prefix(" \u{b7} Tab to switch questions");
+    let switch = after.is_some();
+    let rest = after.unwrap_or(rest);
     let rest = rest.strip_suffix(" \u{b7} Esc to cancel").unwrap_or(rest);
     let editor = |name: &str| {
         !name.is_empty()
@@ -53,14 +62,19 @@ fn is_ask_footer(text: &str) -> bool {
                 .chars()
                 .any(|c| c == '\u{b7}' || ('\u{2500}'..='\u{257f}').contains(&c))
     };
-    rest.is_empty()
+    let ends = rest.is_empty()
         || rest
             .strip_prefix(" \u{b7} ctrl+g to edit in ")
-            .is_some_and(editor)
+            .is_some_and(editor);
+    ends.then_some(AskFooter {
+        updown,
+        notes,
+        switch,
+    })
 }
 
 /// The footer of a plan approval: the editor hint and the plan file's path.
-fn is_plan_footer(text: &str) -> bool {
+pub(crate) fn is_plan_footer(text: &str) -> bool {
     text.strip_prefix("ctrl+g to edit in ")
         .and_then(|rest| rest.split_once('\u{b7}'))
         .is_some_and(|(name, path)| {
@@ -76,7 +90,7 @@ fn is_plan_footer(text: &str) -> bool {
 pub(crate) fn is_dialog_end(text: &str) -> bool {
     let text = trimmed(text);
     let review = text.strip_prefix("\u{276f} ").unwrap_or(&text) == "2. Cancel";
-    review || is_ask_footer(&text) || is_plan_footer(&text)
+    review || ask_footer(&text).is_some() || is_plan_footer(&text)
 }
 
 /// How many rows the question footer that ends at `texts[last]` takes: 1 to 3 rows from column 0
@@ -99,7 +113,7 @@ pub(crate) fn ask_footer_rows(texts: &[String], last: usize) -> usize {
         }
         let above = last.checked_sub(n).and_then(|at| texts.get(at));
         let joined: Vec<String> = rows.iter().map(|row| trimmed(row)).collect();
-        if above.is_none_or(|row| blank(row)) && is_ask_footer(&joined.join(" ")) {
+        if above.is_none_or(|row| blank(row)) && ask_footer(&joined.join(" ")).is_some() {
             return n;
         }
     }
@@ -212,19 +226,11 @@ pub(super) fn model_at(texts: &[String], end: usize) -> Option<ModelDialog> {
 }
 
 /// The footer row of the auto-mode nudge, a dialog whose footer is not the last row.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 7 of E4.1 reports the nudge")
-)]
 pub(crate) fn nudge_footer_at(texts: &[String]) -> Option<usize> {
     nudge_at(texts, block_end(texts))
 }
 
 /// The "Switch model?" question, drawn above the input box or in its place.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 7 of E4.1 reads the question")
-)]
 pub(crate) fn model_dialog_at(texts: &[String]) -> Option<ModelDialog> {
     model_at(texts, block_end(texts))
 }
