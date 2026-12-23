@@ -29,6 +29,10 @@ use nika_platform::pty::{PtyChild, PtyCommand, PtyError, PtySize, spawn_pty};
 use nika_platform::pty::{host_job, host_job_kill_on_close};
 use nika_platform::testing::TempDir;
 
+/// The resize, and how the reader and a waiting write end.
+#[path = "pty/resize_and_end.rs"]
+mod resize_and_end;
+
 /// What a helper writes when it is ready, and what the one that only prints writes.
 const READY: &str = "PTY-READY-MARK";
 const OUTPUT: &str = "PTY-OUTPUT-MARK";
@@ -421,7 +425,12 @@ impl Drain {
 
     /// Whether `needle` shows within [`WAIT`].
     fn shows(&mut self, needle: &str) -> bool {
-        let deadline = Instant::now() + WAIT;
+        self.shows_within(needle, WAIT)
+    }
+
+    /// Whether `needle` shows within `limit`.
+    fn shows_within(&mut self, needle: &str, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
         loop {
             if self
                 .seen
