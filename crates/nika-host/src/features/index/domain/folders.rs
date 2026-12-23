@@ -165,6 +165,7 @@ pub(crate) fn fold_scratchpad(cwd: &Path, temp_root: &Path, roots: &[PathBuf]) -
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::hash::{DefaultHasher, Hash, Hasher};
     use std::path::{Path, PathBuf};
 
     use super::*;
@@ -202,13 +203,12 @@ mod tests {
         }
     }
 
-    /// A key that differs for each of the few roots used here.
+    /// A key that differs for each of the few roots used here. Equal paths have equal keys: on
+    /// Windows `/w/demo` and `\w\demo` are one path.
     fn fake_key(root: Option<&Path>) -> ProjectKey {
-        let text = root.map_or_else(Default::default, Path::to_string_lossy);
-        let digest = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |sum, byte| {
-            (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        });
-        ProjectKey::from_digest(digest.to_be_bytes())
+        let mut hasher = DefaultHasher::new();
+        root.hash(&mut hasher);
+        ProjectKey::from_digest(hasher.finish().to_be_bytes())
     }
 
     fn file(gitdir: &str, commondir: Option<&str>) -> GitEntry {
