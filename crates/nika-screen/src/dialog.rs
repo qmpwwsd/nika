@@ -1,13 +1,15 @@
 //! Claude's question dialog, read from the screen whole or not at all.
 //!
 //! The port of `readDialogScreen` and `stripOf` of `src/dialog.js` of 0.x: the question step,
-//! the review, the plan approval and "Switch model?". A step with a preview is recognised and
-//! unreadable until Task 8 of E4.1 reads it. Every rule that makes a step unreadable is a safety
-//! rule: a step is answered only when the screen shows it in full.
+//! the review, the plan approval and "Switch model?", with the preview of a question step.
+//! Every rule that makes a step unreadable is a safety rule: a step is answered only when the
+//! screen shows it in full.
 
 mod ask;
 mod identity;
 mod plan;
+mod preview;
+mod preview_box;
 mod question;
 mod review;
 mod rows;
@@ -24,6 +26,8 @@ use crate::screen::Screen;
 
 #[cfg(test)]
 pub(crate) use identity::identity;
+pub use identity::view_sig;
+pub use preview::{Preview, notes_open};
 pub use strip::{Strip, strip};
 
 /// The most tabs a strip has.
@@ -178,10 +182,6 @@ pub struct Switch {
     /// The two options.
     pub options: Vec<PlanOption>,
 }
-
-/// The preview of a question step. Task 8 of E4.1 fills it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Preview;
 
 /// A tab of the strip.
 #[derive(Debug, Clone, PartialEq, Eq)]

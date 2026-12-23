@@ -7,11 +7,19 @@ use super::question::{Read, take};
 use super::shape::{Kind, Shape};
 use super::strip::{self, Tokens};
 use super::{
-    Body, Button, HEADER_MAX, MIN_COLS, Question, Reason, Step, TABS_MAX, Tab, identity, question,
-    review,
+    Body, Button, Focus, HEADER_MAX, MIN_COLS, Question, Reason, Step, TABS_MAX, Tab, identity,
+    preview, question, review,
 };
 use crate::screen::Screen;
 use crate::text::trimmed;
+
+/// A question step as read, before it has its `sig`.
+pub(super) struct Shown {
+    pub(super) question: Question,
+    pub(super) focus: Option<Focus>,
+    /// The rows that may fill the pane: the next row continues them.
+    pub(super) exempt: BTreeSet<usize>,
+}
 
 /// The rows a step is read from.
 pub(super) struct Region<'a> {
@@ -57,30 +65,52 @@ pub(super) fn read(screen: &Screen, shape: &Shape, bad: &mut BTreeSet<Reason>) -
     let Some(ask) = ask else {
         return review::read(&region, shape, tabs, bad);
     };
-    // Task 8 reads a step with a preview.
-    if ask.footer.notes {
-        bad.insert(Reason::Layout);
-        return None;
-    }
-    let read = question::read(&region, bad)?;
-    if unfit(ask.footer.updown, &tokens, &read) {
-        bad.insert(Reason::Layout);
-    }
-    if reaches_edge(screen, shape, at..=shape.last, &read.exempt) {
+    let current = current.unwrap_or_default();
+    let shown = if ask.footer.notes {
+        // A step with a preview has the strip with its Submit token.
+        if tabs.len() < 2 || tokens.submit.is_none() {
+            bad.insert(Reason::Layout);
+        }
+        preview::read(&region, shape, tabs, current, bad)?
+    } else {
+        plain(&region, ask.footer.updown, &tokens, tabs, current, bad)?
+    };
+    if reaches_edge(screen, shape, at..=shape.last, &shown.exempt) {
         bad.insert(Reason::Wide);
     }
     let insert = shape
         .texts
         .get(shape.first)
         .is_some_and(|row| trimmed(row).starts_with("-- INSERT --"));
-    Some(identity::signed(Step {
+    let step = identity::signed(Step {
         sig: String::new(),
         bypass: strip::mentions(screen, shape, at),
         top: at.saturating_sub(1),
         insert,
+        focus: shown.focus,
+        body: Body::Question(shown.question),
+    });
+    Some(identity::viewed(step))
+}
+
+/// A question step without a preview.
+fn plain(
+    region: &Region<'_>,
+    updown: bool,
+    tokens: &Tokens,
+    tabs: Vec<Tab>,
+    current: usize,
+    bad: &mut BTreeSet<Reason>,
+) -> Option<Shown> {
+    let mut read = question::read(region, bad)?;
+    if unfit(updown, tokens, &read) {
+        bad.insert(Reason::Layout);
+    }
+    Some(Shown {
         focus: read.focus,
-        body: Body::Question(body(tabs, current.unwrap_or_default(), read)),
-    }))
+        exempt: std::mem::take(&mut read.exempt),
+        question: body(tabs, current, read),
+    })
 }
 
 /// The current tab: the review wants the Submit token as the current one, a question one tab.

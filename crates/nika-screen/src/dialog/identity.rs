@@ -2,13 +2,54 @@
 
 use serde_json::Value;
 
-use super::{Body, PlanOption, Question, Review, Step, Tab};
+use super::{Body, Focus, PlanOption, Question, Review, Step, Tab};
 use crate::text::sig16;
 
 /// The step with its `sig`.
 pub(super) fn signed(mut step: Step) -> Step {
     step.sig = sig16(identity(&step).as_bytes());
     step
+}
+
+/// The step with the `view` of its preview, once it has its `sig`.
+pub(super) fn viewed(mut step: Step) -> Step {
+    let note = match &step.body {
+        Body::Question(question) => question.preview.as_ref().and_then(|p| p.note.clone()),
+        _ => None,
+    };
+    let view = view_sig(&step, note.as_deref());
+    if let (Body::Question(question), Some(view)) = (&mut step.body, view)
+        && let Some(preview) = &mut question.preview
+    {
+        preview.view = view;
+    }
+    step
+}
+
+/// 16 hex digits over `[sig,focus,rows,hidden,fallback,note]`: what an answer must not outrun.
+/// `note` replaces the step's own, so the view of the step can be computed as it will stand
+/// once its note is typed. `focus` is the option's number, `"chat"` or `null`. `None` for a
+/// step without a preview.
+#[must_use]
+pub fn view_sig(step: &Step, note: Option<&str>) -> Option<String> {
+    let Body::Question(question) = &step.body else {
+        return None;
+    };
+    let preview = question.preview.as_ref()?;
+    let focus = match step.focus {
+        Some(Focus::Option(n)) => Value::from(n),
+        Some(Focus::Chat) => text("chat"),
+        Some(Focus::Button) | None => Value::Null,
+    };
+    let bytes = Value::Array(vec![
+        text(&step.sig),
+        focus,
+        preview.rows.iter().map(|row| text(row)).collect(),
+        Value::from(preview.hidden),
+        Value::Bool(preview.fallback),
+        note.map_or(Value::Null, text),
+    ]);
+    Some(sig16(bytes.to_string().as_bytes()))
 }
 
 /// `["ask",["question",[headers],current,question,multi,[[label,description]…]]]`, with a
