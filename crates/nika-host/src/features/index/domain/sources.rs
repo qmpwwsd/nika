@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use nika_kernel::ids::SessionId;
 
+use crate::features::index::domain::ReportFile;
 use crate::features::index::domain::facts::{Live, Reported, Seen, Sub};
 
 /// Where a transcript is, as the index listed it: a path never comes from a request (rule 5).
@@ -25,6 +26,8 @@ pub(crate) struct Sources {
     pub(crate) seen: Vec<Seen>,
     pub(crate) subs: BTreeMap<SessionId, Vec<Sub>>,
     pub(crate) reports: BTreeMap<SessionId, Reported>,
+    /// The report file of each of `reports` that has one.
+    pub(crate) report_files: BTreeMap<SessionId, ReportFile>,
     /// Every listed transcript, whatever its age.
     pub(crate) files: BTreeMap<SessionId, TranscriptRef>,
     /// The registry files that gave no session.

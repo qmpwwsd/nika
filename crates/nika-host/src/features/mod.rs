@@ -7,5 +7,6 @@ pub(crate) mod hooks;
 pub(crate) mod host;
 pub(crate) mod index;
 pub(crate) mod projects;
+pub(crate) mod read;
 pub(crate) mod sessions;
 pub(crate) mod settings;

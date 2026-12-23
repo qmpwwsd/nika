@@ -8,6 +8,10 @@ mod tests;
 
 pub(crate) use app::{Index, IndexPorts};
 pub(crate) use domain::removed::Removed;
+pub(crate) use domain::{ReportFile, sources::TranscriptRef};
+// For the tests of the read service, which is above this feature.
+#[cfg(test)]
+pub(crate) use domain::sources::SessionSource;
 pub(crate) use infra::{
     claude::{ClaudeSource, temp_root},
     general::{NoGeneral, NoSource},

@@ -22,6 +22,7 @@ use nika_kernel::view::{SubagentRow, SubagentState, TurnView};
 use nika_platform::safe_read::is_real_dir;
 use nika_platform::user::Owner;
 
+use crate::features::index::domain::ReportFile;
 use crate::features::index::domain::facts::{Live, Reported, Seen, SeenContext, SeenFacts, Sub};
 use crate::features::index::domain::rows::ACTIVE_WINDOW_MS;
 use crate::features::index::domain::sources::{SessionSource, Sources, TranscriptRef};
@@ -114,22 +115,40 @@ impl ClaudeSource {
         sessions.iter().filter_map(of).collect()
     }
 
-    fn reports(&self, sessions: &BTreeSet<SessionId>) -> BTreeMap<SessionId, Reported> {
+    /// What the reports of `sessions` say, and where those that have a report file are.
+    fn reports(
+        &self,
+        sessions: &BTreeSet<SessionId>,
+    ) -> (
+        BTreeMap<SessionId, Reported>,
+        BTreeMap<SessionId, ReportFile>,
+    ) {
         let own = self.projects.as_deref();
         let own = own.map(|projects| project_reports(projects, PROJECTS_MAX));
         let dirs = report_dirs(self.temp_root.as_deref(), &own.unwrap_or_default());
         let index = index_reports(&dirs, &self.owner);
-        let of = |session: &SessionId| {
-            let report = index.get(session)?;
+        let mut reports = BTreeMap::new();
+        let mut files = BTreeMap::new();
+        for session in sessions {
+            let Some(report) = index.get(session) else {
+                continue;
+            };
+            if let Some(path) = &report.file {
+                let file = ReportFile {
+                    name: report.name.clone(),
+                    path: path.clone(),
+                };
+                files.insert(session.clone(), file);
+            }
             let reported = Reported {
                 name: report.name.clone(),
                 status: report.status.clone(),
                 rc: report.rc,
                 has_file: report.file.is_some(),
             };
-            Some((session.clone(), reported))
-        };
-        sessions.iter().filter_map(of).collect()
+            reports.insert(session.clone(), reported);
+        }
+        (reports, files)
     }
 }
 
@@ -180,9 +199,11 @@ impl SessionSource for ClaudeSource {
             .collect();
         let mut sessions = kept;
         sessions.extend(seen.iter().map(|seen| seen.session.clone()));
+        let (reports, report_files) = self.reports(&sessions);
         Sources {
             subs: self.subagents(&sessions, &index.files),
-            reports: self.reports(&sessions),
+            reports,
+            report_files,
             files: index
                 .files
                 .values()

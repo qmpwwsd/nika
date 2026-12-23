@@ -20,6 +20,7 @@ use nika_kernel::ids::{AgentId, SessionId};
 use nika_kernel::text::{clean, home_tilde};
 use nika_kernel::view::{GroupKey, GroupKind, SessionRow, Snapshot};
 
+use crate::features::index::domain::ReportFile;
 use crate::features::index::domain::facts::{Facts, Seen};
 use crate::features::index::domain::folders::{CWD_MAX, GitRead, Place, fold_scratchpad, place_of};
 use crate::features::index::domain::groups::{Listed, group, key_of};
@@ -178,12 +179,13 @@ impl Index {
     }
 
     /// The transcript of `session`, as the last read listed it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E3.2 T6 pages a session's history with it")
-    )]
     pub(crate) fn transcript(&self, session: &SessionId) -> Option<TranscriptRef> {
         self.taken().sources.files.get(session).cloned()
+    }
+
+    /// The report of `session`, when the last read listed one.
+    pub(crate) fn report(&self, session: &SessionId) -> Option<ReportFile> {
+        self.taken().sources.report_files.get(session).cloned()
     }
 
     /// The transcripts of the group's sessions of any age, the newest first. `General` has only
