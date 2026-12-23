@@ -1,5 +1,5 @@
-//! The `extensions` feature: the installed plugins, what each one brings and the states set for
-//! them.
+//! The `extensions` feature: the installed plugins and the skills, what each one brings and the
+//! states set for them.
 
 mod api;
 mod app;

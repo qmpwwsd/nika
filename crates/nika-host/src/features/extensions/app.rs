@@ -1,12 +1,12 @@
-//! `plugins.list` and `plugins.info`: the installed plugins, the states set for them and what
-//! one of them brings.
+//! The plugins' and skills' use cases: the installed plugins and the skills, the states set for
+//! them, what one of them brings and the text of a project's skill.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
 use nika_kernel::ids::{PluginName, ProjectKey};
-use nika_kernel::view::{ItemStates, PluginInfo, PluginRow, StatesView};
+use nika_kernel::view::{ItemStates, PluginInfo, PluginRow, SkillInfo, SkillRow, StatesView};
 use serde_json::json;
 
 use crate::features::extensions::domain::{Library, PluginError};
@@ -14,7 +14,7 @@ use crate::features::projects::Projects;
 use crate::features::settings::{SettingsService, effective};
 use crate::shared::pipeline::{conflict, refusal};
 
-/// The use cases of plugins.
+/// The use cases of plugins and skills.
 pub(crate) struct ExtensionsService {
     library: Arc<dyn Library>,
     projects: Arc<Projects>,
@@ -48,14 +48,78 @@ impl ExtensionsService {
         key: Option<&ProjectKey>,
     ) -> Result<(Vec<PluginRow>, StatesView), ErrorBody> {
         let (own, root) = self.project(key)?;
+        Ok((self.library.plugins(root.as_deref()), self.states(own)))
+    }
+
+    /// The skills and the states set for plugins and skills.
+    ///
+    /// # Errors
+    ///
+    /// `not_found` when no listed project has the key.
+    pub(crate) fn skills(
+        &self,
+        key: Option<&ProjectKey>,
+    ) -> Result<(Vec<SkillRow>, StatesView), ErrorBody> {
+        let (own, root) = self.project(key)?;
+        let entries = self.library.skills(root.as_deref());
+        let rows = entries.into_iter().map(|entry| entry.row).collect();
+        Ok((rows, self.states(own)))
+    }
+
+    /// What is shown of one skill: the user's or project's of the folder `name`, or the one
+    /// `plugin` lists as `name`.
+    ///
+    /// # Errors
+    ///
+    /// `not_found` for an unlisted key or a skill that is not listed.
+    pub(crate) fn skill(
+        &self,
+        name: &str,
+        plugin: Option<&PluginName>,
+        key: Option<&ProjectKey>,
+    ) -> Result<SkillInfo, ErrorBody> {
+        let (_, root) = self.project(key)?;
+        // A row that cannot be set shows a cleaned name, which names no folder.
+        let is_asked = |row: &SkillRow| match plugin {
+            None => row.settable && row.plugin.is_none(),
+            Some(id) => row.plugin.as_ref() == Some(id),
+        };
+        let entry = self
+            .library
+            .skills(root.as_deref())
+            .into_iter()
+            .find(|entry| entry.row.name == name && is_asked(&entry.row))
+            .ok_or_else(|| refusal(ErrorCode::NotFound))?;
+        let text = match (root, entry.folder) {
+            (Some(root), Some(folder)) => Some(self.library.skill_text(&root, &folder)),
+            _ => None,
+        };
+        let editable = text.as_ref().map(Result::is_ok);
+        let (body, reason) = match text {
+            Some(Ok(body)) => (Some(body), None),
+            Some(Err(reason)) => (None, Some(reason)),
+            None => (None, None),
+        };
+        Ok(SkillInfo {
+            name: entry.row.name,
+            sources: entry.row.sources,
+            plugin: entry.row.plugin,
+            headers: entry.headers,
+            body,
+            editable,
+            reason,
+        })
+    }
+
+    /// The states of the settings, those of a project and what holds there.
+    fn states(&self, own: Option<ItemStates>) -> StatesView {
         let settings = self.settings.items();
         let effective = own.as_ref().map(|own| effective(&settings, own));
-        let states = StatesView {
+        StatesView {
             settings,
             own,
             effective,
-        };
-        Ok((self.library.plugins(root.as_deref()), states))
+        }
     }
 
     /// What is shown of the plugin `id`.

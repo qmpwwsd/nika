@@ -3,15 +3,15 @@
 
 use std::sync::Arc;
 
-use nika_kernel::error::{ErrorBody, ErrorCode};
+use nika_kernel::error::ErrorCode;
 use nika_kernel::ids::ProjectKey;
 use nika_kernel::ops::OpName;
-use nika_kernel::view::{CommandRow, PAGE_MAX};
 use serde::Deserialize;
-use serde_json::{Map, Value, json, to_value, to_vec};
+use serde_json::{Map, Value, json, to_value};
 
 use crate::features::settings::app::{CommandsService, Lists, SettingsService, modes_answer};
 use crate::features::settings::domain::catalog::MODEL_CATALOG;
+use crate::shared::fitting::fitting;
 use crate::shared::op_args::{NoArgs, args, parsed};
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::refusal;
@@ -46,28 +46,11 @@ pub(crate) fn register_commands(table: OpTable, commands: &Arc<CommandsService>)
         |args| parsed::<CommandsArgs>(args).map(drop),
         Box::new(move |ctx| {
             let CommandsArgs { project } = parsed(args(ctx)?)?;
-            let rows = fitting(commands.list(project.as_ref())?)?;
+            let used = r#"{"commands":[]}"#.len();
+            let rows = fitting(commands.list(project.as_ref())?, used)?;
             Ok(json!({"commands": rows}))
         }),
     )
-}
-
-/// The first rows of `rows`, in the order they are shown, whose answer is at most [`PAGE_MAX`]
-/// bytes, so that it fits one frame.
-fn fitting(mut rows: Vec<CommandRow>) -> Result<Vec<CommandRow>, ErrorBody> {
-    let mut bytes = r#"{"commands":[]}"#.len();
-    let mut kept = 0;
-    for row in &rows {
-        let row = to_vec(row).map_err(|_| refusal(ErrorCode::Internal))?;
-        // A comma before every row but the first.
-        bytes += row.len() + usize::from(kept > 0);
-        if bytes > PAGE_MAX {
-            break;
-        }
-        kept += 1;
-    }
-    rows.truncate(kept);
-    Ok(rows)
 }
 
 /// Adds `kinds.list` and `kinds.save` to `table`.

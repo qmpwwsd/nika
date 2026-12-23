@@ -16,6 +16,7 @@ pub mod plugins;
 pub mod registry;
 pub mod reports;
 pub mod settings;
+pub mod skills;
 pub mod subagents;
 #[cfg(any(test, feature = "test-fakes"))]
 pub mod testing;

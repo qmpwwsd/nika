@@ -1,5 +1,6 @@
 //! Tests of `plugins.list` and `plugins.info` over the real project list and settings, with the
-//! real reader of a synthetic Claude folder or a fake one.
+//! real reader of a synthetic Claude folder or a fake one. Those of the skills' ops are in
+//! `skills`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -26,6 +27,8 @@ use crate::shared::clock::FakeClock;
 use crate::shared::config_fixture::ConfigDir;
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::{ConnInfo, RequestCtx};
+
+mod skills;
 
 const UNLISTED: &str = "0123456789abcdef";
 

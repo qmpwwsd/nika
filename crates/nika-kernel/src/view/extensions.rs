@@ -173,156 +173,85 @@ pub enum OptionKind {
     File,
 }
 
-#[cfg(test)]
-mod tests {
-    use serde_json::{from_value, json, to_value};
-
-    use super::*;
-    use crate::ids::{PluginName, PluginState, SkillName, SkillState};
-
-    #[test]
-    fn pos_the_shapes_survive_the_wire() {
-        let command = CommandRow {
-            name: "p:c".to_owned(),
-            description: None,
-            argument_hint: Some("<a>".to_owned()),
-            source: "p".to_owned(),
-            dialog: false,
-        };
-        let wire = json!({
-            "name": "p:c", "description": null, "argument_hint": "<a>",
-            "source": "p", "dialog": false,
-        });
-        assert_eq!(to_value(&command).unwrap(), wire);
-        assert_eq!(from_value::<CommandRow>(wire).unwrap(), command);
-
-        let plugin = PluginRow {
-            id: PluginName::parse("p@m").unwrap(),
-            version: Some("1.0".to_owned()),
-            user: true,
-            here: Some(InstallScope::Local),
-            other: false,
-        };
-        let wire =
-            json!({"id": "p@m", "version": "1.0", "user": true, "here": "local", "other": false});
-        assert_eq!(to_value(&plugin).unwrap(), wire);
-        assert_eq!(from_value::<PluginRow>(wire).unwrap(), plugin);
-
-        let states = EffectiveStates {
-            plugins: [(
-                PluginName::parse("p@m").unwrap(),
-                Effective {
-                    state: PluginState::On,
-                    from: StateFrom::Settings,
-                },
-            )]
-            .into(),
-            skills: [(
-                SkillName::parse("s").unwrap(),
-                Effective {
-                    state: SkillState::NameOnly,
-                    from: StateFrom::Project,
-                },
-            )]
-            .into(),
-        };
-        let wire = json!({
-            "plugins": {"p@m": {"state": "on", "from": "settings"}},
-            "skills": {"s": {"state": "name-only", "from": "project"}},
-        });
-        assert_eq!(to_value(&states).unwrap(), wire);
-        assert_eq!(from_value::<EffectiveStates>(wire).unwrap(), states);
-        assert_eq!(
-            to_value(ItemStates::default()).unwrap(),
-            json!({"plugins": {}, "skills": {}})
-        );
-    }
-
-    #[test]
-    fn pos_a_plugin_info_and_the_states_survive_the_wire() {
-        let info = PluginInfo {
-            id: PluginName::parse("p@m").unwrap(),
-            installed: PluginRow {
-                id: PluginName::parse("p@m").unwrap(),
-                version: None,
-                user: true,
-                here: None,
-                other: false,
-            },
-            manifest: true,
-            name: "p".to_owned(),
-            version: Some("1".to_owned()),
-            description: None,
-            author: None,
-            components: Components {
-                skills: 1,
-                commands: 2,
-                agents: 3,
-                hooks: true,
-                mcp: false,
-                lsp: true,
-            },
-            options: vec![PluginOption {
-                key: "k".to_owned(),
-                kind: OptionKind::Directory,
-                title: None,
-                description: None,
-                required: true,
-                default: Some("d".to_owned()),
-                choices: vec!["a".to_owned()],
-            }],
-            options_sensitive: 4,
-            options_more: 5,
-        };
-        let wire = json!({
-            "id": "p@m",
-            "installed": {"id": "p@m", "version": null, "user": true, "here": null, "other": false},
-            "manifest": true, "name": "p", "version": "1", "description": null, "author": null,
-            "components": {"skills": 1, "commands": 2, "agents": 3,
-                "hooks": true, "mcp": false, "lsp": true},
-            "options": [{"key": "k", "kind": "directory", "title": null, "description": null,
-                "required": true, "default": "d", "choices": ["a"]}],
-            "options_sensitive": 4, "options_more": 5,
-        });
-        assert_eq!(to_value(&info).unwrap(), wire);
-        assert_eq!(from_value::<PluginInfo>(wire).unwrap(), info);
-    }
-
-    #[test]
-    fn pos_the_states_view_and_the_option_kinds_survive_the_wire() {
-        for (kind, word) in [
-            (OptionKind::String, "string"),
-            (OptionKind::Number, "number"),
-            (OptionKind::Boolean, "boolean"),
-            (OptionKind::File, "file"),
-        ] {
-            assert_eq!(to_value(kind).unwrap(), json!(word));
-        }
-
-        let states = StatesView {
-            settings: ItemStates::default(),
-            own: None,
-            effective: None,
-        };
-        let empty = json!({"plugins": {}, "skills": {}});
-        let wire = json!({"settings": empty, "own": null, "effective": null});
-        assert_eq!(to_value(&states).unwrap(), wire);
-        assert_eq!(from_value::<StatesView>(wire).unwrap(), states);
-    }
-
-    #[test]
-    fn neg_another_word_is_no_option_kind() {
-        for word in ["\"String\"", "\"secret\"", "\"\""] {
-            assert!(serde_json::from_str::<OptionKind>(word).is_err(), "{word}");
-        }
-    }
-
-    #[test]
-    fn neg_other_words_and_names_do_not_parse() {
-        for word in [json!("Local"), json!("user"), json!("")] {
-            assert!(from_value::<InstallScope>(word).is_err());
-        }
-        assert!(from_value::<StateFrom>(json!("Project")).is_err());
-        assert!(from_value::<ItemStates>(json!({"plugins": {"a": "on"}, "skills": {}})).is_err());
-    }
+/// Where a skill comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SkillSource {
+    /// Claude's folder.
+    User,
+    /// The project's `.claude`.
+    Project,
+    /// An installed plugin.
+    Plugin,
 }
+
+/// One skill in the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillRow {
+    /// The folder's name for a user or project skill; the name in the `/` menu for a plugin's.
+    pub name: String,
+    /// The name in the `/` menu, when the header gives another than the folder.
+    pub menu_name: Option<String>,
+    /// A state can be set for it.
+    pub settable: bool,
+    /// Where it comes from.
+    pub sources: Vec<SkillSource>,
+    /// The plugin that brings it.
+    pub plugin: Option<PluginName>,
+    /// What it does.
+    pub description: Option<String>,
+    /// The user can call it from the `/` menu.
+    pub user_invocable: bool,
+    /// Claude can call it itself.
+    pub model_invocable: bool,
+}
+
+/// The header of one `SKILL.md`: the keys nika reads, cleaned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillHeader {
+    /// Where the file is.
+    pub source: SkillSource,
+    /// `name`, `description`, `argument-hint`, `user-invocable` and
+    /// `disable-model-invocation`, those that are there.
+    pub fields: BTreeMap<String, String>,
+}
+
+/// Why a `SKILL.md` cannot be edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SkillReason {
+    /// It is not there.
+    Missing,
+    /// Its lines end in more than one way.
+    MixedLineEnds,
+    /// It holds a character nika would remove from shown text.
+    ControlCharacter,
+    /// It is not UTF-8.
+    NotUtf8,
+    /// It is larger than nika reads.
+    TooLarge,
+    /// nika does not read it: a link, another owner or anything else.
+    Refused,
+}
+
+/// What nika shows of one skill.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillInfo {
+    /// The row's name.
+    pub name: String,
+    /// Where it comes from.
+    pub sources: Vec<SkillSource>,
+    /// The plugin that brings it.
+    pub plugin: Option<PluginName>,
+    /// The header of each file.
+    pub headers: Vec<SkillHeader>,
+    /// The text of a project skill's `SKILL.md`, unchanged.
+    pub body: Option<String>,
+    /// Whether nika can save that text byte for byte; `None` for a skill with no project file.
+    pub editable: Option<bool>,
+    /// Why it cannot.
+    pub reason: Option<SkillReason>,
+}
+
+#[cfg(test)]
+mod tests;
