@@ -263,8 +263,13 @@ impl Ledger {
     expect(dead_code, reason = "Task 3 of E3.3 loads and saves through it")
 )]
 pub(crate) trait LedgerFiles: Send + Sync {
-    /// The ledger of `group`; empty when there is none that can be read.
-    fn load(&self, group: &GroupKey) -> Ledger;
+    /// The ledger of `group`; empty when there is none, or what is there is no ledger.
+    ///
+    /// # Errors
+    ///
+    /// The file could not be read this time: a good ledger may be there, so the caller saves
+    /// nothing over it.
+    fn load(&self, group: &GroupKey) -> Result<Ledger, ErrorBody>;
 
     /// Keeps `ledger` as the one of `group`; the old one stays when this fails.
     fn save(&self, group: &GroupKey, ledger: &Ledger) -> Result<(), ErrorBody>;

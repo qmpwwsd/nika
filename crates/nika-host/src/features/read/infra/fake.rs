@@ -1,16 +1,17 @@
 //! The doubles of the read ports, for tests only.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use nika_kernel::error::ErrorBody;
+use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::ids::{ImageRef, SubagentId};
 use nika_kernel::view::{GroupKey, HistoryPage, PageRequest};
 
 use crate::features::index::{ReportFile, TranscriptRef};
 use crate::features::read::domain::ledger::{Ledger, LedgerFiles};
 use crate::features::read::domain::{Picture, PictureError, ReadError, ReportText, Transcripts};
+use crate::shared::pipeline::refusal;
 
 /// Answers what a test says, and counts the calls.
 #[derive(Default)]
@@ -119,12 +120,23 @@ impl Transcripts for FakeTranscripts {
 #[derive(Default)]
 pub(crate) struct FakeLedgers {
     kept: Mutex<BTreeMap<GroupKey, Ledger>>,
+    failing: AtomicBool,
+}
+
+impl FakeLedgers {
+    /// Every load fails while `failing`, as a read that could not be made.
+    pub(crate) fn fail_loads(&self, failing: bool) {
+        self.failing.store(failing, Ordering::SeqCst);
+    }
 }
 
 impl LedgerFiles for FakeLedgers {
-    fn load(&self, group: &GroupKey) -> Ledger {
+    fn load(&self, group: &GroupKey) -> Result<Ledger, ErrorBody> {
+        if self.failing.load(Ordering::SeqCst) {
+            return Err(refusal(ErrorCode::Internal));
+        }
         let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.get(group).cloned().unwrap_or_default()
+        Ok(kept.get(group).cloned().unwrap_or_default())
     }
 
     fn save(&self, group: &GroupKey, ledger: &Ledger) -> Result<(), ErrorBody> {

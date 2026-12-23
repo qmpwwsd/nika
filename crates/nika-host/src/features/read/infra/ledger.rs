@@ -1,13 +1,15 @@
 //! `<state>/usage/<group>.json`: read through the safe reader, written as a private file of
-//! nika's. A file that cannot be read or does not parse is an empty ledger, which the next
-//! refresh builds again from the transcripts.
+//! nika's. A file that is missing, refused or does not parse is an empty ledger, which the next
+//! refresh builds again from the transcripts. A read that fails otherwise is an error, so that
+//! the ledger is not replaced.
 
 use std::path::PathBuf;
+use std::{fs, io};
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::view::GroupKey;
 use nika_platform::paths::Paths;
-use nika_platform::private_fs::ensure_private_dir;
+use nika_platform::private_fs::{FsError, ensure_private_dir};
 use nika_platform::safe_read::{is_real_dir, read_bounded};
 use nika_platform::user::Owner;
 
@@ -45,16 +47,24 @@ fn file_name(group: &GroupKey) -> String {
 }
 
 impl LedgerFiles for OsLedgers {
-    fn load(&self, group: &GroupKey) -> Ledger {
+    fn load(&self, group: &GroupKey) -> Result<Ledger, ErrorBody> {
         // The read below refuses a link as the file; a linked folder is refused here.
         if !is_real_dir(&self.dir) {
-            return Ledger::default();
+            // A folder that cannot be looked at may hold a good ledger.
+            return match fs::symlink_metadata(&self.dir) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    Err(refusal(ErrorCode::Internal))
+                }
+                _ => Ok(Ledger::default()),
+            };
         }
         let path = self.dir.join(file_name(group));
-        read_bounded(&path, LEDGER_MAX, &self.owner)
-            .ok()
-            .and_then(|bytes| Ledger::parse(&bytes))
-            .unwrap_or_default()
+        match read_bounded(&path, LEDGER_MAX, &self.owner) {
+            Ok(bytes) => Ok(Ledger::parse(&bytes).unwrap_or_default()),
+            Err(FsError::Io(io::ErrorKind::NotFound)) => Ok(Ledger::default()),
+            Err(FsError::Io(_)) => Err(refusal(ErrorCode::Internal)),
+            Err(_) => Ok(Ledger::default()),
+        }
     }
 
     fn save(&self, group: &GroupKey, ledger: &Ledger) -> Result<(), ErrorBody> {
@@ -136,6 +146,10 @@ mod tests {
         ledger_of(1, "claude-opus-5-6")
     }
 
+    fn loaded(rig: &Rig, group: &GroupKey) -> Ledger {
+        rig.files.load(group).unwrap()
+    }
+
     /// The file of the group, with its folder made.
     fn file_of_group(rig: &Rig) -> std::path::PathBuf {
         rig.files.save(&group(), &small()).unwrap();
@@ -155,8 +169,8 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["2222222222222222.json", "general.json"]);
-        assert_eq!(rig.files.load(&group()), small());
-        assert_eq!(rig.files.load(&GroupKey::General), small());
+        assert_eq!(loaded(&rig, &group()), small());
+        assert_eq!(loaded(&rig, &GroupKey::General), small());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -169,7 +183,7 @@ mod tests {
     #[test]
     fn neg_a_bad_ledger_is_empty_not_an_error() {
         let rig = rig();
-        assert_eq!(rig.files.load(&group()), Ledger::default(), "no file");
+        assert_eq!(loaded(&rig, &group()), Ledger::default(), "no file");
         let file = file_of_group(&rig);
         let good = fs::read(&file).unwrap();
         let text = String::from_utf8(good.clone()).unwrap();
@@ -183,17 +197,17 @@ mod tests {
         ] {
             assert_ne!(bad, text);
             fs::write(&file, &bad).unwrap();
-            assert_eq!(rig.files.load(&group()), Ledger::default(), "{bad}");
+            assert_eq!(loaded(&rig, &group()), Ledger::default(), "{bad}");
         }
 
         // Padded with spaces, so that only the size can refuse it.
         let mut padded = good;
         padded.resize(usize::try_from(LEDGER_MAX).unwrap(), b' ');
         fs::write(&file, &padded).unwrap();
-        assert_eq!(rig.files.load(&group()), small(), "at the cap");
+        assert_eq!(loaded(&rig, &group()), small(), "at the cap");
         padded.push(b' ');
         fs::write(&file, &padded).unwrap();
-        assert_eq!(rig.files.load(&group()), Ledger::default(), "over the cap");
+        assert_eq!(loaded(&rig, &group()), Ledger::default(), "over the cap");
 
         #[cfg(unix)]
         {
@@ -201,7 +215,7 @@ mod tests {
             fs::write(&elsewhere, text).unwrap();
             fs::remove_file(&file).unwrap();
             std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
-            assert_eq!(rig.files.load(&group()), Ledger::default(), "a link");
+            assert_eq!(loaded(&rig, &group()), Ledger::default(), "a link");
         }
     }
 
@@ -215,7 +229,61 @@ mod tests {
         fs::rename(&dir, &moved).unwrap();
         std::os::unix::fs::symlink(&moved, &dir).unwrap();
 
-        assert_eq!(rig.files.load(&group()), Ledger::default());
+        assert_eq!(loaded(&rig, &group()), Ledger::default());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn neg_a_ledger_that_cannot_be_read_is_an_error_and_stays() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = rig();
+        let file = file_of_group(&rig);
+        let good = fs::read(&file).unwrap();
+        let set = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+
+        set(0o000);
+        let got = rig.files.load(&group());
+        set(0o600);
+
+        assert!(got.is_err(), "{got:?}");
+        assert_eq!(fs::read(&file).unwrap(), good);
+        assert_eq!(loaded(&rig, &group()), small(), "readable again");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn neg_a_folder_that_cannot_be_searched_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = rig();
+        file_of_group(&rig);
+        let state = rig.paths.state.clone();
+        let set = |mode| fs::set_permissions(&state, fs::Permissions::from_mode(mode)).unwrap();
+
+        set(0o000);
+        let got = rig.files.load(&group());
+        set(0o700);
+
+        assert!(got.is_err(), "{got:?}");
+    }
+
+    #[test]
+    fn neg_a_save_over_a_linked_ledger_is_refused() {
+        let rig = rig();
+        let file = file_of_group(&rig);
+        let target = rig.paths.usage_dir().join("elsewhere");
+        fs::write(&target, b"kept").unwrap();
+        fs::remove_file(&file).unwrap();
+        fs::hard_link(&target, &file).unwrap();
+        assert!(rig.files.save(&group(), &small()).is_err(), "a hard link");
+        assert_eq!(fs::read(&target).unwrap(), b"kept");
+
+        #[cfg(unix)]
+        {
+            fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink(&target, &file).unwrap();
+            assert!(rig.files.save(&group(), &small()).is_err(), "a symlink");
+            assert_eq!(fs::read(&target).unwrap(), b"kept");
+        }
     }
 
     #[test]
@@ -238,7 +306,19 @@ mod tests {
 
         fake.save(&group(), &small()).unwrap();
 
-        assert_eq!(fake.load(&group()), small());
-        assert_eq!(fake.load(&GroupKey::General), Ledger::default());
+        assert_eq!(fake.load(&group()).unwrap(), small());
+        assert_eq!(fake.load(&GroupKey::General).unwrap(), Ledger::default());
+    }
+
+    #[test]
+    fn neg_the_fake_can_fail_a_load() {
+        let fake = FakeLedgers::default();
+        fake.save(&group(), &small()).unwrap();
+
+        fake.fail_loads(true);
+        assert!(fake.load(&group()).is_err());
+
+        fake.fail_loads(false);
+        assert_eq!(fake.load(&group()).unwrap(), small(), "kept");
     }
 }
