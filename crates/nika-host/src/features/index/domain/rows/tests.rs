@@ -1,6 +1,6 @@
 //! Over 400 lines: all the cases of `merge`, which share their fixtures.
 
-use nika_kernel::ids::{ModelId, SubagentId};
+use nika_kernel::ids::{AgentName, ModelId, SubagentId};
 use nika_kernel::proto::AgentStatus;
 use nika_kernel::view::{CompactionState, RowState, SubagentRow, SubagentState, TurnView};
 
@@ -299,6 +299,166 @@ fn pos_of_two_entries_of_one_session_the_newer_wins_in_any_order() {
     }
 }
 
+#[test]
+fn pos_of_two_transcripts_of_one_session_one_wins_in_any_order() {
+    let entry = |title: &str, mtime_ms, last_at| {
+        let mut told = seen(S1);
+        told.mtime_ms = mtime_ms;
+        told.facts.last_at = last_at;
+        told.facts.ai_title = Some(title.to_owned());
+        told
+    };
+    for (first, second, title) in [
+        (entry("new", NOW, None), entry("old", NOW - 1, None), "new"),
+        (entry("a", NOW, None), entry("b", NOW, None), "b"),
+        (entry("told", NOW, Some(1)), entry("z", NOW, None), "told"),
+    ] {
+        for seen in [
+            vec![first.clone(), second.clone()],
+            vec![second.clone(), first.clone()],
+        ] {
+            let facts = Facts {
+                seen,
+                ..Facts::default()
+            };
+
+            assert_eq!(only(&facts).wire.name, title);
+        }
+    }
+}
+
+#[test]
+fn pos_of_two_agents_of_one_session_one_wins_in_any_order() {
+    let entry = |name: &str, status, since| {
+        let mut agent = owned(S1);
+        agent.row.name = AgentName::parse(name).unwrap();
+        agent.row.status = status;
+        agent.row.since = since;
+        agent
+    };
+    for (first, second, name) in [
+        (
+            entry("running", AgentStatus::Waiting, 1),
+            entry("ended", AgentStatus::Ended, 2),
+            "running",
+        ),
+        (
+            entry("old", AgentStatus::Ended, 1),
+            entry("new", AgentStatus::Ended, 2),
+            "new",
+        ),
+    ] {
+        for owned in [
+            vec![first.clone(), second.clone()],
+            vec![second.clone(), first.clone()],
+        ] {
+            let facts = Facts {
+                owned,
+                ..Facts::default()
+            };
+
+            assert_eq!(only(&facts).wire.name, name);
+        }
+    }
+}
+
+/// An agent of S1 that the host saw end at [`NOW`], and a busy registry entry of its session.
+fn ran_again(status: AgentStatus, started_at: Option<u64>) -> Facts {
+    let mut agent = owned(S1);
+    agent.row.status = status;
+    let mut running = live(S1);
+    running.status = Some("busy".to_owned());
+    running.started_at = started_at;
+    running.unverified = true;
+    let mut facts = filled(1, Some("claude-sonnet-5-6"));
+    facts.live = vec![running];
+    facts.owned = vec![agent];
+    facts
+}
+
+#[test]
+fn pos_an_ended_agent_that_runs_again_is_live_with_the_registrys_word() {
+    for status in [AgentStatus::Ended, AgentStatus::Failed] {
+        let facts = ran_again(status, Some(NOW + 1));
+
+        let row = only(&facts);
+
+        assert_eq!((row.wire.state, row.live), (RowState::Working, true));
+        assert!(row.wire.agent.is_some() && row.wire.unverified);
+        assert_eq!(row.project.unwrap().as_str(), "2222222222222222");
+        let size = row.wire.context.unwrap();
+        assert_eq!(
+            (size.compact_at, size.compaction),
+            (None, CompactionState::None)
+        );
+        let off = context(&facts, &setting(false, 80, CompactWindow::Tokens(400_000)));
+        assert_eq!(off.compaction, CompactionState::Off);
+    }
+}
+
+#[test]
+fn neg_an_entry_that_is_not_later_than_the_end_changes_nothing() {
+    for started_at in [Some(NOW), Some(NOW - 1), None] {
+        for status in [AgentStatus::Ended, AgentStatus::Failed] {
+            let row = only(&ran_again(status, started_at));
+
+            assert_eq!(
+                (row.wire.state, row.live),
+                (RowState::Ended, false),
+                "{started_at:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pos_a_later_start_resumes_the_agent_beside_the_old_entry() {
+    let mut facts = ran_again(AgentStatus::Ended, Some(NOW + 1));
+    let mut old = live(S1);
+    old.started_at = Some(NOW - 1);
+    old.updated_at = Some(NOW + 9);
+    facts.live.push(old);
+    for _ in 0..2 {
+        facts.live.reverse();
+
+        let row = only(&facts);
+
+        assert_eq!((row.wire.state, row.live), (RowState::Working, true));
+    }
+}
+
+#[test]
+fn pos_an_agent_that_runs_again_can_be_the_host() {
+    let mut facts = compacted();
+    facts.owned[0].row.status = AgentStatus::Ended;
+    facts.live[0].started_at = Some(NOW + 1);
+
+    let row = only(&facts);
+
+    assert_eq!(row.host_id, Some(id(S1)));
+    assert!(row.wire.agent.is_some() && row.live);
+    assert_eq!(row.wire.state, RowState::Working, "the child's word");
+    assert_eq!(row.wire.context.unwrap().compaction, CompactionState::None);
+}
+
+#[test]
+fn pos_only_a_running_agent_keeps_the_compact_point() {
+    let big = setting(true, 80, CompactWindow::Tokens(400_000));
+    for (status, point) in [
+        (AgentStatus::Waiting, (Some(320_000), CompactionState::On)),
+        (AgentStatus::Ended, (None, CompactionState::None)),
+        (AgentStatus::Failed, (None, CompactionState::None)),
+    ] {
+        let mut facts = filled(1, Some("claude-sonnet-5-6"));
+        facts.owned = vec![owned(S1)];
+        facts.owned[0].row.status = status;
+
+        let size = context(&facts, &big);
+
+        assert_eq!((size.compact_at, size.compaction), point, "{status:?}");
+    }
+}
+
 /// The host S1, parked on job `j`, and its background child S2, both live in `/w/demo`.
 fn compacted() -> Facts {
     let mut host = live(S1);
@@ -338,6 +498,7 @@ fn pos_a_background_child_and_its_host_are_one_row() {
         },
     )]
     .into();
+    facts.seen[1].mtime_ms = NOW + 1;
 
     let row = only(&facts);
 
@@ -349,7 +510,7 @@ fn pos_a_background_child_and_its_host_are_one_row() {
     assert_eq!(row.wire.context.as_ref().unwrap().tokens, 100);
     assert_eq!(row.wire.cwd.as_deref(), Some("/w/demo/sub"));
     assert_eq!(row.wire.started_at, Some(10));
-    assert_eq!(row.wire.last_activity, Some(NOW));
+    assert_eq!(row.wire.last_activity, Some(NOW + 1), "the child's");
     assert_eq!(row.place_cwd.as_deref(), Some("/w/demo/sub"));
 }
 
@@ -414,6 +575,13 @@ fn neg_children_that_do_not_match_one_to_one_stay_apart() {
     let mut facts = compacted();
     facts.owned.push(owned(S2));
     apart(&facts, 2, "an owned child");
+
+    let mut facts = compacted();
+    let mut twin = facts.live[1].clone();
+    twin.session = id(S3);
+    facts.live.push(twin);
+    facts.owned.push(owned(S2));
+    apart(&facts, 3, "an owned child and a second one");
 
     let mut facts = compacted();
     facts.live[1].background = false;
@@ -653,6 +821,33 @@ fn pos_texts_are_cleaned_and_cut() {
     assert_eq!(length(long.subagents[0].description.as_deref()), 300);
     assert_eq!(length(long.subagents[0].model.as_deref()), 80);
     assert_eq!(length(Some(&long.subagents[0].label)), 80);
+}
+
+#[test]
+fn pos_the_registry_name_and_the_ai_title_are_cleaned_and_cut() {
+    for (raw, name, title) in [
+        (
+            "a\u{202e}b\nc".to_owned(),
+            "a b c".to_owned(),
+            "a b c".to_owned(),
+        ),
+        ("x".repeat(1_000), "x".repeat(128), "x".repeat(300)),
+    ] {
+        let mut running = live(S1);
+        running.name = Some(raw.clone());
+        let mut facts = Facts {
+            live: vec![running],
+            ..Facts::default()
+        };
+        assert_eq!(only(&facts).wire.name, name, "the registry's");
+
+        facts.live[0].name = None;
+        let mut told = seen(S1);
+        told.facts.ai_title = Some(raw);
+        facts.seen = vec![told];
+        let row = only(&facts).wire;
+        assert_eq!((row.name, row.title), (name, Some(title)));
+    }
 }
 
 #[test]

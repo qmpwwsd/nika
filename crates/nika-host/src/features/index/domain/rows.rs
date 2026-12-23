@@ -1,5 +1,7 @@
 //! One row per session, joined from the host's agents, the registry and the transcripts
 //! (0.x `src/model.js`). Every text is agent-written and is cleaned here.
+//!
+//! Over 400 lines: one join, whose rules read the same three sources.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,10 +68,17 @@ pub(super) struct Found<'a> {
 }
 
 impl Found<'_> {
-    /// Whether the session runs: the host's word for its own agent, else the registry's.
+    /// Whether the session runs: the host's word for its own agent, unless it runs again, else the
+    /// registry's.
     pub(super) fn runs(&self) -> bool {
-        self.owned
-            .map_or(self.live.is_some(), |owned| is_running(owned.row.status))
+        self.owned.map_or(self.live.is_some(), |owned| {
+            is_running(owned.row.status) || self.resumed()
+        })
+    }
+
+    /// Whether the user resumed the session of an ended agent outside nika.
+    fn resumed(&self) -> bool {
+        self.live.is_some_and(|live| resumes(self.owned, live))
     }
 
     /// Whether the session has a row: a transcript alone needs a conversation since `cutoff`.
@@ -144,7 +153,9 @@ fn by_session(facts: &Facts) -> BTreeMap<SessionId, Found<'_>> {
     }
     for live in &facts.live {
         let one = found.entry(live.session.clone()).or_default();
-        let rank = |l: &Live| (l.updated_at, l.started_at);
+        // An entry that resumes an ended agent goes before the one that ended with it.
+        let owned = one.owned;
+        let rank = |l: &Live| (resumes(owned, l), l.updated_at, l.started_at);
         if one
             .live
             .is_none_or(|kept| (rank(live), live) > (rank(kept), kept))
@@ -154,7 +165,14 @@ fn by_session(facts: &Facts) -> BTreeMap<SessionId, Found<'_>> {
     }
     for seen in &facts.seen {
         let one = found.entry(seen.session.clone()).or_default();
-        if one.seen.is_none_or(|kept| seen.mtime_ms > kept.mtime_ms) {
+        // Two of one time are told apart by everything they say.
+        let rank = |s: &Seen| (s.mtime_ms, s.facts.last_at);
+        if one.seen.is_none_or(|kept| {
+            rank(seen)
+                .cmp(&rank(kept))
+                .then_with(|| format!("{:?}", seen.facts).cmp(&format!("{:?}", kept.facts)))
+                .is_gt()
+        }) {
             one.seen = Some(seen);
         }
     }
@@ -200,7 +218,11 @@ impl Join<'_> {
             name: self.name(origin, &pane),
             title: one.title(),
             model: model(&one),
-            context: self.context(&one, pane.owned.is_some()),
+            // nika's setting holds only in the process that nika started, while it runs.
+            context: self.context(
+                &one,
+                pane.owned.is_some_and(|owned| is_running(owned.row.status)),
+            ),
             cwd: self.shown(cwd.as_deref()),
             worktree: None,
             branch: one
@@ -254,14 +276,14 @@ impl Join<'_> {
         })
     }
 
-    /// How full the context is. An agent the host owns was started with nika's setting; without a
+    /// How full the context is. `ours` says that nika's setting holds in the process; without a
     /// model only the tokens are known.
-    fn context(&self, one: &Found<'_>, owned: bool) -> Option<ContextView> {
+    fn context(&self, one: &Found<'_>, ours: bool) -> Option<ContextView> {
         let size = one.seen?.facts.context.as_ref()?;
         let model = size.model.as_ref().map(ModelId::as_str);
         let point = model.and_then(|model| compact_point(model, self.compaction));
         let window = model.map(|model| point.map_or_else(|| model_window(model), |p| p.window));
-        let compaction = match (self.compaction.enabled, owned) {
+        let compaction = match (self.compaction.enabled, ours) {
             (false, _) => CompactionState::Off,
             (true, true) => CompactionState::On,
             (true, false) => CompactionState::None,
@@ -270,7 +292,7 @@ impl Join<'_> {
             tokens: size.tokens,
             window,
             pct: window.map(|window| percent(size.tokens, window)),
-            compact_at: point.filter(|_| owned).map(|point| point.at),
+            compact_at: point.filter(|_| ours).map(|point| point.at),
             compaction,
         })
     }
@@ -316,10 +338,17 @@ const fn is_running(status: AgentStatus) -> bool {
     matches!(status, AgentStatus::Working | AgentStatus::Waiting)
 }
 
+/// Whether `live` is a process that started after the host saw the agent end.
+fn resumes(owned: Option<&OwnedSession>, live: &Live) -> bool {
+    owned.is_some_and(|owned| {
+        !is_running(owned.row.status) && live.started_at.is_some_and(|at| at > owned.row.since)
+    })
+}
+
 /// An owned agent's state is the host's; it is unseen while no file of Claude's shows it. An
-/// outside session's is the registry's word.
+/// outside session's, and that of an agent that runs again, is the registry's word.
 fn state_of(pane: &Found<'_>, one: &Found<'_>) -> RowState {
-    if let Some(owned) = pane.owned {
+    if let Some(owned) = pane.owned.filter(|_| !pane.resumed()) {
         return match owned.row.status {
             AgentStatus::Ended | AgentStatus::Failed => RowState::Ended,
             _ if one.live.is_none() && one.seen.is_none() => RowState::Unseen,

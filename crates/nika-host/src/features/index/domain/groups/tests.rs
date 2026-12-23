@@ -238,6 +238,18 @@ fn pos_a_folder_group_shows_the_home_folder_as_a_tilde_and_its_name_cleaned() {
 }
 
 #[test]
+fn pos_a_project_name_is_cleaned_and_cut_at_120() {
+    for (raw, name) in [
+        ("a\u{202e}b\nc".to_owned(), "a b c".to_owned()),
+        ("p".repeat(400), "p".repeat(120)),
+    ] {
+        let found = groups(&Facts::default(), &[listed(&raw, "/w/demo")]);
+
+        assert_eq!(found[0].name, name);
+    }
+}
+
+#[test]
 fn neg_a_folder_over_4096_bytes_has_a_cut_name_and_no_folder() {
     let cwd = format!("/w/{}", "a".repeat(4094));
 

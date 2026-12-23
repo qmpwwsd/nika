@@ -18,8 +18,7 @@ pub(super) fn hosts(
     for (session, one) in found {
         let Some(live) = one.live else { continue };
         if live.background {
-            // A child the host owns has an agent of its own and stays a row.
-            if let (Some(job), None) = (&live.job, one.owned) {
+            if let Some(job) = &live.job {
                 jobs.entry(job).or_default().children.push((session, one));
             }
         } else if let Some(job) = &live.parked_job
@@ -33,7 +32,9 @@ pub(super) fn hosts(
             let ([(child, one)], [(host, other)]) = (&sides.children[..], &sides.hosts[..]) else {
                 return None;
             };
-            same_folder(one, other, places).then(|| ((*child).clone(), (*host).clone()))
+            // A child the host owns counts, but has an agent of its own and stays a row.
+            (one.owned.is_none() && same_folder(one, other, places))
+                .then(|| ((*child).clone(), (*host).clone()))
         })
         .collect()
 }
