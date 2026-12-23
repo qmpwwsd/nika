@@ -1,5 +1,7 @@
 //! What the read ops take from Claude's files: the port to them and its refusals.
 
+pub(crate) mod ledger;
+
 use std::fmt;
 
 use nika_kernel::ids::{ImageRef, SubagentId};
