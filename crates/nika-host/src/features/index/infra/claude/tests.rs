@@ -9,7 +9,7 @@ use nika_platform::testing::TempDir;
 use nika_platform::user::{Owner, current_owner};
 use serde_json::json;
 
-use super::{ClaudeSource, temp_root};
+use super::{ClaudeSource, project_reports, temp_root};
 use crate::features::index::domain::rows::ACTIVE_WINDOW_MS;
 use crate::features::index::domain::sources::{SessionSource, Sources};
 
@@ -174,6 +174,24 @@ fn neg_a_folder_that_no_project_key_names_holds_no_reports_of_nika() {
     }
 
     assert!(read(&over_projects(&fixture, &projects)).reports.is_empty());
+}
+
+#[test]
+fn neg_junk_takes_no_place_within_the_bound_of_project_folders() {
+    let state = TempDir::new().unwrap();
+    let projects = state.path().join("projects");
+    for key in ["3333333333333333", "1111111111111111", "2222222222222222"] {
+        fs::create_dir_all(projects.join(key)).unwrap();
+    }
+    for n in 0..40 {
+        fs::create_dir_all(projects.join(format!("junk-{n}"))).unwrap();
+        fs::write(projects.join(format!("{n:016}")), "a file").unwrap();
+    }
+
+    let found = project_reports(&projects, 2);
+
+    let first = ["1111111111111111", "2222222222222222"];
+    assert_eq!(found, first.map(|key| projects.join(key).join("reports")));
 }
 
 #[cfg(unix)]

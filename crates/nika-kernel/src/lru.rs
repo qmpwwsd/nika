@@ -39,8 +39,8 @@ impl<K: Eq + Hash + Clone, V> Lru<K, V> {
     }
 
     /// Whether `key` is held. It does not count as a use.
-    #[must_use]
-    pub fn contains(&self, key: &K) -> bool {
+    #[cfg(test)]
+    fn contains(&self, key: &K) -> bool {
         self.entries.contains_key(key)
     }
 

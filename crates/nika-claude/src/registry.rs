@@ -18,10 +18,10 @@ use serde_json::{Map, Value};
 use crate::dirs::ClaudeDir;
 
 /// The most bytes of a registry file.
-pub const REGISTRY_FILE_MAX: u64 = 65_536;
+const REGISTRY_FILE_MAX: u64 = 65_536;
 
 /// The most registry files read, the first by name: an agent can fill the folder.
-pub const REGISTRY_FILES_MAX: usize = 1024;
+const REGISTRY_FILES_MAX: usize = 1024;
 
 /// A time in Unix milliseconds counts only below this, the end of the calendar of 0.x.
 const TIME_END: u64 = 8_640_000_000_000_000;
@@ -84,7 +84,7 @@ impl JobId {
 pub struct Registry {
     /// The entries, in the order of their file names.
     pub entries: Vec<RegistryEntry>,
-    /// Files with a registry name that gave no entry, or that are past [`REGISTRY_FILES_MAX`].
+    /// Files with a registry name that gave no entry, or that are past the most one read takes.
     pub skipped: u32,
     /// The `sessions` folder is there, is no link, and could be listed.
     pub readable: bool,

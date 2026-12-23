@@ -6,6 +6,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -114,7 +115,8 @@ impl ClaudeSource {
     }
 
     fn reports(&self, sessions: &BTreeSet<SessionId>) -> BTreeMap<SessionId, Reported> {
-        let own = self.projects.as_deref().map(project_reports);
+        let own = self.projects.as_deref();
+        let own = own.map(|projects| project_reports(projects, PROJECTS_MAX));
         let dirs = report_dirs(self.temp_root.as_deref(), &own.unwrap_or_default());
         let index = index_reports(&dirs, &self.owner);
         let of = |session: &SessionId| {
@@ -133,7 +135,7 @@ impl ClaudeSource {
 
 /// `<projects>/<key>/reports` for every real folder of `projects` that a project key names.
 /// `report_dirs` then keeps those whose `reports` is a real folder.
-fn project_reports(projects: &Path) -> Vec<PathBuf> {
+fn project_reports(projects: &Path, max: usize) -> Vec<PathBuf> {
     // nika's folders are agent-writable (rule 9): a link is not followed.
     if !is_real_dir(projects) {
         return Vec::new();
@@ -141,15 +143,18 @@ fn project_reports(projects: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(projects) else {
         return Vec::new();
     };
-    entries
-        .take(PROJECTS_MAX)
+    let mut names: Vec<OsString> = entries
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter(|entry| {
-            let name = entry.file_name();
-            name.to_str().is_some_and(|n| ProjectKey::parse(n).is_ok())
-        })
-        .map(|entry| entry.path().join("reports"))
+        .map(|entry| entry.file_name())
+        .filter(|name| name.to_str().is_some_and(|n| ProjectKey::parse(n).is_ok()))
+        .collect();
+    // The bound cuts the same folders each time, and only folders a key names count against it.
+    names.sort_unstable();
+    names.truncate(max);
+    names
+        .iter()
+        .map(|name| projects.join(name).join("reports"))
         .collect()
 }
 

@@ -36,8 +36,11 @@ use super::*;
 use crate::features::host::fake_views;
 use crate::features::sessions::{AgentRecord, FakePeerIdentity, Identity, PeerFacts};
 
+/// A fourth synthetic session, beside the three of the fixtures.
+const S4: &str = "44444444-4444-4444-8444-444444444444";
+
 /// How long a test waits for something that must happen.
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(5);
 /// How long a test waits for a pushed list: the read of Claude's files is used again for 3 s and
 /// the ticker comes once a second.
 const EVENT_WAIT: Duration = Duration::from_secs(6);
@@ -275,7 +278,7 @@ fn pos_the_app_lists_owned_and_outside_sessions() {
     assert!(row(&data, S1).unwrap().agent.is_some());
     assert!(row(&data, S2).unwrap().agent.is_none());
     let snapshot: Snapshot = from_value(data).unwrap();
-    assert!(snapshot.sessions_readable || snapshot.transcripts_readable);
+    assert!(snapshot.transcripts_readable);
     host.stop(app);
 }
 
@@ -315,6 +318,20 @@ fn pos_a_later_subscriber_gets_the_list_although_nothing_changed() {
 }
 
 #[test]
+fn neg_an_unchanged_list_is_not_pushed_again() {
+    let host = Host::start(vec![app_facts()]);
+    host.transcript(S1);
+    host.run_agent(1, S2);
+    let mut app = host.app();
+    app.subscribe();
+    app.event(EVENT_WAIT).unwrap();
+
+    // Several ticks, and past the time one read of Claude's files is used again.
+    assert_eq!(app.event(EVENT_WAIT), None);
+    host.stop(app);
+}
+
+#[test]
 fn neg_after_unsubscribe_no_event_comes() {
     let host = Host::start(vec![app_facts()]);
     host.transcript(S1);
@@ -327,11 +344,11 @@ fn neg_after_unsubscribe_no_event_comes() {
     assert_eq!(app.call(OpName::Unsubscribe, json!({})), Ok(json!({})));
     host.run_agent(3, S3);
 
-    // One event may have been on its way (Ruling T9-b), and then none.
-    let first = app.event(QUIET);
-    if first.is_some() {
-        assert_eq!(app.event(QUIET), None);
-    }
+    // One event may have been on its way (Ruling T9-b). Whether it came or not, a change made
+    // after that wait is pushed to no one.
+    let _ = app.event(QUIET);
+    host.run_agent(4, S4);
+    assert_eq!(app.event(QUIET), None);
     assert_eq!(app.call(OpName::Ping, json!({})), Ok(json!({})));
     host.stop(app);
 }
