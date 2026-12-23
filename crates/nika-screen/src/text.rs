@@ -9,12 +9,24 @@ use std::fmt::Write as _;
 use sha2::{Digest, Sha256};
 
 /// `text` with each no-break space (U+00A0) turned into a space.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 2 of E4.1 reads rows through it")
-)]
 pub(crate) fn plain(text: &str) -> String {
     text.replace('\u{a0}', " ")
+}
+
+/// A character of JavaScript's `\s`, which `trim` removes too: Unicode white space without
+/// U+0085, and U+FEFF.
+pub(crate) fn js_space(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+}
+
+/// `text` as a dialog row is matched: no-break spaces read as spaces, and trimmed.
+pub(crate) fn trimmed(text: &str) -> String {
+    plain(text).trim_matches(js_space).to_owned()
+}
+
+/// Whether JavaScript's `.` matches every character of `text`: no line terminator in it.
+pub(crate) fn one_line(text: &str) -> bool {
+    !text.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
 }
 
 /// The terminal cells of one character: 0 for combining and zero-width marks, 2 for CJK and
