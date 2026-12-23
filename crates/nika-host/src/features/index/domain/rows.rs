@@ -50,10 +50,6 @@ pub(crate) struct Row {
     /// The project of the owned agent.
     pub(crate) project: Option<ProjectKey>,
     /// The session in the pane that this background session continues.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 8 of E3.1 answers find with it")
-    )]
     pub(crate) host_id: Option<SessionId>,
     /// nika started it, or its host, as General.
     pub(crate) general: bool,
@@ -107,10 +103,6 @@ impl Found<'_> {
 /// One row per session: every owned agent, every live session and every transcript with a recent
 /// conversation. A background child and its host are one row. `home` is shown as `~`; `places` is
 /// asked only about sessions that could be such a pair.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 8 of E3.1 is the first caller")
-)]
 pub(crate) fn merge(
     facts: &Facts,
     now_ms: u64,

@@ -61,10 +61,6 @@ pub(crate) fn key_of(
 /// The rows by group: every listed project in its order, also empty; the folders, newest first and
 /// the unknown one last; then General when it has a row. A group's rows are the live ones first,
 /// then by newest activity, then by id.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 8 of E3.1 is the first caller")
-)]
 pub(crate) fn group(
     mut rows: Vec<Row>,
     projects: &[Listed],

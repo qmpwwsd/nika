@@ -55,13 +55,6 @@ pub(crate) struct Place {
 /// The project of `cwd`: the repository found by climbing from it to the first `.git`, a linked
 /// worktree counting as its main repository, or else `cwd` itself. A `cwd` that is missing, empty
 /// or relative is unknown. One over [`CWD_MAX`] is its own root and nothing is read for it.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Task 8 of E3.1 (the index service) is the first caller"
-    )
-)]
 pub(crate) fn place_of(cwd: Option<&str>, git: &dyn GitRead) -> Place {
     let Some(start) = cwd.map(Path::new).filter(|path| path.has_root()) else {
         return Place {
@@ -158,13 +151,6 @@ pub(crate) fn slug(path: &str) -> String {
 
 /// The project of a scratchpad folder: the one of `roots` whose slug is the first part of `cwd`
 /// below `temp_root`. Slugs are lossy, so two different roots with that slug give `None`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Task 8 of E3.1 (the index service) is the first caller"
-    )
-)]
 pub(crate) fn fold_scratchpad(cwd: &Path, temp_root: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
     let cwd = normalized(cwd);
     let below = cwd.strip_prefix(temp_root).ok()?;

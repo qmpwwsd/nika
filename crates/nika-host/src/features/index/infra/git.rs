@@ -64,10 +64,7 @@ impl OsGit {
     /// Reads the files of `owner` only.
     #[cfg_attr(
         not(test),
-        expect(
-            dead_code,
-            reason = "Task 8 of E3.1 (the index service) is the first caller"
-        )
+        expect(dead_code, reason = "Task 10 of E3.1 builds the index with it")
     )]
     pub(crate) fn new(owner: Owner) -> Self {
         Self {

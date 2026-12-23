@@ -110,10 +110,6 @@ impl SettingsService {
     }
 
     /// The auto-compact settings as they are.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 8 of E3.1 reads it for the compact points")
-    )]
     pub(crate) fn compaction(&self) -> Compaction {
         self.get().settings.compaction
     }
