@@ -2,7 +2,7 @@
 //!
 //! Of a line only `type`, `timestamp` and the blocks of `message.content` are read.
 
-use std::fmt;
+use std::{fmt, io};
 
 use nika_kernel::ids::{ImageRef, ToolUseId};
 use nika_kernel::text::{clean, clean_block};
@@ -24,16 +24,79 @@ const TOOL_MAX: usize = 200;
 /// The tools that start a subagent.
 const LINKED_TOOLS: [&str; 2] = ["Agent", "Task"];
 
+/// The most entries built of one line, the last ones.
+const LINE_ENTRIES_MAX: usize = 500;
+/// What a subagent id adds to the encoded entry of a call: `"<64 characters>"` for `null`.
+const LINK_ROOM: usize = 62;
+
 /// An entry and what links it to a subagent.
-pub(crate) struct RawEntry {
+#[derive(Clone)]
+pub struct RawEntry {
+    entry: HistoryEntry,
+    tool_use: Option<ToolUseId>,
+}
+
+impl RawEntry {
     /// The entry as it is shown.
-    pub(crate) entry: HistoryEntry,
-    /// The id of a call that starts a subagent. It never leaves this crate.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 5 of E3.2 hands it on in a page")
-    )]
-    pub(crate) tool_use: Option<ToolUseId>,
+    #[must_use]
+    pub fn entry(&self) -> &HistoryEntry {
+        &self.entry
+    }
+
+    /// The id of a call that starts a subagent. It never goes to a client.
+    #[must_use]
+    pub fn tool_use(&self) -> Option<&ToolUseId> {
+        self.tool_use.as_ref()
+    }
+
+    /// The bytes it takes in a page, its comma and a link it may get included.
+    fn encoded_size(&self) -> usize {
+        let mut count = Count(0);
+        // A counter refuses no byte and an entry has no value that cannot be encoded.
+        if serde_json::to_writer(&mut count, &self.entry).is_err() {
+            return usize::MAX;
+        }
+        let link = if self.tool_use.is_some() {
+            LINK_ROOM
+        } else {
+            0
+        };
+        count.0 + 1 + link
+    }
+}
+
+/// Counts the bytes written to it.
+struct Count(usize);
+
+impl io::Write for Count {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Why entries of a line were left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Full {
+    /// There were more than [`LINE_ENTRIES_MAX`].
+    Count,
+    /// They did not fit the bytes given.
+    Bytes,
+}
+
+/// The last entries of one line.
+#[derive(Debug, Default)]
+pub(crate) struct Tail {
+    /// Oldest first.
+    pub(crate) entries: Vec<RawEntry>,
+    /// The bytes they take in a page.
+    pub(crate) bytes: usize,
+    /// An earlier block shows something and was left out.
+    pub(crate) full: Option<Full>,
 }
 
 // By hand, so that the tool-use id reaches no log.
@@ -79,20 +142,17 @@ struct Line {
     role: Speaker,
 }
 
-/// The entries of the line that starts at `offset`, one per block that shows something. A line
-/// that is no message of the user or of Claude gives none.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 5 of E3.2 reads pages of lines")
-)]
-pub(crate) fn entries_of_line(offset: u64, line: &[u8]) -> Vec<RawEntry> {
+/// The entries of the line that starts at `offset`, one per block that shows something: the last
+/// ones, at most [`LINE_ENTRIES_MAX`] and as many as fit `room` bytes. A line that is no message
+/// of the user or of Claude gives none.
+pub(crate) fn entries_of_line(offset: u64, line: &[u8], room: usize) -> Tail {
     let Some(line) = object(line) else {
-        return Vec::new();
+        return Tail::default();
     };
     let role = match line.get("type").and_then(Value::as_str) {
         Some("user") => Speaker::User,
         Some("assistant") => Speaker::Assistant,
-        _ => return Vec::new(),
+        _ => return Tail::default(),
     };
     let at = line
         .get("timestamp")
@@ -105,15 +165,36 @@ pub(crate) fn entries_of_line(offset: u64, line: &[u8]) -> Vec<RawEntry> {
     {
         Some(Value::String(text)) => {
             let part = Part::new(EntryKind::Text, text.clone());
-            of.entry(0, part).into_iter().collect()
+            last_of(of.entry(0, part).into_iter(), room)
         }
-        Some(Value::Array(blocks)) => blocks
-            .iter()
-            .enumerate()
-            .filter_map(|(at, block)| of.entry(at, part(block)?))
-            .collect(),
-        _ => Vec::new(),
+        // From the last block back, so that the blocks left out are never built.
+        Some(Value::Array(blocks)) => {
+            let newest_first = blocks.iter().enumerate().rev();
+            let built = newest_first.filter_map(|(at, block)| of.entry(at, part(block)?));
+            last_of(built, room)
+        }
+        _ => Tail::default(),
     }
+}
+
+/// The entries of `newest_first` that a line may keep.
+fn last_of(newest_first: impl Iterator<Item = RawEntry>, room: usize) -> Tail {
+    let mut tail = Tail::default();
+    for entry in newest_first {
+        if tail.entries.len() == LINE_ENTRIES_MAX {
+            tail.full = Some(Full::Count);
+            break;
+        }
+        let bytes = tail.bytes.saturating_add(entry.encoded_size());
+        if bytes > room {
+            tail.full = Some(Full::Bytes);
+            break;
+        }
+        tail.bytes = bytes;
+        tail.entries.push(entry);
+    }
+    tail.entries.reverse();
+    tail
 }
 
 impl Line {

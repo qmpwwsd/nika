@@ -1,9 +1,26 @@
-//! Lines as entries, and the picture types, over synthetic lines.
+//! Lines as entries and the picture types over synthetic lines, then pages over files made here.
+//! Over 400 lines: all cases of one module, which share their fixtures.
 
-use nika_kernel::view::{EntryImage, EntryKind, HistoryEntry, ImageType, Speaker};
+use std::fs::{self, File};
+use std::io::{Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::SeqCst;
+use std::time::{Duration, Instant, SystemTime};
+
+use nika_kernel::frame::MAX_FRAME_BYTES;
+use nika_kernel::ids::SubagentId;
+use nika_kernel::proto::Answer;
+use nika_kernel::view::{
+    EntryImage, EntryKind, HistoryEntry, HistoryPage, ImageType, LIMIT_DEFAULT, LIMIT_MAX,
+    PAGE_MAX, PageRequest, Speaker,
+};
+use nika_platform::testing::TempDir;
+use nika_platform::user::{Owner, current_owner};
 use serde_json::{Value, json};
 
 use super::entries::{RawEntry, entries_of_line};
+use super::long::whole_line;
+use super::{HistoryError, HistoryReader, RawPage};
 use crate::picture::{B64_MAX, IMAGE_MAX, base64_size, declared, sniff};
 
 /// The offset of every line.
@@ -18,14 +35,19 @@ fn line(role: &str, content: &Value) -> Vec<u8> {
         .into_bytes()
 }
 
+/// The entries built from the bytes of one line at [`AT`].
+fn built(bytes: &[u8]) -> Vec<RawEntry> {
+    entries_of_line(AT, bytes, PAGE_MAX).entries
+}
+
 fn raw(role: &str, content: &Value) -> Vec<RawEntry> {
-    entries_of_line(AT, &line(role, content))
+    built(&line(role, content))
 }
 
 fn entries(role: &str, content: &Value) -> Vec<HistoryEntry> {
     raw(role, content)
         .into_iter()
-        .map(|raw| raw.entry)
+        .map(|raw| raw.entry().clone())
         .collect()
 }
 
@@ -159,8 +181,8 @@ fn pos_the_keys_of_a_tool_input_are_sorted() {
     let line = br#"{"type":"assistant","message":{"content":[
         {"type":"tool_use","name":"Read","input":{"b":1,"a":2}}]}}"#;
     let line: Vec<u8> = line.iter().copied().filter(|&byte| byte != b'\n').collect();
-    let found = entries_of_line(AT, &line);
-    assert_eq!(found[0].entry.text, r#"{"a":2,"b":1}"#);
+    let found = built(&line);
+    assert_eq!(found[0].entry().text, r#"{"a":2,"b":1}"#);
 }
 
 #[test]
@@ -178,23 +200,23 @@ fn neg_other_lines_give_nothing() {
         ),
     ] {
         let shown = String::from_utf8_lossy(&bytes).into_owned();
-        assert!(entries_of_line(AT, &bytes).is_empty(), "{shown}");
+        assert!(built(&bytes).is_empty(), "{shown}");
     }
 }
 
 #[test]
 fn neg_a_reply_without_message_gives_no_entry() {
     let bare = br#"{"type":"assistant","timestamp":"2025-12-15T12:00:00Z"}"#;
-    assert!(entries_of_line(AT, bare).is_empty());
+    assert!(built(bare).is_empty());
 }
 
 #[test]
 fn pos_a_lone_surrogate_loses_no_entry() {
     let cut = br#"{"type":"user","message":{"content":"cut \ud83d"}}"#;
-    let found = entries_of_line(AT, cut);
+    let found = built(cut);
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].entry.text, "cut \u{fffd}");
-    assert_eq!(found[0].entry.at, None);
+    assert_eq!(found[0].entry().text, "cut \u{fffd}");
+    assert_eq!(found[0].entry().at, None);
 }
 
 #[test]
@@ -296,7 +318,7 @@ fn pos_only_agent_and_task_calls_keep_their_id() {
         ("Agent", json!(7), false),
     ] {
         let found = raw("assistant", &json!([call(&json!(name), &id)]));
-        assert_eq!(found[0].tool_use.is_some(), kept, "{name} {id}");
+        assert_eq!(found[0].tool_use().is_some(), kept, "{name} {id}");
     }
 }
 
@@ -306,9 +328,9 @@ fn neg_the_tool_use_id_reaches_no_entry_and_no_debug_text() {
         "assistant",
         &json!([call(&json!("Agent"), &json!("toolu_secret"))]),
     );
-    assert!(found[0].tool_use.is_some());
+    assert!(found[0].tool_use().is_some());
     let shown = format!("{found:?}");
-    let wire = serde_json::to_string(&found[0].entry).unwrap();
+    let wire = serde_json::to_string(found[0].entry()).unwrap();
     assert!(!shown.contains("toolu_secret"), "{shown}");
     assert!(!wire.contains("toolu_secret"), "{wire}");
 }
@@ -382,4 +404,650 @@ fn neg_another_media_type_is_not_declared() {
         assert_eq!(declared(media_type), None, "{media_type}");
     }
     assert_eq!(base64_size("A"), None);
+}
+
+// Pages.
+
+const MIB: usize = 1_048_576;
+const LINE_MAX: usize = 16 * MIB;
+
+fn me() -> Owner {
+    current_owner().unwrap()
+}
+
+/// A transcript file of its own.
+struct Fx {
+    _dir: TempDir,
+    path: PathBuf,
+}
+
+impl Fx {
+    fn new(bytes: &[u8]) -> Self {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("t.jsonl");
+        fs::write(&path, bytes).unwrap();
+        Self { _dir: dir, path }
+    }
+
+    fn of(lines: &[Vec<u8>]) -> Self {
+        Self::new(&join(lines))
+    }
+
+    fn append(&self, bytes: &[u8]) {
+        let mut file = File::options().append(true).open(&self.path).unwrap();
+        file.write_all(bytes).unwrap();
+    }
+
+    fn size(&self) -> u64 {
+        fs::metadata(&self.path).unwrap().len()
+    }
+}
+
+/// `lines`, each with its newline.
+fn join(lines: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for one in lines {
+        out.extend_from_slice(one);
+        out.push(b'\n');
+    }
+    out
+}
+
+/// The offset of each of `lines` in [`join`] of them.
+fn offsets(lines: &[Vec<u8>]) -> Vec<u64> {
+    let mut at = 0;
+    lines
+        .iter()
+        .map(|one| {
+            let start = at;
+            at += u64::try_from(one.len()).unwrap() + 1;
+            start
+        })
+        .collect()
+}
+
+fn say(number: usize) -> Vec<u8> {
+    line("user", &json!(format!("m{number:04}")))
+}
+
+fn many(count: usize) -> Vec<Vec<u8>> {
+    (0..count).map(say).collect()
+}
+
+/// A line of `len` bytes, newline included, whose one entry is a tool result of `z`.
+fn bulky(len: usize) -> Vec<u8> {
+    let bare = line("user", &json!([result(&json!(""))])).len();
+    let text = "z".repeat(len - 1 - bare);
+    line("user", &json!([result(&json!(text))]))
+}
+
+/// A line of one text block per item.
+fn crowd(texts: impl IntoIterator<Item = String>) -> Vec<u8> {
+    let blocks: Vec<Value> = texts.into_iter().map(|words| text(&words)).collect();
+    line("assistant", &Value::Array(blocks))
+}
+
+/// `count` text blocks of `b<n>`; block 0 is 1.2 MB when `big`, so the line is long.
+fn numbered(count: usize, big: bool) -> Vec<u8> {
+    crowd((0..count).map(|n| {
+        if big && n == 0 {
+            "z".repeat(1_200_000)
+        } else {
+            format!("b{n}")
+        }
+    }))
+}
+
+/// Text blocks of 32 KiB each.
+fn full_blocks(count: usize) -> Vec<u8> {
+    crowd((0..count).map(|_| "y".repeat(32_768)))
+}
+
+fn request(before: Option<u64>, limit: u16) -> PageRequest {
+    PageRequest { before, limit }
+}
+
+fn ask(reader: &HistoryReader, fx: &Fx, before: Option<u64>, limit: u16) -> RawPage {
+    reader
+        .page(&fx.path, &me(), &request(before, limit))
+        .unwrap()
+}
+
+fn ids(page: &RawPage) -> Vec<String> {
+    page.entries.iter().map(|e| e.entry().id.clone()).collect()
+}
+
+fn texts(page: &RawPage) -> Vec<&str> {
+    page.entries
+        .iter()
+        .map(|e| e.entry().text.as_str())
+        .collect()
+}
+
+/// The ids of every page from the newest back, oldest first, and how many pages there were.
+fn walk(reader: &HistoryReader, fx: &Fx, limit: u16) -> (Vec<String>, usize) {
+    let mut pages = Vec::new();
+    let mut before = None;
+    for count in 1..10_000 {
+        let page = ask(reader, fx, before, limit);
+        pages.push(ids(&page));
+        let Some(next) = page.next_before else {
+            pages.reverse();
+            return (pages.concat(), count);
+        };
+        assert!(before.is_none_or(|last| next < last), "no step back");
+        before = Some(next);
+    }
+    panic!("the walk does not end");
+}
+
+/// The id of block `block` of the line at `offset`.
+fn id(offset: u64, block: usize) -> String {
+    format!("{offset}:{block}")
+}
+
+/// The first block of each line.
+fn firsts(lines: &[Vec<u8>]) -> Vec<String> {
+    offsets(lines).iter().map(|&at| id(at, 0)).collect()
+}
+
+/// The bytes of the entries of `page` on the wire, every call linked to a subagent.
+fn linked(page: &RawPage) -> Vec<HistoryEntry> {
+    page.entries
+        .iter()
+        .map(|raw| {
+            let mut entry = raw.entry().clone();
+            if raw.tool_use().is_some() {
+                entry.subagent = Some(SubagentId::parse(&"a".repeat(64)).unwrap());
+            }
+            entry
+        })
+        .collect()
+}
+
+fn entry_bytes(entries: &[HistoryEntry]) -> usize {
+    entries
+        .iter()
+        .map(|entry| serde_json::to_vec(entry).unwrap().len() + 1)
+        .sum()
+}
+
+#[test]
+fn pos_the_limits_are_pinned() {
+    assert_eq!((LIMIT_DEFAULT, LIMIT_MAX, PAGE_MAX), (50, 200, 900_000));
+}
+
+#[test]
+fn pos_the_default_page_is_the_last_50() {
+    let lines = many(120);
+    let page = ask(&HistoryReader::new(), &Fx::of(&lines), None, LIMIT_DEFAULT);
+    assert_eq!(ids(&page), firsts(&lines)[70..]);
+    assert_eq!(page.next_before, Some(offsets(&lines)[70]));
+    assert!(!page.cut);
+}
+
+#[test]
+fn pos_walking_back_meets_every_entry_once() {
+    let reader = HistoryReader::new();
+    let short = many(120);
+    let fx = Fx::of(&short);
+    for limit in [1, 7, 50, 200] {
+        assert_eq!(walk(&reader, &fx, limit).0, firsts(&short), "{limit}");
+    }
+    assert_eq!(walk(&reader, &fx, 50).1, 3);
+
+    // Windows that start inside a line and inside a character.
+    let wide: Vec<_> = (0..1500)
+        .map(|n| line("user", &json!(format!("{n:05} {}", "日本語".repeat(300)))))
+        .collect();
+    let fx = Fx::of(&wide);
+    assert!(fx.size() > 3 * 1024 * 1024);
+    for limit in [1, 7, 50, 200] {
+        assert_eq!(walk(&reader, &fx, limit).0, firsts(&wide), "{limit}");
+    }
+}
+
+#[test]
+fn pos_a_message_stays_whole_at_the_limit() {
+    let three = line(
+        "assistant",
+        &json!([text("a"), text("b"), call(&json!("X"), &json!("t"))]),
+    );
+    let lines = [say(1), three, say(2)];
+    let reader = HistoryReader::new();
+    let fx = Fx::of(&lines);
+    let page = ask(&reader, &fx, Some(offsets(&lines)[2]), 1);
+    assert_eq!(texts(&page), ["a", "b", r#"{"a":1}"#]);
+    assert_eq!(page.next_before, Some(offsets(&lines)[1]));
+    let (all, pages) = walk(&reader, &fx, 1);
+    assert_eq!((all.len(), pages), (5, 3));
+}
+
+#[test]
+fn pos_before_zero_and_an_empty_file_are_empty_pages() {
+    let reader = HistoryReader::new();
+    let other = [br#"{"type":"summary"}"#.to_vec()];
+    for (fx, before) in [
+        (Fx::of(&many(3)), Some(0)),
+        (Fx::new(b""), None),
+        (Fx::new(b""), Some(0)),
+        (Fx::of(&other), None),
+    ] {
+        let page = ask(&reader, &fx, before, LIMIT_DEFAULT);
+        assert!(page.entries.is_empty());
+        assert_eq!((page.next_before, page.cut), (None, false));
+    }
+}
+
+#[test]
+fn neg_a_before_past_the_end_is_refused() {
+    let reader = HistoryReader::new();
+    let fx = Fx::of(&many(3));
+    let past = reader.page(&fx.path, &me(), &request(Some(fx.size() + 1), 50));
+    assert_eq!(past.unwrap_err(), HistoryError::BeforePastEnd);
+    let at_end = ask(&reader, &fx, Some(fx.size()), 50);
+    assert_eq!(ids(&at_end), ids(&ask(&reader, &fx, None, 50)));
+}
+
+#[test]
+fn neg_a_before_inside_a_line_gives_only_earlier_lines() {
+    let lines = many(5);
+    let at = offsets(&lines);
+    let reader = HistoryReader::new();
+    let fx = Fx::of(&lines);
+    // The second one is at the newline of the third line, so its JSON is whole.
+    for before in [at[2] + 20, at[3] - 1] {
+        let page = ask(&reader, &fx, Some(before), 50);
+        assert_eq!(texts(&page), ["m0000", "m0001"], "{before}");
+        assert_eq!(page.next_before, None);
+    }
+}
+
+#[test]
+fn neg_a_limit_out_of_range_is_held_in_it() {
+    let reader = HistoryReader::new();
+    let fx = Fx::of(&many(300));
+    assert_eq!(ask(&reader, &fx, None, 0).entries.len(), 1);
+    assert_eq!(ask(&reader, &fx, None, u16::MAX).entries.len(), 200);
+}
+
+#[test]
+fn pos_ids_do_not_move_when_the_file_grows() {
+    let reader = HistoryReader::new();
+    let lines = [say(1), numbered(2, false), say(2)];
+    let fx = Fx::of(&lines);
+    let before = ids(&ask(&reader, &fx, None, 50));
+    fx.append(&join(&[say(3)]));
+    let after = ids(&ask(&reader, &fx, None, 50));
+    assert_eq!(after[..before.len()], before);
+    assert_eq!(after.len(), before.len() + 1);
+}
+
+#[test]
+fn pos_a_line_over_the_window_is_read_whole() {
+    let reader = HistoryReader::new();
+    let long = bulky(3 * MIB / 2);
+    for lines in [
+        vec![say(1), long.clone(), say(2)],
+        vec![say(1), long.clone()],
+        vec![long.clone(), say(2)],
+        vec![long.clone()],
+    ] {
+        let fx = Fx::of(&lines);
+        assert_eq!(walk(&reader, &fx, 1).0, firsts(&lines));
+        assert_eq!(walk(&reader, &fx, 50).0, firsts(&lines));
+    }
+
+    let lines = [say(1), long, say(2)];
+    let at = offsets(&lines);
+    let fx = Fx::of(&lines);
+    let inside = ask(&reader, &fx, Some(at[1] + 1_300_000), 50);
+    assert!(inside.entries.is_empty());
+    assert_eq!(inside.next_before, Some(at[1]));
+
+    let fits = [say(1), bulky(LINE_MAX), say(2)];
+    assert_eq!(walk(&reader, &Fx::of(&fits), 50).0, firsts(&fits));
+    let over = [say(1), bulky(LINE_MAX + 1), say(2)];
+    let want = [firsts(&over)[0].clone(), firsts(&over)[2].clone()];
+    assert_eq!(walk(&reader, &Fx::of(&over), 50).0, want);
+}
+
+#[test]
+fn neg_a_line_without_a_start_in_32_mib_ends_the_walk_anyway() {
+    let fx = Fx::of(&[say(1)]);
+    let head = fx.size();
+    let mut file = File::options().write(true).open(&fx.path).unwrap();
+    file.set_len(head + 40 * 1024 * 1024).unwrap();
+    file.seek(SeekFrom::End(0)).unwrap();
+    file.write_all(&join(&[Vec::new(), say(2)])).unwrap();
+    let late = fx.size() - u64::try_from(say(2).len()).unwrap() - 1;
+    let (all, pages) = walk(&HistoryReader::new(), &fx, 50);
+    assert_eq!(all, [id(0, 0), id(late, 0)]);
+    assert!(pages <= 5, "{pages}");
+}
+
+#[test]
+fn neg_a_long_line_still_being_written_is_not_cached() {
+    let reader = HistoryReader::new();
+    let fx = Fx::of(&[say(1)]);
+    let long = bulky(3 * MIB / 2);
+    fx.append(&long[..1_400_000]);
+    let cut = ask(&reader, &fx, None, 50);
+    assert!(cut.entries.is_empty());
+    let behind = ask(&reader, &fx, cut.next_before, 50);
+    assert_eq!(texts(&behind), ["m0001"]);
+
+    // Whole JSON, still no newline: shown, and read again every time.
+    fx.append(&long[1_400_000..]);
+    let reads = reader.probe.long_reads.load(SeqCst);
+    for _ in 0..2 {
+        assert_eq!(ask(&reader, &fx, None, 50).entries.len(), 1);
+    }
+    assert_eq!(reader.probe.long_reads.load(SeqCst), reads + 2);
+    fx.append(b"\n");
+    for _ in 0..2 {
+        assert_eq!(ask(&reader, &fx, None, 50).entries.len(), 1);
+    }
+    assert_eq!(reader.probe.long_reads.load(SeqCst), reads + 3);
+}
+
+/// How many long lines `reader` read while it answered this.
+fn long_reads(reader: &HistoryReader, fx: &Fx, before: Option<u64>) -> usize {
+    let start = reader.probe.long_reads.load(SeqCst);
+    let _ = ask(reader, fx, before, 1);
+    reader.probe.long_reads.load(SeqCst) - start
+}
+
+#[test]
+fn pos_a_long_page_is_read_once_and_keyed_by_file_and_end() {
+    let reader = HistoryReader::new();
+    let of = |letter: &str| Fx::of(&[say(1), crowd([letter.repeat(3 * MIB / 2)])]);
+    let (x, y) = (of("x"), of("y"));
+    let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_765_800_001);
+    for fx in [&x, &y] {
+        let file = File::options().write(true).open(&fx.path).unwrap();
+        file.set_modified(when).unwrap();
+    }
+    assert_eq!(x.size(), y.size());
+    assert_eq!(long_reads(&reader, &x, None), 1);
+    let read = reader.probe.bytes.load(SeqCst);
+    assert_eq!(long_reads(&reader, &x, None), 0);
+    // A kept page costs its window and nothing more.
+    assert_eq!(reader.probe.bytes.load(SeqCst) - read, MIB);
+    assert_eq!(long_reads(&reader, &y, None), 1);
+    assert!(texts(&ask(&reader, &x, None, 1))[0].starts_with("xxx"));
+    assert!(texts(&ask(&reader, &y, None, 1))[0].starts_with("yyy"));
+
+    // The same file at another time is read again.
+    let file = File::options().write(true).open(&x.path).unwrap();
+    file.set_modified(when + Duration::from_secs(1)).unwrap();
+    assert_eq!(long_reads(&reader, &x, None), 1);
+
+    let lines: Vec<_> = (0..17).map(|_| bulky(MIB + 100)).collect();
+    let fx = Fx::of(&lines);
+    let mut ends = offsets(&lines)[1..].to_vec();
+    ends.push(fx.size());
+    let reader = HistoryReader::new();
+    for &end in &ends {
+        assert_eq!(long_reads(&reader, &fx, Some(end)), 1);
+    }
+    assert_eq!(long_reads(&reader, &fx, Some(ends[16])), 0);
+    assert_eq!(long_reads(&reader, &fx, Some(ends[1])), 0);
+    assert_eq!(long_reads(&reader, &fx, Some(ends[0])), 1);
+}
+
+/// Whether the second of two reads of the newest page read its long line again.
+fn read_again(fx: &Fx) -> bool {
+    let reader = HistoryReader::new();
+    assert_eq!(long_reads(&reader, fx, None), 1);
+    long_reads(&reader, fx, None) == 1
+}
+
+#[test]
+fn neg_a_line_of_100_000_blocks_gives_its_last_500() {
+    let lines = [say(1), numbered(100_000, false), say(2)];
+    let at = offsets(&lines);
+    let reader = HistoryReader::new();
+    let fx = Fx::of(&lines);
+    let start = Instant::now();
+    let page = ask(&reader, &fx, Some(at[2]), 50);
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_eq!(page.entries.len(), 500);
+    assert_eq!(ids(&page)[0], id(at[1], 99_500));
+    assert_eq!(ids(&page)[499], id(at[1], 99_999));
+    assert_eq!((page.cut, page.next_before), (true, Some(at[1])));
+    assert_eq!(texts(&ask(&reader, &fx, page.next_before, 50)), ["m0001"]);
+    assert!(read_again(&Fx::of(&[say(1), numbered(100_000, false)])));
+}
+
+#[test]
+fn neg_blocks_past_500_are_left_out_and_empty_ones_do_not_count() {
+    let reader = HistoryReader::new();
+    let exact = Fx::of(&[numbered(500, true)]);
+    let page = ask(&reader, &exact, None, 50);
+    assert_eq!((page.entries.len(), page.cut), (500, false));
+    assert!(page.entries[0].entry().truncated);
+    assert!(!read_again(&exact));
+
+    let over = Fx::of(&[numbered(501, true)]);
+    let page = ask(&reader, &over, None, 50);
+    assert_eq!((page.entries.len(), page.cut), (500, true));
+    assert_eq!(ids(&page)[0], id(0, 1));
+    assert!(read_again(&over));
+
+    let mut words: Vec<String> = vec![String::new(); 100_000];
+    words.extend(["p", "q", "r"].map(str::to_owned));
+    let sparse = Fx::of(&[crowd(words)]);
+    let page = ask(&reader, &sparse, None, 50);
+    assert_eq!(texts(&page), ["p", "q", "r"]);
+    assert_eq!(ids(&page)[0], id(0, 100_000));
+    assert!(!page.cut);
+    assert!(!read_again(&sparse));
+
+    // The cap is the line's, inside a window too.
+    let short = Fx::of(&[numbered(600, false)]);
+    let page = ask(&reader, &short, None, 50);
+    assert_eq!((page.entries.len(), page.cut), (500, true));
+}
+
+#[test]
+fn neg_a_long_page_cut_by_the_byte_limit_is_not_cached() {
+    // 40 entries of 32 KiB are over 1 MiB of text, so the page is cut long before it is kept.
+    let fx = Fx::of(&[full_blocks(40)]);
+    let page = ask(&HistoryReader::new(), &fx, None, 50);
+    assert!(page.cut);
+    assert!(read_again(&fx));
+}
+
+#[test]
+fn pos_a_page_stops_before_the_byte_limit() {
+    let reader = HistoryReader::new();
+    let lines: Vec<_> = (0..100).map(|_| full_blocks(1)).collect();
+    let fx = Fx::of(&lines);
+    let page = ask(&reader, &fx, None, 200);
+    assert!(entry_bytes(&linked(&page)) <= PAGE_MAX);
+    assert!(!page.cut);
+    let first = 100 - page.entries.len();
+    assert_eq!(page.next_before, Some(offsets(&lines)[first]));
+    assert_eq!(walk(&reader, &fx, 200).0, firsts(&lines));
+
+    // Three lines in one window: the oldest would pass the limit, so it waits.
+    let lines: Vec<_> = (0..3).map(|_| full_blocks(10)).collect();
+    let page = ask(&reader, &Fx::of(&lines), None, 200);
+    assert_eq!((page.entries.len(), page.cut), (20, false));
+    assert_eq!(page.next_before, Some(offsets(&lines)[1]));
+
+    // A first line that alone passes it keeps its last entries that fit.
+    for count in [29, 60] {
+        let lines = [say(1), full_blocks(count)];
+        let at = offsets(&lines)[1];
+        let fx = Fx::of(&lines);
+        let page = ask(&reader, &fx, None, 200);
+        assert!(page.cut, "{count}");
+        assert!(entry_bytes(&linked(&page)) <= PAGE_MAX);
+        let first = count - page.entries.len();
+        assert_eq!(ids(&page)[0], id(at, first));
+        assert_eq!(ids(&page).last(), Some(&id(at, count - 1)));
+        assert_eq!(page.next_before, Some(at));
+        assert_eq!(texts(&ask(&reader, &fx, Some(at), 200)), ["m0001"]);
+    }
+}
+
+#[test]
+fn pos_a_page_of_calls_with_their_links_fits_a_frame() {
+    let calls: Vec<Value> = (0..500)
+        .map(|_| {
+            json!({"type": "tool_use", "id": "toolu_1", "name": "Agent",
+                "input": {"a": "x".repeat(1700)}})
+        })
+        .collect();
+    let fx = Fx::of(&[line("assistant", &Value::Array(calls))]);
+    let page = ask(&HistoryReader::new(), &fx, None, 200);
+    assert!(page.cut && page.entries.len() > 400);
+    let entries = linked(&page);
+    assert!(entries.iter().all(|entry| entry.subagent.is_some()));
+    assert!(entry_bytes(&entries) <= PAGE_MAX);
+    let wire = HistoryPage {
+        entries,
+        next_before: Some(u64::MAX),
+        cut: true,
+    };
+    let answer = Answer::Ok {
+        id: u32::MAX,
+        data: serde_json::to_value(wire).unwrap(),
+    };
+    let body = serde_json::to_vec(&answer).unwrap();
+    assert!(body.len() <= usize::try_from(MAX_FRAME_BYTES).unwrap());
+}
+
+#[test]
+fn pos_at_most_4_files_are_open_and_one_long_read_runs() {
+    let long = Fx::of(&[say(1), bulky(3 * MIB / 2), say(2)]);
+    let short = Fx::of(&many(100));
+    let ends = long.size() - u64::try_from(say(2).len()).unwrap() - 1;
+    let alone = HistoryReader::new();
+    let want = [
+        ids(&ask(&alone, &long, Some(ends), 5)),
+        ids(&ask(&alone, &short, None, 5)),
+    ];
+    let reader = HistoryReader::new();
+    reader.probe.meet.store(4, SeqCst);
+    std::thread::scope(|scope| {
+        let asked: Vec<_> = (0..16)
+            .map(|n| {
+                let (reader, long, short) = (&reader, &long, &short);
+                scope.spawn(move || {
+                    let page = if n % 2 == 0 {
+                        ask(reader, long, Some(ends), 5)
+                    } else {
+                        ask(reader, short, None, 5)
+                    };
+                    (n % 2, ids(&page))
+                })
+            })
+            .collect();
+        for one in asked {
+            let (kind, got) = one.join().unwrap();
+            assert_eq!(got, want[kind]);
+        }
+    });
+    assert_eq!(reader.probe.max_open.load(SeqCst), 4);
+    assert_eq!(reader.probe.max_long.load(SeqCst), 1);
+    assert_eq!(reader.probe.opens.load(SeqCst), 16);
+    assert_eq!(reader.probe.open_now(), 0);
+}
+
+/// `change` happens to the file of the next page `reader` reads, right after its open.
+fn after_open(reader: &HistoryReader, change: impl FnOnce() + Send + 'static) {
+    *reader.probe.after_open.0.lock().unwrap() = Some(Box::new(change));
+}
+
+fn set_time(path: &Path, seconds: u64) {
+    let file = File::options().write(true).open(path).unwrap();
+    file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+        .unwrap();
+}
+
+#[test]
+fn neg_a_file_that_shrinks_after_its_open_is_unreadable() {
+    let fx = Fx::of(&many(100));
+    let reader = HistoryReader::new();
+    let path = fx.path.clone();
+    after_open(&reader, move || {
+        let file = File::options().write(true).open(path).unwrap();
+        file.set_len(10).unwrap();
+    });
+    let got = reader.page(&fx.path, &me(), &request(None, 50));
+    assert_eq!(got.unwrap_err(), HistoryError::Unreadable);
+}
+
+#[test]
+fn neg_a_long_page_of_a_file_that_grew_while_read_is_not_kept() {
+    let fx = Fx::of(&[say(1), bulky(3 * MIB / 2)]);
+    set_time(&fx.path, 1_765_800_001);
+    let reader = HistoryReader::new();
+    let path = fx.path.clone();
+    after_open(&reader, move || {
+        let mut file = File::options().append(true).open(&path).unwrap();
+        file.write_all(&join(&[say(2)])).unwrap();
+        drop(file);
+        set_time(&path, 1_765_800_002);
+    });
+    let end = fx.size();
+    let first = ids(&ask(&reader, &fx, None, 1));
+    // The old time again: a page kept under it would be found now.
+    set_time(&fx.path, 1_765_800_001);
+    assert_eq!(long_reads(&reader, &fx, Some(end)), 1);
+    assert_eq!(ids(&ask(&reader, &fx, Some(end), 1)), first);
+}
+
+#[cfg(unix)]
+#[test]
+fn pos_a_file_replaced_after_its_open_gives_the_page_of_the_old_one() {
+    let fx = Fx::of(&[say(1), say(2)]);
+    let other = Fx::of(&[say(7)]);
+    let reader = HistoryReader::new();
+    let (from, to) = (other.path.clone(), fx.path.clone());
+    after_open(&reader, move || fs::rename(from, to).unwrap());
+    assert_eq!(texts(&ask(&reader, &fx, None, 50)), ["m0001", "m0002"]);
+    assert_eq!(texts(&ask(&reader, &fx, None, 50)), ["m0007"]);
+}
+
+fn refused(path: &Path) {
+    let got = HistoryReader::new().page(path, &me(), &request(None, 50));
+    assert_eq!(got.unwrap_err(), HistoryError::Unreadable, "{path:?}");
+}
+
+#[test]
+fn neg_what_is_no_plain_file_is_unreadable() {
+    let fx = Fx::of(&many(2));
+    let folder = fx.path.parent().unwrap();
+    refused(folder);
+    refused(&folder.join("gone.jsonl"));
+    fs::hard_link(&fx.path, folder.join("second")).unwrap();
+    refused(&fx.path);
+}
+
+#[test]
+fn neg_a_file_cut_under_the_reader_is_unreadable() {
+    let fx = Fx::of(&many(100));
+    let reader = HistoryReader::new();
+    let mut source = reader.open(&fx.path, &me()).unwrap();
+    let file = File::options().write(true).open(&fx.path).unwrap();
+    file.set_len(10).unwrap();
+    assert_eq!(source.exact(0, 100).unwrap_err(), HistoryError::Unreadable);
+}
+
+#[test]
+fn neg_a_line_that_is_not_where_it_was_found_is_unreadable() {
+    let fx = Fx::of(&many(3));
+    let at = offsets(&many(3));
+    let reader = HistoryReader::new();
+    let mut source = reader.open(&fx.path, &me()).unwrap();
+    assert!(whole_line(&mut source, at[1], at[2]).is_ok());
+    // No newline before it, and a newline inside it.
+    for (start, end) in [(at[1] + 1, at[2]), (at[1], fx.size())] {
+        let got = whole_line(&mut source, start, end);
+        assert_eq!(got.unwrap_err(), HistoryError::Unreadable, "{start} {end}");
+    }
 }
