@@ -38,7 +38,7 @@ pub(super) struct Views {
     pub(super) index: Arc<Index>,
     pub(super) bus: Arc<EventBus>,
     pub(super) service: Arc<ViewService>,
-    #[expect(dead_code, reason = "Task 14 of E3.2 serves `hidden` with it")]
+    #[expect(dead_code, reason = "Task 15 of E3.2 serves `hidden` with it")]
     pub(super) hidden: Arc<HiddenService>,
 }
 

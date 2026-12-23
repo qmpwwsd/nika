@@ -363,6 +363,16 @@ fn neg_an_unreadable_index_is_unavailable_not_absent() {
 }
 
 #[test]
+fn neg_a_session_that_cannot_be_read_is_unavailable_and_nothing_is_written() {
+    let rig = rig();
+    rig.transcript(S1, demo_project::DIR, 1_000);
+    rig.source.unreadable.lock().unwrap().insert(session(S1));
+
+    assert_eq!(refused(rig.remove(S1)), (ErrorCode::Unavailable, None));
+    assert_eq!(rig.writes(), 0);
+}
+
+#[test]
 fn neg_a_cut_walk_is_no_absence_of_a_folder() {
     let rig = rig();
     let (folder, _) = demo_project::sibling("other");
@@ -578,7 +588,10 @@ fn pos_the_texts_of_the_list_are_cleaned_and_cut() {
 fn pos_an_unreadable_index_leaves_names_unknown() {
     let rig = rig();
     rig.source.sources.lock().unwrap().transcripts_readable = false;
-    let (_, key) = demo_project::sibling("other");
+    let (folder, key) = demo_project::sibling("other");
+    // Listed but unreadable: were it read, the session and its folder would have names.
+    rig.transcript(S1, &folder, 1_000);
+    rig.source.unreadable.lock().unwrap().insert(session(S1));
     rig.seed([
         (Target::Session(session(S1)), 10),
         (Target::Group(key.clone()), 10),

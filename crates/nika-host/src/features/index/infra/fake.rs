@@ -33,6 +33,8 @@ pub(crate) struct FakeSource {
     pub(crate) walks: AtomicU32,
     /// A walk gives at most this many, as one that is cut at its bound.
     pub(crate) walk_max: Mutex<Option<usize>>,
+    /// The transcripts that are listed but cannot be read.
+    pub(crate) unreadable: Mutex<BTreeSet<SessionId>>,
     /// Run once in the middle of the next read.
     pub(crate) during_read: Mutex<Option<Hook>>,
 }
@@ -56,6 +58,14 @@ impl FakeSource {
             })
             .collect()
     }
+
+    fn readable(&self) -> Vec<(Seen, TranscriptRef)> {
+        let unreadable = self.unreadable.lock().unwrap();
+        let listed = self.listed().into_iter();
+        listed
+            .filter(|(seen, _)| !unreadable.contains(&seen.session))
+            .collect()
+    }
 }
 
 impl SessionSource for FakeSource {
@@ -77,8 +87,12 @@ impl SessionSource for FakeSource {
             .map(|live| live.session.clone())
             .collect();
         kept.extend(owned.iter().cloned());
+        let unreadable = self.unreadable.lock().unwrap().clone();
         for (seen, file) in self.listed() {
             sources.files.insert(seen.session.clone(), file);
+            if unreadable.contains(&seen.session) {
+                continue;
+            }
             if seen.mtime_ms >= cutoff || kept.contains(&seen.session) {
                 sources.seen.push(seen);
             }
@@ -93,7 +107,7 @@ impl SessionSource for FakeSource {
 
     fn all(&self) -> Vec<(Seen, TranscriptRef)> {
         self.walks.fetch_add(1, Ordering::SeqCst);
-        let mut listed = self.listed();
+        let mut listed = self.readable();
         if let Some(max) = *self.walk_max.lock().unwrap() {
             listed.truncate(max);
         }
@@ -101,7 +115,7 @@ impl SessionSource for FakeSource {
     }
 
     fn one(&self, file: &TranscriptRef) -> Option<Seen> {
-        self.listed()
+        self.readable()
             .into_iter()
             .find(|(seen, _)| seen.session == file.session)
             .map(|(seen, _)| seen)

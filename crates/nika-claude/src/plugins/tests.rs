@@ -422,6 +422,21 @@ fn neg_a_manifest_folder_swapped_during_the_read_is_refused() {
         "skills",
     );
     assert_eq!(w.info_with(&hook).unwrap().components.skills, 0);
+
+    // The plugin's folder, after the manifest was read.
+    let w = World::new();
+    fs::create_dir_all(w.plugin.join("skills")).unwrap();
+    let hook = swap(w.plugin.clone(), outside.path().to_path_buf(), "skills");
+    assert_eq!(w.info_with(&hook), refused(ManifestRefusal::Link));
+
+    // The plugin's folder, for one whose manifest is no object.
+    let list = TempDir::new().unwrap();
+    fs::create_dir_all(list.path().join(".claude-plugin")).unwrap();
+    fs::write(list.path().join(".claude-plugin/plugin.json"), "[]").unwrap();
+    let w = World::new();
+    w.manifest(b"{}");
+    let hook = swap(w.plugin.clone(), list.path().to_path_buf(), "plugin.json");
+    assert_eq!(w.info_with(&hook), refused(ManifestRefusal::Link));
 }
 
 #[test]

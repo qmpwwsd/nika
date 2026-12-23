@@ -25,7 +25,7 @@ use super::domain::facts::{Live, Reported, Seen, SeenContext, Sub};
 use super::domain::folders::CWD_MAX;
 use super::domain::folders::{GitEntry, slug};
 use super::domain::removed::Removed;
-use super::domain::sources::{GeneralRecords, SessionSource, TranscriptRef};
+use super::domain::sources::{GeneralRecords, SessionSource, Sources, TranscriptRef};
 use super::infra::fake::{FakeGeneral, FakeGit, FakeSource};
 use super::infra::general::{NoGeneral, NoSource};
 use crate::features::projects::{OsFolders, Projects, ProjectsSection};
@@ -488,6 +488,48 @@ fn neg_an_unreadable_projects_folder_is_no_absence() {
     assert_eq!(listed.len(), 2);
     assert!(listed.contains(&id(S1)) && listed.contains(&id(S2)));
     assert!(!snapshot.transcripts_readable);
+}
+
+#[test]
+fn neg_find_cannot_tell_for_a_transcript_it_cannot_read() {
+    let rig = Setup::default().build();
+    rig.running(S1, demo_project::DIR, 10);
+    rig.transcript(S1, demo_project::DIR, 1_000);
+    rig.transcript(S2, demo_project::DIR, 1_000);
+    rig.transcript(S3, demo_project::DIR, 60 * DAY_MS);
+    let unreadable = [S1, S2, S3].map(id);
+    rig.source.unreadable.lock().unwrap().extend(unreadable);
+
+    for session in [S2, S3] {
+        assert_eq!(
+            rig.index.find(&id(session)),
+            Err(IndexUnreadable),
+            "{session}"
+        );
+    }
+    // A session that runs has its row without its transcript.
+    assert_eq!(rig.index.find(&id(S1)), row_of(true, false, false, demo()));
+}
+
+#[test]
+fn neg_find_cannot_tell_when_session_files_were_not_read() {
+    let causes: [fn(&mut Sources); 2] = [
+        |sources| sources.sessions_readable = false,
+        |sources| sources.skipped = 1,
+    ];
+    for cause in causes {
+        let rig = three_sessions();
+        // A transcript that is read and gives no row.
+        rig.transcript(S4, demo_project::DIR, 60 * DAY_MS);
+        rig.source.transcripts.lock().unwrap()[2]
+            .facts
+            .has_conversation = false;
+        cause(&mut rig.source.sources.lock().unwrap());
+
+        let unknown = SessionId::from_random([9; 16]);
+        assert_eq!(rig.index.find(&unknown), Err(IndexUnreadable));
+        assert_eq!(rig.index.find(&id(S4)), Err(IndexUnreadable));
+    }
 }
 
 #[test]

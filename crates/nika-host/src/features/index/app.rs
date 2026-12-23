@@ -252,7 +252,9 @@ impl Index {
     ///
     /// # Errors
     ///
-    /// [`IndexUnreadable`] when it is not found and the transcripts could not be listed.
+    /// [`IndexUnreadable`] when it is not found and the look was not whole: its listed transcript
+    /// cannot be read, the transcripts could not be listed, or Claude's session files were not all
+    /// read.
     pub(crate) fn find(&self, session: &SessionId) -> Result<Found, IndexUnreadable> {
         let taken = self.taken();
         let sources = &taken.sources;
@@ -265,14 +267,13 @@ impl Index {
             return Ok(found);
         }
         // Too old for the list: its own transcript is read, and only it.
-        let file = sources.files.get(session);
-        if let Some(seen) = file.and_then(|file| self.ports.source.one(file)) {
-            facts.seen = vec![seen];
+        if let Some(file) = sources.files.get(session) {
+            facts.seen = vec![self.ports.source.one(file).ok_or(IndexUnreadable)?];
             if let Some(found) = answer(self.rows(&facts, 0, &places)) {
                 return Ok(found);
             }
         }
-        if sources.transcripts_readable {
+        if sources.transcripts_readable && complete {
             Ok(Found::Absent)
         } else {
             Err(IndexUnreadable)
