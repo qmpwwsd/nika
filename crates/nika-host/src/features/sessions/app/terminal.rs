@@ -1,0 +1,244 @@
+//! [`Terminal`]: one guarded terminal per agent. Its output waits in a queue for the parser
+//! thread, which feeds the screen model; typed input waits in a queue for the writer thread. Both
+//! threads are in [`work`], what they share is in [`state`] and the terminals of all agents are in
+//! [`table`].
+//!
+//! A panic in the screen model, or a model that stays in one call longer than the hang limit,
+//! makes this terminal's screen unavailable for good; the program and every other terminal go on.
+//!
+//! Locks: `screen`, `typed` and `program` of a terminal, and the table of [`Terminals`]. No thread
+//! holds two of them at once, and none is held while the model, a [`TermInput`] or a
+//! [`TermResize`] is called.
+
+use std::fmt;
+use std::io;
+use std::sync::{Arc, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use nika_kernel::ids::AgentId;
+
+use self::state::{Shared, locked};
+pub(crate) use self::table::Terminals;
+use crate::features::sessions::domain::terminal::{
+    ScreenFacts, ScreenModel, TermInput, TermIoError, TermResize, TermSize, TerminalSink,
+};
+
+mod state;
+mod table;
+mod work;
+
+/// How long the screen waits.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Waits {
+    /// Output has come to rest after this long without a byte.
+    pub(crate) quiet: Duration,
+    /// The longest a reading waits for rest.
+    pub(crate) quiet_max: Duration,
+    /// The longest a model may stay in one call, and a full queue may have no room.
+    pub(crate) hang: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Self {
+        Self {
+            quiet: Duration::from_millis(30),
+            quiet_max: Duration::from_millis(300),
+            hang: Duration::from_secs(2),
+        }
+    }
+}
+
+/// Bytes read and not yet parsed, at most.
+pub(crate) const PARSE_QUEUE_MAX: usize = 262_144;
+
+/// Bytes typed and not yet written, at most.
+pub(crate) const INPUT_QUEUE_MAX: usize = 262_144;
+
+/// The screen is unavailable: its model panicked or hangs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unavailable;
+
+/// Starts a thread with a name and a body, or says it cannot.
+type Starter<'a> = dyn Fn(String, Box<dyn FnOnce() + Send>) -> io::Result<()> + 'a;
+
+/// `std`'s thread builder, whose thread is left to run on its own.
+fn std_thread(name: String, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+    thread::Builder::new().name(name).spawn(body).map(drop)
+}
+
+/// One agent's terminal.
+pub(crate) struct Terminal {
+    shared: Arc<Shared>,
+}
+
+impl fmt::Debug for Terminal {
+    /// Lengths only: both queues hold what the user must not find in a log.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let unparsed = self.shared.screen().queue.len();
+        let unwritten = self.shared.typed().queue.len();
+        f.debug_struct("Terminal")
+            .field("unparsed", &unparsed)
+            .field("unwritten", &unwritten)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.shared.end();
+    }
+}
+
+impl Terminal {
+    /// A terminal over `model`, with both its threads running. The caller ends it.
+    ///
+    /// # Errors
+    ///
+    /// A thread cannot be started; a thread that did start ends again.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "E4.2 T8 the start road opens one per agent")
+    )]
+    pub(crate) fn start(
+        id: &AgentId,
+        model: Box<dyn ScreenModel>,
+        waits: Waits,
+    ) -> io::Result<Arc<Self>> {
+        Self::start_with(id, model, waits, &std_thread)
+    }
+
+    /// [`start`](Self::start) with `starter` starting the threads: a test's, which cannot.
+    fn start_with(
+        id: &AgentId,
+        model: Box<dyn ScreenModel>,
+        waits: Waits,
+        starter: &Starter<'_>,
+    ) -> io::Result<Arc<Self>> {
+        let shared = Arc::new(Shared::new(model, waits));
+        // Dropped on an error, which ends the thread that runs already.
+        let terminal = Self {
+            shared: Arc::clone(&shared),
+        };
+        let parser = Arc::clone(&shared);
+        starter(
+            format!("term-parse-{}", id.as_str()),
+            Box::new(move || work::parse(&parser)),
+        )?;
+        starter(
+            format!("term-write-{}", id.as_str()),
+            Box::new(move || work::write(&shared)),
+        )?;
+        Ok(Arc::new(terminal))
+    }
+
+    /// The screen's facts once the output has come to rest and no frame is open, or after the
+    /// longest wait for that.
+    ///
+    /// # Errors
+    ///
+    /// [`Unavailable`] when the model panicked or hangs.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "E5's guards read a fresh capture with it")
+    )]
+    pub(crate) fn fresh_facts(&self) -> Result<ScreenFacts, Unavailable> {
+        work::fresh_facts(&self.shared)
+    }
+
+    /// The last facts read, without waiting; `None` when the screen is unavailable.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "E4.2 T8 and T11 ask which agents need you")
+    )]
+    pub(crate) fn last_facts(&self) -> Option<ScreenFacts> {
+        let mut screen = self.shared.screen();
+        (!self.shared.look(&mut screen)).then_some(screen.facts)
+    }
+
+    /// Queues `bytes` for the program's input, waiting for room for the hang limit at most.
+    ///
+    /// # Errors
+    ///
+    /// [`TermIoError::Closed`] after the end; [`TermIoError::Full`] when the program does not
+    /// read.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "E4.2 T7 viewers type through it")
+    )]
+    pub(crate) fn type_raw(&self, bytes: &[u8]) -> Result<(), TermIoError> {
+        // Whoever looks finds a hang; typing goes on without a screen.
+        self.shared.look(&mut self.shared.screen());
+        let deadline = Instant::now() + self.shared.waits.hang;
+        let mut typed = self.shared.typed();
+        loop {
+            if typed.ended {
+                return Err(TermIoError::Closed);
+            }
+            if typed.queue.len().saturating_add(bytes.len()) <= INPUT_QUEUE_MAX {
+                typed.queue.extend(bytes);
+                self.shared.typed_changed.notify_all();
+                return Ok(());
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            // Longer than the whole queue never fits.
+            if left.is_zero() || bytes.len() > INPUT_QUEUE_MAX {
+                return Err(TermIoError::Full);
+            }
+            let waited = self.shared.typed_changed.wait_timeout(typed, left);
+            typed = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// Gives the program and the model `size`, when it differs from the size they have.
+    #[cfg_attr(not(test), expect(dead_code, reason = "E4.2 T7 claims set it"))]
+    pub(crate) fn set_size(&self, size: TermSize) {
+        {
+            let mut program = locked(&self.shared.program);
+            if program.wanted == size {
+                return;
+            }
+            program.wanted = size;
+        }
+        self.shared.screen().resize_due = true;
+        self.shared.screen_changed.notify_all();
+        self.shared.apply_size();
+    }
+}
+
+impl TerminalSink for Terminal {
+    fn connect(&self, input: Box<dyn TermInput>, resize: Box<dyn TermResize>) {
+        {
+            let mut typed = self.shared.typed();
+            if typed.ended {
+                drop(typed);
+                work::discard((input, resize));
+                return;
+            }
+            typed.input = Some(input);
+            self.shared.typed_changed.notify_all();
+        }
+        let spare = {
+            let mut program = locked(&self.shared.program);
+            if program.ended {
+                Some(resize)
+            } else {
+                program.port = Some(resize);
+                None
+            }
+        };
+        work::discard(spare);
+        self.shared.apply_size();
+    }
+
+    fn feed(&self, bytes: &[u8]) {
+        work::queue_output(&self.shared, bytes);
+    }
+
+    fn end(&self) {
+        self.shared.end();
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -6,3 +6,4 @@ pub(crate) mod identity;
 pub(crate) mod runtime;
 pub(crate) mod start;
 pub(crate) mod status;
+pub(crate) mod terminal;

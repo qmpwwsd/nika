@@ -1,0 +1,206 @@
+//! What a terminal and its two threads share: the output side, the input side and the program's
+//! size, each under its own lock.
+
+use std::collections::VecDeque;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use super::{Waits, work};
+use crate::features::sessions::domain::terminal::{
+    ScreenFacts, ScreenModel, TermInput, TermResize, TermSize,
+};
+
+/// Where the screen model is.
+pub(super) enum Model {
+    Home(Box<dyn ScreenModel>),
+    /// In a call that began then.
+    Out(Instant),
+    /// Unavailable for good.
+    Gone,
+}
+
+/// The output side.
+pub(super) struct Screen {
+    pub(super) model: Model,
+    /// Read and not yet parsed.
+    pub(super) queue: VecDeque<u8>,
+    /// The terminal has ended.
+    pub(super) ended: bool,
+    /// The model has not been told the current size.
+    pub(super) resize_due: bool,
+    /// Readings that have waited long enough and want the model next.
+    pub(super) readers: u32,
+    /// When the last byte came.
+    pub(super) fed_at: Instant,
+    /// Whether the model was in a frame after its last bytes.
+    pub(super) in_frame: bool,
+    /// The last facts read.
+    pub(super) facts: ScreenFacts,
+    /// Since when bytes were parsed that `facts` do not show; `None` while they show all.
+    pub(super) stale_since: Option<Instant>,
+}
+
+impl Screen {
+    /// Ends the screen for good when the model has been out for `hang`, and says whether it is
+    /// unavailable.
+    pub(super) fn look(&mut self, hang: Duration) -> bool {
+        if matches!(self.model, Model::Out(since) if since.elapsed() >= hang) {
+            self.lose();
+        }
+        matches!(self.model, Model::Gone)
+    }
+
+    /// Makes the screen unavailable. The caller wakes the waiters.
+    pub(super) fn lose(&mut self) {
+        self.model = Model::Gone;
+        self.queue = VecDeque::new();
+    }
+}
+
+/// The input side.
+pub(super) struct Typed {
+    /// Typed and not yet written.
+    pub(super) queue: VecDeque<u8>,
+    /// The program's input, until the writer thread takes it.
+    pub(super) input: Option<Box<dyn TermInput>>,
+    pub(super) ended: bool,
+}
+
+/// The size the terminal shall have, and the port that gives it to the program.
+pub(super) struct Program {
+    pub(super) wanted: TermSize,
+    /// What the port was given last.
+    applied: Option<TermSize>,
+    /// `None` before `connect` and while one thread is in a call of it.
+    pub(super) port: Option<Box<dyn TermResize>>,
+    pub(super) ended: bool,
+}
+
+/// What the terminal and its two threads share. The threads hold no
+/// [`Terminal`](super::Terminal), so the last handle ends them.
+pub(super) struct Shared {
+    pub(super) waits: Waits,
+    screen: Mutex<Screen>,
+    pub(super) screen_changed: Condvar,
+    typed: Mutex<Typed>,
+    pub(super) typed_changed: Condvar,
+    pub(super) program: Mutex<Program>,
+}
+
+impl Drop for Shared {
+    /// What is still here is foreign code: the model, and an input no writer took.
+    fn drop(&mut self) {
+        let screen = self
+            .screen
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        work::discard(std::mem::replace(&mut screen.model, Model::Gone));
+        let typed = self.typed.get_mut().unwrap_or_else(PoisonError::into_inner);
+        work::discard(typed.input.take());
+    }
+}
+
+/// The lock of `mutex`. No call holds one while it runs foreign code, so a poisoned one is whole.
+pub(super) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shared {
+    pub(super) fn new(model: Box<dyn ScreenModel>, waits: Waits) -> Self {
+        let now = Instant::now();
+        let screen = Screen {
+            model: Model::Home(model),
+            queue: VecDeque::new(),
+            ended: false,
+            resize_due: true,
+            readers: 0,
+            fed_at: now,
+            in_frame: false,
+            facts: ScreenFacts::default(),
+            stale_since: None,
+        };
+        Self {
+            waits,
+            screen: Mutex::new(screen),
+            screen_changed: Condvar::new(),
+            typed: Mutex::new(Typed {
+                queue: VecDeque::new(),
+                input: None,
+                ended: false,
+            }),
+            typed_changed: Condvar::new(),
+            program: Mutex::new(Program {
+                wanted: TermSize::DEFAULT,
+                applied: None,
+                port: None,
+                ended: false,
+            }),
+        }
+    }
+
+    pub(super) fn screen(&self) -> MutexGuard<'_, Screen> {
+        locked(&self.screen)
+    }
+
+    pub(super) fn typed(&self) -> MutexGuard<'_, Typed> {
+        locked(&self.typed)
+    }
+
+    /// Whether the screen is unavailable, which a hanging model becomes here.
+    pub(super) fn look(&self, screen: &mut Screen) -> bool {
+        let gone = screen.look(self.waits.hang);
+        if gone {
+            self.screen_changed.notify_all();
+        }
+        gone
+    }
+
+    /// Waits on the screen until it changes, for `limit` at most.
+    pub(super) fn screen_wait<'a>(
+        &self,
+        screen: MutexGuard<'a, Screen>,
+        limit: Duration,
+    ) -> MutexGuard<'a, Screen> {
+        let waited = self.screen_changed.wait_timeout(screen, limit);
+        waited.unwrap_or_else(PoisonError::into_inner).0
+    }
+
+    /// Marks the terminal ended and wakes everyone. It never waits for a thread or a call.
+    pub(super) fn end(&self) {
+        self.screen().ended = true;
+        self.screen_changed.notify_all();
+        self.typed().ended = true;
+        self.typed_changed.notify_all();
+        let port = {
+            let mut program = locked(&self.program);
+            program.ended = true;
+            program.port.take()
+        };
+        work::discard(port);
+    }
+
+    /// Gives the program the wanted size, unless another thread is doing that: that one goes on
+    /// until the program has the newest size.
+    pub(super) fn apply_size(&self) {
+        let mut program = locked(&self.program);
+        let Some(mut port) = program.port.take() else {
+            return;
+        };
+        while !program.ended && program.applied != Some(program.wanted) {
+            let size = program.wanted;
+            program.applied = Some(size);
+            drop(program);
+            // A program that is gone needs no size.
+            work::guarded(|| {
+                let _ = port.resize(size);
+            });
+            program = locked(&self.program);
+        }
+        if program.ended {
+            drop(program);
+            work::discard(port);
+        } else {
+            program.port = Some(port);
+        }
+    }
+}

@@ -27,6 +27,7 @@ use crate::shared::limiter::{CallerKey, RateLimiter};
 use crate::shared::pipeline::{RequestCtx, Stage, StageResult, refusal};
 
 mod start;
+mod terminal;
 
 pub(crate) use start::{StartLog, StartPorts};
 
@@ -40,6 +41,8 @@ pub(crate) use start::{StartLog, StartPorts};
 /// revoked it.
 pub(crate) struct Sessions {
     slots: Mutex<Vec<Slot>>,
+    /// The agents' terminals, under a lock of their own.
+    terminals: terminal::Terminals,
 }
 
 /// An agent of the table, and whether its tokens were taken back.
@@ -57,9 +60,10 @@ impl Slot {
 
 impl Sessions {
     /// A host that knows no agent.
-    pub(crate) const fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             slots: Mutex::new(Vec::new()),
+            terminals: terminal::Terminals::default(),
         }
     }
 

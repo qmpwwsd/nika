@@ -1,0 +1,304 @@
+//! The program's side of a terminal: typed input, its size, the end and the two threads.
+
+use std::io;
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Mutex, OnceLock, Weak};
+
+use super::*;
+use crate::features::sessions::domain::terminal::fake::ScreenRecord;
+
+fn ports() -> Arc<Mutex<PortRecord>> {
+    Arc::default()
+}
+
+fn connect(terminal: &Arc<Terminal>, input: FakeInput, resize: FakeResize) {
+    let terminal = Arc::clone(terminal);
+    in_time(move || terminal.connect(Box::new(input), Box::new(resize)));
+}
+
+fn connect_fakes(terminal: &Arc<Terminal>, record: &Arc<Mutex<PortRecord>>) {
+    connect(terminal, FakeInput::new(record), FakeResize::new(record));
+}
+
+fn end(terminal: &Arc<Terminal>) {
+    let terminal = Arc::clone(terminal);
+    in_time(move || terminal.end());
+}
+
+/// Waits until the screen, both ports and both threads are gone, after the last handle was.
+fn all_gone(screen: &Mutex<ScreenRecord>, ports: &Mutex<PortRecord>, shared: &Weak<Shared>) {
+    until("the screen is dropped", || read(screen).dropped);
+    until("the input is dropped", || read(ports).input_dropped);
+    until("the resize port is dropped", || read(ports).resize_dropped);
+    until("both threads end", || shared.strong_count() == 0);
+}
+
+#[test]
+fn neg_typing_after_the_end_fails() {
+    let terminal = start(FakeScreen::default(), Waits::default());
+    let record = ports();
+    connect_fakes(&terminal, &record);
+
+    end(&terminal);
+
+    assert_eq!(terminal.type_raw(b"x"), Err(TermIoError::Closed));
+    until("the input is dropped", || read(&record).input_dropped);
+}
+
+#[test]
+fn pos_typed_bytes_reach_the_program_in_order_even_from_before_it_started() {
+    let terminal = start(FakeScreen::default(), Waits::default());
+    let record = ports();
+    terminal.type_raw(b"first ").unwrap();
+
+    connect_fakes(&terminal, &record);
+    terminal.type_raw(b"second").unwrap();
+
+    until("both are written", || {
+        read(&record).written == b"first second"
+    });
+    end(&terminal);
+}
+
+#[test]
+fn neg_a_blocked_write_does_not_hold_up_the_reader() {
+    let screen = FakeScreen::default();
+    let seen = screen.record();
+    let terminal = start(screen, Waits::default());
+    let record = ports();
+    let (release, gate) = mpsc::channel::<()>();
+    let input = FakeInput::new(&record).on_write(move |_| {
+        let _ = gate.recv();
+    });
+    connect(&terminal, input, FakeResize::new(&record));
+
+    assert_eq!(terminal.type_raw(b"x"), Ok(()));
+    until("the write is in progress", || read(&record).written == b"x");
+    feed(&terminal, b"after".to_vec());
+
+    until("the model has it", || read(&seen).fed == b"after");
+    assert!(fresh(&terminal).is_ok());
+    let asked = Instant::now();
+    terminal.end();
+    assert!(asked.elapsed() < Duration::from_millis(100));
+    drop(release);
+    until("the input is dropped", || read(&record).input_dropped);
+}
+
+#[test]
+fn neg_input_that_nobody_reads_is_refused() {
+    let terminal = start(FakeScreen::default(), short_hang());
+    let record = ports();
+    let (release, gate) = mpsc::channel::<()>();
+    let input = FakeInput::new(&record).on_write(move |_| {
+        let _ = gate.recv();
+    });
+    connect(&terminal, input, FakeResize::new(&record));
+
+    let asker = Arc::clone(&terminal);
+    let refused = in_time(move || {
+        let block = vec![b'x'; 65_536];
+        (0..16).find_map(|_| asker.type_raw(&block).err())
+    });
+
+    assert_eq!(refused, Some(TermIoError::Full));
+    assert!(terminal.shared.typed().queue.len() <= INPUT_QUEUE_MAX);
+    let too_long = vec![b'x'; INPUT_QUEUE_MAX + 1];
+    assert_eq!(terminal.type_raw(&too_long), Err(TermIoError::Full));
+    end(&terminal);
+    drop(release);
+}
+
+#[test]
+fn pos_both_threads_end_with_the_terminal() {
+    let screen = FakeScreen::default();
+    let seen = screen.record();
+    let terminal = start(screen, Waits::default());
+    let record = ports();
+    connect_fakes(&terminal, &record);
+    terminal.feed(b"last words?");
+    let shared = Arc::downgrade(&terminal.shared);
+
+    end(&terminal);
+
+    until("the input is dropped", || read(&record).input_dropped);
+    until("both threads end", || shared.strong_count() == 1);
+    assert_eq!(read(&seen).fed, b"last words?");
+    assert_eq!(terminal.last_facts(), Some(ScreenFacts { needs_you: true }));
+    drop(terminal);
+    all_gone(&seen, &record, &shared);
+}
+
+#[test]
+fn pos_a_terminal_dropped_without_an_end_ends_its_threads() {
+    let screen = FakeScreen::default();
+    let seen = screen.record();
+    let terminal = start(screen, Waits::default());
+    let record = ports();
+    connect_fakes(&terminal, &record);
+    let shared = Arc::downgrade(&terminal.shared);
+
+    drop(terminal);
+
+    all_gone(&seen, &record, &shared);
+}
+
+#[test]
+fn neg_an_end_before_the_program_started_drops_what_comes_later() {
+    let screen = FakeScreen::default();
+    let seen = screen.record();
+    let terminal = start(screen, Waits::default());
+    let record = ports();
+    end(&terminal);
+    end(&terminal);
+
+    connect_fakes(&terminal, &record);
+    feed(&terminal, b"late".to_vec());
+
+    assert!(read(&record).input_dropped);
+    assert!(read(&record).resize_dropped);
+    assert_eq!(read(&record).sizes, []);
+    assert_eq!(read(&seen).fed, b"");
+    let shared = Arc::downgrade(&terminal.shared);
+    drop(terminal);
+    all_gone(&seen, &record, &shared);
+}
+
+#[test]
+fn neg_an_end_from_the_parser_thread_neither_hangs_nor_panics() {
+    let itself: Arc<OnceLock<Weak<Terminal>>> = Arc::default();
+    let inside = Arc::clone(&itself);
+    let screen = FakeScreen::default().on_feed(move |_| {
+        if let Some(terminal) = inside.get().and_then(Weak::upgrade) {
+            terminal.end();
+        }
+    });
+    let seen = screen.record();
+    let terminal = start(screen, Waits::default());
+    itself.set(Arc::downgrade(&terminal)).unwrap();
+    let record = ports();
+    connect_fakes(&terminal, &record);
+    let shared = Arc::downgrade(&terminal.shared);
+
+    terminal.feed(b"x");
+
+    until("both threads end", || shared.strong_count() == 1);
+    assert!(terminal.last_facts().is_some());
+    drop(terminal);
+    all_gone(&seen, &record, &shared);
+}
+
+#[test]
+fn neg_an_end_from_the_writer_thread_neither_hangs_nor_panics() {
+    let screen = FakeScreen::default();
+    let seen = screen.record();
+    let terminal = start(screen, Waits::default());
+    let record = ports();
+    let itself = Arc::downgrade(&terminal);
+    let input = FakeInput::new(&record).on_write(move |_| {
+        if let Some(terminal) = itself.upgrade() {
+            terminal.end();
+        }
+    });
+    connect(&terminal, input, FakeResize::new(&record));
+    let shared = Arc::downgrade(&terminal.shared);
+
+    terminal.type_raw(b"x").unwrap();
+
+    until("both threads end", || shared.strong_count() == 1);
+    assert_eq!(terminal.type_raw(b"x"), Err(TermIoError::Closed));
+    drop(terminal);
+    all_gone(&seen, &record, &shared);
+}
+
+#[test]
+fn neg_a_second_thread_that_cannot_start_ends_the_first() {
+    let screen = FakeScreen::default();
+    let seen = screen.record();
+    let count = AtomicUsize::new(0);
+    let starter = |name: String, body: Box<dyn FnOnce() + Send>| {
+        if count.fetch_add(1, Ordering::SeqCst) == 0 {
+            std_thread(name, body)
+        } else {
+            Err(io::Error::from(io::ErrorKind::OutOfMemory))
+        }
+    };
+
+    let outcome = Terminal::start_with(&id(0x11), Box::new(screen), Waits::default(), &starter);
+
+    assert!(outcome.is_err());
+    until("the first thread ends", || read(&seen).dropped);
+}
+
+#[test]
+fn pos_the_program_gets_the_current_size_when_it_connects() {
+    let screen = FakeScreen::default();
+    let seen = screen.record();
+    let terminal = start(screen, Waits::default());
+    let claimed = TermSize::new(80, 24).unwrap();
+    terminal.set_size(claimed);
+    let record = ports();
+
+    connect_fakes(&terminal, &record);
+
+    assert_eq!(read(&record).sizes, [claimed]);
+    until("the model has it", || {
+        read(&seen).sizes.last() == Some(&claimed)
+    });
+    terminal.set_size(claimed);
+    assert_eq!(read(&record).sizes, [claimed]);
+    end(&terminal);
+}
+
+#[test]
+fn pos_a_resize_during_a_resize_ends_at_the_newest_size() {
+    let screen = FakeScreen::default();
+    let seen = screen.record();
+    let terminal = start(screen, Waits::default());
+    let record = ports();
+    let (release, gate) = mpsc::channel::<()>();
+    let resize = FakeResize::new(&record).on_resize(move || {
+        let _ = gate.recv();
+    });
+    let connector = {
+        let terminal = Arc::clone(&terminal);
+        let input = FakeInput::new(&record);
+        thread::spawn(move || terminal.connect(Box::new(input), Box::new(resize)))
+    };
+    until("the first resize is in progress", || {
+        read(&record).sizes == [TermSize::DEFAULT]
+    });
+    let newest = TermSize::new(100, 30).unwrap();
+
+    // Neither waits for the resize that stays in the call.
+    for size in [TermSize::new(90, 20).unwrap(), newest] {
+        let terminal = Arc::clone(&terminal);
+        in_time(move || terminal.set_size(size));
+    }
+    until("the model has the newest size", || {
+        read(&seen).sizes.last() == Some(&newest)
+    });
+    drop(release);
+    connector.join().unwrap();
+
+    assert_eq!(read(&record).sizes, [TermSize::DEFAULT, newest]);
+    end(&terminal);
+}
+
+#[test]
+fn pos_the_table_gives_a_terminal_until_it_is_dropped() {
+    let sessions = Sessions::new();
+    let screen = FakeScreen::default();
+    let seen = screen.record();
+    let terminal = start(screen, Waits::default());
+    let shared = Arc::downgrade(&terminal.shared);
+    sessions.add_terminal(id(0x11), terminal);
+
+    assert!(sessions.terminal(&id(0x11)).is_some());
+    assert!(sessions.terminal(&id(0x22)).is_none());
+    sessions.drop_terminal(&id(0x11));
+
+    assert!(sessions.terminal(&id(0x11)).is_none());
+    until("the screen is dropped", || read(&seen).dropped);
+    until("both threads end", || shared.strong_count() == 0);
+}
