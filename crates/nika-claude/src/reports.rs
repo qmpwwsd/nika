@@ -15,7 +15,7 @@ use nika_kernel::text::clean;
 use nika_platform::safe_read::{is_real_dir, open_regular};
 use nika_platform::user::Owner;
 
-use crate::subagents::{first_names, mtime_ms};
+use crate::subagents::{LIST_MAX, first_names, mtime_ms};
 
 /// The bytes read of a `.session` file.
 const SESSION_BYTES: usize = 256;
@@ -29,6 +29,9 @@ const STATUS_MAX: usize = 300;
 const NAME_MAX: usize = 128;
 /// The most digits of an exit code.
 const RC_DIGITS: usize = 5;
+/// The most project folders, and over all projects the most session folders, looked at below the
+/// temp root.
+const WALK_MAX: usize = 4096;
 
 /// What the files of one spawned agent say.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,39 +62,40 @@ impl ReportIndex {
 /// the way, then those of `own`, nika's own, that are folders and no links.
 #[must_use]
 pub fn report_dirs(temp_root: Option<&Path>, own: &[PathBuf]) -> Vec<PathBuf> {
-    let mut dirs = temp_root.map_or_else(Vec::new, scratchpad_dirs);
+    let mut dirs = temp_root.map_or_else(Vec::new, |root| scratchpad_dirs(root, WALK_MAX));
     dirs.extend(own.iter().filter(|dir| is_real_dir(dir)).cloned());
     dirs
 }
 
-/// `<root>/<project>/<session>/scratchpad/reports`, each part a real folder.
-fn scratchpad_dirs(root: &Path) -> Vec<PathBuf> {
-    real_folders(root)
-        .iter()
-        .flat_map(|project| real_folders(project))
-        .filter_map(|session| {
+/// `<root>/<project>/<session>/scratchpad/reports`, each part a real folder. Of the project
+/// folders, and of the session folders of all projects together, the first `limit` by name.
+fn scratchpad_dirs(root: &Path, limit: usize) -> Vec<PathBuf> {
+    let mut sessions_left = limit;
+    let mut dirs = Vec::new();
+    for project in real_folders(root, limit) {
+        if sessions_left == 0 {
+            break;
+        }
+        let sessions = real_folders(&project, sessions_left);
+        sessions_left -= sessions.len();
+        dirs.extend(sessions.into_iter().filter_map(|session| {
             let scratchpad = session.join("scratchpad");
             let reports = scratchpad.join("reports");
             (is_real_dir(&scratchpad) && is_real_dir(&reports)).then_some(reports)
-        })
-        .collect()
+        }));
+    }
+    dirs
 }
 
-/// The folders in `folder`, by name; none when `folder` is no real folder itself.
-fn real_folders(folder: &Path) -> Vec<PathBuf> {
+/// The first `limit` folders in `folder`, by name; none when `folder` is no real folder itself.
+fn real_folders(folder: &Path, limit: usize) -> Vec<PathBuf> {
     if !is_real_dir(folder) {
         return Vec::new();
     }
-    let Ok(listing) = fs::read_dir(folder) else {
-        return Vec::new();
-    };
-    let mut folders: Vec<PathBuf> = listing
-        .filter_map(Result::ok)
-        .map(|item| item.path())
-        .filter(|path| is_real_dir(path))
-        .collect();
-    folders.sort();
-    folders
+    first_names(folder, limit, |name| is_real_dir(&folder.join(name)))
+        .iter()
+        .map(|name| folder.join(name))
+        .collect()
 }
 
 /// The reports of `dirs`, only from files `owner` owns. Of two reports of one session the one
@@ -101,7 +105,7 @@ fn real_folders(folder: &Path) -> Vec<PathBuf> {
 pub fn index_reports(dirs: &[PathBuf], owner: &Owner) -> ReportIndex {
     let mut newest: BTreeMap<SessionId, (u64, Report)> = BTreeMap::new();
     for dir in dirs.iter().filter(|dir| is_real_dir(dir)) {
-        for file in first_names(dir, |file| name_of(file).is_some()) {
+        for file in first_names(dir, LIST_MAX, |file| name_of(file).is_some()) {
             let found = name_of(&file).and_then(|name| report_at(dir, name, owner));
             let Some((session, mtime, report)) = found else {
                 continue;
@@ -179,7 +183,7 @@ mod tests {
     use nika_platform::testing::TempDir;
     use nika_platform::user::{Owner, current_owner};
 
-    use super::{Report, ReportIndex, index_reports, report_dirs};
+    use super::{Report, ReportIndex, WALK_MAX, index_reports, report_dirs, scratchpad_dirs};
     use crate::subagents::LIST_MAX;
     use crate::testing::{S1, S2, S3};
 
@@ -403,6 +407,20 @@ mod tests {
         let own = tmp.path().join("own/reports");
         fs::create_dir_all(&scratch).unwrap();
         fs::create_dir_all(&own).unwrap();
+        // A link in place of `scratchpad` or of `reports`.
+        #[cfg(unix)]
+        for part in ["a/b/scratchpad", "a/b/scratchpad/reports"] {
+            let (path, moved) = (root.join(part), tmp.path().join("moved"));
+            fs::rename(&path, &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, &path).unwrap();
+            assert_eq!(
+                report_dirs(Some(&root), &[]),
+                Vec::<PathBuf>::new(),
+                "{part}"
+            );
+            fs::remove_file(&path).unwrap();
+            fs::rename(&moved, &path).unwrap();
+        }
         fs::create_dir_all(root.join("a/empty/scratchpad")).unwrap();
         write(&root.join("a/c/scratchpad"), "reports", "a file");
         let asked = [own.clone(), tmp.path().join("missing")];
@@ -441,6 +459,37 @@ mod tests {
             symlink(&own, tmp.path().join("own-link")).unwrap();
             assert_eq!(report_dirs(None, &[tmp.path().join("own-link")]), none);
         }
+    }
+
+    #[test]
+    fn neg_only_the_first_session_folders_by_name_are_looked_at() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let reports = |session: &str| root.join(session).join("scratchpad/reports");
+        for session in ["b/s2", "b/s1", "a/s2"] {
+            fs::create_dir_all(reports(session)).unwrap();
+        }
+        // A folder without reports counts, a file does not.
+        fs::create_dir_all(root.join("a/s1")).unwrap();
+        write(&root.join("a"), "s0", "");
+
+        assert_eq!(WALK_MAX, 4096);
+        assert_eq!(scratchpad_dirs(root, 3), [reports("a/s2"), reports("b/s1")]);
+    }
+
+    #[test]
+    fn neg_only_the_first_project_folders_by_name_are_looked_at() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let reports = root.join("c/s/scratchpad/reports");
+        fs::create_dir_all(&reports).unwrap();
+        fs::create_dir_all(root.join("b")).unwrap();
+        fs::create_dir_all(root.join("a")).unwrap();
+        // A file is no project folder.
+        write(root, "0", "");
+
+        assert_eq!(scratchpad_dirs(root, 2), Vec::<PathBuf>::new());
+        assert_eq!(scratchpad_dirs(root, 3), [reports]);
     }
 
     #[test]

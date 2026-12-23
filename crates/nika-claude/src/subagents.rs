@@ -71,10 +71,12 @@ pub fn read_subagents(file: &TranscriptFile, owner: &Owner) -> Vec<Subagent> {
     let Some(folder) = folder(file) else {
         return Vec::new();
     };
-    let mut found: Vec<Subagent> = first_names(&folder, |name| id_of(name, ".meta.json").is_some())
-        .iter()
-        .filter_map(|name| read_meta(&folder, id_of(name, ".meta.json")?, owner))
-        .collect();
+    let mut found: Vec<Subagent> = first_names(&folder, LIST_MAX, |name| {
+        id_of(name, ".meta.json").is_some()
+    })
+    .iter()
+    .filter_map(|name| read_meta(&folder, id_of(name, ".meta.json")?, owner))
+    .collect();
     found.sort_by(|a, b| a.id.cmp(&b.id));
     found
 }
@@ -86,19 +88,20 @@ pub fn transcripts(file: &TranscriptFile) -> Vec<SubagentFile> {
     let Some(folder) = folder(file) else {
         return Vec::new();
     };
-    let mut found: Vec<SubagentFile> = first_names(&folder, |name| id_of(name, ".jsonl").is_some())
-        .iter()
-        .filter_map(|name| {
-            let path = folder.join(name);
-            let meta = regular(&path)?;
-            Some(SubagentFile {
-                id: id_of(name, ".jsonl")?,
-                mtime_ms: mtime_ms(&meta),
-                size: meta.len(),
-                path,
+    let mut found: Vec<SubagentFile> =
+        first_names(&folder, LIST_MAX, |name| id_of(name, ".jsonl").is_some())
+            .iter()
+            .filter_map(|name| {
+                let path = folder.join(name);
+                let meta = regular(&path)?;
+                Some(SubagentFile {
+                    id: id_of(name, ".jsonl")?,
+                    mtime_ms: mtime_ms(&meta),
+                    size: meta.len(),
+                    path,
+                })
             })
-        })
-        .collect();
+            .collect();
     found.sort_by(|a, b| a.id.cmp(&b.id));
     found
 }
@@ -143,9 +146,13 @@ fn folder(file: &TranscriptFile) -> Option<PathBuf> {
     (is_real_dir(&session) && is_real_dir(&subagents)).then_some(subagents)
 }
 
-/// The first [`LIST_MAX`] names in `folder`, by name, that `wanted` takes. No more than that is
-/// held at once, however large the folder is.
-pub(crate) fn first_names(folder: &Path, wanted: impl Fn(&str) -> bool) -> Vec<String> {
+/// The first `limit` names in `folder`, by name, that `wanted` takes. No more than that is kept,
+/// however large the folder is.
+pub(crate) fn first_names(
+    folder: &Path,
+    limit: usize,
+    wanted: impl Fn(&str) -> bool,
+) -> Vec<String> {
     let Ok(listing) = fs::read_dir(folder) else {
         return Vec::new();
     };
@@ -156,7 +163,7 @@ pub(crate) fn first_names(folder: &Path, wanted: impl Fn(&str) -> bool) -> Vec<S
         };
         if wanted(&name) {
             names.insert(name);
-            if names.len() > LIST_MAX {
+            if names.len() > limit {
                 names.pop_last();
             }
         }
