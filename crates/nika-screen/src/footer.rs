@@ -13,17 +13,12 @@ use nika_kernel::text::clean;
 use crate::text::{js_space, one_line, trimmed};
 
 pub(crate) use dialog_ends::ModelDialog;
-#[cfg(test)]
-pub(crate) use dialog_ends::ends_dialog;
-#[cfg_attr(
-    not(test),
-    expect(unused_imports, reason = "Task 8 of E4.1 reads dialogs with this")
-)]
-pub(crate) use dialog_ends::is_dialog_end;
 pub(crate) use dialog_ends::{
     AskFooter, ask_footer, ask_footer_rows, is_plan_footer, is_rule_row, model_dialog_at,
     nudge_footer_at,
 };
+#[cfg(test)]
+pub(crate) use dialog_ends::{ends_dialog, is_dialog_end};
 pub(crate) use tasks::task_block_above;
 
 /// A permission prompt sits within this many of the last non-blank rows.
