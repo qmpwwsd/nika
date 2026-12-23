@@ -1,6 +1,6 @@
 //! The Windows side of the project writes. A folder is judged on its own handle (a reparse point
-//! is refused, the owner is read from it); a file takes the ACL of its folder; what was written
-//! is judged by the path of its handle.
+//! is refused, the owner is read from it); a new file takes the ACL of its folder and a replaced
+//! one keeps its DACL; what was written is judged by the path of its handle.
 //!
 //! This module compiles on every CI run but its tests run only on Windows.
 
@@ -9,8 +9,16 @@ use std::io;
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
+use std::ptr;
+use std::slice;
 
-use ::windows::Win32::Foundation::HANDLE;
+use ::windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+use ::windows::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo};
+use ::windows::Win32::Security::{
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+    UNPROTECTED_DACL_SECURITY_INFORMATION,
+};
 use ::windows::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_NAME_NORMALIZED,
     FILE_READ_ATTRIBUTES, FILE_TYPE_DISK, FileDispositionInfo, GetFileType,
@@ -108,12 +116,128 @@ pub(super) fn existing_mode(_path: &Path) -> Result<Option<u32>, FsError> {
     Ok(None)
 }
 
-/// A file takes the ACL of its folder.
+/// What a replaced file keeps: its DACL. The owner and the integrity label are not read.
+pub(crate) struct Access {
+    /// The ACL's bytes as 4-byte words (an ACL is aligned to 4). `None` is a file with no DACL
+    /// at all, which everyone may do anything with.
+    dacl: Option<Vec<u32>>,
+    /// The DACL takes no entries from the folder.
+    protected: bool,
+}
+
+/// The DACL of the file at `target`, `None` when there is no file. A DACL that cannot be read is
+/// an error, never a missing one.
+pub(super) fn existing_access(target: &Path) -> Result<Option<Access>, FsError> {
+    let file = match private_fs::open_handle(target, (FILE_READ_ATTRIBUTES | READ_CONTROL).0) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    // A link put there since the check has a list of its own, which says nothing of a file.
+    if private_fs::is_link(&private_fs::handle_info(&file)?) {
+        return Err(FsError::Link);
+    }
+    Ok(Some(access_of(&file)?))
+}
+
+/// The DACL of the open `file`, which was opened with `READ_CONTROL`.
 #[allow(
-    clippy::unnecessary_wraps,
-    reason = "same signature as the Unix side, which sets the mode"
+    unsafe_code,
+    reason = "GetSecurityInfo allocates a descriptor that is read and freed here"
 )]
-pub(super) fn set_mode(_file: &File, _mode: u32) -> io::Result<()> {
+fn access_of(file: &File) -> io::Result<Access> {
+    let mut acl: *mut ACL = ptr::null_mut();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: the handle is borrowed from `file`, which stays open for the call and was opened
+    // with READ_CONTROL, and both out pointers are live.
+    unsafe {
+        GetSecurityInfo(
+            HANDLE(file.as_raw_handle()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&raw mut acl),
+            None,
+            Some(&raw mut descriptor),
+        )
+    }
+    .ok()?;
+    let access = copy_access(acl, descriptor);
+    // SAFETY: the descriptor was allocated by the call above, the ACL points into it and has been
+    // copied out, and the descriptor is freed only here. A failed free leaks one small block, so
+    // the result is dropped.
+    let _ = unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
+    access
+}
+
+/// Copies what [`Access`] keeps out of `descriptor`, whose DACL is `acl`; both come from one
+/// successful `GetSecurityInfo` and are not freed yet.
+#[allow(
+    unsafe_code,
+    reason = "the descriptor and its ACL are read through raw pointers"
+)]
+fn copy_access(acl: *const ACL, descriptor: PSECURITY_DESCRIPTOR) -> io::Result<Access> {
+    let mut control = 0_u16;
+    let mut revision = 0_u32;
+    // SAFETY: `descriptor` is live, as said above, and both out pointers are live.
+    unsafe { GetSecurityDescriptorControl(descriptor, &raw mut control, &raw mut revision) }?;
+    let protected = control & SE_DACL_PROTECTED.0 != 0;
+    if acl.is_null() {
+        return Ok(Access {
+            dacl: None,
+            protected,
+        });
+    }
+    // SAFETY: `acl` is not null and points into the live descriptor; an ACL starts with its
+    // header.
+    let size = usize::from(unsafe { (*acl).AclSize });
+    if !size.is_multiple_of(size_of::<u32>()) {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    }
+    // SAFETY: an ACL is `AclSize` bytes long, all inside the live descriptor.
+    let bytes = unsafe { slice::from_raw_parts(acl.cast::<u8>(), size) };
+    let words = bytes.as_chunks().0.iter();
+    Ok(Access {
+        dacl: Some(words.map(|word| u32::from_ne_bytes(*word)).collect()),
+        protected,
+    })
+}
+
+/// Gives the open `file`, which was opened with `WRITE_DAC`, the old file's DACL. With no old
+/// file, or an old one without a DACL, the file keeps the ACL it has from its folder. A DACL that
+/// was not protected takes the folder's inheritable entries again.
+#[allow(
+    unsafe_code,
+    reason = "SetSecurityInfo reads an ACL from a buffer the caller owns"
+)]
+pub(super) fn set_access(file: &File, access: Option<&Access>, _mode: u32) -> io::Result<()> {
+    let Some(Access {
+        dacl: Some(dacl),
+        protected,
+    }) = access
+    else {
+        return Ok(());
+    };
+    let inheritance = if *protected {
+        PROTECTED_DACL_SECURITY_INFORMATION
+    } else {
+        UNPROTECTED_DACL_SECURITY_INFORMATION
+    };
+    // SAFETY: the handle is borrowed from `file`, which stays open for the call and was opened
+    // with WRITE_DAC; `dacl` holds a whole ACL, aligned to 4, and outlives the call.
+    unsafe {
+        SetSecurityInfo(
+            HANDLE(file.as_raw_handle()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | inheritance,
+            None,
+            None,
+            Some(dacl.as_ptr().cast::<ACL>()),
+            None,
+        )
+    }
+    .ok()?;
     Ok(())
 }
 

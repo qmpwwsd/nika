@@ -1,6 +1,7 @@
 //! The Unix side of the project writes: modes and owners from `lstat`, new folders and the temp
 //! file's mode set through open handles, and the rename flushed through the folder.
 
+use std::convert::Infallible;
 use std::fs::{self, DirBuilder, DirEntry, File, OpenOptions, Permissions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -97,8 +98,20 @@ pub(super) fn existing_mode(path: &Path) -> Result<Option<u32>, FsError> {
     }
 }
 
+/// What a replaced file keeps besides its mode: nothing on Unix, so none is ever made.
+pub(crate) struct Access(Infallible);
+
+/// The mode is all of a file's permissions here.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the Windows side, which reads the DACL"
+)]
+pub(super) fn existing_access(_target: &Path) -> Result<Option<Access>, FsError> {
+    Ok(None)
+}
+
 /// Gives the open `file` the mode `mode`.
-pub(super) fn set_mode(file: &File, mode: u32) -> io::Result<()> {
+pub(super) fn set_access(file: &File, _access: Option<&Access>, mode: u32) -> io::Result<()> {
     file.set_permissions(Permissions::from_mode(mode))
 }
 

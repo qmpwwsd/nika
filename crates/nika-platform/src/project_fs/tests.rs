@@ -12,6 +12,9 @@ use crate::private_fs::FsError;
 use crate::private_fs::tests::{link_to_dir, link_to_file, me, not_me};
 use crate::testing::TempDir;
 
+#[cfg(windows)]
+mod windows;
+
 /// A new project folder, and its real path: macOS temp folders sit behind a link.
 fn project() -> (TempDir, PathBuf, ProjectRoot) {
     let tmp = TempDir::new().unwrap();

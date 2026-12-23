@@ -36,10 +36,15 @@ pub(crate) use self::sys::check_folder;
 /// The user's primary group on Unix, `None` on Windows.
 pub(crate) use self::sys::primary_gid;
 
+/// The step of a write that gives the temp file, by its open handle, the old file's permissions.
+type SetAccess = dyn Fn(&fs::File, Option<&sys::Access>, u32) -> io::Result<()>;
+
 /// What a file that is not there yet is made with.
 ///
-/// An existing file keeps its permissions, minus group and other write, on Unix only. On Windows
-/// the replaced file takes the ACL of its folder, and rights set on the old file alone are lost.
+/// An existing file keeps its permissions: on Unix its mode minus group and other write, on
+/// Windows its DACL, rights set on that file alone included. The owner and the integrity label
+/// are not copied. A Windows file with no DACL at all, open to everyone, is replaced by one with
+/// the ACL of its folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NewFile {
     /// Mode 0600 on Unix, the folder's ACL on Windows.
@@ -224,8 +229,9 @@ impl ProjectRoot {
     /// at the target is not the one written or cannot be told apart. Only the file nika wrote is
     /// removed, and only when it can be recognised; anything else at the target stays, and the
     /// written file may then be outside the root. [`FsError::Exists`] or [`FsError::Io`]
-    /// otherwise; `Io` can also come after the new content has landed, when only the flush of the
-    /// folder failed.
+    /// otherwise, also when the old file's permissions cannot be read or given to the new one,
+    /// and then the old file stays; `Io` can also come after the new content has landed, when
+    /// only the flush of the folder failed.
     pub fn write(&self, rel: &str, bytes: &[u8], new: NewFile) -> Result<PathBuf, FsError> {
         self.write_inner(rel, bytes, new, &|| {}, &|| {})
     }
@@ -240,6 +246,20 @@ impl ProjectRoot {
         new: NewFile,
         before_temp: &dyn Fn(),
         before_check: &dyn Fn(),
+    ) -> Result<PathBuf, FsError> {
+        self.write_with(rel, bytes, new, before_temp, before_check, &sys::set_access)
+    }
+
+    /// [`Self::write_inner`] with the step that gives the temp file its permissions, which a
+    /// test makes fail.
+    pub(crate) fn write_with(
+        &self,
+        rel: &str,
+        bytes: &[u8],
+        new: NewFile,
+        before_temp: &dyn Fn(),
+        before_check: &dyn Fn(),
+        set_access: &SetAccess,
     ) -> Result<PathBuf, FsError> {
         let parts = check_rel_path(rel, NameRules::HOST)?;
         // `split` always gives one part, and the check refuses an empty one.
@@ -256,6 +276,8 @@ impl ProjectRoot {
         self.walk(folders, true)?;
         private_fs::check_target(&target, &self.owner)?;
         let mode = new_file_mode(sys::existing_mode(&target)?, new == NewFile::Private);
+        // Read before the temp file is made: what cannot be read refuses the write.
+        let access = sys::existing_access(&target)?;
         before_temp();
         let mut flushed = Ok(());
         // Which file nika wrote, read from the temp file's handle.
@@ -265,7 +287,8 @@ impl ProjectRoot {
             name,
             bytes,
             private_fs::random_suffix,
-            |file| sys::set_mode(file, mode),
+            // Before the bytes are written: they are never in a file with another list.
+            |file| set_access(file, access.as_ref(), mode),
             |temp, identity| {
                 written = identity;
                 private_fs::replace(temp, &target)?;

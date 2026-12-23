@@ -14,7 +14,7 @@ use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::thread;
 
-use ::windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+use ::windows::Win32::Foundation::{GENERIC_WRITE, HANDLE, HLOCAL, LocalFree};
 use ::windows::Win32::Security::Authorization::{
     ConvertStringSidToSidW, GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo,
 };
@@ -258,10 +258,13 @@ pub(super) fn check_target(path: &Path, owner: &Owner) -> Result<(), FsError> {
 }
 
 /// Creates the new file `path`, never following a link and never reusing a name. It takes the
-/// DACL of its folder, which is the user only.
+/// DACL of its folder (of a private folder: the user only). The handle may set another one, as a
+/// project write does to keep the replaced file's.
 pub(super) fn create_temp(path: &Path) -> io::Result<File> {
     OpenOptions::new()
+        // `create_new` asks for `write`; the rights below take the place of the ones it means.
         .write(true)
+        .access_mode(GENERIC_WRITE.0 | WRITE_DAC.0)
         .create_new(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)
