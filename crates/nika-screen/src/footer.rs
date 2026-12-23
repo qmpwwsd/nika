@@ -24,13 +24,6 @@ pub(crate) use dialog_ends::ends_dialog;
 pub(crate) use dialog_ends::{
     ModelDialog, ask_footer_rows, is_dialog_end, is_rule_row, model_dialog_at, nudge_footer_at,
 };
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "the mirror of E4.2 keeps the block above the input box still"
-    )
-)]
 pub(crate) use tasks::task_block_above;
 
 /// A permission prompt sits within this many of the last non-blank rows.

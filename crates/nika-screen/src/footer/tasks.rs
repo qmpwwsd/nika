@@ -214,13 +214,6 @@ pub(super) fn task_end(texts: &[String]) -> Option<usize> {
 
 /// The header row of the task block above the input box whose top rule is `texts[top]`: exactly
 /// one blank row between the block and the rule.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the mirror of E4.2 keeps the block above the input box still"
-    )
-)]
 pub(crate) fn task_block_above(texts: &[String], top: usize) -> Option<usize> {
     if !is_rule(texts, top) || !blank(texts.get(top.checked_sub(1)?)?) {
         return None;
