@@ -355,7 +355,7 @@ fn neg_the_limits_hold() {
 }
 
 #[test]
-fn neg_a_listing_reads_no_more_names_than_its_bound() {
+fn neg_a_listing_gives_no_more_names_than_asked() {
     let w = World::new();
     for n in 0..10 {
         w.user(&format!("commands/c{n}.md"), "");

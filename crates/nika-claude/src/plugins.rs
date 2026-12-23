@@ -5,6 +5,7 @@
 //! before anything asks the OS about it.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use nika_kernel::ids::PluginName;
@@ -18,6 +19,12 @@ use serde_json::{Map, Value};
 
 use crate::dirs::ClaudeDir;
 
+mod info;
+#[cfg(test)]
+mod list_tests;
+
+pub use self::info::{InfoError, ManifestRefusal, info};
+
 /// The most bytes of the list.
 const LIST_BYTES: u64 = 1024 * 1024;
 /// The most plugins listed.
@@ -28,12 +35,21 @@ const RECORDS_MAX: usize = 20;
 const VERSION_MAX: usize = 40;
 
 /// The folder of an installed plugin.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PluginFolder {
     /// The plugin.
     pub id: PluginName,
     /// Its real path, strictly inside `plugins/cache`.
     pub path: PathBuf,
+}
+
+/// The folder is not shown: no path goes into a log or an error.
+impl fmt::Debug for PluginFolder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PluginFolder")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The installed plugins, at most 200, by id without regard to case. `project` is the folder
@@ -210,154 +226,4 @@ fn row(id: PluginName, records: &[Value], here: &mut Here) -> Option<PluginRow> 
         here: scope,
         other,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::path::Path;
-
-    use nika_platform::paths::real_path;
-    use nika_platform::testing::TempDir;
-    use nika_platform::user::current_owner;
-    use serde_json::{Map, Value, json};
-
-    use super::*;
-    use crate::testing::ClaudeFixture;
-
-    fn list(claude: &ClaudeFixture, plugins: &Value) {
-        let text = json!({"version": 2, "plugins": plugins}).to_string();
-        claude.raw("plugins/installed_plugins.json", text.as_bytes());
-    }
-
-    fn rows(claude: &ClaudeFixture, project: Option<&Path>) -> Vec<PluginRow> {
-        installed(&claude.dir(), &current_owner().unwrap(), project)
-    }
-
-    fn row(id: &str, version: Option<&str>) -> PluginRow {
-        PluginRow {
-            id: PluginName::parse(id).unwrap(),
-            version: version.map(str::to_owned),
-            user: false,
-            here: None,
-            other: false,
-        }
-    }
-
-    #[test]
-    fn pos_installed_rows() {
-        let claude = ClaudeFixture::new();
-        let tmp = TempDir::new().unwrap();
-        let project = real_path(tmp.path()).unwrap();
-        // Another spelling of the project's folder.
-        let dotted = format!("{}/.", project.display());
-        let elsewhere = claude.root().join("elsewhere");
-        let long = "x".repeat(50);
-        list(
-            &claude,
-            &json!({
-                "b@m": [{"scope": "user", "version": "1"}],
-                "a@m": [
-                    {"scope": "project", "projectPath": project, "version": "p"},
-                    {"scope": "local", "projectPath": dotted, "version": "l"},
-                    {"scope": "user", "version": "u"},
-                ],
-                "C@m": [{"scope": "local", "projectPath": elsewhere, "version": long}],
-                "d@m": [{"scope": "project", "projectPath": project}],
-                "e@m": [{"scope": "other"}, {"scope": "project"}, 1],
-                "bad name": [{"scope": "user"}],
-                "f@m": {"scope": "user"},
-            }),
-        );
-
-        let here = rows(&claude, Some(&project));
-
-        let expected = [
-            PluginRow {
-                user: true,
-                here: Some(InstallScope::Local),
-                ..row("a@m", Some("l"))
-            },
-            PluginRow {
-                user: true,
-                ..row("b@m", Some("1"))
-            },
-            PluginRow {
-                other: true,
-                ..row("C@m", Some(&long[..40]))
-            },
-            PluginRow {
-                here: Some(InstallScope::Project),
-                ..row("d@m", None)
-            },
-        ];
-        assert_eq!(here, expected);
-        let without = rows(&claude, None);
-        assert_eq!((without[0].here, without[0].other), (None, true));
-        assert_eq!(without[0].version.as_deref(), Some("u"));
-    }
-
-    #[test]
-    fn neg_the_records_and_names_are_bounded() {
-        let claude = ClaudeFixture::new();
-        let mut records: Vec<Value> = (0..20).map(|_| json!({"scope": "none"})).collect();
-        records.push(json!({"scope": "user"}));
-        list(&claude, &json!({"late@m": records}));
-        assert_eq!(rows(&claude, None), []);
-
-        let many: Map<String, Value> = (0..205)
-            .map(|n| (format!("p{n:03}@m"), json!([{"scope": "user"}])))
-            .collect();
-        list(&claude, &Value::Object(many));
-        let found = rows(&claude, None);
-        assert_eq!(found.len(), 200);
-        assert_eq!(found[199].id.as_str(), "p199@m");
-
-        // Over 1 MiB, not a regular file, missing: nothing.
-        let big = format!("{{\"plugins\": {{}}, \"x\": \"{}\"}}", "x".repeat(1 << 20));
-        claude.raw("plugins/installed_plugins.json", big.as_bytes());
-        assert_eq!(rows(&claude, None), []);
-        assert_eq!(rows(&ClaudeFixture::new(), None), []);
-    }
-
-    #[test]
-    fn neg_a_plugin_folder_outside_the_cache_is_not_read() {
-        let claude = ClaudeFixture::new();
-        let outside = TempDir::new().unwrap();
-        let cache = claude.root().join("plugins/cache");
-        let beside = claude.root().join("plugins/cache2/x");
-        let good = cache.join("m/good/1");
-        for dir in [&good, &beside] {
-            fs::create_dir_all(dir).unwrap();
-        }
-        let record = |path: &Path| json!({"installPath": path});
-        #[cfg_attr(
-            not(unix),
-            expect(unused_mut, reason = "only Unix adds a link to the list")
-        )]
-        let mut plugins = json!({
-            "a@m": [record(outside.path())],
-            "b@m": [record(&cache)],
-            "c@m": [record(&beside)],
-            "d@m": [record(Path::new("plugins/cache/m/good/1"))],
-            "e@m": [{"installPath": 1}, record(&cache.join("gone"))],
-            "good@m": [record(outside.path()), record(&good)],
-        });
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(outside.path(), cache.join("out")).unwrap();
-            plugins["f@m"] = json!([record(&cache.join("out"))]);
-        }
-        list(&claude, &plugins);
-
-        let found = folders(&claude.dir(), &current_owner().unwrap());
-
-        assert_eq!(
-            found,
-            [PluginFolder {
-                id: PluginName::parse("good@m").unwrap(),
-                path: real_path(&good).unwrap(),
-            }]
-        );
-    }
 }

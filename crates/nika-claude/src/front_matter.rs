@@ -143,6 +143,24 @@ mod tests {
         assert_eq!(fields("---\na: \"x\n---\n"), map(&[("a", "\"x")]));
     }
 
+    /// A header whose closing dashes end at byte `end`.
+    fn closed_at(end: usize) -> String {
+        let start = "---\nname: a\n# ";
+        let text = format!("{start}{}\n---\n", "x".repeat(end - start.len() - 4));
+        assert_eq!(&text[end - 3..end], "---");
+        text
+    }
+
+    #[test]
+    fn pos_a_header_closed_at_the_last_byte_of_the_head_is_read() {
+        assert_eq!(fields(&closed_at(HEAD_MAX)), map(&[("name", "a")]));
+    }
+
+    #[test]
+    fn neg_a_header_closed_one_byte_after_the_head_is_not() {
+        assert_eq!(parse(&closed_at(HEAD_MAX + 1)), Header::Unclosed);
+    }
+
     #[test]
     fn neg_front_matter() {
         for text in [

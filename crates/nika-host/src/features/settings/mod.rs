@@ -13,6 +13,7 @@ mod tests;
 pub(crate) use api::{register, register_lists};
 pub(crate) use app::{Lists, SettingsService};
 pub(crate) use domain::context::{compact_point, model_label, model_window};
+pub(crate) use domain::items::effective;
 #[cfg(test)]
 pub(crate) use domain::schema::CompactWindow;
 pub(crate) use domain::schema::Compaction;
