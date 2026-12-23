@@ -1,7 +1,10 @@
 //! A replaced project file keeps its access list. The lists are set and read back here through
 //! Win32 calls of the tests' own, not through the code under test.
+//!
+//! Over 400 lines: the tests share the Win32 helpers above them.
 
 use std::cell::Cell;
+use std::ffi::c_void;
 use std::fs;
 use std::io;
 use std::os::windows::io::AsRawHandle;
@@ -9,11 +12,14 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::rc::Rc;
 
-use ::windows::Win32::Foundation::HANDLE;
-use ::windows::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
+use ::windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+use ::windows::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo};
 use ::windows::Win32::Security::{
-    ACE_FLAGS, ACL, ACL_REVISION, AddAccessAllowedAceEx, DACL_SECURITY_INFORMATION, InitializeAcl,
-    PROTECTED_DACL_SECURITY_INFORMATION, UNPROTECTED_DACL_SECURITY_INFORMATION,
+    ACE_FLAGS, ACL, ACL_REVISION, AddAccessAllowedAceEx, AddAccessDeniedAceEx,
+    DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, InitializeAcl,
+    InitializeSecurityDescriptor, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR, SetKernelObjectSecurity,
+    SetSecurityDescriptorDacl, UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use ::windows::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_DAC};
 
@@ -32,6 +38,8 @@ use crate::user::Owner;
 const EVERYONE: &str = "S-1-1-0";
 /// The SID of the group `Users`.
 const USERS: &str = "S-1-5-32-545";
+/// The SID of the group `Guests`, which the user who runs the tests is not in.
+const GUESTS: &str = "S-1-5-32-546";
 /// The SID `OWNER RIGHTS`: an entry for it takes the place of what the owner has by being owner.
 const OWNER_RIGHTS: &str = "S-1-3-4";
 /// The access mask `FILE_GENERIC_READ`.
@@ -39,7 +47,7 @@ const READ: u32 = 0x0012_0089;
 /// The right `SYNCHRONIZE`.
 const SYNCHRONIZE: u32 = 0x0010_0000;
 
-/// One allow entry to set: who, which rights, which inheritance flags.
+/// One entry to set: who, which rights, which inheritance flags.
 type Entry<'a> = (&'a str, u32, u8);
 
 fn user() -> String {
@@ -67,7 +75,7 @@ fn set_list(path: &Path, acl: Option<*const ACL>, protected: bool) {
             DACL_SECURITY_INFORMATION | inheritance,
             None,
             None,
-            acl,
+            Some(acl.unwrap_or(ptr::null())),
             None,
         )
     }
@@ -75,18 +83,28 @@ fn set_list(path: &Path, acl: Option<*const ACL>, protected: bool) {
     .unwrap();
 }
 
-/// Sets `entries` on `path`; unprotected, the folder's inheritable entries come with them.
+/// An ACL of the `deny` entries and then the `allow` entries.
 #[allow(
     unsafe_code,
     reason = "the ACL is built in a buffer the test owns with Win32 calls"
 )]
-fn set_dacl(path: &Path, entries: &[Entry<'_>], protected: bool) {
+fn acl_of(deny: &[Entry<'_>], allow: &[Entry<'_>]) -> Vec<u32> {
     // Words, because an ACL is aligned to 4 bytes; room for far more entries than a test sets.
     let mut buffer = vec![0_u32; 256];
     let acl = buffer.as_mut_ptr().cast::<ACL>();
     // SAFETY: `acl` points at 1024 writable bytes, aligned to 4.
     unsafe { InitializeAcl(acl, 1024, ACL_REVISION) }.unwrap();
-    for &(sid, mask, flags) in entries {
+    for &(sid, mask, flags) in deny {
+        private_fs::with_sid(sid, |sid| {
+            // SAFETY: the ACL was initialised above and has room, and `sid` is valid here.
+            unsafe {
+                AddAccessDeniedAceEx(acl, ACL_REVISION, ACE_FLAGS(u32::from(flags)), mask, sid)
+            }
+            .map_err(io::Error::from)
+        })
+        .unwrap();
+    }
+    for &(sid, mask, flags) in allow {
         private_fs::with_sid(sid, |sid| {
             // SAFETY: the ACL was initialised above and has room, and `sid` is valid here.
             unsafe {
@@ -96,7 +114,74 @@ fn set_dacl(path: &Path, entries: &[Entry<'_>], protected: bool) {
         })
         .unwrap();
     }
-    set_list(path, Some(acl.cast_const()), protected);
+    buffer
+}
+
+/// Sets `entries` on `path`; unprotected, the folder's inheritable entries come with them.
+fn set_dacl(path: &Path, entries: &[Entry<'_>], protected: bool) {
+    let acl = acl_of(&[], entries);
+    set_list(path, Some(acl.as_ptr().cast::<ACL>()), protected);
+}
+
+/// Gives `path` exactly `entries`, unprotected, with the low-level call: nothing of the folder is
+/// merged in, and the files below a folder do not hear of it.
+#[allow(
+    unsafe_code,
+    reason = "a security descriptor is built over a buffer the test owns and set through a handle"
+)]
+fn set_list_exactly(path: &Path, entries: &[Entry<'_>]) {
+    let acl = acl_of(&[], entries);
+    let object = private_fs::open_handle(path, (READ_CONTROL | WRITE_DAC).0).unwrap();
+    let mut descriptor = SECURITY_DESCRIPTOR::default();
+    let pointer = PSECURITY_DESCRIPTOR((&raw mut descriptor).cast::<c_void>());
+    // SAFETY: `pointer` points at a live, writable `SECURITY_DESCRIPTOR`; 1 is its one revision.
+    unsafe { InitializeSecurityDescriptor(pointer, 1) }.unwrap();
+    // SAFETY: the descriptor was initialised above, and `acl` outlives it.
+    unsafe { SetSecurityDescriptorDacl(pointer, true, Some(acl.as_ptr().cast::<ACL>()), false) }
+        .unwrap();
+    // SAFETY: the handle is borrowed from `object`, which stays open for the call and was opened
+    // with WRITE_DAC; the descriptor and its ACL are live.
+    unsafe {
+        SetKernelObjectSecurity(
+            HANDLE(object.as_raw_handle()),
+            DACL_SECURITY_INFORMATION,
+            pointer,
+        )
+    }
+    .unwrap();
+}
+
+/// The bits of the DACL's control word that say how it inherits.
+#[allow(
+    unsafe_code,
+    reason = "the descriptor GetSecurityInfo allocates is read and freed here"
+)]
+fn inheritance_bits(path: &Path) -> u16 {
+    let object = private_fs::open_handle(path, READ_CONTROL.0).unwrap();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: the handle is borrowed from `object`, which stays open for the call and was opened
+    // with READ_CONTROL, and the out pointer is live.
+    unsafe {
+        GetSecurityInfo(
+            HANDLE(object.as_raw_handle()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            None,
+            Some(&raw mut descriptor),
+        )
+    }
+    .ok()
+    .unwrap();
+    let (mut control, mut revision) = (0_u16, 0_u32);
+    // SAFETY: the descriptor is live, and both out pointers are live.
+    unsafe { GetSecurityDescriptorControl(descriptor, &raw mut control, &raw mut revision) }
+        .unwrap();
+    // SAFETY: the descriptor was allocated by GetSecurityInfo and is freed only here.
+    let _ = unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
+    control & (SE_DACL_PROTECTED.0 | SE_DACL_AUTO_INHERITED.0)
 }
 
 /// A project with a folder `shared` whose files inherit full access for the user and read access
@@ -126,11 +211,24 @@ fn pos_windows_a_replaced_file_keeps_a_dacl_closed_to_others() {
     control(&folder);
     let target = folder.join("a.txt");
     fs::write(&target, b"old").unwrap();
-    set_dacl(&target, &[(&user(), FULL_CONTROL, 0)], true);
+    // A deny entry too: one that is lost opens the file.
+    let acl = acl_of(&[(GUESTS, READ, 0)], &[(&user(), FULL_CONTROL, 0)]);
+    set_list(&target, Some(acl.as_ptr().cast::<ACL>()), true);
     let before = dacl_of(&target).unwrap();
+    let bits = inheritance_bits(&target);
     assert!(before.protected);
     assert!(
-        before.aces.iter().all(|ace| ace.sid == user()),
+        before
+            .aces
+            .iter()
+            .all(|ace| !ace.allow || ace.sid == user()),
+        "{before:?}"
+    );
+    assert!(
+        before
+            .aces
+            .iter()
+            .any(|ace| !ace.allow && ace.sid == GUESTS),
         "{before:?}"
     );
 
@@ -138,7 +236,57 @@ fn pos_windows_a_replaced_file_keeps_a_dacl_closed_to_others() {
 
     assert_eq!(fs::read(&target).unwrap(), b"new");
     assert_eq!(dacl_of(&target).unwrap(), before);
+    assert_eq!(inheritance_bits(&target), bits);
     assert_eq!(listing(&folder), ["a.txt", "control.txt"]);
+}
+
+/// "Not protected" does not mean that the folder's entries were ever merged in.
+#[test]
+fn neg_windows_an_unprotected_list_without_the_folders_entries_gets_none() {
+    let (_tmp, folder, root) = shared_project();
+    control(&folder);
+    let target = folder.join("a.txt");
+    fs::write(&target, b"old").unwrap();
+    set_list_exactly(&target, &[(&user(), FULL_CONTROL, 0)]);
+    let before = dacl_of(&target).unwrap();
+    let bits = inheritance_bits(&target);
+    assert!(!before.protected);
+    assert!(before.aces.iter().all(|ace| ace.sid != USERS), "{before:?}");
+
+    root.write("shared/a.txt", b"new", NewFile::Shared).unwrap();
+
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    assert_eq!(dacl_of(&target).unwrap(), before);
+    assert_eq!(inheritance_bits(&target), bits);
+}
+
+#[test]
+fn neg_windows_an_entry_the_folder_gained_without_the_file_is_not_added() {
+    let (_tmp, folder, root) = shared_project();
+    let target = folder.join("a.txt");
+    fs::write(&target, b"old").unwrap();
+    let before = dacl_of(&target).unwrap();
+    let flags = OBJECT_INHERIT | CONTAINER_INHERIT;
+    set_list_exactly(
+        &folder,
+        &[(&user(), FULL_CONTROL, flags), (EVERYONE, READ, flags)],
+    );
+    let gives = |path: &Path| {
+        let dacl = dacl_of(path).unwrap();
+        dacl.aces.iter().any(|ace| ace.sid == EVERYONE)
+    };
+    // A file made now shows that the folder gives the entry, and the old one did not hear of it.
+    let made = folder.join("made.txt");
+    fs::write(&made, b"made").unwrap();
+    assert!(gives(&made));
+    assert_eq!(dacl_of(&target).unwrap(), before);
+    let bits = inheritance_bits(&target);
+
+    root.write("shared/a.txt", b"new", NewFile::Shared).unwrap();
+
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    assert_eq!(dacl_of(&target).unwrap(), before);
+    assert_eq!(inheritance_bits(&target), bits);
 }
 
 #[test]
@@ -256,7 +404,7 @@ fn pos_windows_a_file_with_no_dacl_is_replaced_by_one_with_its_folders_acl() {
     let control = control(&folder);
     let target = folder.join("a.txt");
     fs::write(&target, b"old").unwrap();
-    set_list(&target, Some(ptr::null()), true);
+    set_list(&target, None, true);
     // The reader refuses a missing list, which shows that the file has none.
     assert!(dacl_of(&target).is_err());
 

@@ -5,6 +5,7 @@
 //!
 //! This module compiles on every CI run but its tests run only on Windows.
 
+use std::ffi::c_void;
 use std::fs::{self, DirEntry, File};
 use std::io;
 use std::os::windows::fs::MetadataExt;
@@ -14,11 +15,12 @@ use std::ptr;
 use std::slice;
 
 use ::windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
-use ::windows::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo};
+use ::windows::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use ::windows::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
-    UNPROTECTED_DACL_SECURITY_INFORMATION,
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, InitializeSecurityDescriptor,
+    PSECURITY_DESCRIPTOR, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED,
+    SECURITY_DESCRIPTOR, SECURITY_DESCRIPTOR_CONTROL, SetKernelObjectSecurity,
+    SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
 };
 use ::windows::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_NAME_NORMALIZED,
@@ -36,6 +38,9 @@ const FINAL_PATH_TRIES: u32 = 4;
 
 /// The most UTF-16 units a Windows path can have.
 const MAX_FINAL_PATH_UNITS: usize = 32_768;
+
+/// The revision a security descriptor is initialised with (`SECURITY_DESCRIPTOR_REVISION`).
+const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
 
 /// Windows has no primary group in the sense of the folder rules.
 pub(crate) fn primary_gid() -> Option<u32> {
@@ -120,8 +125,8 @@ pub(crate) struct Access {
     /// The ACL's bytes as 4-byte words (an ACL is aligned to 4). `None` is a file with no DACL
     /// at all, which everyone may do anything with.
     dacl: Option<Vec<u32>>,
-    /// The DACL takes no entries from the folder.
-    protected: bool,
+    /// The DACL's bits `SE_DACL_PROTECTED` and `SE_DACL_AUTO_INHERITED`.
+    control: SECURITY_DESCRIPTOR_CONTROL,
 }
 
 /// The DACL of the file at `target`, `None` when there is no file. A DACL that cannot be read is
@@ -177,15 +182,15 @@ fn access_of(file: &File) -> io::Result<Access> {
     reason = "the descriptor and its ACL are read through raw pointers"
 )]
 fn copy_access(acl: *const ACL, descriptor: PSECURITY_DESCRIPTOR) -> io::Result<Access> {
-    let mut control = 0_u16;
+    let mut bits = 0_u16;
     let mut revision = 0_u32;
     // SAFETY: `descriptor` is live, as said above, and both out pointers are live.
-    unsafe { GetSecurityDescriptorControl(descriptor, &raw mut control, &raw mut revision) }?;
-    let protected = control & SE_DACL_PROTECTED.0 != 0;
+    unsafe { GetSecurityDescriptorControl(descriptor, &raw mut bits, &raw mut revision) }?;
+    let control = SECURITY_DESCRIPTOR_CONTROL(bits) & (SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED);
     if acl.is_null() {
         return Ok(Access {
             dacl: None,
-            protected,
+            control,
         });
     }
     // SAFETY: `acl` is not null and points into the live descriptor; an ACL starts with its
@@ -199,44 +204,50 @@ fn copy_access(acl: *const ACL, descriptor: PSECURITY_DESCRIPTOR) -> io::Result<
     let words = bytes.as_chunks().0.iter();
     Ok(Access {
         dacl: Some(words.map(|word| u32::from_ne_bytes(*word)).collect()),
-        protected,
+        control,
     })
 }
 
-/// Gives the open `file`, which was opened with `WRITE_DAC`, the old file's DACL. With no old
-/// file, or an old one without a DACL, the file keeps the ACL it has from its folder. A DACL that
-/// was not protected takes the folder's inheritable entries again.
+/// Gives the open `file`, which was opened with `WRITE_DAC`, exactly the old file's DACL: what
+/// the folder gives now is not merged in. With no old file, or an old one without a DACL, the file
+/// keeps the ACL it has from its folder.
 #[allow(
     unsafe_code,
-    reason = "SetSecurityInfo reads an ACL from a buffer the caller owns"
+    reason = "a security descriptor is built over an ACL the caller owns and set through a handle"
 )]
 pub(super) fn set_access(file: &File, access: Option<&Access>, _mode: u32) -> io::Result<()> {
     let Some(Access {
         dacl: Some(dacl),
-        protected,
+        control,
     }) = access
     else {
         return Ok(());
     };
-    let inheritance = if *protected {
-        PROTECTED_DACL_SECURITY_INFORMATION
+    let mut descriptor = SECURITY_DESCRIPTOR::default();
+    let pointer = PSECURITY_DESCRIPTOR((&raw mut descriptor).cast::<c_void>());
+    // SAFETY: `pointer` points at a live, writable `SECURITY_DESCRIPTOR`.
+    unsafe { InitializeSecurityDescriptor(pointer, SECURITY_DESCRIPTOR_REVISION) }?;
+    // SAFETY: the descriptor was initialised above; `dacl` holds a whole ACL, aligned to 4, and
+    // outlives the descriptor, which only points at it.
+    unsafe { SetSecurityDescriptorDacl(pointer, true, Some(dacl.as_ptr().cast::<ACL>()), false) }?;
+    // The flag that says the list was inherited is kept only when its request bit is set too.
+    let request = if control.contains(SE_DACL_AUTO_INHERITED) {
+        SE_DACL_AUTO_INHERIT_REQ
     } else {
-        UNPROTECTED_DACL_SECURITY_INFORMATION
+        SECURITY_DESCRIPTOR_CONTROL(0)
     };
+    let kept = SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ;
+    // SAFETY: the descriptor was initialised above.
+    unsafe { SetSecurityDescriptorControl(pointer, kept, *control | request) }?;
     // SAFETY: the handle is borrowed from `file`, which stays open for the call and was opened
-    // with WRITE_DAC; `dacl` holds a whole ACL, aligned to 4, and outlives the call.
+    // with WRITE_DAC; the descriptor and its ACL are live.
     unsafe {
-        SetSecurityInfo(
+        SetKernelObjectSecurity(
             HANDLE(file.as_raw_handle()),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | inheritance,
-            None,
-            None,
-            Some(dacl.as_ptr().cast::<ACL>()),
-            None,
+            DACL_SECURITY_INFORMATION,
+            pointer,
         )
-    }
-    .ok()?;
+    }?;
     Ok(())
 }
 

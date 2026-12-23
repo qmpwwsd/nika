@@ -42,9 +42,9 @@ type SetAccess = dyn Fn(&fs::File, Option<&sys::Access>, u32) -> io::Result<()>;
 /// What a file that is not there yet is made with.
 ///
 /// An existing file keeps its permissions: on Unix its mode minus group and other write, on
-/// Windows its DACL, rights set on that file alone included. The owner and the integrity label
-/// are not copied. A Windows file with no DACL at all, open to everyone, is replaced by one with
-/// the ACL of its folder.
+/// Windows its DACL exactly as it was; entries its folder gives now are not added. The owner and
+/// the integrity label are not copied. A Windows file with no DACL at all, open to everyone, is
+/// replaced by one with the ACL of its folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NewFile {
     /// Mode 0600 on Unix, the folder's ACL on Windows.
@@ -230,6 +230,10 @@ impl ProjectRoot {
     ///
     /// No backup is taken: the caller does that first, with the bytes of [`Self::read`] given to
     /// `backup::backup_bytes`, and writes nothing when either fails.
+    ///
+    /// A change that someone else makes to the old file's mode or DACL between the read of it and
+    /// the rename is lost. When the rename fails and the old DACL denies delete, a temp file with
+    /// the new bytes and that DACL can stay beside the old file.
     ///
     /// # Errors
     ///

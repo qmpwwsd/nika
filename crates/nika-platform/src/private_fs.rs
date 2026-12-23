@@ -224,7 +224,8 @@ pub(crate) fn write_temp_then(
         .map_err(FsError::from)
         .and_then(|id| publish(&temp, id));
     if written.is_err() {
-        // Best effort: the write already failed, and a leftover temp name is harmless.
+        // Best effort: the write already failed. What stays holds the new bytes, under the
+        // permissions `prepare` gave it.
         let _ = std::fs::remove_file(&temp);
     }
     written
