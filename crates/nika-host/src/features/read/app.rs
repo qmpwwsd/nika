@@ -56,10 +56,6 @@ pub(crate) struct ReadService {
 }
 
 impl ReadService {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 15 of E3.2 builds the host's read service")
-    )]
     pub(crate) fn new(
         index: Arc<Index>,
         files: Arc<dyn Transcripts>,

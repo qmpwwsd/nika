@@ -235,8 +235,9 @@ pub enum SkillReason {
     Refused,
 }
 
-/// What nika shows of one skill.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What nika shows of one skill. Its `Debug` leaves the body out: it is the text of the user's
+/// file.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillInfo {
     /// The row's name.
     pub name: String,
@@ -252,6 +253,19 @@ pub struct SkillInfo {
     pub editable: Option<bool>,
     /// Why it cannot.
     pub reason: Option<SkillReason>,
+}
+
+impl fmt::Debug for SkillInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SkillInfo")
+            .field("name", &self.name)
+            .field("sources", &self.sources)
+            .field("plugin", &self.plugin)
+            .field("headers", &self.headers)
+            .field("editable", &self.editable)
+            .field("reason", &self.reason)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a line of a diff is.

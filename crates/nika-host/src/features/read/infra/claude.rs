@@ -28,10 +28,6 @@ pub(crate) struct ClaudeTranscripts {
 }
 
 impl ClaudeTranscripts {
-    #[cfg_attr(
-        not(all(test, feature = "test-fakes")),
-        expect(dead_code, reason = "Task 15 of E3.2 builds the host's read service")
-    )]
     pub(crate) fn new(owner: Owner) -> Self {
         Self {
             reader: HistoryReader::new(),

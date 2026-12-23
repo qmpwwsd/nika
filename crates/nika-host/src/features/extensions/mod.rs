@@ -10,5 +10,7 @@ mod infra;
 #[cfg(test)]
 mod tests;
 
-#[expect(unused_imports, reason = "Task 15 of E3.2 wires the plugins' ops")]
-pub(crate) use {api::register, app::ExtensionsService, infra::claude::ClaudeLibrary};
+pub(crate) use {
+    api::register, app::ExtensionsService, infra::claude::ClaudeLibrary,
+    infra::project_files::OsProjectFiles,
+};

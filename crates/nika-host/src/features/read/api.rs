@@ -186,10 +186,6 @@ fn page(service: &ReadService, of: &PageOf) -> Result<Value, ErrorBody> {
 }
 
 /// Adds `history.page`, `subagent.page`, `report.get` and `image.get` to `table`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 15 of E3.2 builds the host's table with it")
-)]
 pub(crate) fn register(table: OpTable, service: &Arc<ReadService>) -> OpTable {
     let for_history = Arc::clone(service);
     let for_subagent = Arc::clone(service);

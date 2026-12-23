@@ -236,6 +236,17 @@ fn neg_items_nika_cannot_find() {
     let answer = set(&table, "settings", "skill", "theirs", json!("off"));
     assert_eq!(answer, Err(refused("skill-missing")));
     assert_eq!(setup.dir.config(), before);
+
+    // A skill that only a second listed project has is missing in the first one's scope.
+    let other = setup.dir.tmp.path().join("other");
+    put_skill(&other.join(".claude/skills"), "elsewhere");
+    let other = other.to_str().unwrap();
+    let other = setup.projects.add(other).unwrap().project.key;
+    let before = setup.dir.config();
+    let answer = set(&table, key.as_str(), "skill", "elsewhere", json!("off"));
+    assert_eq!(answer, Err(refused("skill-missing")));
+    assert_eq!(setup.dir.config(), before);
+    set(&table, other.as_str(), "skill", "elsewhere", json!("off")).unwrap();
 }
 
 #[test]

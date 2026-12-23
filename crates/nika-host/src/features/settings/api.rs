@@ -35,10 +35,6 @@ struct CommandsArgs {
 }
 
 /// Adds `commands.list` to `table`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 15 of E3.2 wires `commands.list`")
-)]
 pub(crate) fn register_commands(table: OpTable, commands: &Arc<CommandsService>) -> OpTable {
     let commands = Arc::clone(commands);
     table.with(

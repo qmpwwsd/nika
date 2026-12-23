@@ -232,6 +232,24 @@ fn neg_a_debug_of_a_preview_holds_no_word_of_the_text() {
 }
 
 #[test]
+fn neg_a_debug_of_a_skills_info_holds_no_word_of_the_text() {
+    let info = SkillInfo {
+        name: "demo".to_owned(),
+        sources: Vec::new(),
+        plugin: None,
+        headers: Vec::new(),
+        body: Some("private words".to_owned()),
+        editable: Some(true),
+        reason: None,
+    };
+
+    let shown = format!("{info:?}");
+
+    assert!(shown.contains("demo"), "{shown}");
+    assert!(!shown.contains("private"), "{shown}");
+}
+
+#[test]
 fn neg_other_words_and_names_do_not_parse() {
     for word in [json!("Local"), json!("user"), json!("")] {
         assert!(from_value::<InstallScope>(word).is_err());

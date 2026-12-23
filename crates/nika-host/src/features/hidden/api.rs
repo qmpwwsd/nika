@@ -44,10 +44,6 @@ fn group_args(args: &Value) -> Result<ProjectKey, ErrorBody> {
 
 /// Adds `hidden.list`, `session.remove`, `session.unhide`, `group.remove` and `group.unhide` to
 /// `table`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 15 of E3.2 builds the host's table with it")
-)]
 pub(crate) fn register(table: OpTable, service: &Arc<HiddenService>) -> OpTable {
     let for_list = Arc::clone(service);
     let table = table.with(

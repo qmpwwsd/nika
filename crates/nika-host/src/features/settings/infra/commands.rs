@@ -36,10 +36,6 @@ pub(crate) struct ClaudeCommands {
 }
 
 impl ClaudeCommands {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 15 of E3.2 wires `commands.list`")
-    )]
     pub(crate) fn new(claude: ClaudeDir, owner: Owner, clock: Arc<dyn Clock>) -> Self {
         let folders = move |root: Option<&Path>| {
             // A project that cannot be read has no commands of its own.

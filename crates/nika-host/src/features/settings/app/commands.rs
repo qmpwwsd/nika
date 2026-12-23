@@ -20,10 +20,6 @@ pub(crate) struct CommandsService {
 }
 
 impl CommandsService {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 15 of E3.2 wires `commands.list`")
-    )]
     pub(crate) fn new(
         source: Arc<dyn CommandSource>,
         projects: Arc<Projects>,

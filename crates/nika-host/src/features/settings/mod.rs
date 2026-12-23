@@ -20,7 +20,6 @@ pub(crate) use domain::schema::Compaction;
 pub(crate) use infra::kinds_file::KindsFile;
 pub(crate) use infra::section::SettingsSection;
 pub(crate) use infra::templates::OsTemplates;
-#[expect(unused_imports, reason = "Task 15 of E3.2 wires `commands.list`")]
 pub(crate) use {api::register_commands, app::CommandsService, infra::commands::ClaudeCommands};
 
 /// The lists over the two adapters the composition root builds. They are joined here and not in

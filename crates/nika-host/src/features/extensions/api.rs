@@ -61,10 +61,6 @@ struct SkillAsked {
 }
 
 /// Adds the ops of plugins and skills to `table`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 15 of E3.2 wires the plugins' ops")
-)]
 pub(crate) fn register(table: OpTable, extensions: &Arc<ExtensionsService>) -> OpTable {
     let table = register_skills(register_plugins(table, extensions), extensions);
     register_items(edit::register(table, extensions), extensions)

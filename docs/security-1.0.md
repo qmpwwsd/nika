@@ -75,7 +75,7 @@ A test marked with an OS runs only there. "none" means no test covers that part.
 
 The 1.0 file layer and its config store, as built at the end of epic E2 (ADR 0028). One operation writes into a project,
 `skills.apply`, which replaces the `SKILL.md` of a project's skill: after `skills.preview`, under the project's lock,
-with a hash check and a backup (FS-16). `compose` does not register it yet (E3.2 Task 15). "RES-n" in this section is a
+with a hash check and a backup (FS-16). "RES-n" in this section is a
 residual of ADR 0028.
 
 | # | Threat | Mitigation | Tests |

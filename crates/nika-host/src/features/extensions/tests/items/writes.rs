@@ -62,15 +62,23 @@ impl Library for During {
 fn pos_other_settings_stay_byte_for_byte() {
     let setup = Setup::new();
     let (key, _) = setup.project();
+    // The project has a setting of its own. The store writes the whole file after it, so that
+    // the bytes compared below are the store's.
+    let mut doc = setup.dir.doc();
+    doc["perProject"] = json!({key.as_str(): {"maxAgents": 3}});
+    setup.dir.write_config(doc.to_string().as_bytes());
     let patch = json!({"limits": {"maxAgents": 2}, "ui": {"theme": "dark"}});
     setup.settings.set(patch.as_object().unwrap()).unwrap();
     setup.plugin("p@m", "{}");
     let table = setup.real_table();
     let before = setup.dir.config().unwrap();
+    let own = || setup.dir.doc()["perProject"][key.as_str()]["maxAgents"].clone();
+    assert_eq!(own(), json!(3));
 
     for scope in ["settings", key.as_str()] {
         set(&table, scope, "plugin", "p@m", json!("on")).unwrap();
         assert_ne!(setup.dir.config().unwrap(), before);
+        assert_eq!(own(), json!(3), "{scope}");
         set(&table, scope, "plugin", "p@m", Value::Null).unwrap();
         assert_eq!(setup.dir.config().unwrap(), before, "{scope}");
     }

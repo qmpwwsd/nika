@@ -22,10 +22,6 @@ pub(crate) struct ClaudeLibrary {
 }
 
 impl ClaudeLibrary {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 15 of E3.2 wires the plugins' ops")
-    )]
     pub(crate) fn new(claude: ClaudeDir, owner: Owner) -> Self {
         Self { claude, owner }
     }

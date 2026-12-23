@@ -34,12 +34,12 @@ const PARK: Duration = Duration::from_secs(60);
 
 /// The pieces that show the app the list of sessions.
 pub(super) struct Views {
-    #[expect(dead_code, reason = "E3.2 T6 pages a session's history with it")]
     pub(super) index: Arc<Index>,
     pub(super) bus: Arc<EventBus>,
     pub(super) service: Arc<ViewService>,
-    #[expect(dead_code, reason = "Task 15 of E3.2 serves `hidden` with it")]
     pub(super) hidden: Arc<HiddenService>,
+    /// Claude's folder, the one the index reads; `None` when there is no home to hold one.
+    pub(super) claude: Option<ClaudeDir>,
 }
 
 /// The views of a host that runs `config` as `owner`.
@@ -58,8 +58,9 @@ pub(super) fn views(
         Some(_) => None,
         None => temp_root(owner),
     };
+    let claude = claude_folder(config.claude_dir.as_deref(), &env);
     let index = Arc::new(Index::new(IndexPorts {
-        source: match claude_folder(config.claude_dir.as_deref(), &env) {
+        source: match claude.clone() {
             Some(dir) => Arc::new(ClaudeSource::new(
                 dir,
                 owner.clone(),
@@ -92,6 +93,7 @@ pub(super) fn views(
         bus,
         service,
         hidden,
+        claude,
     }
 }
 

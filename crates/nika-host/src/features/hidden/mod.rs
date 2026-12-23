@@ -9,13 +9,6 @@ mod infra;
 #[cfg(test)]
 mod tests;
 
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "Task 15 of E3.2 builds the host's table with it"
-    )
-)]
 pub(crate) use api::register;
 pub(crate) use app::HiddenService;
 pub(crate) use infra::file::HiddenStore;

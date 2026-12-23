@@ -27,10 +27,6 @@ pub(crate) struct ExtensionsService {
 }
 
 impl ExtensionsService {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 15 of E3.2 wires the plugins' ops")
-    )]
     pub(crate) fn new(
         library: Arc<dyn Library>,
         projects: Arc<Projects>,

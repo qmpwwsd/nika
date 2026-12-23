@@ -27,10 +27,6 @@ pub(crate) struct OsProjectFiles {
 }
 
 impl OsProjectFiles {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 15 of E3.2 wires the plugins' ops")
-    )]
     pub(crate) fn new(paths: Paths, owner: Owner, clock: Arc<dyn Clock>) -> Self {
         Self {
             paths,
