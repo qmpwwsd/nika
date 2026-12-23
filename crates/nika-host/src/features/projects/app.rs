@@ -16,6 +16,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::features::projects::domain::folders::{Folder, FolderError, FolderResolver};
+use crate::features::projects::domain::items::ItemChange;
 use crate::features::projects::domain::schema::{
     NAME_MAX, OwnChange, OwnSettings, PROJECTS_MAX, Project, ProjectConfig, ProjectsDoc,
     projects_from, projects_to,
@@ -103,15 +104,37 @@ impl Projects {
     /// The states of plugins and skills the project of `key` sets for itself. `None` when no
     /// listed project has the key.
     pub(crate) fn items(&self, key: &ProjectKey) -> Option<ItemStates> {
-        let mut list = self.listed(&self.store.load().doc);
-        if !list.lists(key) {
-            return None;
-        }
-        let own = list.per_project.remove(key).unwrap_or_default();
-        Some(ItemStates {
-            plugins: own.plugins,
-            skills: own.skills,
-        })
+        items_of(self.listed(&self.store.load().doc), key)
+    }
+
+    /// Sets or clears the state of one plugin or skill of the project of `key` and gives the
+    /// project's own states as they then are. `unfound` says why nika cannot find the item. A
+    /// config that sets nothing any more is removed.
+    ///
+    /// # Errors
+    ///
+    /// `not_found` when no listed project has the key, the errors of [`ItemChange::apply`] and
+    /// those of [`ConfigStore::update`].
+    pub(crate) fn set_item(
+        &self,
+        key: &ProjectKey,
+        change: &ItemChange,
+        unfound: Option<ConflictReason>,
+    ) -> Result<ItemStates, ErrorBody> {
+        let doc = self.store.update(&|doc| {
+            let mut list = self.listed(doc);
+            if !list.lists(key) {
+                return Err(refusal(ErrorCode::NotFound));
+            }
+            let mut config = list.per_project.remove(key).unwrap_or_default();
+            change.apply(&mut config.plugins, &mut config.skills, unfound)?;
+            if config != ProjectConfig::default() {
+                list.per_project.insert(key.clone(), config);
+            }
+            doc.extend(projects_to(&list));
+            Ok(())
+        })?;
+        items_of(self.listed(&doc), key).ok_or_else(|| refusal(ErrorCode::Internal))
     }
 
     /// The key, name and stored folder of every listed project, in the order they were added. No
@@ -271,6 +294,18 @@ impl Projects {
             dir: display_path(&project.dir, home).unwrap_or_default(),
         }
     }
+}
+
+/// The own states of the project of `key` in `list`. `None` when no listed project has the key.
+fn items_of(mut list: ProjectsDoc, key: &ProjectKey) -> Option<ItemStates> {
+    if !list.lists(key) {
+        return None;
+    }
+    let own = list.per_project.remove(key).unwrap_or_default();
+    Some(ItemStates {
+        plugins: own.plugins,
+        skills: own.skills,
+    })
 }
 
 /// The name of the project at `real`: its last part, else the whole path, else its key.

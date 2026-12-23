@@ -9,5 +9,6 @@ mod tests;
 
 pub(crate) use api::register;
 pub(crate) use app::Projects;
+pub(crate) use domain::items::ItemChange;
 pub(crate) use infra::folders::OsFolders;
 pub(crate) use infra::section::ProjectsSection;

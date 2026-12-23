@@ -1,7 +1,7 @@
 //! The plugins' and skills' use cases: the installed plugins and the skills, the states set for
 //! them, what one of them brings and the text of a project's skill.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
@@ -10,7 +10,7 @@ use nika_kernel::view::{ItemStates, PluginInfo, PluginRow, SkillInfo, SkillRow, 
 use serde_json::json;
 
 use crate::features::extensions::domain::{Library, PluginError};
-use crate::features::projects::Projects;
+use crate::features::projects::{ItemChange, Projects};
 use crate::features::settings::{SettingsService, effective};
 use crate::shared::pipeline::{conflict, refusal};
 
@@ -109,6 +109,61 @@ impl ExtensionsService {
             editable,
             reason,
         })
+    }
+
+    /// Sets or clears the state of one plugin or skill, for the project of `key` or for every
+    /// project, and gives the states as they then are. It writes nika's `config.json` only.
+    ///
+    /// # Errors
+    ///
+    /// `not_found` for an unlisted key, `conflict` for a new state of an item nika cannot find,
+    /// and the errors of [`Projects::set_item`] and [`SettingsService::set_item`].
+    pub(crate) fn set_item(
+        &self,
+        key: Option<&ProjectKey>,
+        change: &ItemChange,
+    ) -> Result<StatesView, ErrorBody> {
+        let (_, root) = self.project(key)?;
+        // Looked for before the store is asked: its lock is not held over Claude's folder. The
+        // store judges again what has a state at that moment.
+        let unfound = self.unfound(change, root.as_deref());
+        let own = if let Some(key) = key {
+            Some(self.projects.set_item(key, change, unfound)?)
+        } else {
+            self.settings.set_item(change, unfound)?;
+            None
+        };
+        Ok(self.states(own))
+    }
+
+    /// Why nika cannot find the item that `change` sets a state for: a plugin of any scope, or a
+    /// user skill and, with `root`, a skill of that project. `None` when it is found, and for a
+    /// clear, which looks for nothing.
+    fn unfound(&self, change: &ItemChange, root: Option<&Path>) -> Option<ConflictReason> {
+        match change {
+            ItemChange::Plugin(id, Some(_)) => {
+                let installed = self.library.plugins(root).iter().any(|row| row.id == *id);
+                (!installed).then_some(ConflictReason::NotInstalled)
+            }
+            ItemChange::Skill(name, Some(_)) => {
+                let mut of_a_plugin = false;
+                for entry in self.library.skills(root) {
+                    if entry.row.name != name.as_str() {
+                        continue;
+                    }
+                    if entry.row.settable && entry.row.plugin.is_none() {
+                        return None;
+                    }
+                    of_a_plugin |= entry.row.plugin.is_some();
+                }
+                Some(if of_a_plugin {
+                    ConflictReason::PluginSkill
+                } else {
+                    ConflictReason::SkillMissing
+                })
+            }
+            ItemChange::Plugin(_, None) | ItemChange::Skill(_, None) => None,
+        }
     }
 
     /// The states of the settings, those of a project and what holds there.

@@ -28,6 +28,7 @@ use crate::shared::config_fixture::ConfigDir;
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::{ConnInfo, RequestCtx};
 
+mod items;
 mod skills;
 
 const UNLISTED: &str = "0123456789abcdef";
