@@ -325,6 +325,27 @@ fn pos_of_two_transcripts_of_one_session_one_wins_in_any_order() {
             assert_eq!(only(&facts).wire.name, title);
         }
     }
+    let sized = |model| {
+        let mut told = seen(S1);
+        told.facts.context = Some(SeenContext {
+            tokens: 1,
+            model: Some(ModelId::parse(model).unwrap()),
+        });
+        told
+    };
+    let (small, large) = (sized("claude-haiku-4-5"), sized("claude-haiku-4-5[1m]"));
+    for seen in [
+        vec![small.clone(), large.clone()],
+        vec![large.clone(), small.clone()],
+    ] {
+        let facts = Facts {
+            seen,
+            ..Facts::default()
+        };
+
+        let window = context(&facts, &Compaction::default()).window;
+        assert_eq!(window, Some(400_000), "not the small model's 200_000");
+    }
 }
 
 #[test]

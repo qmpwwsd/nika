@@ -39,7 +39,7 @@ pub(crate) struct Seen {
 }
 
 /// What a transcript says, as `nika_claude::transcript::Facts` holds it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct SeenFacts {
     pub(crate) cwd: Option<String>,
     pub(crate) git_branch: Option<String>,
@@ -57,7 +57,7 @@ pub(crate) struct SeenFacts {
 }
 
 /// How full a context is.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct SeenContext {
     pub(crate) tokens: u64,
     pub(crate) model: Option<ModelId>,

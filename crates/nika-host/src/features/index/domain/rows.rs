@@ -167,12 +167,10 @@ fn by_session(facts: &Facts) -> BTreeMap<SessionId, Found<'_>> {
         let one = found.entry(seen.session.clone()).or_default();
         // Two of one time are told apart by everything they say.
         let rank = |s: &Seen| (s.mtime_ms, s.facts.last_at);
-        if one.seen.is_none_or(|kept| {
-            rank(seen)
-                .cmp(&rank(kept))
-                .then_with(|| format!("{:?}", seen.facts).cmp(&format!("{:?}", kept.facts)))
-                .is_gt()
-        }) {
+        if one
+            .seen
+            .is_none_or(|kept| (rank(seen), &seen.facts) > (rank(kept), &kept.facts))
+        {
             one.seen = Some(seen);
         }
     }

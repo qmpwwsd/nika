@@ -185,7 +185,7 @@ pub enum CompactionState {
 }
 
 /// Who spoke last, and when.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TurnView {
     /// Who.
     pub by: Speaker,
@@ -236,7 +236,7 @@ pub enum SubagentState {
 }
 
 /// Who spoke last in a conversation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Speaker {
     /// The person, or whatever wrote as the user.
