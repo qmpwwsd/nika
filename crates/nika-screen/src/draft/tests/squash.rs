@@ -133,17 +133,19 @@ fn pos_there_is_a_squash_only_where_there_is_a_draft() {
         ..boxed(&["old"])
     };
     let hidden = boxed_spans(vec![txt("one"), faint("hidden"), txt("three")]);
-    for claude in [
-        boxed(&[""]),
-        boxed(&["hi"]),
-        boxed(&["[Image #1]"]),
-        cursor,
-        history,
-        hidden,
-        boxed(&rows(15)),
+    let unreadable = DraftText::Unreadable;
+    for (claude, state, squash) in [
+        (boxed(&[""]), DraftText::Empty, true),
+        (boxed(&["hi"]), DraftText::Text("hi".to_owned()), true),
+        (boxed(&["[Image #1]"]), unreadable(Unreadable::Pasted), true),
+        (cursor, unreadable(Unreadable::Trailing), true),
+        (history, unreadable(Unreadable::History), false),
+        (hidden, unreadable(Unreadable::Layout), false),
+        (boxed(&rows(15)), unreadable(Unreadable::Tall), false),
     ] {
-        let both = (draft(&claude.screen()), squash_of(&claude));
-        assert!(both.1.is_none() || both.0.is_some());
+        let shown = draft(&claude.screen()).expect("a box");
+        assert_eq!(shown.text, state);
+        assert_eq!(squash_of(&claude).is_some(), squash, "{state:?}");
     }
 }
 

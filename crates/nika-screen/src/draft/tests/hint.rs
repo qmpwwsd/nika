@@ -56,6 +56,12 @@ fn pos_a_session_name_and_spaces_around_the_hint_read_too() {
 }
 
 #[test]
+fn pos_a_no_break_space_in_the_hint_row_reads_as_a_space() {
+    let claude = boxed(&["[Pasted text #6]"]);
+    assert!(hinted(&claude, "  paste again to\u{a0}expand", &[]).is_some());
+}
+
+#[test]
 fn neg_the_hint_under_any_other_box_is_none() {
     assert_eq!(plain("tidy the build script"), None);
     assert_eq!(plain("[Image #2]"), None);

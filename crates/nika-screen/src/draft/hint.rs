@@ -1,7 +1,8 @@
 //! The box under Claude's paste hint, which takes the mode line's place.
 
 use super::{
-    BoxMode, Draft, Unreadable, ghost, place, refused, rules, shows_history, survey, wrap,
+    BoxMode, Draft, Unreadable, ghost, input_texts, place, refused, rules, shows_history, survey,
+    wrap,
 };
 use crate::footer::numbered_tail;
 use crate::mode::{Footer, footer_of};
@@ -34,7 +35,7 @@ pub fn pasted_hint_draft(screen: &Screen) -> Option<Draft> {
     if survey(screen) || permission_prompt(screen).is_some() {
         return None;
     }
-    let texts = screen.texts();
+    let texts = input_texts(screen);
     let hint = hint_row(&texts)?;
     let (top, bottom) = rules(&texts)?;
     let inside = usize::from(screen.cursor.row) == top + 1;

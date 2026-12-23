@@ -61,10 +61,12 @@ fn neg_a_permission_prompt_between_two_rules_is_none() {
 #[test]
 fn neg_a_status_line_with_the_glyph_and_a_plain_space_is_not_the_box() {
     for (glyph, label) in [("\u{276f}", "main"), ("!", "3 warnings")] {
-        let plain = with_status(txt(&format!("{glyph} {label}")));
+        let mut plain = with_status(txt(&format!("{glyph} {label}")));
         assert_eq!(draft(&plain.screen()), None, "{glyph} {label}");
-        let mut under = with_status(txt(&format!("{glyph}\u{a0}{label}")));
         let end = u16::try_from(2 + label.len()).expect("short");
+        plain.cursor = (end, 3);
+        assert_eq!(draft(&plain.screen()), None, "{glyph} {label}, on it");
+        let mut under = with_status(txt(&format!("{glyph}\u{a0}{label}")));
         under.cursor = (end, 3);
         let shown = draft(&under.screen()).expect("the control is a box");
         assert_eq!(said(&shown), label);
