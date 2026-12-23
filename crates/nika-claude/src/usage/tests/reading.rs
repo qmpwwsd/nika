@@ -145,6 +145,51 @@ fn neg_a_line_over_16_mib_is_skipped_and_the_next_one_counts() {
 }
 
 #[test]
+fn neg_a_line_without_an_end_is_passed_within_the_budget() {
+    let fixture = ClaudeFixture::new();
+    let endless = vec![b'x'; 40 * 1_048_576];
+    let path = fixture.raw("t.jsonl", &endless);
+    let most = LINE_MAX as u64 + MIB;
+
+    let (mut reads, mut from) = (Vec::new(), Resume::default());
+    loop {
+        let (found, scan) = read_from(&path, &from, MIB);
+        assert_eq!(found, []);
+        assert!(scan.read <= most, "{}", scan.read);
+        reads.push(scan.read);
+        from = scan.resume;
+        if scan.done {
+            break;
+        }
+        assert!(scan.read > 0, "a scan moves on");
+        assert!(reads.len() < 10);
+    }
+    // The last 6 MiB are no more than a line may be, so they wait as a half line does.
+    assert_eq!(reads, [17 * MIB, 17 * MIB, 0]);
+    assert_eq!(from.offset, 34 * MIB);
+    let (_, again) = read_from(&path, &from, MIB);
+    assert_eq!((again.read, again.done), (0, true));
+
+    let entry = text(&[assistant(SONNET, [7, 2, 3, 4])]);
+    append(&path, &[b"\n".as_slice(), &entry].concat());
+    // The rest of the line is over the budget by itself, so the entry comes one scan later.
+    let (found, rest) = read_from(&path, &from, MIB);
+    assert_eq!((found.len(), rest.done), (0, false));
+    let (found, scan) = read_from(&path, &rest.resume, MIB);
+    assert_eq!(numbers(&found), [7]);
+    assert!(scan.done);
+    assert_eq!(scan.resume.offset, len(&endless) + 1 + len(&entry));
+
+    // With no budget to stop at, the whole line is passed in one scan.
+    let path = fixture.raw("u.jsonl", &endless);
+    let (_, scan) = read_from(&path, &Resume::default(), u64::MAX);
+    assert_eq!((scan.read, scan.done), (len(&endless), true));
+    assert_eq!(scan.resume.offset, len(&endless));
+    let (_, next) = read_from(&path, &scan.resume, u64::MAX);
+    assert_eq!((next.read, next.done), (0, true));
+}
+
+#[test]
 fn neg_a_linked_file_is_refused() {
     let fixture = ClaudeFixture::new();
     let path = fixture.raw("t.jsonl", &text(&[of("msg_x", 1)]));

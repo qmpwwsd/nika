@@ -212,6 +212,29 @@ fn neg_an_id_over_128_bytes_falls_back_to_the_numbers() {
     assert_eq!(inputs(&[kept("a"), kept("b")]), [1, 1]);
 }
 
+#[test]
+fn neg_an_id_that_is_no_text_leaves_the_numbers() {
+    let ids = [json!(vec![0; 100_000]), json!({"a": ["b"]}), json!(7)];
+    let others = [json!(-7), json!(1.5), json!(true), json!(null), json!("")];
+    for id in ids.into_iter().chain(others) {
+        let mut line = assistant(SONNET, [5, 2, 3, 4]);
+        line["message"]["id"] = id;
+        assert_eq!(inputs(&[line]), [5]);
+    }
+}
+
+#[test]
+fn neg_a_message_split_over_two_scans_around_another_counts_twice() {
+    let fixture = ClaudeFixture::new();
+    let path = fixture.raw("t.jsonl", &text(&[of("msg_x", 1), of("msg_y", 2)]));
+    let (first, scan) = read_from(&path, &Resume::default(), u64::MAX);
+    assert_eq!(numbers(&first), [1, 2]);
+    let whole = text(&[of("msg_x", 1), of("msg_y", 2), of("msg_x", 1)]);
+    let path = fixture.raw("t.jsonl", &whole);
+    let (second, _) = read_from(&path, &scan.resume, u64::MAX);
+    assert_eq!(numbers(&second), [1]);
+}
+
 /// The message `msg_0`, `others` other messages, then `msg_0` again with other numbers.
 fn around(others: u64) -> Vec<u64> {
     let mut lines = vec![of("msg_0", 100)];

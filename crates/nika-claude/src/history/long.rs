@@ -8,8 +8,8 @@ use nika_kernel::view::PAGE_MAX;
 use super::entries::entries_of_line;
 use super::{HistoryError, HistoryReader, Key, RawPage, Source, WINDOW, modified};
 
-/// The most bytes of a line that is read, its newline included.
-pub(super) const LINE_MAX: u64 = 16_777_216;
+pub(super) use crate::usage::LINE_MAX;
+
 /// How far back the start of a line is searched.
 const SCAN_MAX: u64 = 33_554_432;
 

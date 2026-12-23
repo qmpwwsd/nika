@@ -19,6 +19,9 @@ mod tests;
 
 use held::Held;
 
+/// The most bytes of a transcript line that is read, its newline included.
+pub(crate) const LINE_MAX: u64 = 16_777_216;
+
 /// The tokens of one or more assistant entries.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Tokens {
@@ -63,7 +66,7 @@ impl UsageEntry {
 /// Where a scan starts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Resume {
-    /// The byte of the first line to read.
+    /// The byte to read from: the start of a line, or a byte inside a line that is too long.
     pub offset: u64,
     /// The last assistant entry before it, for a message that goes on past it.
     pub last: Option<UsageEntry>,
@@ -74,17 +77,28 @@ pub struct Resume {
 pub struct Scan {
     /// Where the next scan starts.
     pub resume: Resume,
-    /// The bytes of the lines read, the skipped ones included.
+    /// The bytes passed: the lines read, the skipped ones included, and what was read of a line
+    /// that is too long.
     pub read: u64,
-    /// The end of the file was reached: no whole line is left.
+    /// The end of the file was reached: nothing is left but a line that may still grow to a
+    /// whole one.
     pub done: bool,
 }
 
 /// Reads the lines of the transcript at `path` from `from` on and gives `each` the numbers of its
 /// assistant entries, one per message, with those of its last line.
 ///
-/// It stops before the line that would pass `budget` bytes, but always reads one line, and never
-/// reads a line that has no newline yet. A line over 16 MiB is skipped.
+/// It stops before the line that would pass `budget` bytes, but always reads one line. A line
+/// with no newline yet and of 16 MiB at most is left for a later scan.
+///
+/// A line over 16 MiB is skipped, newline or not: its bytes count as they are read, and the scan
+/// stops inside it once they pass `budget`. One scan reads at most the larger of `budget` and
+/// 16 MiB, plus 1 MiB. The next scan starts inside that line. Its rest is a piece of JSON that
+/// does not parse, so it gives no entry; a rest that is a whole JSON object by itself would
+/// count. A rest of 16 MiB at most with no newline is left for a later scan like any other line.
+///
+/// A message is one only inside one scan. Split over two scans, it counts again when its numbers
+/// differ, and also when they are equal but the line of another message is between.
 ///
 /// # Errors
 ///

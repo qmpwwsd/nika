@@ -6,9 +6,8 @@ use std::marker::PhantomData;
 
 use nika_kernel::ids::ModelId;
 use serde::de::value::MapAccessDeserializer;
-use serde::de::{MapAccess, Visitor};
+use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use serde_json::Value;
 
 use super::{Tokens, UsageEntry};
 use crate::dates::iso_ms;
@@ -51,10 +50,65 @@ struct Line {
     message: Object<Message>,
 }
 
+/// A message id that can be compared: a text of 1 to 128 bytes. An id in any other form is
+/// passed over without being built, so that it does not lose the numbers.
+#[derive(Default)]
+struct Id(Option<String>);
+
+impl<'de> Deserialize<'de> for Id {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        from.deserialize_any(AnyId)
+    }
+}
+
+struct AnyId;
+
+impl<'de> Visitor<'de> for AnyId {
+    type Value = Id;
+
+    fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("any value")
+    }
+
+    fn visit_str<E>(self, id: &str) -> Result<Id, E> {
+        let fits = !id.is_empty() && id.len() <= ID_MAX;
+        Ok(Id(fits.then(|| id.to_owned())))
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Id, E> {
+        Ok(Id::default())
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Id, E> {
+        Ok(Id::default())
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Id, E> {
+        Ok(Id::default())
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Id, E> {
+        Ok(Id::default())
+    }
+
+    /// `null`.
+    fn visit_unit<E>(self) -> Result<Id, E> {
+        Ok(Id::default())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, values: A) -> Result<Id, A::Error> {
+        IgnoredAny.visit_seq(values).map(|_| Id::default())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, values: A) -> Result<Id, A::Error> {
+        IgnoredAny.visit_map(values).map(|_| Id::default())
+    }
+}
+
 #[derive(Deserialize)]
 struct Message {
-    /// Any value, so that an id in an unknown form does not lose the numbers.
-    id: Option<Value>,
+    #[serde(default)]
+    id: Id,
     model: String,
     usage: Object<Counts>,
 }
@@ -102,9 +156,5 @@ pub(super) fn parse(line: &[u8]) -> Option<(Option<String>, UsageEntry)> {
         model: ModelId::parse(&message.model).ok()?,
         tokens: message.usage.0.tokens()?,
     };
-    let id = match message.id {
-        Some(Value::String(id)) if !id.is_empty() && id.len() <= ID_MAX => Some(id),
-        _ => None,
-    };
-    Some((id, entry))
+    Some((message.id.0, entry))
 }
