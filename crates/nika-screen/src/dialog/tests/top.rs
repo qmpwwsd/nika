@@ -119,7 +119,7 @@ fn neg_rows_above_move_top_but_not_the_sig_or_the_identity() {
     assert_eq!(low.sig, high.sig);
     assert_eq!(high.sig, "5a9df54a8c7b5ef8");
     assert_eq!(identity(&low), identity(&high));
-    assert!(identity(&high).is_some_and(|id| !id.contains("top")));
+    assert!(!identity(&high).contains("top"));
 }
 
 #[test]

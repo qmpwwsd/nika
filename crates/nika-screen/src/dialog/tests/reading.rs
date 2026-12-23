@@ -1,7 +1,9 @@
 //! Reading the synthetic screens, and helpers over their rows.
 
 use super::fixtures::COLS;
-use crate::dialog::{Body, Dialog, Question, Reason, Step, dialog};
+use crate::dialog::{
+    Body, Dialog, DialogKind, Plan, Question, Reason, Review, Step, Switch, dialog,
+};
 use crate::fixture::{row, screen};
 use crate::screen::{Row, Screen};
 use crate::text::width;
@@ -47,6 +49,36 @@ pub(super) fn question_of(step: &Step) -> &Question {
         Body::Question(q) => q,
         _ => panic!("not a question"),
     }
+}
+
+pub(super) fn review_of(step: &Step) -> &Review {
+    match &step.body {
+        Body::Review(review) => review,
+        _ => panic!("not a review"),
+    }
+}
+
+pub(super) fn plan_of(step: &Step) -> &Plan {
+    match &step.body {
+        Body::Plan(plan) => plan,
+        _ => panic!("not a plan"),
+    }
+}
+
+pub(super) fn switch_of(step: &Step) -> &Switch {
+    match &step.body {
+        Body::Switch(switch) => switch,
+        _ => panic!("not a model switch"),
+    }
+}
+
+/// An unreadable dialog of this kind.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "compared with what `dialog` returns"
+)]
+pub(super) fn unread(kind: Option<DialogKind>, reason: Reason) -> Option<Dialog> {
+    Some(Dialog::Unreadable { kind, reason })
 }
 
 pub(super) fn q(rows: Vec<Row>) -> Question {

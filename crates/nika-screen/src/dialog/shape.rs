@@ -1,8 +1,8 @@
 //! Which dialog the bottom of the screen shows (`shapeOf` of 0.x).
 
 use crate::footer::{
-    AskFooter, ask_footer, ask_footer_rows, footer_end, is_plan_footer, model_dialog_at,
-    nudge_footer_at,
+    AskFooter, ModelDialog, ask_footer, ask_footer_rows, footer_end, is_plan_footer,
+    model_dialog_at, nudge_footer_at,
 };
 use crate::screen::Screen;
 use crate::text::{js_space, plain, trimmed};
@@ -20,7 +20,7 @@ pub(super) enum Kind {
     /// The auto-mode nudge: recognised, never read.
     Nudge,
     /// "Switch model?".
-    Model,
+    Model(ModelDialog),
     /// "Exit plan mode?": recognised, never read.
     Exit,
     /// A question step.
@@ -76,7 +76,7 @@ fn above_box(raw: &[String], last: usize) -> Option<(Kind, usize, usize)> {
         return Some((Kind::Nudge, last, last));
     }
     let model = model_dialog_at(raw)?;
-    (model.foot == last).then_some((Kind::Model, last, last))
+    (model.foot == last).then_some((Kind::Model(model), last, last))
 }
 
 fn text(texts: &[String], at: usize) -> String {

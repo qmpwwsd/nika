@@ -4,8 +4,8 @@ use super::fixtures::{
     Ask, COLS, Mark, Strip, ask, at, checks, opt, opts, reason, reason_at, row_at, strings,
     texts_rows,
 };
-use super::others::Review;
-use crate::dialog::{Dialog, DialogKind, Reason, opt_shape};
+use super::review_fixture::Review;
+use crate::dialog::{Dialog, DialogKind, Reason, dialog};
 use crate::fixture::row;
 use crate::screen::Row;
 
@@ -155,7 +155,7 @@ fn neg_a_footer_split_where_claude_would_not_wrap_it_is_layout() {
         ..ask()
     };
     assert_eq!(reason_at(three.rows(), 40), Some(Reason::Layout));
-    assert!(opt_shape(&at(three.rows(), 40)));
+    assert!(dialog(&at(three.rows(), 40)).is_some());
     let wide_pane = Ask {
         cols: 70,
         focus: 4,
@@ -273,7 +273,7 @@ fn neg_the_forty_column_capture_is_clipped_never_a_form() {
         "Enter to select \u{b7} Tab/Arrow keys to",
         "navigate \u{b7} Esc to cancel",
     ]));
-    assert!(opt_shape(&at(rows.clone(), 40)));
+    assert!(dialog(&at(rows.clone(), 40)).is_some());
     assert_eq!(reason_at(rows, 40), Some(Reason::Clipped));
 }
 

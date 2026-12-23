@@ -1,7 +1,7 @@
 //! Port map row G18: the bar of a long question and the rows as wide as the pane.
 
 use super::fixtures::{
-    Ask, Opt, ask, at, opt, plain_style, q_at, question_rows, read_at, reason_at, row_at, rule,
+    Ask, Opt, ask, opt, plain_style, q_at, question_rows, read_at, reason_at, row_at, rule,
     step_at, strings,
 };
 use crate::dialog::Reason;
@@ -232,5 +232,5 @@ fn neg_the_sig_depends_on_the_question_text_not_on_the_bar() {
         barred_one
     );
     let rows = make(vec![rule(C)], wrapped_options()).rows();
-    assert!(read_at(rows.clone(), C).is_some() && crate::dialog::opt_shape(&at(rows, C)));
+    assert!(read_at(rows, C).is_some());
 }

@@ -1,7 +1,7 @@
 //! Port map row G15, second half: half marks, bypass and the headers.
 
 use super::fixtures::{Ask, COLS, Mark, SUBMIT, Strip as StripRow, at, opt, row_at};
-use super::strip::{ask3, got, headers, review3, strip_of, three};
+use super::strip::{ask3, got, review3, strip_of, three};
 use crate::fixture::subagents::{Subagents, agent};
 use crate::prompt::bypass_window;
 use crate::screen::Row;
@@ -51,11 +51,4 @@ fn pos_bypass_reaches_above_the_last_fifteen_rows_and_under_the_footer() {
     tree.extend(list.rows().iter().map(|t| crate::fixture::row(t)));
     assert!(bypass_window(&at(tree.clone(), COLS)));
     assert!(strip_of(tree).expect("no strip").bypass);
-}
-
-#[test]
-fn neg_the_strip_owns_its_headers() {
-    let mut s = got(ask3());
-    s.tabs.pop();
-    assert_eq!(headers(&got(ask3())), ["Project", "Tools", "Scope"]);
 }

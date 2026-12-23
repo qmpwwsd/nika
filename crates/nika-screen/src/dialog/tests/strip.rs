@@ -4,8 +4,10 @@ use super::fixtures::{
     Ask, BUTTON, COLS, Mark, SUBMIT, Strip as StripRow, ask, at, checks, opt, opts, padded, reason,
     strings, texts_rows, trailing, with_agents,
 };
-use super::others::{Plan, Review, exit_rows, nudge_rows};
-use crate::dialog::{Reason, Strip, opt_shape, strip};
+use super::others::{exit_rows, nudge_rows};
+use super::plan_fixture::Plan;
+use super::review_fixture::Review;
+use crate::dialog::{Reason, Strip, dialog, strip};
 use crate::prompt::permission_prompt;
 use crate::screen::Row;
 
@@ -371,7 +373,7 @@ fn neg_a_plan_or_a_prompt_with_a_strip_like_row_has_no_strip() {
     .row();
     plan.insert(footer, super::fixtures::rule(COLS));
     plan.insert(footer + 1, strip_row);
-    assert!(opt_shape(&at(plan.clone(), COLS)));
+    assert!(dialog(&at(plan.clone(), COLS)).is_some());
     assert_eq!(strip_of(plan), None);
     let mut under = ask3().rows();
     under.extend(permission());

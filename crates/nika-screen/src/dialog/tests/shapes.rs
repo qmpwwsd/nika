@@ -5,8 +5,10 @@ use super::fixtures::{
     Ask, COLS, ask, at, checks, footer_text, opts, plain_style, read, strings, texts_rows,
     with_agents,
 };
-use super::others::{Plan, Review, exit_rows, nudge_rows};
-use crate::dialog::{Dialog, DialogKind, Reason, opt_shape};
+use super::others::{exit_rows, nudge_rows};
+use super::plan_fixture::Plan;
+use super::review_fixture::Review;
+use crate::dialog::{Dialog, DialogKind, Reason, dialog};
 use crate::fixture::{row, screen, spans};
 use crate::mode::{Footer, footer};
 use crate::prompt::{bypass_window, permission_prompt};
@@ -18,7 +20,7 @@ const LAYOUT_NO_KIND: Option<Dialog> = Some(Dialog::Unreadable {
 });
 
 fn on_screen(rows: Vec<Row>) -> bool {
-    opt_shape(&at(rows, COLS))
+    dialog(&at(rows, COLS)).is_some()
 }
 
 fn rule_row() -> Row {
@@ -370,9 +372,8 @@ fn neg_odd_screens_never_panic() {
             vec![row("Enter to select \u{b7} \u{2191}/\u{2193} to navigate")],
         ] {
             let shown = screen(cols, rows, None);
-            let _ = crate::dialog::dialog(&shown);
+            let _ = dialog(&shown);
             let _ = crate::dialog::strip(&shown);
-            let _ = opt_shape(&shown);
         }
     }
 }

@@ -1,18 +1,22 @@
 //! Claude's question dialog, read from the screen whole or not at all.
 //!
-//! The port of `readDialogScreen` and `stripOf` of `src/dialog.js` of 0.x, for the question
-//! step. The review, the plan, "Switch model?" and a step with a preview are recognised and
-//! unreadable until Tasks 7 and 8 of E4.1 read them. Every rule that makes a step unreadable is
-//! a safety rule: a step is answered only when the screen shows it in full.
+//! The port of `readDialogScreen` and `stripOf` of `src/dialog.js` of 0.x: the question step,
+//! the review, the plan approval and "Switch model?". A step with a preview is recognised and
+//! unreadable until Task 8 of E4.1 reads it. Every rule that makes a step unreadable is a safety
+//! rule: a step is answered only when the screen shows it in full.
 
 mod ask;
 mod identity;
+mod plan;
 mod question;
+mod review;
 mod rows;
 mod shape;
 mod strip;
+mod switch;
 
 use std::collections::BTreeSet;
+use std::fmt;
 
 use crate::marks::{follow_up_shown, survey_shown};
 use crate::prompt::permission_prompt;
@@ -122,17 +126,58 @@ pub enum Body {
     Switch(Switch),
 }
 
-/// The review of the answers. Task 7 of E4.1 fills it.
+/// An answered question in the review.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Review;
+pub struct Pair {
+    /// The question's text.
+    pub question: String,
+    /// Its answer.
+    pub answer: String,
+}
 
-/// The plan approval. Task 7 of E4.1 fills it.
+/// The review of the answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Plan;
+pub struct Review {
+    /// The tabs of the strip.
+    pub tabs: Vec<Tab>,
+    /// Claude warns that a question is unanswered.
+    pub warn: bool,
+    /// The answered questions.
+    pub pairs: Vec<Pair>,
+}
 
-/// "Switch model?". Task 7 of E4.1 fills it.
+/// An option of a plan approval or of "Switch model?".
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Switch;
+pub struct PlanOption {
+    /// Its number.
+    pub n: u8,
+    /// Its label.
+    pub label: String,
+    /// It is the free-text option.
+    pub text: bool,
+}
+
+/// The plan approval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    /// The options.
+    pub options: Vec<PlanOption>,
+    /// The free-text row.
+    pub text_row: Option<TextRow>,
+    /// The plan's rows on screen, at most 400: only the `sig` needs them.
+    pub rows: Vec<String>,
+}
+
+/// "Switch model?".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Switch {
+    /// The title.
+    pub title: String,
+    /// The explanation and the sentence that names the model.
+    pub paragraphs: [String; 2],
+    /// The two options.
+    pub options: Vec<PlanOption>,
+}
 
 /// The preview of a question step. Task 8 of E4.1 fills it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,7 +206,7 @@ pub struct Choice {
 }
 
 /// The free-text row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TextRow {
     /// Its number.
     pub n: u8,
@@ -169,6 +214,17 @@ pub struct TextRow {
     pub value: Option<String>,
     /// Its box is checked, or it is the ticked answer.
     pub checked: bool,
+}
+
+/// `value` is what the user typed: it is never printed.
+impl fmt::Debug for TextRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TextRow")
+            .field("n", &self.n)
+            .field("typed", &self.value.is_some())
+            .field("checked", &self.checked)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The button of a multi-select question.
@@ -228,35 +284,23 @@ pub fn dialog(screen: &Screen) -> Option<Dialog> {
     }
     let shape = shape::shape_of(screen)?;
     let unreadable = |kind, reason| Some(Dialog::Unreadable { kind, reason });
-    match shape.kind {
-        shape::Kind::Nudge | shape::Kind::Exit | shape::Kind::Model => {
-            unreadable(None, Reason::Layout)
-        }
-        shape::Kind::Plan => unreadable(Some(DialogKind::Plan), Reason::Layout),
+    let mut bad = BTreeSet::new();
+    let (kind, step) = match &shape.kind {
+        shape::Kind::Nudge | shape::Kind::Exit => return unreadable(None, Reason::Layout),
+        // What it cannot read it reports with no kind: no plan-only road applies to it.
+        shape::Kind::Model(model) => (None, switch::read(screen, &shape, model, &mut bad)),
+        shape::Kind::Plan => (Some(DialogKind::Plan), plan::read(screen, &shape, &mut bad)),
         shape::Kind::Ask(_) | shape::Kind::Review => {
-            let mut bad = BTreeSet::new();
-            let step = ask::read(screen, &shape, &mut bad);
-            if survey_shown(screen) || follow_up_shown(screen) {
-                bad.insert(Reason::Survey);
-            }
-            match (bad.first().copied(), step) {
-                (None, Some(step)) => Some(Dialog::Ready(Box::new(step))),
-                (reason, _) => unreadable(Some(DialogKind::Ask), reason.unwrap_or(Reason::Layout)),
-            }
+            (Some(DialogKind::Ask), ask::read(screen, &shape, &mut bad))
         }
+    };
+    if survey_shown(screen) || follow_up_shown(screen) {
+        bad.insert(Reason::Survey);
     }
-}
-
-/// Whether the bottom of the screen shows one of Claude's dialogs (`dialogOnScreen` of 0.x).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the control of E5 asks this; no task of E4.1 does"
-    )
-)]
-pub(crate) fn opt_shape(screen: &Screen) -> bool {
-    shape::shape_of(screen).is_some()
+    match (bad.first().copied(), step) {
+        (None, Some(step)) => Some(Dialog::Ready(Box::new(step))),
+        (reason, _) => unreadable(kind, reason.unwrap_or(Reason::Layout)),
+    }
 }
 
 #[cfg(test)]

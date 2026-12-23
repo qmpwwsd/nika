@@ -4,8 +4,9 @@ use super::fixtures::{
     Ask, COLS, Mark, UPDOWN, ask, at, checks, opt, opts, question_rows, read, reason, reason_at,
     row_at, strings, texts_rows,
 };
-use super::others::{Plan, exit_rows};
-use crate::dialog::{Dialog, DialogKind, Reason, dialog, opt_shape, strip};
+use super::others::exit_rows;
+use super::plan_fixture::Plan;
+use crate::dialog::{Dialog, DialogKind, Reason, dialog, strip};
 use crate::fixture::{row, screen};
 use crate::screen::Row;
 
@@ -286,10 +287,8 @@ fn neg_the_kind_of_an_unreadable_dialog_is_ask_or_plan_or_none() {
         ..ask()
     };
     assert_eq!(kind_of(unmarked.rows()), Some(Some(DialogKind::Ask)));
-    let plan = Plan {
-        d1: false,
-        ..Plan::default()
-    };
+    let mut plan = Plan::default().parts();
+    plan.d1.clear();
     assert_eq!(kind_of(plan.rows()), Some(Some(DialogKind::Plan)));
     assert_eq!(kind_of(exit_rows(1)), Some(None));
 }
@@ -303,11 +302,11 @@ fn neg_junk_rows_never_panic_and_a_plain_strip_marks_nothing() {
         vec![row(""), row("")],
     ] {
         let shown = screen(COLS, rows, None);
-        let _ = (dialog(&shown), strip(&shown), opt_shape(&shown));
+        let _ = (dialog(&shown), strip(&shown));
     }
     let mut odd = ask().rows();
     let found = row_at(&odd, "Project  ");
     odd[found] = row("\u{2190}  \u{2610} Project  \u{2610} Tools  \u{2714} Submit  \u{2192}");
-    assert!(opt_shape(&at(odd.clone(), COLS)));
+    assert!(dialog(&at(odd.clone(), COLS)).is_some());
     assert_reason(odd, Reason::Tab);
 }

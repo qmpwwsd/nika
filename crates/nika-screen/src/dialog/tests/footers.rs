@@ -6,7 +6,7 @@ use super::fixtures::{
     with_agents,
 };
 use super::others::{Preview, preview_footer, pv_52, pv_80, wrap_at};
-use crate::dialog::{Dialog, DialogKind, Focus, Reason, Strip, dialog, opt_shape, strip};
+use crate::dialog::{Dialog, DialogKind, Focus, Reason, Strip, dialog, strip};
 use crate::prompt::permission_prompt;
 use crate::screen::Row;
 use crate::text::width;
@@ -29,7 +29,7 @@ fn strip_at(rows: Vec<Row>, cols: u16) -> Option<Strip> {
 }
 
 fn shown(rows: Vec<Row>, cols: u16) -> bool {
-    opt_shape(&at(rows, cols))
+    dialog(&at(rows, cols)).is_some()
 }
 
 fn full_footer() -> &'static str {

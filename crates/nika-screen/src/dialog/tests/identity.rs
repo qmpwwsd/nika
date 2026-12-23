@@ -90,10 +90,7 @@ fn pos_the_sig_is_over_the_documented_bytes() {
         false,
         &[("Red", Some("Warm")), ("Blue", None)],
     );
-    assert_eq!(
-        identity(&step).map(String::into_bytes),
-        Some(bytes.to_vec())
-    );
+    assert_eq!(identity(&step).as_bytes(), bytes);
 }
 
 #[test]
@@ -107,7 +104,7 @@ fn pos_wide_quoted_and_control_characters_are_written_as_json_stringify_writes_t
     let want = "[\"ask\",[\"question\",[\"C\u{f6}l\"],0,\
                 \"\u{65e5}\u{672c} \\\"x\\\" \\\\ \\u0007\\t\u{2028}\u{1f600}\",true,\
                 [[\"a/b\",\"<&>\"],[\"\u{7f}\",null]]]]";
-    assert_eq!(identity(&step).as_deref(), Some(want));
+    assert_eq!(identity(&step), want);
     assert_eq!(sig16(want.as_bytes()), "64f3ad461095bebe");
 }
 
