@@ -1,11 +1,12 @@
 //! The Unix side of the project writes: modes and owners from `lstat`, new folders and the temp
 //! file's mode set through open handles, and the rename flushed through the folder.
 
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{self, DirBuilder, DirEntry, File, OpenOptions, Permissions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
+use super::NodeKind;
 use crate::fsrules::folder_mode_verdict;
 use crate::private_fs::{self, FileId, FsError};
 use crate::user::Owner;
@@ -63,6 +64,28 @@ pub(super) fn create_folder(path: &Path) -> Result<(), FsError> {
     let mode = dir.metadata()?.mode();
     dir.set_permissions(Permissions::from_mode(mode & SETGID | FOLDER_MODE))?;
     Ok(())
+}
+
+/// Opens the file at `path` to read it, as [`private_fs::open_for_read`] does.
+pub(super) fn open_file(path: &Path, owner: &Owner) -> Result<(File, u64), FsError> {
+    private_fs::open_for_read(path, owner)
+}
+
+/// std gives no path of an open file, so the identity of the path is the whole check here.
+pub(super) fn is_at(_file: &File, _path: &Path) -> bool {
+    true
+}
+
+/// What the entry itself is; a link is not followed.
+pub(super) fn node_kind(entry: &DirEntry) -> io::Result<NodeKind> {
+    let kind = entry.file_type()?;
+    Ok(if kind.is_file() {
+        NodeKind::File
+    } else if kind.is_dir() {
+        NodeKind::Folder
+    } else {
+        NodeKind::Other
+    })
 }
 
 /// The mode of the file at `path`, `None` when there is none.

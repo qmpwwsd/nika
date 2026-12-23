@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use crate::fsrules::{NameRules, check_rel_path};
 use crate::private_fs::{FsError, ensure_private_dir, write_private_atomic};
 use crate::project_fs::check_folder;
-use crate::safe_read::read_bounded;
 use crate::user::Owner;
 
 /// How many backup folders a project keeps.
@@ -90,10 +89,7 @@ pub fn begin_backup(dir: &Path, stamp: &str, owner: &Owner) -> Result<PathBuf, F
     }
     ensure_private_dir(dir, owner)?;
     for suffix in 0..=LAST_SUFFIX {
-        let set = match suffix {
-            0 => dir.join(stamp),
-            n => dir.join(format!("{stamp}-{n}")),
-        };
+        let set = dir.join(set_name(stamp, suffix));
         // Not recursive, so it fails when anything has the name, a link that leads nowhere too.
         match fs::create_dir(&set) {
             Ok(()) => {
@@ -107,42 +103,88 @@ pub fn begin_backup(dir: &Path, stamp: &str, owner: &Owner) -> Result<PathBuf, F
     Err(FsError::Exists)
 }
 
-/// Copies the file at `src` to `<set>/<rel>` (`rel` has its parts joined with `/`), in private
-/// folders and a private file, and gives back the copy's path; `None` when there is no `src`.
+/// Writes `bytes`, which the caller has read from a project file, to `<set>/<rel>` (`rel` has its
+/// parts joined with `/`), in private folders and a private file, and gives back the copy's path.
+/// One set holds one copy of a file.
 ///
-/// The caller writes over `src` only when this succeeded: a file over [`BACKUP_MAX`] is
-/// [`FsError::TooLarge`], and nothing else checks that a backup was taken.
-///
-/// Only the last part of `src` is checked for a link: a link in a folder on the way is followed,
-/// so the caller checks the folders.
+/// The caller writes over the project file only when this succeeded: nothing else checks that a
+/// backup was taken.
 ///
 /// # Errors
 ///
-/// [`FsError::BadName`] for `rel`; as [`read_bounded`] for `src`, [`ensure_private_dir`] for the
-/// folders and [`write_private_atomic`] for the copy.
-pub fn backup_file(
-    src: &Path,
+/// [`FsError::BadName`] for `rel`; [`FsError::TooLarge`] for more than [`BACKUP_MAX`] bytes;
+/// [`FsError::Exists`] when the set has something of that name; else as [`ensure_private_dir`]
+/// for the folders and [`write_private_atomic`] for the copy.
+pub fn backup_bytes(
+    bytes: &[u8],
     set: &Path,
     rel: &str,
     owner: &Owner,
-) -> Result<Option<PathBuf>, FsError> {
+) -> Result<PathBuf, FsError> {
     let parts = check_rel_path(rel, NameRules::HOST)?;
     let Some((name, folders)) = parts.split_last() else {
         return Err(FsError::BadName);
     };
-    let content = match read_bounded(src, BACKUP_MAX, owner) {
-        Ok(content) => content,
-        Err(FsError::Io(io::ErrorKind::NotFound)) => return Ok(None),
-        Err(e) => return Err(e),
-    };
+    if !u64::try_from(bytes.len()).is_ok_and(|len| len <= BACKUP_MAX) {
+        return Err(FsError::TooLarge);
+    }
     let mut dir = set.to_path_buf();
     ensure_private_dir(&dir, owner)?;
     for folder in folders {
         dir.push(folder);
         ensure_private_dir(&dir, owner)?;
     }
-    write_private_atomic(&dir, name, &content, owner)?;
-    Ok(Some(dir.join(name)))
+    let copy = dir.join(name);
+    // The write below would replace it.
+    match fs::symlink_metadata(&copy) {
+        Ok(_) => return Err(FsError::Exists),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    write_private_atomic(&dir, name, bytes, owner)?;
+    Ok(copy)
+}
+
+/// Removes the one backup folder `<dir>/<set>`, a name [`begin_backup`] gives, with what is in
+/// it. A link inside it goes, never what it leads to.
+///
+/// # Errors
+///
+/// [`FsError::BadName`] for `set`; [`FsError::Link`], [`FsError::NotADir`],
+/// [`FsError::ForeignOwner`] or [`FsError::LooseMode`] for `dir`; [`FsError::Link`],
+/// [`FsError::NotADir`] or [`FsError::ForeignOwner`] for the set, which then stays;
+/// [`FsError::Io`] otherwise.
+pub fn drop_backup(dir: &Path, set: &str, owner: &Owner) -> Result<(), FsError> {
+    if parse_stamp(set).is_none_or(|(time, suffix)| set_name(time, suffix) != set) {
+        return Err(FsError::BadName);
+    }
+    check_folder(dir, owner, None, false)?;
+    let path = dir.join(set);
+    check_set(&path, owner)?;
+    remove_set(&path)
+}
+
+/// The name of the set of `stamp` with the suffix `suffix`, 0 for none.
+fn set_name(stamp: &str, suffix: u32) -> String {
+    match suffix {
+        0 => stamp.to_owned(),
+        n => format!("{stamp}-{n}"),
+    }
+}
+
+/// `path` is a backup folder nika may remove: a folder itself, `owner`'s.
+fn check_set(path: &Path, owner: &Owner) -> Result<(), FsError> {
+    // The mode is judged last, after the type and the owner, and does not matter here: under a
+    // umask of 002 an old backup may be group-writable.
+    match check_folder(path, owner, None, false) {
+        Err(FsError::LooseMode) => Ok(()),
+        checked => checked,
+    }
+}
+
+/// Removes a folder that passed [`check_set`]. Never follows a link, on Unix or Windows.
+fn remove_set(path: &Path) -> Result<(), FsError> {
+    Ok(fs::remove_dir_all(path)?)
 }
 
 /// Removes the oldest backup folders in `dir` beyond `keep`, and gives their names, oldest first.
@@ -173,10 +215,7 @@ pub fn prune_backups(
         let Some((time, suffix)) = parse_stamp(&name) else {
             continue;
         };
-        // The mode is judged last, after the type and the owner, and does not matter here: under
-        // a umask of 002 an old backup may be group-writable.
-        let entry = check_folder(&dir.join(&name), owner, None, false);
-        if matches!(entry, Ok(()) | Err(FsError::LooseMode)) {
+        if check_set(&dir.join(&name), owner).is_ok() {
             stamps.push((time.to_owned(), suffix, name));
         }
     }
@@ -185,8 +224,7 @@ pub fn prune_backups(
     let mut removed = Vec::new();
     for (_, _, name) in stamps.into_iter().take(surplus) {
         if name != current {
-            // Never follows a link, on Unix or Windows.
-            fs::remove_dir_all(dir.join(&name))?;
+            remove_set(&dir.join(&name))?;
             removed.push(name);
         }
     }

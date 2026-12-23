@@ -1,12 +1,16 @@
-//! Writes into a user's project (rule 11). An agent can write in the project at the same time, so
-//! every folder from the root down is checked before a byte is written, the file goes in through a
-//! temp file and a rename, and after the rename the target must still resolve below the root, else
-//! the write is refused. Only the file nika wrote is then removed, and only when it can be
-//! recognised; anything else at the target stays, and the written file may then be outside. The
-//! file found there must be the one written.
+//! Reads, listings and writes of a user's project (rules 9 and 11). An agent can write in the
+//! project at the same time, so every folder from the root down is checked before a file is opened
+//! or a byte is written, and checked again afterwards.
+//!
+//! A read or a listing that finds something else at the second check gives nothing. A written file
+//! goes in through a temp file and a rename, and after the rename the target must still resolve
+//! below the root, else the write is refused. Only the file nika wrote is then removed, and only
+//! when it can be recognised; anything else at the target stays, and the written file may then be
+//! outside. The file found there must be the one written.
 //!
 //! What differs between the OSes lives in `unix` and `windows`; the order of the steps is here.
 
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -44,7 +48,21 @@ pub enum NewFile {
     Shared,
 }
 
-/// The root folder of a project, checked and resolved, that writes go below.
+/// The most entries [`ProjectRoot::list`] reads of one folder.
+pub const LIST_READ_MAX: usize = 10_000;
+
+/// What a name in a folder of a project is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeKind {
+    /// A file.
+    File,
+    /// A folder.
+    Folder,
+    /// A link, on Windows any reparse point, or anything that is neither a file nor a folder.
+    Other,
+}
+
+/// The root folder of a project, checked and resolved, that reads and writes stay below.
 #[derive(Debug, Clone)]
 pub struct ProjectRoot {
     root: PathBuf,
@@ -83,12 +101,119 @@ impl ProjectRoot {
         })
     }
 
+    /// Reads the file `rel` (parts joined with `/`) below the root, at most `max` bytes. No link
+    /// below the root is followed, the file is `owner`'s with one name, and no folder is made.
+    ///
+    /// The folders are checked from the root down, the file is opened and read, and the folders
+    /// are checked again. Then the path must name the open file, which must still have one name.
+    /// So a folder swapped for a link before the open and put back before that check gives
+    /// [`FsError::Escaped`], and one swapped after the open and put back changes nothing: the
+    /// bytes are those of the file that sat at `rel` under real folders at the check.
+    ///
+    /// What this cannot stop, on Unix: a program that can write the project swaps a folder for a
+    /// link before the open, puts it back for the second walk and swaps it again before the look
+    /// at the path. The bytes are then those of the file the link leads to, a file of `owner`
+    /// with one name. Windows also asks the open file for its path, which that does not change.
+    ///
+    /// # Errors
+    ///
+    /// [`FsError::BadName`] for `rel`; [`FsError::Link`], [`FsError::NotADir`],
+    /// [`FsError::ForeignOwner`] or [`FsError::LooseMode`] for a folder; [`FsError::Link`],
+    /// [`FsError::NotRegular`] or [`FsError::ForeignOwner`] for the file; [`FsError::TooLarge`];
+    /// [`FsError::Escaped`] when the path no longer names the open file; [`FsError::Io`] otherwise
+    /// (a missing part is `Io(NotFound)`).
+    pub fn read(&self, rel: &str, max: u64) -> Result<Vec<u8>, FsError> {
+        self.read_inner(rel, max, &|| {}, &|| {})
+    }
+
+    /// [`Self::read`] with two hooks where a test swaps a folder: `before_open` runs after the
+    /// first check of the folders, `after_open` after the open.
+    pub(crate) fn read_inner(
+        &self,
+        rel: &str,
+        max: u64,
+        before_open: &dyn Fn(),
+        after_open: &dyn Fn(),
+    ) -> Result<Vec<u8>, FsError> {
+        let parts = check_rel_path(rel, NameRules::HOST)?;
+        let Some((name, folders)) = parts.split_last() else {
+            return Err(FsError::BadName);
+        };
+        let mut target = self.root.clone();
+        target.extend(folders);
+        target.push(name);
+        check_built_path(&target.to_string_lossy(), NameRules::HOST)?;
+        self.walk(folders, false)?;
+        before_open();
+        let (file, len) = sys::open_file(&target, &self.owner)?;
+        if private_fs::link_count(&file)? != 1 {
+            return Err(FsError::NotRegular);
+        }
+        after_open();
+        let bytes = private_fs::read_bounded(&file, len, max)?;
+        self.walk(folders, false)?;
+        // `file` stays open to here, so its identity cannot pass to another file. The count is
+        // read again: a second name would let the path be a hard link to a file from outside.
+        let same = private_fs::file_identity(&target)? == private_fs::identity_of_file(&file)?;
+        if !same || private_fs::link_count(&file)? != 1 || !sys::is_at(&file, &target) {
+            return Err(FsError::Escaped);
+        }
+        Ok(bytes)
+    }
+
+    /// The names in the folder `rel` (parts joined with `/`) below the root, with what each is,
+    /// sorted by name, the first `max`. A name that is not Unicode is left out.
+    ///
+    /// At most [`LIST_READ_MAX`] entries are read. In a folder that holds more, the answer is the
+    /// first `max` by name of those the OS gave first, not of all.
+    ///
+    /// The folders are checked as [`Self::read`] checks them, before and after, and `rel` must be
+    /// the same folder both times. What this cannot stop: a folder swapped for a link before the
+    /// listing opens it and put back before the second check gives the names and kinds (never
+    /// the content) of the folder the link leads to.
+    ///
+    /// # Errors
+    ///
+    /// [`FsError::BadName`] for `rel`; [`FsError::Link`], [`FsError::NotADir`],
+    /// [`FsError::ForeignOwner`] or [`FsError::LooseMode`] for a folder; [`FsError::Escaped`]
+    /// when `rel` became another folder; [`FsError::Io`] otherwise (a missing part is
+    /// `Io(NotFound)`).
+    pub fn list(&self, rel: &str, max: usize) -> Result<Vec<(String, NodeKind)>, FsError> {
+        self.list_inner(rel, max, LIST_READ_MAX, &|| {})
+    }
+
+    /// [`Self::list`] reading at most `bound` entries, with a hook where a test swaps a folder:
+    /// `after_list` runs after the entries are read.
+    pub(crate) fn list_inner(
+        &self,
+        rel: &str,
+        max: usize,
+        bound: usize,
+        after_list: &dyn Fn(),
+    ) -> Result<Vec<(String, NodeKind)>, FsError> {
+        let parts = check_rel_path(rel, NameRules::HOST)?;
+        let mut target = self.root.clone();
+        target.extend(&parts);
+        check_built_path(&target.to_string_lossy(), NameRules::HOST)?;
+        self.walk(&parts, false)?;
+        let listed = private_fs::file_identity(&target)?;
+        let mut entries = read_entries(&target, bound)?;
+        after_list();
+        self.walk(&parts, false)?;
+        if private_fs::file_identity(&target)? != listed {
+            return Err(FsError::Escaped);
+        }
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        entries.truncate(max);
+        Ok(entries)
+    }
+
     /// Writes `bytes` to `rel` (parts joined with `/`) below the root, so that a reader sees the
     /// old content or the new, never a mix, and gives back the file's path below the real root.
     /// Missing folders are made with mode 0755.
     ///
-    /// No backup is taken: the caller does that first with
-    /// `backup::backup_file` and writes nothing when it fails.
+    /// No backup is taken: the caller does that first, with the bytes of [`Self::read`] given to
+    /// `backup::backup_bytes`, and writes nothing when either fails.
     ///
     /// # Errors
     ///
@@ -128,7 +253,7 @@ impl ProjectRoot {
         for path in [&target, &dir.join(private_fs::temp_name(name, 0))] {
             check_built_path(&path.to_string_lossy(), NameRules::HOST)?;
         }
-        self.ensure_folders(folders)?;
+        self.walk(folders, true)?;
         private_fs::check_target(&target, &self.owner)?;
         let mode = new_file_mode(sys::existing_mode(&target)?, new == NewFile::Private);
         before_temp();
@@ -161,16 +286,16 @@ impl ProjectRoot {
         Ok(target)
     }
 
-    /// Checks every folder from the root down to the one the file goes in, making those that are
-    /// not there.
-    fn ensure_folders(&self, folders: &[&str]) -> Result<(), FsError> {
+    /// Checks every folder from the root down through `folders`, making those that are not there
+    /// when `make` is set.
+    fn walk(&self, folders: &[&str], make: bool) -> Result<(), FsError> {
         let check = |dir: &Path| check_folder(dir, &self.owner, self.primary_gid, true);
         let mut dir = self.root.clone();
         check(&dir)?;
         for part in folders {
             dir.push(part);
             match check(&dir) {
-                Err(FsError::Io(io::ErrorKind::NotFound)) => {
+                Err(FsError::Io(io::ErrorKind::NotFound)) if make => {
                     sys::create_folder(&dir)?;
                     check(&dir)?;
                 }
@@ -179,6 +304,24 @@ impl ProjectRoot {
         }
         Ok(())
     }
+}
+
+/// The first `bound` entries the OS gives of the folder `dir`, without those whose name is not
+/// Unicode or that are gone again.
+fn read_entries(dir: &Path, bound: usize) -> Result<Vec<(String, NodeKind)>, FsError> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir)?.take(bound) {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        match sys::node_kind(&entry) {
+            Ok(kind) => entries.push((name, kind)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(entries)
 }
 
 /// Whether the path `real`, as Windows gives it for an open handle, is below the folder `root`.

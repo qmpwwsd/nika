@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{NewFile, ProjectRoot, is_below};
+use super::{LIST_READ_MAX, NewFile, NodeKind, ProjectRoot, is_below};
 use crate::paths::real_path;
 use crate::private_fs::FsError;
 use crate::private_fs::tests::{link_to_dir, link_to_file, me, not_me};
@@ -688,5 +688,351 @@ mod s11 {
         holder.join().unwrap();
         assert_eq!(got, Ok(target.clone()));
         assert_eq!(fs::read(&target).unwrap(), b"new");
+    }
+}
+
+/// The reads and listings: what is read, what is refused and what a swap in the middle gives.
+mod reads {
+    use std::fs;
+    use std::io;
+    use std::path::Path;
+
+    use super::{LIST_READ_MAX, NodeKind, listing, project};
+    use crate::private_fs::FsError;
+    use crate::private_fs::tests::link_to_file;
+    #[cfg(unix)]
+    use crate::private_fs::tests::make_fifo;
+    use crate::testing::TempDir;
+
+    const SKILL: &str = ".claude/skills/a/SKILL.md";
+    const NOT_FOUND: FsError = FsError::Io(io::ErrorKind::NotFound);
+
+    /// A link at `link` to the folder `target`: a symbolic link on Unix, a junction on Windows.
+    fn folder_link(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        crate::private_fs::tests::link_to_dir(target, link);
+        #[cfg(windows)]
+        crate::testing::windows::make_junction(link, target).unwrap();
+    }
+
+    /// Takes the link [`folder_link`] made away, and leaves what it led to.
+    fn drop_folder_link(link: &Path) {
+        #[cfg(unix)]
+        fs::remove_file(link).unwrap();
+        #[cfg(windows)]
+        fs::remove_dir(link).unwrap();
+    }
+
+    /// Writes `bytes` to `<dir>/<rel>`, making the folders on the way.
+    fn put(dir: &Path, rel: &str, bytes: &[u8]) {
+        let path = dir.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
+    /// A folder outside every project with a `SKILL.md` at the same place below it as [`SKILL`]
+    /// has below `.claude/skills`.
+    fn outside_skills() -> TempDir {
+        let outside = TempDir::new().unwrap();
+        put(outside.path(), "a/SKILL.md", b"OUTSIDE");
+        outside
+    }
+
+    /// Puts `.claude/skills` of the project at `real` aside and a link to `outside` in its place.
+    /// `false` when the OS refuses the rename: Windows does while a file below is open.
+    fn swap_skills(real: &Path, outside: &Path) -> bool {
+        let skills = real.join(".claude/skills");
+        let moved = fs::rename(&skills, real.join(".claude/skills-away"));
+        if cfg!(unix) {
+            moved.as_ref().unwrap();
+        }
+        let moved = moved.is_ok();
+        if moved {
+            folder_link(outside, &skills);
+        }
+        moved
+    }
+
+    fn restore_skills(real: &Path) {
+        let skills = real.join(".claude/skills");
+        drop_folder_link(&skills);
+        fs::rename(real.join(".claude/skills-away"), skills).unwrap();
+    }
+
+    #[test]
+    fn pos_read_gives_the_bytes_below_the_root() {
+        let (_tmp, real, root) = project();
+        put(&real, SKILL, b"x");
+        put(&real, "empty", b"");
+        assert_eq!(root.read(SKILL, 1), Ok(b"x".to_vec()));
+        assert_eq!(root.read("empty", 1), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn neg_read_makes_no_folder() {
+        let (_tmp, real, root) = project();
+        assert_eq!(root.read(SKILL, 8), Err(NOT_FOUND));
+        assert_eq!(listing(&real), Vec::<String>::new());
+        fs::create_dir(real.join(".claude")).unwrap();
+        assert_eq!(root.read(SKILL, 8), Err(NOT_FOUND));
+        assert_eq!(listing(&real.join(".claude")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn neg_read_refuses_a_link_in_every_part() {
+        for part in [".claude", ".claude/skills", ".claude/skills/a"] {
+            for inside in [true, false] {
+                let (_tmp, real, root) = project();
+                let outside = TempDir::new().unwrap();
+                put(&real, SKILL, b"x");
+                // The folder is put aside; the link leads to it, or to one outside the project
+                // that holds the same file.
+                fs::rename(real.join(part), real.join("moved")).unwrap();
+                let rest = &SKILL[part.len() + 1..];
+                put(outside.path(), rest, b"OUTSIDE");
+                let target = if inside {
+                    real.join("moved")
+                } else {
+                    outside.path().to_path_buf()
+                };
+                folder_link(&target, &real.join(part));
+                assert_eq!(
+                    root.read(SKILL, 8),
+                    Err(FsError::Link),
+                    "{part} inside: {inside}"
+                );
+            }
+        }
+        let (_tmp, real, root) = project();
+        let outside = outside_skills();
+        for target in [real.join("other"), outside.path().join("a/SKILL.md")] {
+            put(&real, "other", b"y");
+            fs::create_dir_all(real.join(".claude/skills/a")).unwrap();
+            link_to_file(&target, &real.join(SKILL));
+            assert_eq!(root.read(SKILL, 8), Err(FsError::Link), "{target:?}");
+            fs::remove_file(real.join(SKILL)).unwrap();
+        }
+    }
+
+    #[test]
+    fn neg_read_refuses_a_hard_link_a_fifo_a_folder_and_a_file_over_the_bound() {
+        let (_tmp, real, root) = project();
+        put(&real, "d/first", b"abc");
+        fs::hard_link(real.join("d/first"), real.join("d/second")).unwrap();
+        assert_eq!(root.read("d/second", 8), Err(FsError::NotRegular));
+        assert_eq!(root.read("d", 8), Err(FsError::NotRegular));
+        #[cfg(unix)]
+        {
+            make_fifo(&real.join("fifo"));
+            assert_eq!(root.read("fifo", 8), Err(FsError::NotRegular));
+        }
+        put(&real, "big", b"abc");
+        assert_eq!(root.read("big", 3), Ok(b"abc".to_vec()));
+        assert_eq!(root.read("big", 2), Err(FsError::TooLarge));
+        assert_eq!(root.read("big/below", 8), Err(FsError::NotADir));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn neg_read_refuses_a_folder_others_can_write_to() {
+        let (_tmp, real, root) = project();
+        put(&real, SKILL, b"x");
+        super::chmod(&real.join(".claude"), 0o777);
+        assert_eq!(root.read(SKILL, 8), Err(FsError::LooseMode));
+        assert_eq!(root.list(".claude/skills", 8), Err(FsError::LooseMode));
+    }
+
+    #[test]
+    fn neg_read_refuses_bad_names() {
+        let (_tmp, _real, root) = project();
+        for rel in ["", "/a", "../a", "a/../b", "a//b", "a\\b"] {
+            assert_eq!(root.read(rel, 8), Err(FsError::BadName), "{rel:?}");
+            assert_eq!(root.list(rel, 8), Err(FsError::BadName), "{rel:?}");
+        }
+    }
+
+    #[test]
+    fn neg_a_folder_swapped_for_a_link_during_a_read_gives_nothing() {
+        let outside = outside_skills();
+
+        // Swapped before the open and still there at the check.
+        let (_tmp, real, root) = project();
+        put(&real, SKILL, b"own");
+        let before = || {
+            swap_skills(&real, outside.path());
+        };
+        assert_eq!(
+            root.read_inner(SKILL, 16, &before, &|| {}),
+            Err(FsError::Link)
+        );
+
+        // Swapped after the open: the open file is the project's own.
+        let (_tmp, real, root) = project();
+        put(&real, SKILL, b"own");
+        let after = || {
+            swap_skills(&real, outside.path());
+        };
+        let got = root.read_inner(SKILL, 16, &|| {}, &after);
+        if cfg!(unix) {
+            assert_eq!(got, Err(FsError::Link));
+        } else {
+            assert!(
+                matches!(got, Err(FsError::Link | FsError::Escaped)) || got == Ok(b"own".to_vec()),
+                "{got:?}"
+            );
+        }
+
+        // Swapped after the open and back before the check.
+        let (_tmp, real, root) = project();
+        put(&real, SKILL, b"own");
+        let after = || {
+            if swap_skills(&real, outside.path()) {
+                restore_skills(&real);
+            }
+        };
+        assert_eq!(
+            root.read_inner(SKILL, 16, &|| {}, &after),
+            Ok(b"own".to_vec())
+        );
+    }
+
+    #[test]
+    fn neg_a_swap_before_the_open_that_is_put_back_is_escaped() {
+        let outside = outside_skills();
+        let (_tmp, real, root) = project();
+        put(&real, SKILL, b"own");
+        let before = || {
+            swap_skills(&real, outside.path());
+        };
+        let after = || restore_skills(&real);
+        assert_eq!(
+            root.read_inner(SKILL, 16, &before, &after),
+            Err(FsError::Escaped)
+        );
+    }
+
+    /// The outside file then has the identity of the path too, and a second name.
+    #[cfg(unix)]
+    #[test]
+    fn neg_a_swap_put_back_with_a_hard_link_of_the_outside_file_is_escaped() {
+        let outside = outside_skills();
+        let (_tmp, real, root) = project();
+        put(&real, SKILL, b"own");
+        let before = || {
+            swap_skills(&real, outside.path());
+        };
+        let after = || {
+            restore_skills(&real);
+            fs::remove_file(real.join(SKILL)).unwrap();
+            fs::hard_link(outside.path().join("a/SKILL.md"), real.join(SKILL)).unwrap();
+        };
+        assert_eq!(
+            root.read_inner(SKILL, 16, &before, &after),
+            Err(FsError::Escaped)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn neg_a_file_replaced_or_removed_during_a_read_gives_nothing() {
+        let (_tmp, real, root) = project();
+        put(&real, "f", b"old");
+        let replace = || {
+            put(&real, "new", b"new");
+            fs::rename(real.join("new"), real.join("f")).unwrap();
+        };
+        assert_eq!(
+            root.read_inner("f", 8, &|| {}, &replace),
+            Err(FsError::Escaped)
+        );
+        let remove = || fs::remove_file(real.join("f")).unwrap();
+        assert_eq!(root.read_inner("f", 8, &|| {}, &remove), Err(NOT_FOUND));
+    }
+
+    fn names(entries: &[(String, NodeKind)]) -> Vec<(&str, NodeKind)> {
+        entries
+            .iter()
+            .map(|(name, kind)| (name.as_str(), *kind))
+            .collect()
+    }
+
+    #[test]
+    fn pos_list_names_files_and_folders_in_order() {
+        let (_tmp, real, root) = project();
+        put(&real, "d/c.md", b"x");
+        for folder in ["d/b", "d/a"] {
+            fs::create_dir(real.join(folder)).unwrap();
+        }
+        folder_link(&real.join("d/a"), &real.join("d/link"));
+        let all = [
+            ("a", NodeKind::Folder),
+            ("b", NodeKind::Folder),
+            ("c.md", NodeKind::File),
+            ("link", NodeKind::Other),
+        ];
+        assert_eq!(names(&root.list("d", 8).unwrap()), all);
+        assert_eq!(names(&root.list("d", 2).unwrap()), all[..2]);
+        assert_eq!(root.list("d/b", 8), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn neg_list_refuses_a_linked_or_missing_folder() {
+        let (_tmp, real, root) = project();
+        let outside = outside_skills();
+        folder_link(outside.path(), &real.join("linked"));
+        put(&real, "file", b"x");
+        assert_eq!(root.list("linked", 8), Err(FsError::Link));
+        assert_eq!(root.list("linked/a", 8), Err(FsError::Link));
+        assert_eq!(root.list("file", 8), Err(FsError::NotADir));
+        assert_eq!(root.list("missing", 8), Err(NOT_FOUND));
+        assert_eq!(listing(&real), ["file", "linked"]);
+    }
+
+    #[test]
+    fn neg_list_reads_no_more_entries_than_its_bound() {
+        assert_eq!(LIST_READ_MAX, 10_000);
+        let (_tmp, real, root) = project();
+        for name in ["d/a", "d/b", "d/c"] {
+            put(&real, name, b"x");
+        }
+        let under = root.list_inner("d", 8, 2, &|| {}).unwrap();
+        assert_eq!(under.len(), 2);
+        let all = root.list_inner("d", 8, 3, &|| {}).unwrap();
+        assert_eq!(
+            names(&all),
+            [
+                ("a", NodeKind::File),
+                ("b", NodeKind::File),
+                ("c", NodeKind::File)
+            ]
+        );
+    }
+
+    #[test]
+    fn neg_a_folder_swapped_during_a_listing_gives_nothing() {
+        let outside = outside_skills();
+        let (_tmp, real, root) = project();
+        put(&real, SKILL, b"own");
+        let link = || {
+            swap_skills(&real, outside.path());
+        };
+        assert_eq!(
+            root.list_inner(".claude/skills", 8, LIST_READ_MAX, &link),
+            Err(FsError::Link)
+        );
+        restore_skills(&real);
+        // Another real folder under the same name.
+        let other = || {
+            fs::rename(
+                real.join(".claude/skills"),
+                real.join(".claude/skills-away"),
+            )
+            .unwrap();
+            fs::create_dir(real.join(".claude/skills")).unwrap();
+        };
+        assert_eq!(
+            root.list_inner(".claude/skills", 8, LIST_READ_MAX, &other),
+            Err(FsError::Escaped)
+        );
     }
 }

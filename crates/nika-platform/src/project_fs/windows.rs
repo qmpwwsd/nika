@@ -4,18 +4,21 @@
 //!
 //! This module compiles on every CI run but its tests run only on Windows.
 
-use std::fs::{self, File};
+use std::fs::{self, DirEntry, File};
 use std::io;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
 use ::windows::Win32::Foundation::HANDLE;
 use ::windows::Win32::Storage::FileSystem::{
-    DELETE, FILE_DISPOSITION_INFO, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FileDispositionInfo,
+    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_NAME_NORMALIZED,
+    FILE_READ_ATTRIBUTES, FILE_TYPE_DISK, FileDispositionInfo, GetFileType,
     GetFinalPathNameByHandleW, READ_CONTROL, SetFileInformationByHandle,
 };
 
-use super::is_below;
+use super::{NodeKind, is_below};
+use crate::fsrules::{NameRules, key_text};
 use crate::private_fs::{self, FileId, FsError};
 use crate::user::Owner;
 
@@ -56,6 +59,44 @@ pub(super) fn create_folder(path: &Path) -> Result<(), FsError> {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e.into()),
         Ok(()) | Err(_) => Ok(()),
     }
+}
+
+/// Opens the file at `path` to read it, as [`private_fs::open_for_read`] does; the handle must
+/// also be on a disk, not a pipe or a device.
+#[allow(unsafe_code, reason = "GetFileType only reads the handle's kind")]
+pub(super) fn open_file(path: &Path, owner: &Owner) -> Result<(File, u64), FsError> {
+    let (file, len) = private_fs::open_for_read(path, owner)?;
+    // SAFETY: the handle is borrowed from `file`, which stays open for the call.
+    if unsafe { GetFileType(HANDLE(file.as_raw_handle())) } != FILE_TYPE_DISK {
+        return Err(FsError::NotRegular);
+    }
+    Ok((file, len))
+}
+
+/// Windows gives for the open `file` the path `path`, case aside: no junction stood on the way
+/// to the file that was opened.
+pub(super) fn is_at(file: &File, path: &Path) -> bool {
+    let (Some(real), Some(asked)) = (final_path(file), path.to_str()) else {
+        return false;
+    };
+    key_text(&real, NameRules::Windows) == key_text(asked, NameRules::Windows)
+}
+
+/// What the entry itself is; a reparse point of any kind is [`NodeKind::Other`].
+pub(super) fn node_kind(entry: &DirEntry) -> io::Result<NodeKind> {
+    // Read from the listing, and a link is not followed.
+    let meta = entry.metadata()?;
+    Ok(
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            NodeKind::Other
+        } else if meta.is_file() {
+            NodeKind::File
+        } else if meta.is_dir() {
+            NodeKind::Folder
+        } else {
+            NodeKind::Other
+        },
+    )
 }
 
 /// A file has no mode here.
