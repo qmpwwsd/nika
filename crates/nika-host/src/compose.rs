@@ -58,9 +58,11 @@ mod config;
 mod exit;
 mod hooks;
 mod index;
+mod reading;
 
 use exit::{exit_observer, peer_exit};
 use hooks::Hooks;
+use reading::{Reading, ReadingPorts, reading};
 
 /// Serves the clients that come in on `listener`, for ever, on the calling thread. Only
 /// connections of `owner` are served; any other is dropped unread.
@@ -187,12 +189,7 @@ fn claim_and_serve_over(
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     // After the claim: the first load carries a 0.x file over, which only the host that won its
     // place may do.
-    let (projects, settings) =
-        config_features(&config.paths, owner.clone(), Arc::clone(&clock), &log);
-    #[cfg(feature = "test-fakes")]
-    config::seed(&config.seed_projects, &projects)?;
-    let lists = settings_lists(&config.paths, owner.clone());
-    let views = index::views(config, sessions, &projects, &settings, &clock, &owner);
+    let parts = features(config, sessions, &clock, &owner, &log)?;
     // The one limiter of the host: the `rate` stage counts with it, and an agent that ends lets go
     // of its buckets through the exit observer.
     let limiter = limiter_over(Arc::clone(&clock));
@@ -217,31 +214,86 @@ fn claim_and_serve_over(
             clock: &clock,
             events: &events,
             owner: &owner,
-            projects: &projects,
+            projects: &parts.projects,
         }
         .spawner(),
     );
+    let channel = hooks.channel();
+    let extras = Extras::of_the_host(
+        &spawner,
+        channel,
+        &parts.projects,
+        &parts.settings,
+        &parts.lists,
+    )
+    .showing(&parts.views.service)
+    .with_reading(parts.reading.as_ref());
     let server = Arc::new(
-        assemble_over(
-            sessions,
-            owner,
-            config.proto,
-            identity,
-            limiter,
-            Extras::of_the_host(&spawner, hooks.channel(), &projects, &settings, &lists)
-                .showing(&views.service),
-        )
-        .events(Arc::clone(&views.bus))
-        .limited(limits(config.conn_idle))
-        .app_peers(app_peers(config.app_exe.clone()))
-        .watched(connection_events(events.clone()))
-        .stopped_by(shutdown_events(events))
-        .refusing_to(refusal_log(Arc::clone(&log), clock)),
+        assemble_over(sessions, owner, config.proto, identity, limiter, extras)
+            .events(Arc::clone(&parts.views.bus))
+            .limited(limits(config.conn_idle))
+            .app_peers(app_peers(config.app_exe.clone()))
+            .watched(connection_events(events.clone()))
+            .stopped_by(shutdown_events(events))
+            .refusing_to(refusal_log(Arc::clone(&log), clock)),
     );
     accept(&server, instance.listener())?;
-    index::start_ticker(views.service, views.bus, log)?;
+    index::start_ticker(parts.views.service, parts.views.bus, log)?;
     // `instance` is dropped on the way out, which removes what is still the host's own.
     wait(&inbox, &server, sessions, config.idle_exit)
+}
+
+/// The features a host's ops are answered by.
+struct Features {
+    projects: Arc<Projects>,
+    settings: Arc<SettingsService>,
+    lists: Arc<Lists>,
+    views: index::Views,
+    /// `None` when there is no Claude folder to read.
+    reading: Option<Reading>,
+}
+
+/// Makes the [`Features`] of the host that has won its place.
+///
+/// # Errors
+///
+/// With `test-fakes`, the errors of listing the projects the host is started with.
+#[cfg_attr(
+    not(feature = "test-fakes"),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "only a build with test-fakes lists projects at the start, which can fail"
+    )
+)]
+fn features(
+    config: &HostConfig,
+    sessions: &Arc<Sessions>,
+    clock: &Arc<dyn Clock>,
+    owner: &Owner,
+    log: &Arc<HostLog>,
+) -> Result<Features, HostError> {
+    let (projects, settings) =
+        config_features(&config.paths, owner.clone(), Arc::clone(clock), log);
+    #[cfg(feature = "test-fakes")]
+    config::seed(&config.seed_projects, &projects)?;
+    let lists = settings_lists(&config.paths, owner.clone());
+    let views = index::views(config, sessions, &projects, &settings, clock, owner, log);
+    let reading = reading(ReadingPorts {
+        paths: config.paths.clone(),
+        owner: owner.clone(),
+        claude: views.claude.clone(),
+        views: &views,
+        projects: Arc::clone(&projects),
+        settings: Arc::clone(&settings),
+        clock: Arc::clone(clock),
+    });
+    Ok(Features {
+        projects,
+        settings,
+        lists,
+        views,
+        reading,
+    })
 }
 
 /// Makes the host's folders private and opens its log: the first files of the host, as nothing
@@ -658,6 +710,8 @@ struct Extras<'a> {
     lists: Option<&'a Arc<Lists>>,
     /// Adds `snapshot.get`, `subscribe` and `unsubscribe`.
     views: Option<&'a Arc<ViewService>>,
+    /// Adds the ops of history, commands, plugins, skills and the removed list.
+    reading: Option<&'a Reading>,
 }
 
 impl<'a> Extras<'a> {
@@ -676,7 +730,13 @@ impl<'a> Extras<'a> {
             settings: Some(settings),
             lists: Some(lists),
             views: None,
+            reading: None,
         }
+    }
+
+    /// These, and the ops of `reading`, when the host has it.
+    fn with_reading(self, reading: Option<&'a Reading>) -> Self {
+        Self { reading, ..self }
     }
 
     /// These, and the ops that show the app the list of sessions.
@@ -718,6 +778,9 @@ fn op_table(sessions: &Arc<Sessions>, proto: Proto, extras: Extras<'_>) -> OpTab
     }
     if let Some(views) = extras.views {
         ops = host::register_views(ops, views);
+    }
+    if let Some(reading) = extras.reading {
+        ops = reading.register(ops);
     }
     ops
 }
@@ -779,6 +842,10 @@ mod limits_tests;
 
 #[cfg(test)]
 mod log_tests;
+
+#[cfg(test)]
+#[cfg(feature = "test-fakes")]
+mod reading_tests;
 
 #[cfg(test)]
 #[cfg(feature = "test-fakes")]

@@ -10,6 +10,7 @@ pub(crate) mod config_fixture;
 pub(crate) mod demo_project;
 pub(crate) mod events;
 pub(crate) mod fields;
+pub(crate) mod fitting;
 pub(crate) mod idle;
 pub(crate) mod instance;
 pub(crate) mod limiter;

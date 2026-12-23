@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use nika_claude::dirs::ClaudeDir;
 use nika_claude::testing::{ClaudeFixture, S1, S2, S3};
-use nika_kernel::error::ErrorCode;
+use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::frame::{read_frame, write_frame};
 use nika_kernel::ids::{AgentToken, ProjectKey, SessionId};
 use nika_kernel::ops::OpName;
@@ -44,7 +44,7 @@ const S4: &str = "44444444-4444-4444-8444-444444444444";
 const WAIT: Duration = Duration::from_secs(5);
 /// How long a test waits for a pushed list: the read of Claude's files is used again for 3 s and
 /// the ticker comes once a second.
-const EVENT_WAIT: Duration = Duration::from_secs(6);
+pub(super) const EVENT_WAIT: Duration = Duration::from_secs(6);
 /// How long a test listens to show that no list is pushed.
 const QUIET: Duration = Duration::from_secs(3);
 
@@ -60,20 +60,20 @@ fn facts(chain: ChainResult, exe: Option<PathBuf>) -> PeerFacts {
     }
 }
 
-fn app_facts() -> PeerFacts {
+pub(super) fn app_facts() -> PeerFacts {
     facts(ChainResult::Root, Some(own_exe_realpath().unwrap()))
 }
 
-fn user_facts() -> PeerFacts {
+pub(super) fn user_facts() -> PeerFacts {
     facts(ChainResult::Root, None)
 }
 
-fn agent_facts() -> PeerFacts {
+pub(super) fn agent_facts() -> PeerFacts {
     facts(ChainResult::Agent(agent(1)), None)
 }
 
 /// A connection that reads its own frames, as the answers and the events share the stream.
-struct Wire {
+pub(super) struct Wire {
     conn: Conn,
     id: u32,
     /// The events read while an answer was awaited.
@@ -83,7 +83,7 @@ struct Wire {
 impl Wire {
     /// A connection that has said hello as `client`; every client but the app shows the token of
     /// agent 1 when `token` says so.
-    fn open(endpoint: &Endpoint, client: ClientKind, token: bool) -> Self {
+    pub(super) fn open(endpoint: &Endpoint, client: ClientKind, token: bool) -> Self {
         let deadline = Instant::now() + WAIT;
         let conn = loop {
             match Conn::connect(endpoint) {
@@ -116,8 +116,13 @@ impl Wire {
         Some(from_slice(&bytes).unwrap())
     }
 
+    /// Sends a request and gives its answer's data, or the code of its error.
+    pub(super) fn call(&mut self, op: OpName, args: Value) -> Result<Value, ErrorCode> {
+        self.answer(op, args).map_err(|error| error.code)
+    }
+
     /// Sends a request and gives its answer, keeping the events that come before it.
-    fn call(&mut self, op: OpName, args: Value) -> Result<Value, ErrorCode> {
+    pub(super) fn answer(&mut self, op: OpName, args: Value) -> Result<Value, ErrorBody> {
         self.id += 1;
         let body = to_vec(&Request::new(self.id, op.as_str(), args)).unwrap();
         write_frame(&mut self.conn, &body).unwrap();
@@ -132,30 +137,30 @@ impl Wire {
                     assert_eq!(id, self.id);
                     Ok(data)
                 }
-                Answer::Err { err, .. } => Err(err.code),
+                Answer::Err { err, .. } => Err(err),
             };
         }
     }
 
     /// The next event, `None` when none comes `within` that time.
-    fn event(&mut self, within: Duration) -> Option<Event> {
+    pub(super) fn event(&mut self, within: Duration) -> Option<Event> {
         let waiting = self.events.pop_front();
         waiting.or_else(|| Some(from_value(self.frame(within)?).unwrap()))
     }
 
-    fn subscribe(&mut self) {
+    pub(super) fn subscribe(&mut self) {
         let answer = self.call(OpName::Subscribe, json!({"topics": ["agents"]}));
         assert_eq!(answer, Ok(json!({"topics": ["agents"]})));
     }
 }
 
 /// A running host with the project `demo`, over a Claude folder of its own.
-struct Host {
-    temp: TempDir,
-    claude: ClaudeFixture,
-    endpoint: Endpoint,
+pub(super) struct Host {
+    pub(super) temp: TempDir,
+    pub(super) claude: ClaudeFixture,
+    pub(super) endpoint: Endpoint,
     sessions: Arc<Sessions>,
-    project: ProjectKey,
+    pub(super) project: ProjectKey,
     running: thread::JoinHandle<Result<RunOutcome, HostError>>,
 }
 
@@ -165,7 +170,11 @@ impl Host {
         Self::start_over(ClaudeFixture::new(), TempDir::new().unwrap(), clients)
     }
 
-    fn start_over(claude: ClaudeFixture, temp: TempDir, clients: Vec<PeerFacts>) -> Self {
+    pub(super) fn start_over(
+        claude: ClaudeFixture,
+        temp: TempDir,
+        clients: Vec<PeerFacts>,
+    ) -> Self {
         let demo = demo(&temp);
         let project = project_key_for(&demo).unwrap();
         let mut config = temp_config(&temp);
@@ -207,12 +216,12 @@ impl Host {
         }
     }
 
-    fn app(&self) -> Wire {
+    pub(super) fn app(&self) -> Wire {
         Wire::open(&self.endpoint, ClientKind::App, false)
     }
 
     /// Puts agent `n` of the demo project, which runs `session`, into the host's table.
-    fn run_agent(&self, n: u8, session: &str) {
+    pub(super) fn run_agent(&self, n: u8, session: &str) {
         let agent = AgentRecord {
             project: self.project.clone(),
             session: SessionId::parse(session).unwrap(),
@@ -226,7 +235,7 @@ impl Host {
         transcript(&self.claude, &self.temp, session);
     }
 
-    fn stop(self, mut app: Wire) {
+    pub(super) fn stop(self, mut app: Wire) {
         let ended = app.call(OpName::Shutdown, json!({"end_agents": true}));
         assert_eq!(ended, Ok(json!({})));
         let outcome = self.running.join().unwrap();
@@ -239,7 +248,7 @@ fn now_ms() -> u64 {
 }
 
 /// The folder `demo` of `temp`, made if it is not there.
-fn demo(temp: &TempDir) -> PathBuf {
+pub(super) fn demo(temp: &TempDir) -> PathBuf {
     let folder = temp.path().join("demo");
     fs::create_dir_all(&folder).unwrap();
     real_path(&folder).unwrap()

@@ -13,6 +13,7 @@ use nika_kernel::proto::Topic;
 use nika_platform::paths::home_from_process_env;
 use nika_platform::user::Owner;
 
+use crate::features::hidden::{HiddenService, HiddenStore};
 use crate::features::host::ViewService;
 use crate::features::index::{
     ClaudeSource, Index, IndexPorts, NoGeneral, NoSource, OsGit, temp_root,
@@ -33,10 +34,12 @@ const PARK: Duration = Duration::from_secs(60);
 
 /// The pieces that show the app the list of sessions.
 pub(super) struct Views {
-    #[expect(dead_code, reason = "E3.2 T6 pages a session's history with it")]
     pub(super) index: Arc<Index>,
     pub(super) bus: Arc<EventBus>,
     pub(super) service: Arc<ViewService>,
+    pub(super) hidden: Arc<HiddenService>,
+    /// Claude's folder, the one the index reads; `None` when there is no home to hold one.
+    pub(super) claude: Option<ClaudeDir>,
 }
 
 /// The views of a host that runs `config` as `owner`.
@@ -47,6 +50,7 @@ pub(super) fn views(
     settings: &Arc<SettingsService>,
     clock: &Arc<dyn Clock>,
     owner: &Owner,
+    log: &Arc<HostLog>,
 ) -> Views {
     let env = |name: &str| std::env::var_os(name);
     // A folder given to the host is a test's: the scratchpads of the machine are not read then.
@@ -54,8 +58,9 @@ pub(super) fn views(
         Some(_) => None,
         None => temp_root(owner),
     };
+    let claude = claude_folder(config.claude_dir.as_deref(), &env);
     let index = Arc::new(Index::new(IndexPorts {
-        source: match claude_folder(config.claude_dir.as_deref(), &env) {
+        source: match claude.clone() {
             Some(dir) => Arc::new(ClaudeSource::new(
                 dir,
                 owner.clone(),
@@ -73,12 +78,22 @@ pub(super) fn views(
         home: home_from_process_env().and_then(|home| home.into_os_string().into_string().ok()),
         temp_root: scratchpads,
     }));
+    let hidden = HiddenService::new(
+        Arc::new(HiddenStore::new(&config.paths, owner.clone())),
+        Arc::clone(&index),
+        Arc::clone(projects),
+        Arc::clone(clock),
+    );
+    let hidden = Arc::new(hidden.warning_to(Arc::clone(log)));
     let bus = EventBus::new();
-    let service = Arc::new(ViewService::new(Arc::clone(&index), Arc::clone(&bus)));
+    let (shown, removed) = (Arc::clone(&index), Arc::clone(&hidden));
+    let service = Arc::new(ViewService::new(shown, removed, Arc::clone(&bus)));
     Views {
         index,
         bus,
         service,
+        hidden,
+        claude,
     }
 }
 

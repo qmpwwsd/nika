@@ -1,9 +1,19 @@
 //! What the app is shown: the wire shapes of the host's views (Decision D-12).
+//!
+//! Over 400 lines: the snapshot's shapes and their one wire test.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::ids::{ProjectKey, SessionId, SubagentId};
 use crate::proto::AgentRow;
+
+mod extensions;
+mod hidden;
+mod history;
+
+pub use extensions::*;
+pub use hidden::*;
+pub use history::*;
 
 /// The wire word of [`GroupKey::General`].
 const GENERAL: &str = "general";

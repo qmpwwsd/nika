@@ -1,13 +1,19 @@
 //! The use cases of the settings: read and change the global ones, and give the lists their page
 //! picks from, the user's kinds among them.
 
+mod commands;
+
+pub(crate) use commands::CommandsService;
+
 use std::sync::Arc;
 
-use nika_kernel::error::ErrorBody;
+use nika_kernel::error::{ConflictReason, ErrorBody};
 use nika_kernel::ids::{PermissionMode, TemplateName};
+use nika_kernel::view::ItemStates;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::features::projects::ItemChange;
 use crate::features::settings::domain::kinds::{Kind, builtins, kinds_for_save};
 use crate::features::settings::domain::patch::apply_patch;
 use crate::features::settings::domain::schema::{Compaction, Settings, settings_from, settings_to};
@@ -94,6 +100,15 @@ impl Lists {
     }
 }
 
+/// The states of plugins and skills of the settings of `doc`.
+fn items_of(doc: &Map<String, Value>) -> ItemStates {
+    let defaults = settings_from(doc, &mut Vec::new()).defaults;
+    ItemStates {
+        plugins: defaults.plugins,
+        skills: defaults.skills,
+    }
+}
+
 /// The permission modes there are; `bypassPermissions` is none of them.
 pub(crate) fn modes_answer() -> Value {
     json!({"modes": PermissionMode::ALL.map(PermissionMode::as_str)})
@@ -107,6 +122,32 @@ pub(crate) struct SettingsService {
 impl SettingsService {
     pub(crate) fn new(store: Arc<ConfigStore>) -> Self {
         Self { store }
+    }
+
+    /// The states of plugins and skills that hold for every project.
+    pub(crate) fn items(&self) -> ItemStates {
+        items_of(&self.store.load().doc)
+    }
+
+    /// Sets or clears the state of one plugin or skill for every project and gives those states
+    /// as they then are. `unfound` says why nika cannot find the item.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ItemChange::apply`] and of [`ConfigStore::update`].
+    pub(crate) fn set_item(
+        &self,
+        change: &ItemChange,
+        unfound: Option<ConflictReason>,
+    ) -> Result<ItemStates, ErrorBody> {
+        let doc = self.store.update(&|doc| {
+            let mut current = settings_from(doc, &mut Vec::new());
+            let defaults = &mut current.defaults;
+            change.apply(&mut defaults.plugins, &mut defaults.skills, unfound)?;
+            doc.extend(settings_to(&current));
+            Ok(())
+        })?;
+        Ok(items_of(&doc))
     }
 
     /// The auto-compact settings as they are.

@@ -76,8 +76,10 @@ fn strip_escapes(text: &str) -> String {
     strip(&strip(&strip(text, csi), osc), two_char)
 }
 
-/// A control, zero-width or bidi code point.
-const fn is_unsafe(c: char) -> bool {
+/// A control, zero-width or bidi code point, which [`clean`] and [`clean_block`] take out of
+/// shown text (tabs and line ends apart, which [`clean_block`] keeps).
+#[must_use]
+pub const fn is_unsafe(c: char) -> bool {
     matches!(
         c,
         '\u{0}'..='\u{1f}'

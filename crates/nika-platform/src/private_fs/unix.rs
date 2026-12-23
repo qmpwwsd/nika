@@ -196,13 +196,14 @@ fn append_open_error(path: &Path, e: &io::Error) -> FsError {
     }
 }
 
-/// The identity of whatever is at `path`: refused when it is a link, which is not followed.
-pub(super) fn identity_of_path(path: &Path) -> Result<FileId, FsError> {
+/// The identity and the link count of whatever is at `path`, from one `lstat`: refused when it
+/// is a link, which is not followed.
+pub(super) fn identity_and_links(path: &Path) -> Result<(FileId, u64), FsError> {
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() {
         return Err(FsError::Link);
     }
-    Ok(id_of(&meta))
+    Ok((id_of(&meta), meta.nlink()))
 }
 
 /// The identity of the file an open handle names.

@@ -4,12 +4,14 @@
 use std::sync::Arc;
 
 use nika_kernel::error::ErrorCode;
+use nika_kernel::ids::ProjectKey;
 use nika_kernel::ops::OpName;
 use serde::Deserialize;
 use serde_json::{Map, Value, json, to_value};
 
-use crate::features::settings::app::{Lists, SettingsService, modes_answer};
+use crate::features::settings::app::{CommandsService, Lists, SettingsService, modes_answer};
 use crate::features::settings::domain::catalog::MODEL_CATALOG;
+use crate::shared::fitting::fitting;
 use crate::shared::op_args::{NoArgs, args, parsed};
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::refusal;
@@ -24,6 +26,27 @@ struct SetArgs {
 #[serde(deny_unknown_fields)]
 struct SaveKindsArgs {
     kinds: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandsArgs {
+    project: Option<ProjectKey>,
+}
+
+/// Adds `commands.list` to `table`.
+pub(crate) fn register_commands(table: OpTable, commands: &Arc<CommandsService>) -> OpTable {
+    let commands = Arc::clone(commands);
+    table.with(
+        OpName::CommandsList,
+        |args| parsed::<CommandsArgs>(args).map(drop),
+        Box::new(move |ctx| {
+            let CommandsArgs { project } = parsed(args(ctx)?)?;
+            let used = r#"{"commands":[]}"#.len();
+            let rows = fitting(commands.list(project.as_ref())?, used)?;
+            Ok(json!({"commands": rows}))
+        }),
+    )
 }
 
 /// Adds `kinds.list` and `kinds.save` to `table`.

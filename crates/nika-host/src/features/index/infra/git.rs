@@ -262,6 +262,43 @@ mod tests {
         }
     }
 
+    /// A linked worktree `wt` whose `commondir` is what `make` puts at its place.
+    fn worktree_with_commondir(temp: &Path, make: impl FnOnce(&Path)) -> PathBuf {
+        let worktree = repository_with_worktree(temp, "gitdir: ../main/.git/worktrees/wt\n");
+        let commondir = temp.join("main/.git/worktrees/wt/commondir");
+        fs::remove_file(&commondir).unwrap();
+        make(&commondir);
+        worktree
+    }
+
+    #[test]
+    fn neg_an_oversize_commondir_is_not_read() {
+        let temp = TempDir::new().unwrap();
+        let worktree = worktree_with_commondir(temp.path(), |commondir| {
+            fs::write(commondir, "../..\n".repeat(2_000)).unwrap();
+        });
+
+        // Without it the folder is its own root, as a submodule is.
+        assert_eq!(read_place(&worktree), own_root(&worktree));
+    }
+
+    // Windows has no FIFO.
+    #[cfg(unix)]
+    #[test]
+    fn neg_a_commondir_that_is_a_fifo_does_not_block() {
+        let temp = TempDir::new().unwrap();
+        let worktree = worktree_with_commondir(temp.path(), |commondir| {
+            let made = std::process::Command::new("mkfifo")
+                .arg(commondir)
+                .status()
+                .unwrap();
+            assert!(made.success(), "mkfifo: {made:?}");
+        });
+
+        // `read_place` panics after 5 s, so a read that waits for a writer fails here.
+        assert_eq!(read_place(&worktree), own_root(&worktree));
+    }
+
     #[cfg(windows)]
     #[test]
     fn pos_windows_paths_fold_the_same_way() {

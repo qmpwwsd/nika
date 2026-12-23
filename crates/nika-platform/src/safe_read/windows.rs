@@ -7,13 +7,9 @@
 
 use std::fs::{File, Metadata};
 use std::os::windows::fs::MetadataExt;
-use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
-use ::windows::Win32::Foundation::HANDLE;
-use ::windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_TYPE_DISK, GetFileType,
-};
+use ::windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 use crate::fsrules::{NameRules, check_built_path, check_data_name};
 use crate::private_fs::{self, FsError};
@@ -23,7 +19,7 @@ use crate::user::Owner;
 pub(super) fn open_regular(path: &Path, owner: &Owner) -> Result<(File, u64), FsError> {
     check_path(path)?;
     let (file, len) = private_fs::open_for_read(path, owner)?;
-    if !is_disk(&file) {
+    if !private_fs::is_disk(&file) {
         return Err(FsError::NotRegular);
     }
     if private_fs::link_count(&file)? != 1 {
@@ -46,11 +42,4 @@ fn check_path(path: &Path) -> Result<(), FsError> {
         .ok_or(FsError::BadName)?;
     check_built_path(whole, NameRules::Windows)?;
     check_data_name(name, NameRules::Windows)
-}
-
-/// The handle names something on a disk, not a pipe or a device.
-#[allow(unsafe_code, reason = "GetFileType only reads the handle's kind")]
-fn is_disk(file: &File) -> bool {
-    // SAFETY: the handle is borrowed from `file`, which stays open for the call.
-    unsafe { GetFileType(HANDLE(file.as_raw_handle())) == FILE_TYPE_DISK }
 }

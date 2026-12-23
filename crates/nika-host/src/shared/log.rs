@@ -102,6 +102,8 @@ pub(crate) enum LogEvent {
     /// The list of sessions could not be made. Written for the first failure in a row; the panic's
     /// text is left out, as it could hold a path.
     AgentsTickFailed,
+    /// `hidden.json`, or a part of it, is ignored: `why` is constant text.
+    HiddenIgnored { why: &'static str },
 }
 
 impl LogEvent {
@@ -205,6 +207,7 @@ impl fmt::Display for LogEvent {
             }
             Self::ConfigWarnings { count } => write!(f, "config_warnings count={count}"),
             Self::AgentsTickFailed => f.write_str("agents_tick_failed"),
+            Self::HiddenIgnored { why } => write!(f, "hidden_ignored why={}", Word(why)),
         }
     }
 }
@@ -433,6 +436,10 @@ mod tests {
                 LogEvent::ConfigWarnings { count: 51 },
                 "config_warnings count=51",
             ),
+            (
+                LogEvent::HiddenIgnored { why: "shape" },
+                "hidden_ignored why=shape",
+            ),
         ]
     }
 
@@ -621,7 +628,7 @@ mod tests {
                 LogEvent::Started { version, pid } => {
                     let _: (&'static str, u32) = (version, pid);
                 }
-                LogEvent::Rebound { what } => {
+                LogEvent::Rebound { what } | LogEvent::HiddenIgnored { why: what } => {
                     let _: &'static str = what;
                 }
                 LogEvent::ConnRefused { reason, suppressed } => {
@@ -711,6 +718,7 @@ mod tests {
             LogEvent::ConfigMigrated {
                 dropped: vec![text],
             },
+            LogEvent::HiddenIgnored { why: text },
         ]
     }
 

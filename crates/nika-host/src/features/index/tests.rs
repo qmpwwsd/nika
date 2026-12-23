@@ -22,8 +22,10 @@ use serde_json::json;
 use super::app::{Found, Index, IndexPorts, IndexUnreadable, Running, SNAPSHOT_MAX, SOURCE_TTL};
 use super::domain::facts::builders::{S1, S2, S3, id, live, seen};
 use super::domain::facts::{Live, Reported, Seen, SeenContext, Sub};
+use super::domain::folders::CWD_MAX;
 use super::domain::folders::{GitEntry, slug};
-use super::domain::sources::{GeneralRecords, SessionSource, TranscriptRef};
+use super::domain::removed::Removed;
+use super::domain::sources::{GeneralRecords, SessionSource, Sources, TranscriptRef};
 use super::infra::fake::{FakeGeneral, FakeGit, FakeSource};
 use super::infra::general::{NoGeneral, NoSource};
 use crate::features::projects::{OsFolders, Projects, ProjectsSection};
@@ -166,7 +168,7 @@ impl Rig {
     }
 
     fn row(&self, session: &str) -> SessionRow {
-        rows(&self.index.snapshot())
+        rows(&self.index.snapshot(&Removed::default()))
             .into_iter()
             .find(|row| row.session == id(session))
             .unwrap()
@@ -300,7 +302,7 @@ fn pos_a_snapshot_lists_owned_and_outside_sessions_by_group() {
     rig.source.sources.lock().unwrap().skipped = 2;
     rig.source.sources.lock().unwrap().more = 5;
 
-    let snapshot = rig.index.snapshot();
+    let snapshot = rig.index.snapshot(&Removed::default());
 
     let shape: Vec<_> = snapshot
         .groups
@@ -339,14 +341,14 @@ fn pos_a_snapshot_lists_owned_and_outside_sessions_by_group() {
 #[test]
 fn pos_the_sources_are_read_once_in_three_seconds() {
     let rig = Setup::default().build();
-    rig.index.snapshot();
-    rig.index.snapshot();
+    rig.index.snapshot(&Removed::default());
+    rig.index.snapshot(&Removed::default());
     assert_eq!(rig.reads(), 1);
     rig.clock.advance(Duration::from_millis(2_999));
-    rig.index.snapshot();
+    rig.index.snapshot(&Removed::default());
     assert_eq!(rig.reads(), 1);
     rig.clock.advance(Duration::from_millis(1));
-    rig.index.snapshot();
+    rig.index.snapshot(&Removed::default());
     assert_eq!(rig.reads(), 2);
 }
 
@@ -355,11 +357,15 @@ fn neg_a_reader_that_panics_does_not_stop_the_index() {
     let rig = Setup::default().build();
     rig.source.panics.store(true, Ordering::SeqCst);
     let index = &rig.index;
-    let panicked = std::thread::scope(|s| s.spawn(|| index.snapshot()).join().is_err());
+    let panicked = std::thread::scope(|s| {
+        s.spawn(|| index.snapshot(&Removed::default()))
+            .join()
+            .is_err()
+    });
     assert!(panicked);
     rig.transcript(S1, demo_project::DIR, 0);
 
-    assert_eq!(rows(&rig.index.snapshot()).len(), 1);
+    assert_eq!(rows(&rig.index.snapshot(&Removed::default())).len(), 1);
     assert_eq!(rig.reads(), 2);
 }
 
@@ -367,8 +373,8 @@ fn neg_a_reader_that_panics_does_not_stop_the_index() {
 fn neg_a_read_that_took_longer_than_the_ttl_is_not_stale_on_arrival() {
     let rig = Setup::default().build();
     *rig.source.slow.lock().unwrap() = Some((rig.clock.clone(), SOURCE_TTL));
-    rig.index.snapshot();
-    rig.index.snapshot();
+    rig.index.snapshot(&Removed::default());
+    rig.index.snapshot(&Removed::default());
 
     assert_eq!(rig.reads(), 1);
 }
@@ -452,7 +458,7 @@ fn pos_find_answers_for_a_session_of_any_age() {
     let rig = Setup::default().build();
     rig.transcript(S1, demo_project::DIR, 60 * DAY_MS);
 
-    assert_eq!(rows(&rig.index.snapshot()).len(), 0);
+    assert_eq!(rows(&rig.index.snapshot(&Removed::default())).len(), 0);
     assert_eq!(rig.index.find(&id(S1)), row_of(false, false, false, demo()));
 }
 
@@ -477,11 +483,53 @@ fn neg_an_unreadable_projects_folder_is_no_absence() {
     assert_eq!(rig.index.find(&id(S3)), Err(IndexUnreadable));
     // A session that is found is no absence.
     assert_eq!(rig.index.find(&id(S2)), row_of(true, false, false, demo()));
-    let snapshot = rig.index.snapshot();
+    let snapshot = rig.index.snapshot(&Removed::default());
     let listed: Vec<_> = rows(&snapshot).into_iter().map(|r| r.session).collect();
     assert_eq!(listed.len(), 2);
     assert!(listed.contains(&id(S1)) && listed.contains(&id(S2)));
     assert!(!snapshot.transcripts_readable);
+}
+
+#[test]
+fn neg_find_cannot_tell_for_a_transcript_it_cannot_read() {
+    let rig = Setup::default().build();
+    rig.running(S1, demo_project::DIR, 10);
+    rig.transcript(S1, demo_project::DIR, 1_000);
+    rig.transcript(S2, demo_project::DIR, 1_000);
+    rig.transcript(S3, demo_project::DIR, 60 * DAY_MS);
+    let unreadable = [S1, S2, S3].map(id);
+    rig.source.unreadable.lock().unwrap().extend(unreadable);
+
+    for session in [S2, S3] {
+        assert_eq!(
+            rig.index.find(&id(session)),
+            Err(IndexUnreadable),
+            "{session}"
+        );
+    }
+    // A session that runs has its row without its transcript.
+    assert_eq!(rig.index.find(&id(S1)), row_of(true, false, false, demo()));
+}
+
+#[test]
+fn neg_find_cannot_tell_when_session_files_were_not_read() {
+    let causes: [fn(&mut Sources); 2] = [
+        |sources| sources.sessions_readable = false,
+        |sources| sources.skipped = 1,
+    ];
+    for cause in causes {
+        let rig = three_sessions();
+        // A transcript that is read and gives no row.
+        rig.transcript(S4, demo_project::DIR, 60 * DAY_MS);
+        rig.source.transcripts.lock().unwrap()[2]
+            .facts
+            .has_conversation = false;
+        cause(&mut rig.source.sources.lock().unwrap());
+
+        let unknown = SessionId::from_random([9; 16]);
+        assert_eq!(rig.index.find(&unknown), Err(IndexUnreadable));
+        assert_eq!(rig.index.find(&id(S4)), Err(IndexUnreadable));
+    }
 }
 
 #[test]
@@ -517,7 +565,7 @@ fn pos_a_general_session_is_in_the_general_group() {
     assert_eq!(rig.of(&GroupKey::General), [id(S3)]);
     rig.source.transcripts.lock().unwrap()[0].mtime_ms = rig.now();
     rig.clock.advance(Duration::from_secs(3));
-    let snapshot = rig.index.snapshot();
+    let snapshot = rig.index.snapshot(&Removed::default());
     let general = snapshot.groups.last().unwrap();
     assert_eq!(general.kind, GroupKind::General);
     assert_eq!(general.sessions[0].session, id(S3));
@@ -532,7 +580,7 @@ fn neg_a_general_session_inside_a_listed_project_is_in_the_project() {
     .build();
     rig.transcript(S3, demo_project::DIR, 10);
 
-    let snapshot = rig.index.snapshot();
+    let snapshot = rig.index.snapshot(&Removed::default());
 
     assert_eq!(snapshot.groups.len(), 1);
     assert_eq!(snapshot.groups[0].sessions[0].session, id(S3));
@@ -548,7 +596,7 @@ fn neg_no_general_record_means_no_general_group_and_no_transcript() {
     rig.transcript(S3, &folder, 10);
 
     assert_eq!(rig.of(&GroupKey::General).len(), 0);
-    let snapshot = rig.index.snapshot();
+    let snapshot = rig.index.snapshot(&Removed::default());
     assert!(snapshot.groups.iter().all(|g| g.kind != GroupKind::General));
 }
 
@@ -575,7 +623,7 @@ fn pos_a_scratchpad_session_is_in_its_project() {
     .build();
     rig.transcript(S1, cwd.to_str().unwrap(), 10);
 
-    let snapshot = rig.index.snapshot();
+    let snapshot = rig.index.snapshot(&Removed::default());
 
     assert_eq!(snapshot.groups.len(), 1);
     assert_eq!(snapshot.groups[0].key, demo());
@@ -599,7 +647,7 @@ fn neg_without_a_temp_root_a_gone_scratchpad_folder_is_its_own_group() {
     .build();
     rig.transcript(S1, cwd.to_str().unwrap(), 10);
 
-    let snapshot = rig.index.snapshot();
+    let snapshot = rig.index.snapshot(&Removed::default());
 
     assert_eq!(snapshot.groups.last().unwrap().kind, GroupKind::Folder);
     assert_eq!(rig.of(&demo()).len(), 0);
@@ -631,7 +679,13 @@ fn neg_a_scratchpad_folder_that_exists_is_grouped_by_its_own_git() {
         }
         .build();
         rig.transcript(S1, cwd.to_str().unwrap(), 10);
-        rig.index.snapshot().groups.last().unwrap().key.clone()
+        rig.index
+            .snapshot(&Removed::default())
+            .groups
+            .last()
+            .unwrap()
+            .key
+            .clone()
     };
 
     assert_eq!(own(Some(linked)), GroupKey::Project(main_key));
@@ -648,7 +702,7 @@ fn pos_transcripts_of_a_project_have_no_age_limit() {
     rig.transcript(S3, &folder, 10);
 
     assert_eq!(rig.of(&demo()), [id(S2), id(S1)]);
-    let listed: Vec<_> = rows(&rig.index.snapshot())
+    let listed: Vec<_> = rows(&rig.index.snapshot(&Removed::default()))
         .into_iter()
         .map(|r| r.session)
         .collect();
@@ -726,7 +780,7 @@ fn neg_a_snapshot_over_the_budget_drops_the_oldest_ended_rows_and_counts_them() 
         rig.entry(entry);
     }
 
-    let snapshot = rig.index.snapshot();
+    let snapshot = rig.index.snapshot(&Removed::default());
 
     let kept = rows(&snapshot);
     assert!(serde_json::to_vec(&snapshot).unwrap().len() <= SNAPSHOT_MAX);
@@ -782,7 +836,7 @@ fn pos_a_running_or_owned_session_has_its_title_and_context_at_any_age() {
     }
     assert!(rig.row(S2).report.is_some());
     // The third, ended and nobody's, is not read and not listed.
-    assert_eq!(rows(&rig.index.snapshot()).len(), 2);
+    assert_eq!(rows(&rig.index.snapshot(&Removed::default())).len(), 2);
     assert_eq!(rig.source.taken.load(Ordering::SeqCst), 2);
 }
 
@@ -790,7 +844,7 @@ fn pos_a_running_or_owned_session_has_its_title_and_context_at_any_age() {
 fn pos_an_agent_started_between_two_reads_gets_its_facts_at_the_next() {
     let rig = Setup::default().build();
     stale(&rig, S1);
-    rig.index.snapshot();
+    rig.index.snapshot(&Removed::default());
     rig.agent(1, S1);
 
     assert_eq!(rig.row(S1).title, None);
@@ -832,7 +886,7 @@ fn neg_live_rows_over_the_budget_give_up_their_subagents_oldest_first() {
     rig.agent(1, &numbered(60));
     crowded(&rig, &numbered(60), 0);
 
-    let snapshot = rig.index.snapshot();
+    let snapshot = rig.index.snapshot(&Removed::default());
 
     let kept = rows(&snapshot);
     assert!(encoded(&snapshot) <= SNAPSHOT_MAX);
@@ -864,7 +918,7 @@ fn neg_live_rows_no_agent_owns_leave_last_and_oldest_first() {
     rig.agent(1, &numbered(2_000));
     rig.transcript(&numbered(2_000), demo_project::DIR, 6 * DAY_MS);
 
-    let snapshot = rig.index.snapshot();
+    let snapshot = rig.index.snapshot(&Removed::default());
 
     let kept: Vec<_> = rows(&snapshot).into_iter().map(|r| r.session).collect();
     assert!(encoded(&snapshot) <= SNAPSHOT_MAX);
@@ -887,7 +941,7 @@ fn neg_a_snapshot_cut_at_the_budget_still_fits_one_event_frame() {
     for seen in rig.source.transcripts.lock().unwrap().iter_mut() {
         seen.facts.ai_title = Some("é".repeat(300));
     }
-    let snapshot = rig.index.snapshot();
+    let snapshot = rig.index.snapshot(&Removed::default());
     assert!(snapshot.more > 0);
     assert!(encoded(&snapshot) <= SNAPSHOT_MAX);
 
@@ -913,7 +967,7 @@ fn neg_a_folder_group_that_lost_all_its_rows_to_the_budget_is_gone() {
     }
     rig.transcript(S3, &folder, 6 * DAY_MS);
 
-    let snapshot = rig.index.snapshot();
+    let snapshot = rig.index.snapshot(&Removed::default());
 
     assert_eq!(snapshot.groups.len(), 1);
     assert!(snapshot.more > 0);
@@ -931,7 +985,7 @@ fn pos_each_folder_is_looked_up_once_per_snapshot() {
         for n in 0..sessions {
             rig.running(&numbered(n), demo_project::DIR, 10);
         }
-        rig.index.snapshot();
+        rig.index.snapshot(&Removed::default());
         git.asked.load(Ordering::SeqCst)
     };
 
@@ -959,4 +1013,411 @@ fn neg_no_claude_folder_has_no_transcript_to_give() {
 
     assert!(NoSource.all().is_empty());
     assert!(NoSource.one(&file).is_none());
+}
+
+/// What was removed: these sessions and folders, all at `at`.
+fn removed(sessions: &[&str], groups: &[&ProjectKey], at: u64) -> Removed {
+    Removed {
+        sessions: sessions.iter().map(|s| (id(s), at)).collect(),
+        groups: groups.iter().map(|key| ((*key).clone(), at)).collect(),
+    }
+}
+
+fn shown(snapshot: &Snapshot) -> Vec<SessionId> {
+    rows(snapshot).into_iter().map(|row| row.session).collect()
+}
+
+#[test]
+fn pos_removed_rows_are_out_and_counted() {
+    let rig = Setup::default().build();
+    rig.running(S1, demo_project::DIR, 10);
+    rig.transcript(S2, demo_project::DIR, 1_000);
+    rig.transcript(S3, demo_project::DIR, 2_000);
+
+    let snapshot = rig.index.snapshot(&removed(&[S1, S2], &[], rig.now()));
+
+    assert_eq!(shown(&snapshot), [id(S3)]);
+    assert_eq!((snapshot.groups[0].hidden, snapshot.hidden), (2, 2));
+}
+
+#[test]
+fn pos_a_removed_folder_is_out_as_a_whole() {
+    let (folder, key) = other();
+    let rig = Setup::default().build();
+    for (session, age) in [(S1, 1_000), (S2, 2_000), (S3, 3_000)] {
+        rig.transcript(session, &folder, age);
+    }
+
+    for by_id in [&[][..], &[S1][..]] {
+        let snapshot = rig.index.snapshot(&removed(by_id, &[&key], rig.now()));
+
+        // The demo project stays, empty; the folder is gone; each row counts once.
+        assert_eq!(snapshot.groups.len(), 1, "{by_id:?}");
+        assert_eq!(snapshot.groups[0].key, demo());
+        assert_eq!((snapshot.groups[0].hidden, snapshot.hidden), (0, 3));
+    }
+}
+
+#[test]
+fn pos_what_a_removal_never_hides() {
+    let (folder, folder_key) = other();
+    let rig = Setup::default().build();
+    let agent = rig.agent(1, S1);
+    rig.running(S1, demo_project::DIR, 10);
+    rig.transcript(S2, demo_project::DIR, 1_000);
+    rig.running(S3, &folder, 500);
+    let now = rig.now();
+    let demo_key = demo_project::key();
+
+    // A live agent of nika's, and a row of a listed project by a folder entry.
+    let snapshot = rig.index.snapshot(&removed(&[S1], &[&demo_key], now));
+    assert!(shown(&snapshot).contains(&id(S1)) && shown(&snapshot).contains(&id(S2)));
+    assert_eq!(snapshot.hidden, 0);
+
+    // S3 started 500 ms ago: after the removal it shows, at the very time it is out.
+    let after = rig.index.snapshot(&removed(&[], &[&folder_key], now - 501));
+    assert!(shown(&after).contains(&id(S3)));
+    assert_eq!(after.hidden, 0);
+    let exact = rig.index.snapshot(&removed(&[], &[&folder_key], now - 500));
+    assert!(!shown(&exact).contains(&id(S3)));
+    assert_eq!(exact.hidden, 1);
+
+    // An ended agent is no live one.
+    rig.end(&agent);
+    let ended = rig.index.snapshot(&removed(&[S1], &[], now));
+    assert!(!shown(&ended).contains(&id(S1)));
+    assert_eq!(ended.hidden, 1);
+}
+
+#[test]
+fn neg_a_folder_row_without_a_start_time_is_judged_by_its_last_activity() {
+    let (folder, key) = other();
+    let rig = Setup::default().build();
+    rig.transcript(S1, &folder, 1_000);
+    let now = rig.now();
+
+    let before = rig.index.snapshot(&removed(&[], &[&key], now - 1_001));
+    assert_eq!(shown(&before), [id(S1)]);
+    let at = rig.index.snapshot(&removed(&[], &[&key], now - 1_000));
+    assert_eq!(shown(&at), []);
+}
+
+#[test]
+fn pos_a_row_whose_host_was_removed_is_out() {
+    let rig = Setup::default().build();
+    let mut host = live(S3);
+    host.cwd = Some(demo_project::DIR.to_owned());
+    host.parked_job = Some("job".to_owned());
+    rig.entry(host);
+    let mut child = live(S4);
+    child.cwd = Some(demo_project::DIR.to_owned());
+    child.background = true;
+    child.job = Some("job".to_owned());
+    rig.entry(child);
+    assert_eq!(shown(&rig.index.snapshot(&Removed::default())), [id(S4)]);
+
+    let snapshot = rig.index.snapshot(&removed(&[S3], &[], rig.now()));
+
+    assert_eq!(shown(&snapshot), []);
+    assert_eq!(snapshot.hidden, 1);
+}
+
+#[test]
+fn pos_an_old_session_resumed_outside_shows_while_it_runs() {
+    let (folder, key) = other();
+    let resumed = |running: bool| {
+        let rig = Setup::default().build();
+        let now = rig.now();
+        rig.transcript(S1, &folder, 1_000);
+        rig.source.transcripts.lock().unwrap()[0].facts.started_at = Some(now - 5 * DAY_MS);
+        if running {
+            rig.running(S1, &folder, 600_000);
+        }
+        shown(&rig.index.snapshot(&removed(&[], &[&key], now - DAY_MS)))
+    };
+
+    assert_eq!(resumed(true), [id(S1)]);
+    assert_eq!(resumed(false), []);
+
+    // The same for an ended agent of nika's whose session was removed by id.
+    let rig = Setup::default().build();
+    let agent = rig.agent(1, S1);
+    rig.transcript(S1, demo_project::DIR, 1_000);
+    rig.end(&agent);
+    let gone = removed(&[S1], &[], rig.now());
+    assert_eq!(shown(&rig.index.snapshot(&gone)), []);
+    rig.clock.advance(SOURCE_TTL);
+    rig.running(S1, demo_project::DIR, 10);
+    assert_eq!(shown(&rig.index.snapshot(&gone)), [id(S1)]);
+}
+
+#[test]
+fn neg_a_removal_does_not_touch_find_or_history() {
+    let rig = three_sessions();
+    let snapshot = rig.index.snapshot(&removed(&[S1, S2, S3], &[], rig.now()));
+    assert_eq!(shown(&snapshot), []);
+
+    assert_eq!(rig.index.find(&id(S2)), row_of(false, false, false, demo()));
+    assert_eq!(rig.index.transcript(&id(S2)).unwrap().session, id(S2));
+    assert_eq!(rig.of(&demo()), [id(S2), id(S3)]);
+}
+
+#[test]
+fn neg_the_snapshot_carries_counts_only() {
+    let (folder, key) = other();
+    let rig = Setup::default().build();
+    rig.transcript(S1, &folder, 1_000);
+    rig.transcript(S2, demo_project::DIR, 2_000);
+
+    let snapshot = rig.index.snapshot(&removed(&[S2], &[&key], rig.now()));
+
+    let sent = serde_json::to_string(&snapshot).unwrap();
+    assert_eq!(snapshot.hidden, 2);
+    for gone in [S1, S2, key.as_str()] {
+        assert!(!sent.contains(gone), "{gone}");
+    }
+}
+
+#[test]
+fn pos_a_folder_is_climbed_once_per_read_of_the_files() {
+    let git = Arc::new(FakeGit::default());
+    let rig = Setup {
+        git: git.clone(),
+        ..Setup::default()
+    }
+    .build();
+    rig.running(S1, demo_project::DIR, 10);
+    rig.index.snapshot(&Removed::default());
+    let once = git.asked.load(Ordering::SeqCst);
+    assert!(once > 0);
+
+    rig.clock.advance(Duration::from_millis(1_000));
+    rig.index.snapshot(&Removed::default());
+    rig.clock.advance(Duration::from_millis(1_000));
+    rig.index.snapshot(&Removed::default());
+    rig.index.find(&id(S1)).unwrap();
+    assert_eq!(git.asked.load(Ordering::SeqCst), once, "inside the 3 s");
+
+    rig.clock.advance(SOURCE_TTL);
+    rig.index.snapshot(&Removed::default());
+    assert_eq!(git.asked.load(Ordering::SeqCst), 2 * once, "a new read");
+}
+
+#[test]
+fn neg_a_folder_over_the_limit_is_not_stated() {
+    let temp_root = PathBuf::from(demo_project::sibling("t").0);
+    let long = format!("{}/{}", demo_project::DIR, "a".repeat(CWD_MAX));
+    let git = Arc::new(FakeGit::default());
+    let rig = Setup {
+        git: git.clone(),
+        temp_root: Some(temp_root),
+        ..Setup::default()
+    }
+    .build();
+    rig.transcript(S1, &long, 10);
+
+    assert_eq!(rows(&rig.index.snapshot(&Removed::default())).len(), 1);
+
+    assert!(git.longest_stat.load(Ordering::SeqCst) <= CWD_MAX);
+}
+
+impl Rig {
+    fn walks(&self) -> u32 {
+        self.source.walks.load(Ordering::SeqCst)
+    }
+}
+
+/// An outside host of the demo project that stays in its pane, parked on the job its child runs.
+fn host_and_child(rig: &Rig, host_session: &str, child_session: &str) {
+    let mut host = live(host_session);
+    host.cwd = Some(demo_project::DIR.to_owned());
+    host.parked_job = Some("job".to_owned());
+    rig.entry(host);
+    let mut child = live(child_session);
+    child.cwd = Some(demo_project::DIR.to_owned());
+    child.background = true;
+    child.job = Some("job".to_owned());
+    rig.entry(child);
+}
+
+#[test]
+fn pos_find_answers_the_group_of_each_row() {
+    let (folder, folder_key) = other();
+    let rig = Setup {
+        general: Some(vec![id(S3)]),
+        ..Setup::default()
+    }
+    .build();
+    rig.transcript(S1, demo_project::DIR, 10);
+    rig.transcript(S2, &folder, 10);
+    let (gone, _) = demo_project::sibling("elsewhere");
+    rig.transcript(S3, &gone, 10);
+
+    let group = |session| match rig.index.find(&id(session)) {
+        Ok(Found::Row { group, .. }) => group,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(group(S1), demo());
+    assert_eq!(group(S2), GroupKey::Project(folder_key));
+    assert_eq!(group(S3), GroupKey::General);
+}
+
+#[test]
+fn neg_the_agents_are_read_before_claudes_files() {
+    let rig = Setup::default().build();
+    let agent = rig.agent(1, S1);
+    rig.running(S1, demo_project::DIR, 10_000);
+    let (sessions, now) = (rig.sessions.clone(), rig.now());
+    *rig.source.during_read.lock().unwrap() = Some(Box::new(move || {
+        let ended = AgentEvent::Exited { code: Some(0) };
+        sessions.apply(&agent, ended, None, now).unwrap();
+    }));
+
+    // The entry is the ended process's own: it was there when the agent still ran.
+    assert_eq!(rig.index.find(&id(S1)), row_of(false, true, false, demo()));
+}
+
+#[test]
+fn pos_the_sessions_that_always_show_are_the_running_rows_of_agents() {
+    let rig = Setup::default().build();
+    rig.agent(1, S3);
+    host_and_child(&rig, S3, S4);
+    let ended = rig.agent(2, S1);
+    rig.end(&ended);
+    rig.clock.advance(SOURCE_TTL);
+    rig.running(S1, demo_project::DIR, 10);
+    rig.running(S2, demo_project::DIR, 10);
+
+    assert_eq!(
+        rig.index.always_shown(),
+        BTreeSet::from([id(S1), id(S3), id(S4)]),
+        "a resumed agent, a host and its child, not an outside session"
+    );
+}
+
+#[test]
+fn neg_an_ended_agent_and_an_outside_session_can_be_left_out() {
+    let rig = Setup::default().build();
+    let ended = rig.agent(1, S1);
+    rig.end(&ended);
+    rig.running(S2, demo_project::DIR, 10);
+    host_and_child(&rig, S3, S4);
+
+    assert_eq!(rig.index.always_shown(), BTreeSet::new());
+}
+
+#[test]
+fn pos_folders_of_the_last_sources_need_no_walk() {
+    let (folder, key) = other();
+    let rig = Setup::default().build();
+    for session in [S1, S2] {
+        rig.transcript(session, &folder, 10);
+    }
+    rig.transcript(S3, &folder, 20);
+
+    let found = rig.index.folders(std::slice::from_ref(&key));
+
+    let info = &found.found[&key];
+    assert_eq!((info.name.as_str(), info.sessions), ("other", 3));
+    assert_eq!(info.dir, folder);
+    assert!(found.readable);
+    assert_eq!(rig.walks(), 0);
+}
+
+#[test]
+fn pos_a_listed_project_is_known_without_a_walk() {
+    let rig = Setup::default().build();
+
+    let found = rig.index.folders(&[demo_project::key()]);
+
+    let info = &found.found[&demo_project::key()];
+    assert_eq!((info.name.as_str(), info.sessions), ("demo", 0));
+    assert_eq!(rig.walks(), 0);
+}
+
+#[test]
+fn pos_an_old_folder_is_found_by_one_walk() {
+    let (folder, key) = other();
+    let (older, older_key) = demo_project::sibling("older");
+    let rig = Setup::default().build();
+    rig.transcript(S1, &folder, 60 * DAY_MS);
+    rig.transcript(S2, &older, 90 * DAY_MS);
+
+    let found = rig.index.folders(&[key.clone(), older_key.clone()]);
+
+    assert_eq!(found.found[&key].sessions, 1);
+    assert_eq!(found.found[&older_key].sessions, 1);
+    assert_eq!(rig.walks(), 1);
+}
+
+#[test]
+fn neg_a_missing_folder_is_absent_only_when_the_walk_was_whole() {
+    let (folder, _) = other();
+    let (_, missing) = demo_project::sibling("missing");
+    let rig = Setup::default().build();
+    rig.transcript(S1, &folder, 60 * DAY_MS);
+    rig.transcript(S2, &folder, 61 * DAY_MS);
+    let ask = || rig.index.folders(std::slice::from_ref(&missing));
+
+    assert!(ask().found.is_empty() && ask().readable);
+    *rig.source.walk_max.lock().unwrap() = Some(1);
+    assert!(!ask().readable, "the walk was cut");
+    *rig.source.walk_max.lock().unwrap() = None;
+    rig.source.sources.lock().unwrap().transcripts_readable = false;
+    rig.clock.advance(SOURCE_TTL);
+    assert!(!ask().readable, "the folder was not listed");
+}
+
+#[test]
+fn neg_the_unknown_folder_is_no_folder() {
+    let rig = Setup::default().build();
+    rig.transcript(S1, "relative", 10);
+    let unknown = rig.index.unknown_folder();
+
+    let found = rig.index.folders(std::slice::from_ref(&unknown));
+
+    assert!(found.found.is_empty());
+}
+
+#[test]
+fn pos_labels_name_sessions_of_any_age_and_their_project() {
+    let rig = Setup {
+        general: Some(vec![id(S3)]),
+        ..Setup::default()
+    }
+    .build();
+    let (gone, _) = demo_project::sibling("elsewhere");
+    rig.transcript(S1, demo_project::DIR, 10);
+    rig.transcript(S2, demo_project::DIR, 60 * DAY_MS);
+    rig.transcript(S3, &gone, 10);
+    for seen in rig.source.transcripts.lock().unwrap().iter_mut() {
+        seen.facts.custom_title = Some("fix\u{7}  it".to_owned());
+    }
+
+    let labels = rig.index.labels(&[id(S1), id(S2), id(S3)]);
+
+    for (session, project) in [(S1, "demo"), (S2, "demo"), (S3, "general")] {
+        let label = &labels[&id(session)];
+        assert_eq!(label.name, "fix it", "{session}");
+        assert_eq!(label.project.as_deref(), Some(project), "{session}");
+    }
+}
+
+#[test]
+fn neg_labels_say_nothing_of_a_session_nobody_knows() {
+    let rig = three_sessions();
+
+    let labels = rig.index.labels(&[id(S4)]);
+
+    assert!(labels.is_empty());
+}
+
+#[test]
+fn neg_a_poisoned_cache_of_folders_still_answers() {
+    let rig = three_sessions();
+    let before = rows(&rig.index.snapshot(&Removed::default()));
+
+    rig.index.poison_places();
+
+    assert_eq!(rows(&rig.index.snapshot(&Removed::default())), before);
 }

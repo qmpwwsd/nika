@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,7 +29,18 @@ pub(crate) struct FakeSource {
     pub(crate) panics: AtomicBool,
     /// A read takes this long on this clock.
     pub(crate) slow: Mutex<Option<(Arc<FakeClock>, Duration)>>,
+    /// The walks over every transcript.
+    pub(crate) walks: AtomicU32,
+    /// A walk gives at most this many, as one that is cut at its bound.
+    pub(crate) walk_max: Mutex<Option<usize>>,
+    /// The transcripts that are listed but cannot be read.
+    pub(crate) unreadable: Mutex<BTreeSet<SessionId>>,
+    /// Run once in the middle of the next read.
+    pub(crate) during_read: Mutex<Option<Hook>>,
 }
+
+/// What a test runs inside a call.
+pub(crate) type Hook = Box<dyn FnOnce() + Send>;
 
 impl FakeSource {
     fn listed(&self) -> Vec<(Seen, TranscriptRef)> {
@@ -47,6 +58,14 @@ impl FakeSource {
             })
             .collect()
     }
+
+    fn readable(&self) -> Vec<(Seen, TranscriptRef)> {
+        let unreadable = self.unreadable.lock().unwrap();
+        let listed = self.listed().into_iter();
+        listed
+            .filter(|(seen, _)| !unreadable.contains(&seen.session))
+            .collect()
+    }
 }
 
 impl SessionSource for FakeSource {
@@ -56,6 +75,10 @@ impl SessionSource for FakeSource {
         if let Some((clock, took)) = self.slow.lock().unwrap().as_ref() {
             clock.advance(*took);
         }
+        let hook = self.during_read.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
         let mut sources = self.sources.lock().unwrap().clone();
         let cutoff = now_ms.saturating_sub(ACTIVE_WINDOW_MS);
         let mut kept: BTreeSet<SessionId> = sources
@@ -64,8 +87,12 @@ impl SessionSource for FakeSource {
             .map(|live| live.session.clone())
             .collect();
         kept.extend(owned.iter().cloned());
+        let unreadable = self.unreadable.lock().unwrap().clone();
         for (seen, file) in self.listed() {
             sources.files.insert(seen.session.clone(), file);
+            if unreadable.contains(&seen.session) {
+                continue;
+            }
             if seen.mtime_ms >= cutoff || kept.contains(&seen.session) {
                 sources.seen.push(seen);
             }
@@ -79,11 +106,16 @@ impl SessionSource for FakeSource {
     }
 
     fn all(&self) -> Vec<(Seen, TranscriptRef)> {
-        self.listed()
+        self.walks.fetch_add(1, Ordering::SeqCst);
+        let mut listed = self.readable();
+        if let Some(max) = *self.walk_max.lock().unwrap() {
+            listed.truncate(max);
+        }
+        listed
     }
 
     fn one(&self, file: &TranscriptRef) -> Option<Seen> {
-        self.listed()
+        self.readable()
             .into_iter()
             .find(|(seen, _)| seen.session == file.session)
             .map(|(seen, _)| seen)
@@ -106,10 +138,14 @@ pub(crate) struct FakeGit {
     pub(crate) gone: BTreeSet<PathBuf>,
     /// The `.git` lookups asked for.
     pub(crate) asked: AtomicU32,
+    /// The longest path, in bytes, that was asked whether it is there.
+    pub(crate) longest_stat: AtomicUsize,
 }
 
 impl GitRead for FakeGit {
     fn exists(&self, dir: &Path) -> bool {
+        self.longest_stat
+            .fetch_max(dir.as_os_str().len(), Ordering::SeqCst);
         !self.gone.contains(dir)
     }
 

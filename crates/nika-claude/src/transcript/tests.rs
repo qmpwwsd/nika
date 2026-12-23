@@ -804,3 +804,22 @@ fn neg_no_turn_without_a_readable_time_or_a_conversation() {
         assert_eq!(facts.last_turn, None, "{last}");
     }
 }
+
+#[test]
+fn pos_after_a_compaction_a_reply_without_message_leaves_the_transcripts_model() {
+    let bare = json!({"type": "assistant"});
+    let lines = [a(SONNET, &input(9)), bare, boundary(&json!(500))];
+    assert_eq!(context_of(&lines), Some(sized(500, SONNET)));
+}
+
+#[test]
+fn neg_a_reply_without_message_leaves_no_older_size_or_turn() {
+    let bare = json!({"type": "assistant", "timestamp": "2025-12-15T12:00:09Z"});
+    let facts = facts_of(&[a(HAIKU, &input(10)), bare]);
+    assert_eq!(facts.context, None, "an older size");
+    let newer = LastTurn {
+        by: Speaker::Assistant,
+        at: T9,
+    };
+    assert_eq!(facts.last_turn, Some(newer));
+}

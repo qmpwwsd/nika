@@ -19,6 +19,11 @@ const SHOWN_MAX: usize = 40;
 /// Names a page cannot use as a key of an object: no plugin or skill may have one.
 const RESERVED_NAMES: [&str; 3] = ["__proto__", "constructor", "prototype"];
 
+/// Whether `name` is one no plugin or skill may have.
+pub(crate) fn is_reserved(name: &str) -> bool {
+    RESERVED_NAMES.contains(&name)
+}
+
 /// The banned permission mode.
 const BYPASS: &str = "bypassPermissions";
 
@@ -103,9 +108,7 @@ pub(crate) fn item_map<N: Ord, S>(
     }
     let mut items = BTreeMap::new();
     for (key, value) in object {
-        let named = (!RESERVED_NAMES.contains(&key.as_str()))
-            .then(|| name(key))
-            .flatten();
+        let named = (!is_reserved(key)).then(|| name(key)).flatten();
         match named.zip(value.as_str().and_then(&state)) {
             Some((item, state)) => {
                 items.insert(item, state);
