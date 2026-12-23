@@ -61,6 +61,8 @@ pub(super) struct Found<'a> {
     pub(super) owned: Option<&'a OwnedSession>,
     pub(super) live: Option<&'a Live>,
     pub(super) seen: Option<&'a Seen>,
+    /// `owned` had ended or failed before the read of Claude's files began.
+    pub(super) ended_before_read: bool,
 }
 
 impl Found<'_> {
@@ -74,7 +76,7 @@ impl Found<'_> {
 
     /// Whether the user resumed the session of an ended agent outside nika.
     fn resumed(&self) -> bool {
-        self.live.is_some_and(|live| resumes(self.owned, live))
+        self.live.is_some_and(|live| resumes(self, live))
     }
 
     /// Whether the session has a row: a transcript alone needs a conversation since `cutoff`.
@@ -141,13 +143,14 @@ fn by_session(facts: &Facts) -> BTreeMap<SessionId, Found<'_>> {
         let rank = |o: &OwnedSession| (is_running(o.row.status), o.row.since, o.row.id.clone());
         if one.owned.is_none_or(|kept| rank(owned) > rank(kept)) {
             one.owned = Some(owned);
+            one.ended_before_read = facts.ended_before_read.contains(&owned.row.id);
         }
     }
     for live in &facts.live {
         let one = found.entry(live.session.clone()).or_default();
         // An entry that resumes an ended agent goes before the one that ended with it.
-        let owned = one.owned;
-        let rank = |l: &Live| (resumes(owned, l), l.updated_at, l.started_at);
+        let so_far = *one;
+        let rank = |l: &Live| (resumes(&so_far, l), l.updated_at, l.started_at);
         if one
             .live
             .is_none_or(|kept| (rank(live), live) > (rank(kept), kept))
@@ -324,14 +327,22 @@ impl Join<'_> {
     }
 }
 
-const fn is_running(status: AgentStatus) -> bool {
+/// Whether the host still has the agent at work.
+pub(crate) const fn is_running(status: AgentStatus) -> bool {
     matches!(status, AgentStatus::Working | AgentStatus::Waiting)
 }
 
-/// Whether `live` is a process that started after the host saw the agent end.
-fn resumes(owned: Option<&OwnedSession>, live: &Live) -> bool {
-    owned.is_some_and(|owned| {
-        !is_running(owned.row.status) && live.started_at.is_some_and(|at| at > owned.row.since)
+/// Whether `live` is a process that runs the session of an ended or failed agent. An entry of the
+/// ended process itself must not bring the agent back, and a claude that still runs the session
+/// must not be missed, as a second one would write the same transcript (S20).
+///
+/// Only a read that began before the end can hold the ended process, so only such an entry is held
+/// back, unless its process started after the end. The cost: a process that is still closing shows
+/// as running until the next read.
+fn resumes(one: &Found<'_>, live: &Live) -> bool {
+    one.owned.is_some_and(|owned| {
+        !is_running(owned.row.status)
+            && (one.ended_before_read || live.started_at.is_some_and(|at| at > owned.row.since))
     })
 }
 

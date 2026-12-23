@@ -817,7 +817,8 @@ mod tests {
     /// The longest any wait of the event tests takes.
     const BOUND: Duration = Duration::from_secs(5);
 
-    /// The op the test host takes as "subscribe": no op of that name is served yet.
+    /// The op the test host takes as "subscribe": it uses `status` as its stand-in for a
+    /// subscribing op.
     const SUBSCRIBE: &str = "status";
 
     /// A server with an event bus, running until the test process ends.

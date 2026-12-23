@@ -99,6 +99,9 @@ pub(crate) enum LogEvent {
     ConfigMigrated { dropped: Vec<&'static str> },
     /// Loading `config.json` gave `count` warnings; the line holds none of them.
     ConfigWarnings { count: usize },
+    /// The list of sessions could not be made. Written for the first failure in a row; the panic's
+    /// text is left out, as it could hold a path.
+    AgentsTickFailed,
 }
 
 impl LogEvent {
@@ -201,6 +204,7 @@ impl fmt::Display for LogEvent {
                 Ok(())
             }
             Self::ConfigWarnings { count } => write!(f, "config_warnings count={count}"),
+            Self::AgentsTickFailed => f.write_str("agents_tick_failed"),
         }
     }
 }
@@ -473,6 +477,7 @@ mod tests {
                 "hardening policy=none yama=none",
             ),
             (LogEvent::YamaOff, "yama_off"),
+            (LogEvent::AgentsTickFailed, "agents_tick_failed"),
             (
                 LogEvent::HardeningFailed { code: Some(5) },
                 "hardening_failed code=5",
@@ -656,7 +661,7 @@ mod tests {
                 LogEvent::Hardening { policy, yama } => {
                     let _: (&'static str, Option<u8>) = (policy, yama);
                 }
-                LogEvent::YamaOff => {}
+                LogEvent::YamaOff | LogEvent::AgentsTickFailed => {}
                 LogEvent::HardeningFailed { code } => {
                     let _: Option<i32> = code;
                 }

@@ -15,14 +15,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use nika_kernel::ids::SessionId;
+use nika_kernel::ids::{AgentId, SessionId};
 use nika_kernel::text::{clean, home_tilde};
 use nika_kernel::view::{GroupKey, GroupKind, SessionRow, Snapshot};
 
 use crate::features::index::domain::facts::{Facts, Seen};
 use crate::features::index::domain::folders::{GitRead, Place, fold_scratchpad, place_of};
 use crate::features::index::domain::groups::{Listed, group, key_of};
-use crate::features::index::domain::rows::{Row, merge};
+use crate::features::index::domain::rows::{Row, is_running, merge};
 use crate::features::index::domain::sources::{
     GeneralRecords, SessionSource, Sources, TranscriptRef,
 };
@@ -53,16 +53,27 @@ pub(crate) struct IndexPorts {
     pub(crate) temp_root: Option<PathBuf>,
 }
 
+/// Whether a session runs, as far as Claude's files tell it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Running {
+    Yes,
+    No,
+    /// No process was found for it, and the registry could not be read in full. A caller that
+    /// would start a second claude on the session takes it as running.
+    Unknown,
+}
+
 /// What the index knows of one session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Found {
     Row {
-        live: bool,
+        live: Running,
         owned: bool,
         /// The session is the one in the pane that a background session continues.
         host: bool,
         group: GroupKey,
     },
+    /// No file that could be read holds the session; one that could not be read may.
     Absent,
 }
 
@@ -70,10 +81,17 @@ pub(crate) enum Found {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IndexUnreadable;
 
+/// One read of Claude's files.
+struct Taken {
+    sources: Sources,
+    /// The agents that had ended or failed before the read began (see `resumes` in `rows`).
+    ended_before: BTreeSet<AgentId>,
+}
+
 /// The last read of Claude's files, and when it was made.
 struct Held {
     at: Instant,
-    sources: Arc<Sources>,
+    taken: Arc<Taken>,
 }
 
 /// The sessions on this machine.
@@ -123,8 +141,9 @@ impl Index {
     /// run go first, then subagents, then running rows that no agent owns. Only the running rows
     /// of nika's own agents can keep it above that.
     pub(crate) fn snapshot(&self) -> Snapshot {
-        let sources = self.sources();
-        let facts = self.facts(&sources, sources.seen.clone());
+        let taken = self.taken();
+        let sources = &taken.sources;
+        let facts = self.facts(&taken, sources.seen.clone());
         let places = self.places();
         let rows = self.rows(&facts, self.ports.clock.unix_ms(), &places);
         let live: BTreeSet<SessionId> = rows
@@ -151,7 +170,7 @@ impl Index {
         expect(dead_code, reason = "E3.2 T6 pages a session's history with it")
     )]
     pub(crate) fn transcript(&self, session: &SessionId) -> Option<TranscriptRef> {
-        self.sources().files.get(session).cloned()
+        self.taken().sources.files.get(session).cloned()
     }
 
     /// The transcripts of the group's sessions of any age, the newest first. `General` has only
@@ -161,14 +180,14 @@ impl Index {
         expect(dead_code, reason = "E3.3 T3 sums a group's usage with it")
     )]
     pub(crate) fn transcripts_of(&self, group: &GroupKey) -> Vec<TranscriptRef> {
-        let sources = self.sources();
+        let taken = self.taken();
         let (seen, files): (Vec<Seen>, Vec<TranscriptRef>) =
             self.ports.source.all().into_iter().unzip();
         let files: BTreeMap<SessionId, TranscriptRef> = files
             .into_iter()
             .map(|file| (file.session.clone(), file))
             .collect();
-        let facts = self.facts(&sources, seen);
+        let facts = self.facts(&taken, seen);
         let places = self.places();
         // A time of 0 sets no age limit: `merge` drops only what is older than a week before it.
         let rows = self.rows(&facts, 0, &places);
@@ -198,18 +217,21 @@ impl Index {
         expect(dead_code, reason = "E3.2 T14 asks who a session is with it")
     )]
     pub(crate) fn find(&self, session: &SessionId) -> Result<Found, IndexUnreadable> {
-        let sources = self.sources();
+        let taken = self.taken();
+        let sources = &taken.sources;
         let places = self.places();
-        let mut facts = self.facts(&sources, sources.seen.clone());
+        let mut facts = self.facts(&taken, sources.seen.clone());
         let now = self.ports.clock.unix_ms();
-        if let Some(found) = row_of(self.rows(&facts, now, &places), session, &places) {
+        let complete = sources.sessions_readable && sources.skipped == 0;
+        let answer = |rows| row_of(rows, session, &places, complete);
+        if let Some(found) = answer(self.rows(&facts, now, &places)) {
             return Ok(found);
         }
         // Too old for the list: its own transcript is read, and only it.
         let file = sources.files.get(session);
         if let Some(seen) = file.and_then(|file| self.ports.source.one(file)) {
             facts.seen = vec![seen];
-            if let Some(found) = row_of(self.rows(&facts, 0, &places), session, &places) {
+            if let Some(found) = answer(self.rows(&facts, 0, &places)) {
                 return Ok(found);
             }
         }
@@ -223,34 +245,45 @@ impl Index {
     /// The last read of Claude's files, a new one when it is [`SOURCE_TTL`] old. A read takes the
     /// sessions of nika's agents at that time, so one of an agent that starts inside those seconds
     /// is picked up by the next read.
-    fn sources(&self) -> Arc<Sources> {
-        // Before `held`: no lock is held while another service is called.
-        let agents = self.ports.sessions.owned().into_iter();
-        let owned: BTreeSet<SessionId> = agents.map(|agent| agent.session).collect();
+    fn taken(&self) -> Arc<Taken> {
+        // Before `held`: no lock is held while another service is called. And before the read: an
+        // agent that ended by now has left nothing of its own process for the read to find.
+        let agents = self.ports.sessions.owned();
+        let ended_before: BTreeSet<AgentId> = agents
+            .iter()
+            .filter(|agent| !is_running(agent.row.status))
+            .map(|agent| agent.row.id.clone())
+            .collect();
+        let owned: BTreeSet<SessionId> = agents.into_iter().map(|agent| agent.session).collect();
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(held) = held.as_ref()
             && self.ports.clock.now().duration_since(held.at) < SOURCE_TTL
         {
-            return Arc::clone(&held.sources);
+            return Arc::clone(&held.taken);
         }
-        let sources = Arc::new(self.ports.source.read(self.ports.clock.unix_ms(), &owned));
+        let taken = Arc::new(Taken {
+            sources: self.ports.source.read(self.ports.clock.unix_ms(), &owned),
+            ended_before,
+        });
         *held = Some(Held {
             // After the read: a slow one is not old on arrival.
             at: self.ports.clock.now(),
-            sources: Arc::clone(&sources),
+            taken: Arc::clone(&taken),
         });
-        sources
+        taken
     }
 
-    /// What is joined: `sources` with the transcripts of `seen`, the host's agents and nika's
-    /// records as they are now.
-    fn facts(&self, sources: &Sources, seen: Vec<Seen>) -> Facts {
+    /// What is joined: the read `taken` with the transcripts of `seen`, the host's agents and
+    /// nika's records as they are now.
+    fn facts(&self, taken: &Taken, seen: Vec<Seen>) -> Facts {
+        let sources = &taken.sources;
         Facts {
             live: sources.live.clone(),
             seen,
             subs: sources.subs.clone(),
             reports: sources.reports.clone(),
             owned: self.ports.sessions.owned(),
+            ended_before_read: taken.ended_before.clone(),
             general: self.ports.general.sessions().into_iter().collect(),
         }
     }
@@ -308,13 +341,24 @@ impl Index {
     }
 }
 
-/// The answer about `session` from the row that is it, or the row it hosts.
-fn row_of(rows: Vec<Row>, session: &SessionId, places: &Places<'_>) -> Option<Found> {
+/// The answer about `session` from the row that is it, or the row it hosts. `complete` says that
+/// the registry was read in full, so a row without a process does not run.
+fn row_of(
+    rows: Vec<Row>,
+    session: &SessionId,
+    places: &Places<'_>,
+    complete: bool,
+) -> Option<Found> {
     let row = rows
         .into_iter()
         .find(|row| row.wire.session == *session || row.host_id.as_ref() == Some(session))?;
+    let live = match (row.live, complete) {
+        (true, _) => Running::Yes,
+        (false, true) => Running::No,
+        (false, false) => Running::Unknown,
+    };
     Some(Found::Row {
-        live: row.live,
+        live,
         owned: row.wire.agent.is_some(),
         host: row.wire.session != *session,
         group: key(&row, places),

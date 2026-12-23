@@ -60,18 +60,6 @@ impl<K: Eq + Hash + Clone, V> Lru<K, V> {
         self.trim();
     }
 
-    /// How many entries are held.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Whether nothing is held.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
     /// Drops the oldest entries past the maximum.
     fn trim(&mut self) {
         while self.entries.len() > self.max.get() {
@@ -104,14 +92,12 @@ mod tests {
     #[test]
     fn pos_the_oldest_leaves_past_the_maximum_and_get_refreshes() {
         let mut lru = cache(2);
-        assert!(lru.is_empty());
+        assert_eq!(held(&lru, &["a", "b", "c"]), [""; 0]);
         lru.insert("a", 1);
         lru.insert("b", 2);
         assert_eq!(lru.get(&"a"), Some(&1));
         lru.insert("c", 3);
         assert_eq!(held(&lru, &["a", "b", "c"]), ["a", "c"]);
-        assert_eq!(lru.len(), 2);
-        assert!(!lru.is_empty());
     }
 
     #[test]
@@ -120,7 +106,8 @@ mod tests {
         lru.insert("a", 1);
         lru.insert("b", 2);
         lru.insert("a", 9);
-        assert_eq!(lru.len(), 2);
+        // Replacing a key drops nobody.
+        assert_eq!(held(&lru, &["a", "b"]), ["a", "b"]);
         lru.insert("c", 3);
         assert_eq!(held(&lru, &["a", "b", "c"]), ["a", "c"]);
         assert_eq!(lru.get(&"a"), Some(&9));
@@ -139,7 +126,10 @@ mod tests {
         for (key, value) in [("e", 5), ("f", 6), ("g", 7)] {
             lru.insert(key, value);
         }
-        assert_eq!(lru.len(), 5);
+        assert_eq!(
+            held(&lru, &["a", "b", "c", "d", "e", "f", "g"]),
+            ["c", "d", "e", "f", "g"]
+        );
         assert_eq!(lru.get(&"c"), Some(&3));
     }
 

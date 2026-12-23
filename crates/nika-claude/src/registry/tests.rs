@@ -307,7 +307,7 @@ fn neg_a_missing_sessions_folder_is_empty_and_not_readable() {
 fn neg_a_sessions_folder_that_is_a_link_is_not_read() {
     let f = ClaudeFixture::new();
     f.raw("elsewhere/1.json", minimal(1).to_string().as_bytes());
-    let elsewhere = f.dir().root().join("elsewhere");
+    let elsewhere = f.root().join("elsewhere");
     std::os::unix::fs::symlink(elsewhere, f.dir().sessions()).unwrap();
     let registry = read(&f);
     assert_eq!((registry.entries.len(), registry.readable), (0, false));

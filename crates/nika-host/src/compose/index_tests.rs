@@ -14,6 +14,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use nika_claude::dirs::ClaudeDir;
 use nika_claude::testing::{ClaudeFixture, S1, S2, S3};
 use nika_kernel::error::ErrorCode;
 use nika_kernel::frame::{read_frame, write_frame};
@@ -24,13 +25,13 @@ use nika_kernel::proto::{Answer, ClientKind, Event, HelloArgs, PROTO, Request, T
 use nika_kernel::view::{SessionRow, Snapshot};
 use nika_platform::backup::iso_stamp;
 use nika_platform::channel::{Conn, Endpoint};
-use nika_platform::paths::{project_key_for, real_path};
+use nika_platform::paths::{Paths, project_key_for, real_path};
 use nika_platform::procinfo::own_exe_realpath;
 use nika_platform::testing::TempDir;
 use serde_json::{Value, from_slice, from_value, json, to_value, to_vec};
 
 use super::hooks::tests::{agent, record};
-use super::index::{claude_folder, start_ticker};
+use super::index::{attempt, claude_folder, start_ticker};
 use super::tests::{no_other_host, temp_config};
 use super::*;
 use crate::features::host::fake_views;
@@ -170,7 +171,7 @@ impl Host {
         let mut config = temp_config(&temp);
         config.idle_exit = Duration::from_secs(60);
         config.app_exe = Some(own_exe_realpath().unwrap());
-        config.claude_dir = Some(claude.dir().root().to_path_buf());
+        config.claude_dir = Some(claude.root().to_path_buf());
         config.seed_projects = vec![(project.clone(), demo)];
         let endpoint = config.endpoint.clone();
         let sessions = Arc::new(Sessions::new());
@@ -407,7 +408,7 @@ fn neg_the_host_writes_nothing_into_claudes_folder() {
         4242,
         &json!({"pid": 4242, "sessionId": S1, "cwd": demo(&temp)}),
     );
-    let root = claude.dir().root().to_path_buf();
+    let root = claude.root().to_path_buf();
     let before = listing(&root);
 
     let host = Host::start_over(claude, temp, vec![app_facts()]);
@@ -427,7 +428,7 @@ fn pos_a_given_claude_folder_is_the_one_read() {
 
     let folder = claude_folder(Some(given), &env).unwrap();
 
-    assert_eq!(folder.root(), given);
+    assert_eq!(folder, ClaudeDir::at(given.to_path_buf()));
 }
 
 #[test]
@@ -442,7 +443,9 @@ fn neg_a_tick_that_panics_does_not_end_the_ticker() {
     let mailbox = views.bus.mailbox();
     mailbox.subscribe(&[Topic::Agents]);
 
-    start_ticker(Arc::clone(&views.service), Arc::clone(&views.bus)).unwrap();
+    let (_temp, paths, log) = own_log();
+
+    start_ticker(Arc::clone(&views.service), Arc::clone(&views.bus), log).unwrap();
 
     let (send, receive) = mpsc::channel();
     let taking = Arc::clone(&mailbox);
@@ -450,14 +453,74 @@ fn neg_a_tick_that_panics_does_not_end_the_ticker() {
     let events = receive.recv_timeout(EVENT_WAIT).unwrap().unwrap();
     assert_eq!(events[0].ev, Topic::Agents.name());
     assert!(views.source.reads.load(Ordering::SeqCst) >= 2);
+    assert_eq!(logged(&paths), ["agents_tick_failed"]);
     mailbox.unsubscribe();
+}
+
+/// A log in a temp folder of its own.
+fn own_log() -> (TempDir, Paths, Arc<HostLog>) {
+    let temp = TempDir::new().unwrap();
+    let paths = temp_config(&temp).paths;
+    let log = Arc::new(HostLog::open(&paths).unwrap());
+    (temp, paths, log)
+}
+
+/// The lines of the log, each without its time.
+fn logged(paths: &Paths) -> Vec<String> {
+    let text = fs::read_to_string(paths.state.join("logs").join("host.log")).unwrap();
+    let lines = text.lines().map(|line| line.split_once(' ').unwrap().1);
+    lines.map(str::to_owned).collect()
+}
+
+#[test]
+fn neg_ticks_that_panic_in_a_row_are_logged_once() {
+    let views = fake_views();
+    let mailbox = views.bus.mailbox();
+    mailbox.subscribe(&[Topic::Agents]);
+    let (_temp, paths, log) = own_log();
+    let mut failing = false;
+
+    for _ in 0..2 {
+        views.source.panics.store(true, Ordering::SeqCst);
+        attempt(|| views.service.tick(), &mut failing, &log);
+    }
+
+    // Both ticks reached the source, so both panicked.
+    assert_eq!(views.source.reads.load(Ordering::SeqCst), 2);
+    // The whole line: nothing of the panic's text is in it.
+    assert_eq!(logged(&paths), ["agents_tick_failed"]);
+}
+
+#[test]
+fn pos_a_tick_that_works_lets_the_next_failure_be_logged_again() {
+    let views = fake_views();
+    let mailbox = views.bus.mailbox();
+    let (_temp, paths, log) = own_log();
+    let mut failing = false;
+    let mut tick = || attempt(|| views.service.tick(), &mut failing, &log);
+    let fail = || views.source.panics.store(true, Ordering::SeqCst);
+
+    mailbox.subscribe(&[Topic::Agents]);
+    fail();
+    tick();
+    // Nobody listens: the tick reads nothing and works, and no read is kept for the next one.
+    mailbox.unsubscribe();
+    tick();
+    mailbox.subscribe(&[Topic::Agents]);
+    fail();
+    tick();
+
+    assert_eq!(views.source.reads.load(Ordering::SeqCst), 2);
+    assert_eq!(logged(&paths), ["agents_tick_failed", "agents_tick_failed"]);
 }
 
 #[test]
 fn neg_a_ticker_nobody_listens_to_reads_nothing() {
     let views = fake_views();
 
-    start_ticker(Arc::clone(&views.service), Arc::clone(&views.bus)).unwrap();
+    let (_temp, _paths, log) = own_log();
+
+    start_ticker(Arc::clone(&views.service), Arc::clone(&views.bus), log).unwrap();
     // Longer than the time between two ticks.
     thread::sleep(Duration::from_millis(1_500));
 

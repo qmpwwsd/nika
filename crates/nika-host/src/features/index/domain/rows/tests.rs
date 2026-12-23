@@ -417,8 +417,43 @@ fn pos_an_ended_agent_that_runs_again_is_live_with_the_registrys_word() {
     }
 }
 
+/// [`ran_again`] with the agent ended before the read of the entry began.
+fn read_after_the_end(status: AgentStatus, started_at: Option<u64>) -> Facts {
+    let mut facts = ran_again(status, started_at);
+    facts.ended_before_read = [facts.owned[0].row.id.clone()].into();
+    facts
+}
+
 #[test]
-fn neg_an_entry_that_is_not_later_than_the_end_changes_nothing() {
+fn pos_a_read_taken_after_the_end_shows_any_entry_of_the_session_as_live() {
+    // Also a clock set back since the end: the entry's time then reads as the end's or older.
+    for started_at in [Some(NOW), Some(NOW - 1), None] {
+        for status in [AgentStatus::Ended, AgentStatus::Failed] {
+            let row = only(&read_after_the_end(status, started_at));
+
+            assert_eq!(
+                (row.wire.state, row.live),
+                (RowState::Working, true),
+                "{started_at:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn neg_an_agent_that_ended_before_the_read_stays_ended_without_an_entry() {
+    for status in [AgentStatus::Ended, AgentStatus::Failed] {
+        let mut facts = read_after_the_end(status, None);
+        facts.live.clear();
+
+        let row = only(&facts);
+
+        assert_eq!((row.wire.state, row.live), (RowState::Ended, false));
+    }
+}
+
+#[test]
+fn neg_a_read_older_than_the_end_does_not_bring_an_agent_back() {
     for started_at in [Some(NOW), Some(NOW - 1), None] {
         for status in [AgentStatus::Ended, AgentStatus::Failed] {
             let row = only(&ran_again(status, started_at));

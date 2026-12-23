@@ -13,10 +13,11 @@ use nika_platform::private_fs::FsError;
 use nika_platform::user::{Owner, current_owner};
 use serde_json::{Value, json};
 
+use super::context::TOKENS_MAX;
 use super::lines::objects;
 use super::{
     CACHE_SLACK, ContextSize, Ends, Facts, FactsCache, HEAD_BYTES, LastTurn, TAIL_BYTES,
-    TOKENS_MAX, TranscriptFile, TranscriptIndex, index_transcripts, read_facts,
+    TranscriptFile, TranscriptIndex, index_transcripts, read_facts,
 };
 use crate::testing::{ClaudeFixture, S1, S2, S3};
 
@@ -570,7 +571,11 @@ fn fill(cache: &mut FactsCache, files: &[TranscriptFile]) -> usize {
     for file in files {
         cache.facts(file, &me()).unwrap();
     }
-    cache.held.len()
+    // Only `files` were read, so these are all it can hold.
+    let kept = files
+        .iter()
+        .filter(|file| cache.held.get(&file.path).is_some());
+    kept.count()
 }
 
 #[test]
@@ -615,8 +620,11 @@ fn neg_facts_of_a_link_a_hard_link_and_a_gone_file_are_errors() {
     let hard = folder.join("hard");
     fs::hard_link(&real, &hard).unwrap();
     assert!(read_facts(&file(hard), &me()).is_err());
-    assert!(cache.facts(&file(real), &me()).is_err());
-    assert_eq!(cache.held.len(), 0);
+    assert!(cache.facts(&file(real.clone()), &me()).is_err());
+    // The only two paths the cache was asked for.
+    for path in [gone.path, real] {
+        assert!(cache.held.get(&path).is_none(), "{path:?}");
+    }
 }
 
 const SONNET: &str = "claude-sonnet-5-6";

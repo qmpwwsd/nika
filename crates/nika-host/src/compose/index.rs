@@ -22,6 +22,7 @@ use crate::features::sessions::Sessions;
 use crate::features::settings::SettingsService;
 use crate::shared::clock::Clock;
 use crate::shared::events::EventBus;
+use crate::shared::log::{HostLog, LogEvent};
 use crate::{HostConfig, HostError};
 
 /// The time between two looks at the list while a connection listens: the most often it is sent.
@@ -99,15 +100,18 @@ pub(super) fn claude_folder(
 /// # Errors
 ///
 /// [`HostError::Channel`] when the thread cannot be started.
-pub(super) fn start_ticker(service: Arc<ViewService>, bus: Arc<EventBus>) -> Result<(), HostError> {
+pub(super) fn start_ticker(
+    service: Arc<ViewService>,
+    bus: Arc<EventBus>,
+    log: Arc<HostLog>,
+) -> Result<(), HostError> {
     let tick = move || {
+        let mut failing = false;
         loop {
             if !bus.wait_wanted(Topic::Agents, PARK) {
                 continue;
             }
-            // A tick that panics leaves the next one its turn: the locks it may hold are taken
-            // again whether or not they are poisoned.
-            let _ = catch_unwind(AssertUnwindSafe(|| service.tick()));
+            attempt(|| service.tick(), &mut failing, &log);
             thread::sleep(TICK);
         }
     };
@@ -116,4 +120,15 @@ pub(super) fn start_ticker(service: Arc<ViewService>, bus: Arc<EventBus>) -> Res
         .spawn(tick)
         .map(drop)
         .map_err(|error| HostError::Channel(error.kind()))
+}
+
+/// One tick of the ticker. A tick that panics leaves the next one its turn: the locks it may hold
+/// are taken again whether or not they are poisoned. `failing` says that the last tick panicked,
+/// so only the first of a row writes a line.
+pub(super) fn attempt(tick: impl FnOnce(), failing: &mut bool, log: &HostLog) {
+    let failed = catch_unwind(AssertUnwindSafe(tick)).is_err();
+    if failed && !*failing {
+        log.write(LogEvent::AgentsTickFailed);
+    }
+    *failing = failed;
 }

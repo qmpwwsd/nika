@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use nika_kernel::ids::{ModelId, SessionId};
+use nika_kernel::ids::{AgentId, ModelId, SessionId};
 use nika_kernel::view::{SubagentRow, TurnView};
 
 use crate::features::sessions::OwnedSession;
@@ -87,6 +87,9 @@ pub(crate) struct Facts {
     pub(crate) subs: BTreeMap<SessionId, Vec<Sub>>,
     pub(crate) reports: BTreeMap<SessionId, Reported>,
     pub(crate) owned: Vec<OwnedSession>,
+    /// The agents that had ended or failed before the read of Claude's files began, so what that
+    /// read says of their sessions is newer than their end.
+    pub(crate) ended_before_read: BTreeSet<AgentId>,
     /// The sessions nika started as General.
     pub(crate) general: BTreeSet<SessionId>,
 }

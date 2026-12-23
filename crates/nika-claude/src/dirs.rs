@@ -2,7 +2,7 @@
 //! `.claude` in the home folder. Nothing here touches the disk.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use nika_platform::paths;
 
@@ -28,12 +28,6 @@ impl ClaudeDir {
     #[must_use]
     pub fn at(root: PathBuf) -> Self {
         Self { root }
-    }
-
-    /// The folder itself.
-    #[must_use]
-    pub fn root(&self) -> &Path {
-        &self.root
     }
 
     /// `sessions`, the registry of running processes.
@@ -86,10 +80,10 @@ mod tests {
     #[test]
     fn pos_claude_dir_is_the_variable_else_the_home() {
         let set = env(&[("CLAUDE_CONFIG_DIR", &abs("c")), (HOME_VAR, &abs("h"))]);
-        assert_eq!(ClaudeDir::resolve(&set).unwrap().root(), abs("c"));
+        assert_eq!(ClaudeDir::resolve(&set).unwrap().root, abs("c"));
         let home = env(&[(HOME_VAR, &abs("h"))]);
         assert_eq!(
-            ClaudeDir::resolve(&home).unwrap().root(),
+            ClaudeDir::resolve(&home).unwrap().root,
             abs("h").join(".claude")
         );
     }
@@ -97,7 +91,7 @@ mod tests {
     #[test]
     fn pos_the_folders_below_the_root() {
         let dir = ClaudeDir::at(abs("c"));
-        assert_eq!(dir.root(), abs("c"));
+        assert_eq!(dir.root, abs("c"));
         assert_eq!(dir.sessions(), abs("c").join("sessions"));
         assert_eq!(dir.projects(), abs("c").join("projects"));
         assert_eq!(dir.plugins(), abs("c").join("plugins"));
@@ -108,7 +102,7 @@ mod tests {
         for bad in ["rel", "", "./x", "~/x"] {
             let set = env(&[("CLAUDE_CONFIG_DIR", Path::new(bad)), (HOME_VAR, &abs("h"))]);
             assert_eq!(
-                ClaudeDir::resolve(&set).unwrap().root(),
+                ClaudeDir::resolve(&set).unwrap().root,
                 abs("h").join(".claude"),
                 "{bad:?}"
             );

@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use crate::dates::iso_ms;
 
 /// The most tokens a context can hold: more is no count.
-pub const TOKENS_MAX: u64 = 10_000_000;
+pub(super) const TOKENS_MAX: u64 = 10_000_000;
 
 /// The counts of `message.usage` that make up the context. Output tokens are not part of it.
 const COUNTS: [&str; 3] = [
@@ -23,7 +23,7 @@ const COUNTS: [&str; 3] = [
 /// How full the context of a session is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextSize {
-    /// The tokens in it, at most [`TOKENS_MAX`].
+    /// The tokens in it, at most ten million.
     pub tokens: u64,
     /// The model that counted them, when its name is a model id.
     pub model: Option<ModelId>,

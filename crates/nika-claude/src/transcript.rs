@@ -26,7 +26,7 @@ use crate::dirs::ClaudeDir;
 mod context;
 mod lines;
 
-pub use context::{ContextSize, LastTurn, TOKENS_MAX};
+pub use context::{ContextSize, LastTurn};
 use context::{context_size, last_turn};
 use lines::objects;
 

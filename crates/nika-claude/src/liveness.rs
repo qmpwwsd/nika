@@ -38,7 +38,7 @@ impl Liveness {
 
 /// When the process with the entry's id started, as this OS tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OsStart {
+enum OsStart {
     /// Clock ticks since boot (Linux).
     Ticks(u64),
     /// Unix milliseconds (macOS and Windows).
@@ -46,8 +46,7 @@ pub enum OsStart {
 }
 
 /// Compares what `entry` recorded with what the OS says about its process id.
-#[must_use]
-pub fn judge(entry: &RegistryEntry, found: Result<OsStart, ProcError>) -> Liveness {
+fn judge(entry: &RegistryEntry, found: Result<OsStart, ProcError>) -> Liveness {
     match found {
         Err(ProcError::Gone) => Liveness::Ended,
         Err(ProcError::Denied | ProcError::Unreadable) => Liveness::Unverified,
@@ -56,7 +55,7 @@ pub fn judge(entry: &RegistryEntry, found: Result<OsStart, ProcError>) -> Livene
     }
 }
 
-/// [`judge`] over the OS's answer for the entry's process id.
+/// Compares what `entry` recorded with what the OS says about its process id now.
 #[must_use]
 pub fn liveness(entry: &RegistryEntry) -> Liveness {
     judge(entry, start_time(entry.pid).and_then(os_start))

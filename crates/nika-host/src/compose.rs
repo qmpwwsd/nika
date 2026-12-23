@@ -236,10 +236,10 @@ fn claim_and_serve_over(
         .app_peers(app_peers(config.app_exe.clone()))
         .watched(connection_events(events.clone()))
         .stopped_by(shutdown_events(events))
-        .refusing_to(refusal_log(log, clock)),
+        .refusing_to(refusal_log(Arc::clone(&log), clock)),
     );
     accept(&server, instance.listener())?;
-    index::start_ticker(views.service, views.bus)?;
+    index::start_ticker(views.service, views.bus, log)?;
     // `instance` is dropped on the way out, which removes what is still the host's own.
     wait(&inbox, &server, sessions, config.idle_exit)
 }

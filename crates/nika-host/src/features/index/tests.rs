@@ -19,7 +19,7 @@ use nika_kernel::view::{
 };
 use serde_json::json;
 
-use super::app::{Found, Index, IndexPorts, IndexUnreadable, SNAPSHOT_MAX, SOURCE_TTL};
+use super::app::{Found, Index, IndexPorts, IndexUnreadable, Running, SNAPSHOT_MAX, SOURCE_TTL};
 use super::domain::facts::builders::{S1, S2, S3, id, live, seen};
 use super::domain::facts::{Live, Reported, Seen, SeenContext, Sub};
 use super::domain::folders::{GitEntry, slug};
@@ -32,6 +32,11 @@ use crate::features::settings::{SettingsSection, SettingsService};
 use crate::shared::clock::{Clock, FakeClock};
 use crate::shared::config_fixture::ConfigDir;
 use crate::shared::demo_project;
+#[cfg(feature = "test-fakes")]
+use {
+    super::infra::claude::ClaudeSource, nika_claude::testing::ClaudeFixture,
+    nika_platform::user::current_owner,
+};
 
 const S4: &str = "44444444-4444-4444-8444-444444444444";
 const DAY_MS: u64 = 86_400_000;
@@ -51,6 +56,8 @@ struct Setup {
     git: Arc<FakeGit>,
     general: Option<Vec<SessionId>>,
     temp_root: Option<PathBuf>,
+    /// A source the index reads instead of the rig's fake, which then stays unused.
+    source: Option<Arc<dyn SessionSource>>,
 }
 
 impl Setup {
@@ -78,8 +85,12 @@ impl Setup {
             Some(ids) => Arc::new(FakeGeneral(ids)),
             None => Arc::new(NoGeneral),
         };
+        let read: Arc<dyn SessionSource> = match self.source {
+            Some(other) => other,
+            None => source.clone(),
+        };
         let index = Index::new(IndexPorts {
-            source: source.clone(),
+            source: read,
             sessions: sessions.clone(),
             projects: Arc::new(Projects::new(
                 store.clone(),
@@ -190,11 +201,91 @@ fn other() -> (String, ProjectKey) {
 )]
 fn row_of(live: bool, owned: bool, host: bool, group: GroupKey) -> Result<Found, IndexUnreadable> {
     Ok(Found::Row {
-        live,
+        live: if live { Running::Yes } else { Running::No },
         owned,
         host,
         group,
     })
+}
+
+/// The answer about an outside session of the demo project that nothing says runs or not.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the cases compare it with what find answers"
+)]
+fn unknown_row() -> Result<Found, IndexUnreadable> {
+    Ok(Found::Row {
+        live: Running::Unknown,
+        owned: false,
+        host: false,
+        group: demo(),
+    })
+}
+
+/// A rig with the running S1, the recent S2 and the old S3, which only its transcript gives.
+fn three_sessions() -> Rig {
+    let rig = Setup::default().build();
+    rig.running(S1, demo_project::DIR, 10);
+    rig.transcript(S2, demo_project::DIR, 1_000);
+    rig.transcript(S3, demo_project::DIR, 60 * DAY_MS);
+    rig
+}
+
+#[test]
+fn pos_a_registry_read_in_full_says_what_does_not_run() {
+    let rig = three_sessions();
+
+    assert_eq!(rig.index.find(&id(S1)), row_of(true, false, false, demo()));
+    assert_eq!(rig.index.find(&id(S2)), row_of(false, false, false, demo()));
+    assert_eq!(rig.index.find(&id(S3)), row_of(false, false, false, demo()));
+}
+
+#[test]
+fn neg_without_a_readable_registry_a_session_not_seen_running_is_unknown() {
+    let rig = three_sessions();
+    rig.source.sources.lock().unwrap().sessions_readable = false;
+
+    assert_eq!(rig.index.find(&id(S1)), row_of(true, false, false, demo()));
+    assert_eq!(rig.index.find(&id(S2)), unknown_row());
+    assert_eq!(rig.index.find(&id(S3)), unknown_row());
+}
+
+#[test]
+fn neg_with_a_skipped_registry_file_a_session_not_seen_running_is_unknown() {
+    let rig = three_sessions();
+    rig.source.sources.lock().unwrap().skipped = 1;
+
+    assert_eq!(rig.index.find(&id(S1)), row_of(true, false, false, demo()));
+    assert_eq!(rig.index.find(&id(S2)), unknown_row());
+    assert_eq!(rig.index.find(&id(S3)), unknown_row());
+}
+
+#[cfg(feature = "test-fakes")]
+#[test]
+fn neg_a_registry_file_that_does_not_parse_makes_an_entryless_session_unknown() {
+    let fixture = ClaudeFixture::new();
+    let line = json!({
+        "type": "user",
+        "cwd": demo_project::DIR,
+        "message": {"role": "user", "content": "hello"},
+    });
+    let _ = fixture.transcript("demo", S2, &[line]);
+    // An empty `sessions` folder is a registry read in full.
+    std::fs::create_dir_all(fixture.dir().sessions()).unwrap();
+    let find = || {
+        let owner = current_owner().unwrap();
+        let source = ClaudeSource::new(fixture.dir(), owner, None, None);
+        let setup = Setup {
+            source: Some(Arc::new(source)),
+            ..Setup::default()
+        };
+        setup.build().index.find(&id(S2))
+    };
+    assert_eq!(find(), row_of(false, false, false, demo()));
+
+    fixture.raw("sessions/1.json", b"{");
+
+    assert_eq!(find(), unknown_row());
 }
 
 #[test]
@@ -308,6 +399,27 @@ fn pos_an_ended_agent_that_runs_again_is_live() {
     rig.entry(entry);
 
     assert_eq!(rig.index.find(&id(S1)), row_of(true, true, false, demo()));
+}
+
+#[test]
+fn pos_a_session_that_still_runs_is_live_from_the_next_read_after_the_end() {
+    let rig = Setup::default().build();
+    let agent = rig.agent(1, S1);
+    // A second claude on the session, started before the agent ended.
+    rig.running(S1, demo_project::DIR, 1_000);
+    assert_eq!(rig.row(S1).state, RowState::Working);
+    rig.end(&agent);
+
+    // The read from before the end is used again.
+    assert_eq!(rig.row(S1).state, RowState::Ended);
+    assert_eq!(rig.index.find(&id(S1)), row_of(false, true, false, demo()));
+    assert_eq!(rig.reads(), 1);
+
+    rig.clock.advance(SOURCE_TTL);
+
+    assert_eq!(rig.row(S1).state, RowState::Waiting);
+    assert_eq!(rig.index.find(&id(S1)), row_of(true, true, false, demo()));
+    assert_eq!(rig.reads(), 2);
 }
 
 #[test]

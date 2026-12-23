@@ -3,7 +3,7 @@
 //! A method that cannot make its file panics: a test cannot go on without its fixture.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use nika_platform::testing::TempDir;
 use serde_json::Value;
@@ -42,6 +42,12 @@ impl ClaudeFixture {
         Self {
             tmp: TempDir::new().expect("a temp folder"),
         }
+    }
+
+    /// The folder's path.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        self.tmp.path()
     }
 
     /// The folder as the readers take it.
