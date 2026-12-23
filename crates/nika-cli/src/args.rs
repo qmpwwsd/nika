@@ -1,5 +1,5 @@
-//! The command line: `status`, `spawn`, `help` and `--version` for people, and `_host` and `hook`,
-//! which the other parts of nika start.
+//! The command line: `status`, `spawn`, `projects`, `help` and `--version` for people, and `_host`
+//! and `hook`, which the other parts of nika start.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -10,6 +10,7 @@ use nika_host::{DEFAULT_CONN_IDLE, DEFAULT_HOLD_TIMEOUT, Transport};
 use nika_kernel::ids::ProjectKey;
 use nika_kernel::proto::{PROTO, Proto};
 
+use crate::cmd::projects::ProjectsCmd;
 use crate::cmd::spawn;
 
 /// How long the host stays up with no connection open.
@@ -65,6 +66,8 @@ pub(crate) enum Command {
     Status { json: bool },
     /// Start an agent.
     Spawn(spawn::Args),
+    /// List, add or remove projects.
+    Projects(ProjectsCmd),
     /// Be the host.
     Host(Timing),
     /// Deliver a hook of Claude to the host. Whatever follows is the command's to read: it is
@@ -91,9 +94,25 @@ pub(crate) fn parse(args: &[OsString]) -> Option<Command> {
             })),
             _ => None,
         },
+        "projects" => projects(rest).map(Command::Projects),
         "hook" => Some(Command::Hook(rest.to_vec())),
         "help" if rest.is_empty() => Some(Command::Help),
         "--version" if rest.is_empty() => Some(Command::Version),
+        _ => None,
+    }
+}
+
+/// Reads what follows `projects`.
+fn projects(rest: &[OsString]) -> Option<ProjectsCmd> {
+    let (verb, rest) = rest.split_first()?;
+    match (verb.to_str()?, rest) {
+        ("list", []) => Some(ProjectsCmd::List { json: false }),
+        ("list", [option]) if option == "--json" => Some(ProjectsCmd::List { json: true }),
+        ("add", [dir]) => Some(ProjectsCmd::Add { dir: dir.clone() }),
+        // A key that is not text is no key.
+        ("remove", [key]) => Some(ProjectsCmd::Remove {
+            key: key.to_str()?.to_owned(),
+        }),
         _ => None,
     }
 }
@@ -171,6 +190,27 @@ mod tests {
     }
 
     #[test]
+    fn pos_projects_lists_adds_and_removes() {
+        for (args, command) in [
+            (&["list"][..], ProjectsCmd::List { json: false }),
+            (&["list", "--json"], ProjectsCmd::List { json: true }),
+            (&["add", "demo"], ProjectsCmd::Add { dir: "demo".into() }),
+            (
+                &["remove", "1111111111111111"],
+                ProjectsCmd::Remove {
+                    key: "1111111111111111".to_owned(),
+                },
+            ),
+        ] {
+            let args = [&["projects"], args].concat();
+
+            let parsed = parse(&words(&args));
+
+            assert_eq!(parsed, Some(Command::Projects(command)), "{args:?}");
+        }
+    }
+
+    #[test]
     fn neg_anything_else_is_a_usage_error() {
         for args in [
             &[][..],
@@ -178,6 +218,13 @@ mod tests {
             &["spawn"],
             &["spawn", "a", "b"],
             &["spawn", "a", "b", "c", "d"],
+            &["projects"],
+            &["projects", "add"],
+            &["projects", "add", "a", "b"],
+            &["projects", "remove"],
+            &["projects", "remove", "a", "b"],
+            &["projects", "list", "-x"],
+            &["projects", "zap"],
             &["Status"],
             &["--help"],
             &["version"],

@@ -74,15 +74,21 @@ pub(crate) struct AcceptedView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentRole {
     /// A project's main orchestrator.
-    #[allow(
-        dead_code,
-        reason = "`agent.spawn` starts plain agents only in E1; E6 (orchestrate, design-draft:637) makes the orchestrator role and removes this allow, and only tests make it until then"
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "`agent.spawn` starts plain agents only; E6 (orchestrate, design-draft:637) makes the orchestrator role, and only tests make it until then"
+        )
     )]
     Orchestrator,
     /// An orchestrator started by an orchestrator.
-    #[allow(
-        dead_code,
-        reason = "`agent.spawn` starts plain agents only in E1; E6 (orchestrate, design-draft:637) makes the sub-orchestrator role and removes this allow, and only tests make it until then"
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "`agent.spawn` starts plain agents only; E6 (orchestrate, design-draft:637) makes the sub-orchestrator role, and only tests make it until then"
+        )
     )]
     SubOrchestrator,
     /// An agent that does the work.

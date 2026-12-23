@@ -8,7 +8,8 @@
 //! error of the hardening, with or without the line.
 //!
 //! Every constant text in a line goes through one function that writes each byte outside
-//! `[A-Za-z0-9._-]` as `_`, so a field is always one word. The events that a client can cause as
+//! `[A-Za-z0-9._-]` as `_`, so a field is always one word; a list of them is joined with a `,`
+//! that the line adds itself. The events that a client can cause as
 //! often as it likes (a refused connection, a forbidden op) carry `suppressed=<n>`, the number of
 //! events of their kind that were left out of the log since the previous line of that kind (see
 //! `shared::throttle`).
@@ -78,8 +79,8 @@ pub(crate) enum LogEvent {
     /// files and links were unlinked, `left` entries (folders and the like) were not touched. It
     /// names no entry (T5-8, S5).
     #[cfg_attr(
-        windows,
-        allow(
+        all(windows, not(test)),
+        expect(
             dead_code,
             reason = "only the Unix folder of links is swept; Windows has none"
         )
@@ -94,6 +95,10 @@ pub(crate) enum LogEvent {
     YamaOff,
     /// The host could not harden itself and gives up, with the OS error code when it has one.
     HardeningFailed { code: Option<i32> },
+    /// A `config.json` of 0.x was carried over; `dropped` names the settings that no longer exist.
+    ConfigMigrated { dropped: Vec<&'static str> },
+    /// Loading `config.json` gave `count` warnings; the line holds none of them.
+    ConfigWarnings { count: usize },
 }
 
 impl LogEvent {
@@ -182,6 +187,20 @@ impl fmt::Display for LogEvent {
                 f.write_str("hardening_failed code=")?;
                 or_none(f, *code)
             }
+            Self::ConfigMigrated { dropped } => {
+                f.write_str("config_migrated dropped=")?;
+                if dropped.is_empty() {
+                    return f.write_str("none");
+                }
+                for (i, name) in dropped.iter().enumerate() {
+                    if i > 0 {
+                        f.write_char(',')?;
+                    }
+                    write!(f, "{}", Word(name))?;
+                }
+                Ok(())
+            }
+            Self::ConfigWarnings { count } => write!(f, "config_warnings count={count}"),
         }
     }
 }
@@ -387,7 +406,30 @@ mod tests {
     fn every_event() -> Vec<(LogEvent, &'static str)> {
         let mut events = host_events();
         events.extend(agent_events());
+        events.extend(config_events());
         events
+    }
+
+    /// The events about `config.json`.
+    fn config_events() -> Vec<(LogEvent, &'static str)> {
+        vec![
+            (
+                LogEvent::ConfigMigrated {
+                    dropped: vec!["fit", "panePlacement"],
+                },
+                "config_migrated dropped=fit,panePlacement",
+            ),
+            (
+                LogEvent::ConfigMigrated {
+                    dropped: Vec::new(),
+                },
+                "config_migrated dropped=none",
+            ),
+            (
+                LogEvent::ConfigWarnings { count: 51 },
+                "config_warnings count=51",
+            ),
+        ]
     }
 
     /// The events about the host and its connections.
@@ -618,6 +660,12 @@ mod tests {
                 LogEvent::HardeningFailed { code } => {
                     let _: Option<i32> = code;
                 }
+                LogEvent::ConfigMigrated { dropped } => {
+                    let _: Vec<&'static str> = dropped;
+                }
+                LogEvent::ConfigWarnings { count } => {
+                    let _: usize = count;
+                }
             }
         }
         for (event, _) in every_event() {
@@ -654,6 +702,9 @@ mod tests {
             LogEvent::Hardening {
                 policy: text,
                 yama: None,
+            },
+            LogEvent::ConfigMigrated {
+                dropped: vec![text],
             },
         ]
     }

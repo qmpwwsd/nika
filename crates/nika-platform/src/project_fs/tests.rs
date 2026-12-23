@@ -181,6 +181,38 @@ fn neg_root_that_is_a_link_or_a_file_is_refused() {
     );
 }
 
+/// What `open` makes of `root` with a separator at its end.
+fn open_with_separator(root: &Path) -> Result<ProjectRoot, FsError> {
+    let mut given = root.as_os_str().to_owned();
+    given.push(std::path::MAIN_SEPARATOR_STR);
+    ProjectRoot::open(Path::new(&given), &me())
+}
+
+#[test]
+fn pos_open_takes_a_folder_that_ends_in_a_separator() {
+    let (tmp, real, _root) = project();
+    let opened = open_with_separator(tmp.path()).unwrap();
+    assert_eq!(opened.write("a", b"x", NewFile::Shared), Ok(real.join("a")));
+}
+
+#[test]
+fn neg_open_takes_a_link_that_ends_in_a_separator_on_unix_and_refuses_it_on_windows() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("dir");
+    fs::create_dir(&dir).unwrap();
+    let link = tmp.path().join("link");
+    link_to_dir(&dir, &link);
+    let opened = open_with_separator(&link);
+    if cfg!(windows) {
+        assert_eq!(opened.err(), Some(FsError::Link));
+    } else {
+        assert_eq!(
+            opened.unwrap().write("a", b"x", NewFile::Shared),
+            Ok(real_path(&dir).unwrap().join("a"))
+        );
+    }
+}
+
 /// Windows asks the host of a network path for it as soon as it is touched, and offers it the
 /// user's login.
 #[cfg(windows)]

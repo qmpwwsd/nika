@@ -124,6 +124,35 @@ fn pos_is_real_dir() {
     assert!(is_real_dir(tmp.path()));
 }
 
+/// `path` with a separator at its end.
+fn with_separator(path: &std::path::Path) -> std::path::PathBuf {
+    let mut text = path.as_os_str().to_owned();
+    text.push(std::path::MAIN_SEPARATOR_STR);
+    text.into()
+}
+
+#[test]
+fn pos_a_folder_that_ends_in_a_separator_is_a_folder() {
+    let tmp = TempDir::new().unwrap();
+    assert!(is_real_dir(&with_separator(tmp.path())));
+}
+
+#[test]
+fn neg_a_link_that_ends_in_a_separator_is_the_folder_on_unix_and_the_link_on_windows() {
+    let tmp = TempDir::new().unwrap();
+    let folder = tmp.path().join("folder");
+    fs::create_dir(&folder).unwrap();
+    let link = tmp.path().join("link");
+    link_to_dir(&folder, &link);
+    assert_eq!(is_real_dir(&with_separator(&link)), cfg!(unix));
+}
+
+#[test]
+fn neg_a_file_with_a_separator_is_no_folder() {
+    let (_tmp, file) = folder_with(b"x");
+    assert!(!is_real_dir(&with_separator(&file)));
+}
+
 #[test]
 fn neg_is_real_dir_is_false_for_a_link_a_file_and_a_missing_path() {
     let (tmp, f) = folder_with(b"x");

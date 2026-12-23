@@ -39,7 +39,7 @@ const USAGE: u8 = 2;
 /// The exit code of a record that could not be written.
 const RECORD_FAILED: u8 = 1;
 
-/// A secret-looking key that Task 10's S22 test looks for in nika's log and state. Built from its
+/// A secret-looking key that the S22 test looks for in nika's log and state. Built from its
 /// parts when called, never written as one text, so no source file or scan holds it.
 #[must_use]
 pub fn canary() -> String {

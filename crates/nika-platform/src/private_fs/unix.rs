@@ -36,7 +36,7 @@ pub(super) fn create_dir_all_private(path: &Path) -> Result<(), FsError> {
 }
 
 /// Opens the folder at `path` without following a link, checks the handle (a folder, owned by
-/// `owner`) and tightens its mode to 0700 through it.
+/// `owner`) and sets its mode to 0700 through it.
 pub(super) fn open_private_dir(path: &Path, owner: &Owner) -> Result<File, FsError> {
     let dir = OpenOptions::new()
         .read(true)

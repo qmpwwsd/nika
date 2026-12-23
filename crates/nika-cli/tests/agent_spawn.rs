@@ -19,10 +19,8 @@ use nika_kernel::ids::{AgentId, SessionId};
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{AgentRow, AgentStatus, PROTO, StatusData};
 use nika_platform::channel::Conn;
+use nika_platform::paths::project_key_for;
 use serde_json::{Value, from_value, json};
-
-/// The key of the project that every host here knows.
-const KEY: &str = "2222222222222222";
 
 /// A key that no host here knows.
 const UNKNOWN_KEY: &str = "3333333333333333";
@@ -42,6 +40,8 @@ struct World {
     client: HostClient<Conn>,
     host: HostProcess,
     project: PathBuf,
+    /// The key of `project`.
+    key: String,
     sandbox: Sandbox,
 }
 
@@ -57,7 +57,8 @@ impl World {
         let sandbox = Sandbox::new()?;
         let project = sandbox.root().join(folder);
         fs::create_dir_all(&project)?;
-        let config = json!({"idle_ms": idle_ms, "projects": [[KEY, project]]}).to_string();
+        let key = key_of(&project)?;
+        let config = json!({"idle_ms": idle_ms, "projects": [[key, project]]}).to_string();
         let mut host = if alone {
             sandbox.host_from(&copy_of_nika(&sandbox)?, &config)?
         } else {
@@ -70,6 +71,7 @@ impl World {
             client,
             host,
             project,
+            key,
             sandbox,
         })
     }
@@ -82,7 +84,7 @@ impl World {
     /// An `agent.spawn` of an agent `name` of the project, with `brief`.
     fn spawn(&mut self, name: &str, brief: &str) -> Result<Value, ClientError> {
         self.spawn_with(json!({
-            "project": KEY,
+            "project": self.key,
             "name": name,
             "model": MODEL,
             "brief": brief,
@@ -124,6 +126,13 @@ impl World {
     fn disconnect(self) -> (Sandbox, PathBuf, HostProcess) {
         (self.sandbox, self.project, self.host)
     }
+}
+
+/// The key the host derives for `folder`.
+fn key_of(folder: &Path) -> TestResult<String> {
+    Ok(project_key_for(&fs::canonicalize(folder)?)?
+        .as_str()
+        .to_owned())
 }
 
 /// A copy of `nika` in a folder of its own, where no stand-in for claude is beside it.
@@ -171,7 +180,7 @@ fn pos_spawn_say_hello_returns_id_and_session_and_lists_the_agent() -> TestResul
     assert_eq!(text(&reply, "name")?, "worker");
     // The agent is in the table as soon as the host has answered, whatever the program does next.
     let row = world.wait_for_row(id, |_| true)?;
-    assert_eq!(row.project.as_str(), KEY);
+    assert_eq!(row.project.as_str(), world.key);
     assert_eq!(row.name.as_str(), "worker");
     assert_eq!(row.model.as_str(), MODEL);
     // The program's own hooks then move it: `say hello` ends its turn after about a second.
@@ -227,7 +236,7 @@ fn neg_one_word_brief_or_bad_name_or_model_is_invalid() -> TestResult {
         ("worker", "gpt-4", "say hello"),
     ] {
         let refusal = world.spawn_with(json!({
-            "project": KEY,
+            "project": world.key,
             "name": name,
             "model": model,
             "brief": brief,
@@ -247,7 +256,7 @@ fn neg_unknown_arg_key_is_invalid() -> TestResult {
     let mut world = World::start(NEVER_IDLE_MS)?;
 
     let refusal = world.spawn_with(json!({
-        "project": KEY,
+        "project": world.key,
         "name": "worker",
         "model": MODEL,
         "brief": "say hello",

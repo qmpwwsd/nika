@@ -308,7 +308,7 @@ fn pos_hold_is_released_empty_when_the_agent_exits() {
     rig.add_agent(1);
     let answer = rig.deliver(1, "PermissionRequest");
 
-    // Task 6's exit road holds the router as the observer of exits.
+    // The exit road holds the router as the observer of exits.
     let observer: &dyn ExitObserver = rig.router.as_ref();
     observer.exited(&id(1));
 

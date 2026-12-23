@@ -33,6 +33,22 @@ fn pos_choices_round_trip() {
 }
 
 #[test]
+fn pos_model_roles_order_as_listed() {
+    let mut roles = [
+        ModelRole::Scout,
+        ModelRole::Builder,
+        ModelRole::Orchestrator,
+        ModelRole::Reasoner,
+    ];
+    roles.sort_unstable();
+    assert_eq!(roles, ModelRole::ALL);
+    assert_eq!(
+        roles.map(ModelRole::as_str),
+        ["orchestrator", "reasoner", "builder", "scout"]
+    );
+}
+
+#[test]
 fn pos_wire_names() {
     assert_eq!(
         PermissionMode::ALL.map(PermissionMode::as_str),

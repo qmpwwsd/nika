@@ -67,6 +67,39 @@ fn neg_windows_data_names() {
 }
 
 #[test]
+fn neg_every_windows_device_name_is_refused() {
+    let numbered = ["COM", "LPT"].into_iter().flat_map(|port| {
+        "0123456789\u{b9}\u{b2}\u{b3}"
+            .chars()
+            .map(move |digit| format!("{port}{digit}"))
+    });
+    let named = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+    for device in named.into_iter().map(str::to_owned).chain(numbered) {
+        for name in [device.to_lowercase(), format!("{device}.md")] {
+            assert_eq!(
+                check_data_name(&name, Windows),
+                Err(FsError::BadName),
+                "{name}"
+            );
+            assert_eq!(check_data_name(&name, Unix), Ok(()), "{name}");
+        }
+    }
+}
+
+#[test]
+fn neg_a_greater_than_sign_is_no_part_of_a_windows_name() {
+    assert_eq!(check_data_name("a>b", Windows), Err(FsError::BadName));
+    assert_eq!(check_data_name("a>b", Unix), Ok(()));
+}
+
+#[test]
+fn neg_a_drive_path_is_no_network_path() {
+    for path in [r"C:\work", r"\\?\C:\work"] {
+        assert!(!is_network_path(path, Windows), "{path}");
+    }
+}
+
+#[test]
 fn pos_rel_paths() {
     assert_eq!(
         check_rel_path(".claude/settings.local.json", Windows),

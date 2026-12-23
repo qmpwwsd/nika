@@ -32,8 +32,8 @@ pub(crate) enum BinRefused {
     Untrusted(PathBuf),
     /// The folder or the link in it could not be made or replaced.
     #[cfg_attr(
-        windows,
-        allow(
+        all(windows, not(test)),
+        expect(
             dead_code,
             reason = "Windows makes no link, so only the Unix adapter has this error"
         )

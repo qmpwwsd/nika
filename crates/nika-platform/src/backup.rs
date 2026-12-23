@@ -38,6 +38,21 @@ pub fn backup_stamp(unix_secs: u64) -> String {
     )
 }
 
+/// The time `unix_ms` in UTC as `YYYY-MM-DDTHH:MM:SS.mmmZ`, the form 0.x stored in its files.
+#[must_use]
+pub fn iso_stamp(unix_ms: u64) -> String {
+    let unix_secs = unix_ms / 1000;
+    let (year, month, day) = civil_date(unix_secs / 86_400);
+    let second = unix_secs % 86_400;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        second / 3600,
+        second / 60 % 60,
+        second % 60,
+        unix_ms % 1000
+    )
+}
+
 /// The year, month and day that is `days` days after 1970-01-01. Years are counted from March, so
 /// that the leap day is the last day of one, in spans of 400 years (146097 days).
 fn civil_date(days: u64) -> (u64, u64, u64) {

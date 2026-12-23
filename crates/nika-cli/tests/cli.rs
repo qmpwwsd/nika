@@ -37,8 +37,8 @@ const COMMAND_DEADLINE: Duration = Duration::from_secs(10);
 const SETTLE: Duration = Duration::from_millis(500);
 
 /// The one line of a usage error.
-const USAGE_LINE: &str =
-    "nika: usage: nika <status [--json] | spawn <name> <model> <brief> | help | --version>\n";
+const USAGE_LINE: &str = "nika: usage: nika <status [--json] | spawn <name> <model> <brief> | \
+                          projects <list [--json] | add <dir> | remove <key>> | help | --version>\n";
 
 /// What `nika` says when the process that answers is not this nika, and what it adds.
 const NOT_THIS_NIKA: &str = "is not this nika";

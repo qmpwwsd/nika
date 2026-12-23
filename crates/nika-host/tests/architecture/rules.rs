@@ -248,8 +248,10 @@ const OS_PATHS: [&str; 10] = [
 ];
 
 /// What a domain may not use on top of [`OS_PATHS`]: the platform and Claude crates and the I/O
-/// parts of `shared`.
-const DOMAIN_NEVER: [&str; 5] = [
+/// parts of `shared`. The config store reads and writes a file, so a domain gets values from the
+/// app layer and never the store.
+const DOMAIN_NEVER: [&str; 6] = [
+    "crate::shared::config_doc",
     "nika_platform",
     "nika_claude",
     "crate::shared::server",

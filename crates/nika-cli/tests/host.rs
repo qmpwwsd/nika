@@ -61,6 +61,21 @@ fn pos_host_starts_writes_host_json_and_answers() -> TestResult {
 }
 
 #[test]
+fn pos_host_start_makes_the_config_folder() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut host = sandbox.host(r#"{"idle_ms":1000}"#)?;
+    sandbox.wait_for(&mut host)?;
+    let config = sandbox.root().join("c").join("nika");
+    assert!(config.is_dir());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&config)?.permissions().mode() & 0o777, 0o700);
+    }
+    host.exits_cleanly()
+}
+
+#[test]
 fn pos_two_racing_starts_leave_one_host() -> TestResult {
     let sandbox = Sandbox::new()?;
     let config = r#"{"idle_ms":3000}"#;

@@ -16,6 +16,30 @@ pub enum OpName {
     AgentSpawn,
     /// Hand a hook's event to the host.
     HookDeliver,
+    /// List the projects.
+    ProjectsList,
+    /// Add a project.
+    ProjectsAdd,
+    /// Remove a project.
+    ProjectsRemove,
+    /// Read a project's own settings.
+    ProjectsSettingsGet,
+    /// Change a project's own settings.
+    ProjectsSettingsSet,
+    /// Read the settings.
+    SettingsGet,
+    /// Change the settings.
+    SettingsSet,
+    /// List the models.
+    ModelsList,
+    /// List the permission modes.
+    ModesList,
+    /// List the templates.
+    TemplatesList,
+    /// List the agent kinds.
+    KindsList,
+    /// Save the user's agent kinds.
+    KindsSave,
 }
 
 impl OpName {
@@ -30,6 +54,18 @@ impl OpName {
             "shutdown" => Some(Self::Shutdown),
             "agent.spawn" => Some(Self::AgentSpawn),
             "hook.deliver" => Some(Self::HookDeliver),
+            "projects.list" => Some(Self::ProjectsList),
+            "projects.add" => Some(Self::ProjectsAdd),
+            "projects.remove" => Some(Self::ProjectsRemove),
+            "projects.settings.get" => Some(Self::ProjectsSettingsGet),
+            "projects.settings.set" => Some(Self::ProjectsSettingsSet),
+            "settings.get" => Some(Self::SettingsGet),
+            "settings.set" => Some(Self::SettingsSet),
+            "models.list" => Some(Self::ModelsList),
+            "modes.list" => Some(Self::ModesList),
+            "templates.list" => Some(Self::TemplatesList),
+            "kinds.list" => Some(Self::KindsList),
+            "kinds.save" => Some(Self::KindsSave),
             _ => None,
         }
     }
@@ -44,6 +80,18 @@ impl OpName {
             Self::Shutdown => "shutdown",
             Self::AgentSpawn => "agent.spawn",
             Self::HookDeliver => "hook.deliver",
+            Self::ProjectsList => "projects.list",
+            Self::ProjectsAdd => "projects.add",
+            Self::ProjectsRemove => "projects.remove",
+            Self::ProjectsSettingsGet => "projects.settings.get",
+            Self::ProjectsSettingsSet => "projects.settings.set",
+            Self::SettingsGet => "settings.get",
+            Self::SettingsSet => "settings.set",
+            Self::ModelsList => "models.list",
+            Self::ModesList => "modes.list",
+            Self::TemplatesList => "templates.list",
+            Self::KindsList => "kinds.list",
+            Self::KindsSave => "kinds.save",
         }
     }
 }
@@ -52,14 +100,60 @@ impl OpName {
 mod tests {
     use super::*;
 
-    const ALL: [(OpName, &str); 6] = [
+    const ALL: [(OpName, &str); 18] = [
         (OpName::Hello, "hello"),
         (OpName::Ping, "ping"),
         (OpName::Status, "status"),
         (OpName::Shutdown, "shutdown"),
         (OpName::AgentSpawn, "agent.spawn"),
         (OpName::HookDeliver, "hook.deliver"),
+        (OpName::ProjectsList, "projects.list"),
+        (OpName::ProjectsAdd, "projects.add"),
+        (OpName::ProjectsRemove, "projects.remove"),
+        (OpName::ProjectsSettingsGet, "projects.settings.get"),
+        (OpName::ProjectsSettingsSet, "projects.settings.set"),
+        (OpName::SettingsGet, "settings.get"),
+        (OpName::SettingsSet, "settings.set"),
+        (OpName::ModelsList, "models.list"),
+        (OpName::ModesList, "modes.list"),
+        (OpName::TemplatesList, "templates.list"),
+        (OpName::KindsList, "kinds.list"),
+        (OpName::KindsSave, "kinds.save"),
     ];
+
+    #[test]
+    fn pos_e2_op_names_round_trip() {
+        for w in [
+            "projects.list",
+            "projects.add",
+            "projects.remove",
+            "projects.settings.get",
+            "projects.settings.set",
+            "settings.get",
+            "settings.set",
+            "models.list",
+            "modes.list",
+            "templates.list",
+            "kinds.list",
+            "kinds.save",
+        ] {
+            assert_eq!(OpName::parse(w).map(OpName::as_str), Some(w));
+        }
+    }
+
+    #[test]
+    fn neg_e2_op_name_near_misses() {
+        for w in [
+            "projects.List",
+            "projects",
+            "projects.settings",
+            "settings.get ",
+            "kinds.delete",
+            "commands.list",
+        ] {
+            assert_eq!(OpName::parse(w), None, "{w}");
+        }
+    }
 
     #[test]
     fn pos_op_names() {

@@ -137,6 +137,18 @@ fn f<'a>(x: &'a u8) -> impl Sized + use<'a> {
 }
 
 #[test]
+fn neg_domain_uses_the_config_store() {
+    let v = check(&[(DOMAIN, "use crate::shared::config_doc::ConfigStore;\n")]).unwrap();
+    assert_eq!(rules_hit(&v), ["domain-purity"]);
+}
+
+#[test]
+fn pos_domain_uses_the_shared_value_checks() {
+    let v = check(&[(DOMAIN, "use crate::shared::fields;\n")]).unwrap();
+    assert!(v.is_empty(), "{v:#?}");
+}
+
+#[test]
 fn neg_domain_uses_std_os() {
     let v = check(&[(DOMAIN, "use std::os::unix::fs::PermissionsExt;\n")]).unwrap();
     assert_eq!(rules_hit(&v), ["domain-purity"]);

@@ -1,5 +1,6 @@
 //! The one module that prints. A line is made of fixed words, error kinds, validated ids and the
-//! escaped, bounded text of the host, never of text the OS supplies or of a path.
+//! escaped, bounded text of the host, never of text the OS supplies. The only paths printed are
+//! the folders the host lists for `nika projects list`.
 
 use std::fmt;
 use std::io::{self, Write};

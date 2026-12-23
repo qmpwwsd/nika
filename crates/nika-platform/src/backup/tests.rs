@@ -3,7 +3,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{BACKUP_KEEP, BACKUP_MAX, backup_file, backup_stamp, begin_backup, prune_backups};
+use super::{
+    BACKUP_KEEP, BACKUP_MAX, backup_file, backup_stamp, begin_backup, iso_stamp, prune_backups,
+};
 use crate::private_fs::FsError;
 use crate::private_fs::tests::{link_to_dir, link_to_file, me, not_me};
 use crate::testing::TempDir;
@@ -47,6 +49,17 @@ fn listing(dir: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+#[test]
+fn pos_iso_stamp_values() {
+    assert_eq!(iso_stamp(0), "1970-01-01T00:00:00.000Z");
+    assert_eq!(iso_stamp(1_000_000_000_123), "2001-09-09T01:46:40.123Z");
+}
+
+#[test]
+fn neg_iso_stamp_keeps_the_leap_day_and_the_last_millisecond() {
+    assert_eq!(iso_stamp(1_709_251_199_999), "2024-02-29T23:59:59.999Z");
 }
 
 #[test]

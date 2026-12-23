@@ -12,8 +12,8 @@ use std::process::ExitCode;
 use crate::args::Command;
 
 /// What a usage error says: one line.
-const USAGE_LINE: &str =
-    "usage: nika <status [--json] | spawn <name> <model> <brief> | help | --version>";
+const USAGE_LINE: &str = "usage: nika <status [--json] | spawn <name> <model> <brief> | \
+                          projects <list [--json] | add <dir> | remove <key>> | help | --version>";
 
 /// What `nika help` prints.
 const HELP: &str = "\
@@ -24,6 +24,12 @@ usage:
   nika spawn <name> <model> <brief>
                          start an agent in the project of this folder;
                          <brief> is a file, or - to read stdin
+  nika projects list [--json]
+                         list the projects nika knows
+  nika projects add <dir>
+                         add a folder as a project
+  nika projects remove <key>
+                         take a project off the list; its folder stays
   nika help              show this text
   nika --version         show the version
 ";
@@ -37,6 +43,7 @@ fn main() -> ExitCode {
         }
         Some(Command::Status { json }) => cmd::status::run(json),
         Some(Command::Spawn(args)) => cmd::spawn::run(&args),
+        Some(Command::Projects(command)) => cmd::projects::run(&command),
         Some(Command::Host(timing)) => cmd::host::run(timing),
         Some(Command::Hook(args)) => cmd::hook::run(&args),
         None => {

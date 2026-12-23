@@ -16,6 +16,7 @@ use crate::features::sessions::{
     AcceptedView, AgentLookup, AgentRecord, AgentRole, AgentRoot, AgentState, ChainResult,
     FakePeerIdentity, PeerFacts, PeerIdentity,
 };
+use crate::shared::config_fixture::ConfigDir;
 use crate::shared::optable::ArgCheck;
 use crate::shared::pipeline::{ConnInfo, PipelineOutcome, RequestCtx, refusal};
 
@@ -513,13 +514,14 @@ fn neg_agent_caller_cannot_spawn_in_e1() {
 
 #[test]
 fn neg_agent_spawn_of_the_default_build_is_not_found_for_any_project_and_starts_nothing() {
-    // The projects and the `claude` of a build with no test fakes: each says there is none.
+    // The projects and the `claude` of a build with no test fakes: an empty list and no program.
     let sessions = Arc::new(Sessions::new());
     let pty = agents::live_pty();
+    let config = ConfigDir::new();
     let spawner = Arc::new(agents::spawner_over(
         Arc::clone(&sessions),
         Arc::clone(&pty),
-        Arc::new(agents::NoProjects),
+        Arc::new(agents::registered_over(&config)),
         Arc::new(agents::NoClaude),
     ));
     let mut conn = Connection::with_ops(

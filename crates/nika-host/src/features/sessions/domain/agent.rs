@@ -26,7 +26,7 @@ pub(crate) struct AgentRecord {
     /// The part the agent plays.
     pub(crate) role: AgentRole,
     /// The Claude session the agent runs in.
-    #[allow(
+    #[expect(
         dead_code,
         reason = "kept for the session-id checks of the hooks (spec 3.7, 4.3 S6), which E5 adds; no code reads it yet"
     )]

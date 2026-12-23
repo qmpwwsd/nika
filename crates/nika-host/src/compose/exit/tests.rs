@@ -13,8 +13,9 @@ use super::{ExitChain, exit_observer};
 use crate::HostConfig;
 use crate::compose::hooks::Hooks;
 use crate::compose::tests::temp_config;
-use crate::compose::{Event, Spawning};
+use crate::compose::{Event, Spawning, config_features};
 use crate::features::hooks::H1Listener;
+use crate::features::projects::Projects;
 use crate::features::sessions::{ExitObserver, OsPeerIdentity, Sessions};
 use crate::shared::clock::{Clock, FakeClock};
 use crate::shared::limiter::{CallerKey, RATE_BURST, RATE_PER_SEC, RateLimiter};
@@ -145,6 +146,7 @@ struct Parts {
     events: Sender<Event>,
     _inbox: Receiver<Event>,
     owner: Owner,
+    projects: Arc<Projects>,
 }
 
 impl Parts {
@@ -168,6 +170,8 @@ impl Parts {
             Arc::clone(&clock),
         ));
         let (events, inbox) = mpsc::channel();
+        let owner = current_owner().unwrap();
+        let (projects, _) = config_features(&config.paths, owner.clone(), Arc::clone(&clock), &log);
         Self {
             _temp: temp,
             config,
@@ -179,7 +183,8 @@ impl Parts {
             clock,
             events,
             _inbox: inbox,
-            owner: current_owner().unwrap(),
+            owner,
+            projects,
         }
     }
 
@@ -195,6 +200,7 @@ impl Parts {
             clock: &self.clock,
             events: &self.events,
             owner: &self.owner,
+            projects: &self.projects,
         }
     }
 }

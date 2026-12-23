@@ -121,8 +121,10 @@ impl Bare {
             PROTO,
             identity,
             limiter_over(Arc::new(SystemClock)),
-            None,
-            Some(HookChannel::new(sink, Parker::start().unwrap())),
+            Extras {
+                hooks: Some(HookChannel::new(sink, Parker::start().unwrap())),
+                ..Extras::default()
+            },
         );
         thread::spawn(move || match server.serve(&listener) {});
         Self {

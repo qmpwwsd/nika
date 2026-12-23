@@ -14,10 +14,14 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::{
-    FsError, create_temp_file, ensure_private_dir, file_identity, open_private_append,
-    read_bounded, read_private_bounded, replace_with_retry, write_private_atomic, write_via_temp,
+    FsError, create_temp_file, ensure_private_dir, ensure_top_folders, file_identity,
+    open_private_append, read_bounded, read_private_bounded, replace_with_retry,
+    write_private_atomic, write_via_temp,
 };
+use crate::paths::Paths;
 use crate::testing::TempDir;
+#[cfg(windows)]
+use crate::testing::windows::make_junction;
 use crate::user::{Owner, current_owner};
 
 /// The current user.
@@ -269,6 +273,106 @@ fn neg_regular_file_where_the_dir_should_be() {
         ensure_private_dir(&below, &me()),
         Err(FsError::Io(_))
     ));
+}
+
+// --- ensure_top_folders ------------------------------------------------------------------------
+
+/// Folders below `root`: the config folder is `<root>/c/nika`, the state folder `<root>/s/nika`.
+fn top_folders(root: &Path) -> Paths {
+    let state = root.join("s").join("nika");
+    Paths {
+        config: root.join("c").join("nika"),
+        run: state.join("run"),
+        state,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pos_top_folders_are_made_0700() {
+    let tmp = TempDir::new().unwrap();
+    let paths = top_folders(tmp.path());
+    fs::create_dir(tmp.path().join("s")).unwrap();
+    make_dir_with_mode(&paths.state, 0o755);
+    ensure_top_folders(&paths, &me()).unwrap();
+    assert_eq!(mode_of(&paths.config), 0o700);
+    assert_eq!(mode_of(&paths.state), 0o700);
+}
+
+#[cfg(windows)]
+#[test]
+fn pos_top_folders_get_a_user_only_dacl() {
+    let tmp = TempDir::new().unwrap();
+    let paths = top_folders(tmp.path());
+    ensure_top_folders(&paths, &me()).unwrap();
+    assert_user_only_dir(&paths.config);
+    assert_user_only_dir(&paths.state);
+}
+
+#[test]
+fn neg_a_linked_config_folder_is_refused_and_nothing_is_made_behind_it() {
+    let tmp = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    let paths = top_folders(tmp.path());
+    fs::create_dir(tmp.path().join("c")).unwrap();
+    #[cfg(unix)]
+    link_to_dir(outside.path(), &paths.config);
+    #[cfg(windows)]
+    make_junction(&paths.config, outside.path()).unwrap();
+    assert_eq!(ensure_top_folders(&paths, &me()), Err(FsError::Link));
+    assert_eq!(names_in(outside.path()), Vec::<String>::new());
+    assert!(!paths.state.exists());
+}
+
+/// The config folder comes first: a refused state folder is found after it was made.
+#[test]
+fn neg_a_linked_state_folder_is_refused_after_the_config_folder_was_made() {
+    let tmp = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    let paths = top_folders(tmp.path());
+    fs::create_dir(tmp.path().join("s")).unwrap();
+    #[cfg(unix)]
+    link_to_dir(outside.path(), &paths.state);
+    #[cfg(windows)]
+    make_junction(&paths.state, outside.path()).unwrap();
+    assert_eq!(ensure_top_folders(&paths, &me()), Err(FsError::Link));
+    assert!(paths.config.is_dir());
+    assert_eq!(names_in(outside.path()), Vec::<String>::new());
+}
+
+/// Each of `paths` has one folder Windows would read as another path: it is refused and neither
+/// folder is made.
+#[cfg(windows)]
+fn assert_refused_as_bad_names(root: &Path, bad: &Path) {
+    let good = top_folders(root);
+    for paths in [
+        Paths {
+            config: bad.to_path_buf(),
+            ..good.clone()
+        },
+        Paths {
+            state: bad.to_path_buf(),
+            ..good.clone()
+        },
+    ] {
+        assert_eq!(ensure_top_folders(&paths, &me()), Err(FsError::BadName));
+        assert_eq!(names_in(root), Vec::<String>::new(), "{}", bad.display());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn neg_a_top_folder_with_a_parent_part_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let bad = tmp.path().join("p").join("..").join("nika");
+    assert_refused_as_bad_names(tmp.path(), &bad);
+}
+
+#[cfg(windows)]
+#[test]
+fn neg_a_top_folder_on_a_network_path_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    assert_refused_as_bad_names(tmp.path(), Path::new(r"\\localhost\share\nika"));
 }
 
 // --- write_private_atomic ----------------------------------------------------------------------
@@ -834,8 +938,32 @@ fn neg_a_held_temp_file_makes_the_rename_fail_with_a_sharing_violation() {
     drop(held);
 }
 
-/// The target is held with no sharing when the write starts and let go about 60 ms later, inside
-/// the three pauses of the rename.
+#[test]
+fn pos_every_error_says_what_it_is() {
+    for (error, text) in [
+        (FsError::Link, "the path is a link"),
+        (FsError::ForeignOwner, "the path belongs to another user"),
+        (FsError::NotADir, "the path is not a folder"),
+        (
+            FsError::NotRegular,
+            "the path is not a regular file with one link",
+        ),
+        (FsError::TooLarge, "the file is larger than allowed"),
+        (FsError::Exists, "every name tried is taken"),
+        (FsError::BadName, "bad name"),
+        (FsError::LooseMode, "folder open to other users"),
+        (FsError::Escaped, "path left the project"),
+        (
+            FsError::Io(io::ErrorKind::NotFound),
+            "file system error: entity not found",
+        ),
+    ] {
+        assert_eq!(error.to_string(), text);
+    }
+}
+
+/// The target is held with no sharing when the write starts and let go about 60 ms after the
+/// write has named its temp file, inside the three pauses of the rename.
 #[cfg(windows)]
 #[test]
 fn pos_a_private_write_waits_for_a_target_that_is_held_for_a_moment() {
@@ -848,7 +976,9 @@ fn pos_a_private_write_waits_for_a_target_that_is_held_for_a_moment() {
     ensure_private_dir(&dir, &me()).unwrap();
     let target = dir.join("f");
     write_private_atomic(&dir, "f", b"old", &me()).unwrap();
+    let dir_handle = super::sys::open_private_dir(&dir, &me()).unwrap();
     let (held, is_held) = mpsc::channel();
+    let (named, is_named) = mpsc::channel();
     let holder = thread::spawn({
         let target = target.clone();
         move || {
@@ -858,12 +988,18 @@ fn pos_a_private_write_waits_for_a_target_that_is_held_for_a_moment() {
                 .open(target)
                 .unwrap();
             held.send(()).unwrap();
+            is_named.recv().unwrap();
             thread::sleep(Duration::from_millis(60));
             drop(file);
         }
     });
     is_held.recv().unwrap();
-    let got = write_private_atomic(&dir, "f", b"new", &me());
+    // The check of the target passes on a held file; only the rename has to wait.
+    assert_eq!(super::sys::check_target(&target, &me()), Ok(()));
+    let got = write_via_temp(&dir, "f", b"new", &dir_handle, || {
+        named.send(()).unwrap();
+        Ok(1)
+    });
     holder.join().unwrap();
     assert_eq!(got, Ok(()));
     assert_eq!(fs::read(&target).unwrap(), b"new");

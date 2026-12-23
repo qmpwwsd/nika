@@ -254,7 +254,6 @@ impl Sandbox {
 
     /// Ruling E, before a host starts: a host that a `nika` of this environment starts keeps its
     /// state, and on Unix its socket, inside the test's folder. Gives that host's folders.
-    #[allow(dead_code, reason = "only the tests that start a host need it")]
     pub(crate) fn assert_socket_inside(&self) -> TestResult<Paths> {
         // A started host gets only the variables `nika` keeps for it, so look at those.
         let command = self.nika(&[]);

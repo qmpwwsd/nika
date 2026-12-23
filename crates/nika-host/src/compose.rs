@@ -14,29 +14,31 @@ use std::time::{Duration, Instant};
 use nika_kernel::proto::{HostInfo, PROTO, Proto};
 use nika_platform::channel::{Listener, ServerCheck};
 use nika_platform::hardening::{HardeningPolicy, yama_ptrace_scope};
-use nika_platform::paths::Paths;
-use nika_platform::private_fs::FsError;
+use nika_platform::paths::{Paths, home_from_process_env};
+use nika_platform::private_fs::{FsError, ensure_top_folders};
 use nika_platform::procinfo::own_exe_realpath;
 #[cfg(windows)]
 use nika_platform::pty::host_job;
 use nika_platform::pty::host_job_kill_on_close;
 use nika_platform::user::{Owner, current_owner};
 
-use crate::features::agents::{
-    self, AgentSpawner, ClaudeLocator, PathedEnv, ProjectDirectory, RunBinNika, SpawnPorts,
-};
-#[cfg(feature = "test-fakes")]
-use crate::features::agents::{MemoryProjects, SiblingFakeClaude};
 #[cfg(not(feature = "test-fakes"))]
-use crate::features::agents::{NoClaude, NoProjects};
+use crate::features::agents::NoClaude;
+#[cfg(feature = "test-fakes")]
+use crate::features::agents::SiblingFakeClaude;
+use crate::features::agents::{
+    self, AgentSpawner, ClaudeLocator, PathedEnv, RegisteredProjects, RunBinNika, SpawnPorts,
+};
 use crate::features::hooks::{self as hook_ops, H1Listener, HookChannel};
 use crate::features::host::{
     self, Hardening, HardeningError, HostService, PlatformHardening, harden_then,
 };
+use crate::features::projects::{self, OsFolders, Projects};
 use crate::features::sessions::{
     Caps, ClaudeRuntime, Identity, NoAgents, OsPeerIdentity, PeerIdentity, PortablePtySpawn,
     RandomMinter, Rate, Sessions, StartLog, StartPorts,
 };
+use crate::features::settings::{self, KindsFile, Lists, OsTemplates, SettingsService};
 use crate::shared::caller::ChainResult;
 use crate::shared::clock::{Clock, SystemClock};
 use crate::shared::idle::IdleClock;
@@ -52,6 +54,7 @@ use crate::shared::stages::{Args, Decode, Version};
 use crate::shared::throttle::Throttle;
 use crate::{HostConfig, HostError, RunOutcome};
 
+mod config;
 mod exit;
 mod hooks;
 
@@ -170,24 +173,24 @@ fn claim_and_serve_over(
     make_identity: MakeIdentity<'_>,
 ) -> Result<RunOutcome, HostError> {
     let (events, inbox) = mpsc::channel();
-    // Opened before the claim, so that a log that cannot be used stops the host before it takes
-    // its place. A host that loses the claim writes nothing.
-    let log = Arc::new(HostLog::open(&config.paths).map_err(HostError::Log)?);
+    let (owner, log) = open_folders(&config.paths)?;
     let Some(instance) = claim_place(config, check, policy, &log, &events)? else {
         return Ok(RunOutcome::AnotherHostRunning);
     };
-    let owner = current_owner().map_err(FsError::from)?;
     // Only Windows can fail here: the host has no job, and is then stopped.
     #[cfg(unix)]
     let peers = host_peers();
     #[cfg(windows)]
     let peers = host_peers()?;
     let identity = make_identity(&peers, sessions, config.app_exe.clone());
-    let limits = ServerLimits {
-        idle_close: config.conn_idle,
-        ..ServerLimits::default()
-    };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    // After the claim: the first load carries a 0.x file over, which only the host that won its
+    // place may do.
+    let (projects, settings) =
+        config_features(&config.paths, owner.clone(), Arc::clone(&clock), &log);
+    #[cfg(feature = "test-fakes")]
+    config::seed(&config.seed_projects, &projects)?;
+    let lists = settings_lists(&config.paths, owner.clone());
     // The one limiter of the host: the `rate` stage counts with it, and an agent that ends lets go
     // of its buckets through the exit observer.
     let limiter = limiter_over(Arc::clone(&clock));
@@ -212,6 +215,7 @@ fn claim_and_serve_over(
             clock: &clock,
             events: &events,
             owner: &owner,
+            projects: &projects,
         }
         .spawner(),
     );
@@ -222,10 +226,9 @@ fn claim_and_serve_over(
             config.proto,
             identity,
             limiter,
-            Some(&spawner),
-            Some(hooks.channel()),
+            Extras::of_the_host(&spawner, hooks.channel(), &projects, &settings, &lists),
         )
-        .limited(limits)
+        .limited(limits(config.conn_idle))
         .app_peers(app_peers(config.app_exe.clone()))
         .watched(connection_events(events.clone()))
         .stopped_by(shutdown_events(events))
@@ -234,6 +237,25 @@ fn claim_and_serve_over(
     accept(&server, instance.listener())?;
     // `instance` is dropped on the way out, which removes what is still the host's own.
     wait(&inbox, &server, sessions, config.idle_exit)
+}
+
+/// Makes the host's folders private and opens its log: the first files of the host, as nothing
+/// is written below a folder that is not private. The log is opened before the claim, so that a
+/// log that cannot be used stops the host before it takes its place. A host that loses the claim
+/// writes nothing to the log; it has at most made the two folders.
+fn open_folders(paths: &Paths) -> Result<(Owner, Arc<HostLog>), HostError> {
+    let owner = current_owner().map_err(FsError::from)?;
+    ensure_top_folders(paths, &owner).map_err(HostError::Folders)?;
+    let log = Arc::new(HostLog::open(paths).map_err(HostError::Log)?);
+    Ok((owner, log))
+}
+
+/// The server's limits, with `idle_close` for a connection that says nothing.
+fn limits(idle_close: Duration) -> ServerLimits {
+    ServerLimits {
+        idle_close,
+        ..ServerLimits::default()
+    }
 }
 
 /// The host's claim of its place, with what must come before it and right after it: the host's
@@ -284,6 +306,7 @@ struct Spawning<'a> {
     clock: &'a Arc<dyn Clock>,
     events: &'a Sender<Event>,
     owner: &'a Owner,
+    projects: &'a Arc<Projects>,
 }
 
 impl Spawning<'_> {
@@ -294,10 +317,10 @@ impl Spawning<'_> {
         // A program whose path cannot be read has no trusted path to `nika`: every spawn is then
         // refused as unavailable, and the rest of the host serves as usual.
         let own_exe = own_exe_realpath().unwrap_or_default();
-        let (projects, claude) = projects_and_claude(self.config, &own_exe);
+        let claude = claude_of(&own_exe);
         let start = self.start_ports();
         let world = SpawnPorts {
-            projects,
+            projects: Arc::new(RegisteredProjects::new(Arc::clone(self.projects))),
             claude,
             bin: Arc::new(self.run_bin(own_exe)),
             env: Arc::new(PathedEnv::of_process()),
@@ -336,27 +359,16 @@ impl Spawning<'_> {
     }
 }
 
-/// The projects the host knows and the `claude` it runs: the ones a test names and the fake
-/// `claude` beside the host's program.
+/// The `claude` the host runs: the fake one beside the host's program.
 #[cfg(feature = "test-fakes")]
-fn projects_and_claude(
-    config: &HostConfig,
-    own_exe: &Path,
-) -> (Arc<dyn ProjectDirectory>, Arc<dyn ClaudeLocator>) {
-    (
-        Arc::new(MemoryProjects::new(config.seed_projects.clone())),
-        Arc::new(SiblingFakeClaude::beside(own_exe)),
-    )
+fn claude_of(own_exe: &Path) -> Arc<dyn ClaudeLocator> {
+    Arc::new(SiblingFakeClaude::beside(own_exe))
 }
 
-/// The projects the host knows and the `claude` it runs: none yet, so every `agent.spawn` is
-/// refused.
+/// The `claude` the host runs: none yet, so every `agent.spawn` of a listed project is refused.
 #[cfg(not(feature = "test-fakes"))]
-fn projects_and_claude(
-    _config: &HostConfig,
-    _own_exe: &Path,
-) -> (Arc<dyn ProjectDirectory>, Arc<dyn ClaudeLocator>) {
-    (Arc::new(NoProjects), Arc::new(NoClaude))
+fn claude_of(_own_exe: &Path) -> Arc<dyn ClaudeLocator> {
+    Arc::new(NoClaude)
 }
 
 /// The log of the start road: it writes every event to the host's log, and an agent that starts or
@@ -601,9 +613,63 @@ fn assemble(owner: Owner, proto: Proto, identity: Identity, clock: Arc<dyn Clock
         proto,
         identity,
         limiter_over(clock),
-        None,
-        None,
+        Extras::default(),
     )
+}
+
+/// The features over the store of `config.json`, which is read here for the first time. Both get
+/// the same store: only it knows what its migration could not carry over.
+fn config_features(
+    paths: &Paths,
+    owner: Owner,
+    clock: Arc<dyn Clock>,
+    log: &HostLog,
+) -> (Arc<Projects>, Arc<SettingsService>) {
+    let store = config::start(paths, owner, Arc::clone(&clock), log);
+    let home = home_from_process_env().and_then(|home| home.into_os_string().into_string().ok());
+    let settings = Arc::new(SettingsService::new(Arc::clone(&store)));
+    let projects = Arc::new(Projects::new(store, Arc::new(OsFolders), clock, home));
+    (projects, settings)
+}
+
+/// The lists of the Settings page over the files of `paths` that are `owner`'s.
+fn settings_lists(paths: &Paths, owner: Owner) -> Arc<Lists> {
+    let templates = OsTemplates::new(paths.templates_dir(), owner.clone());
+    settings::lists(templates, KindsFile::new(paths, owner))
+}
+
+/// What a host's table has beyond the ops every server answers.
+#[derive(Default)]
+struct Extras<'a> {
+    /// Adds `agent.spawn`.
+    spawner: Option<&'a Arc<AgentSpawner>>,
+    /// Adds `hook.deliver`.
+    hooks: Option<HookChannel>,
+    /// Adds the `projects.*` ops.
+    projects: Option<&'a Arc<Projects>>,
+    /// Adds `settings.get` and `settings.set`.
+    settings: Option<&'a Arc<SettingsService>>,
+    /// Adds the ops of the lists the Settings page picks from.
+    lists: Option<&'a Arc<Lists>>,
+}
+
+impl<'a> Extras<'a> {
+    /// All of them, as the host that serves has them.
+    fn of_the_host(
+        spawner: &'a Arc<AgentSpawner>,
+        hooks: HookChannel,
+        projects: &'a Arc<Projects>,
+        settings: &'a Arc<SettingsService>,
+        lists: &'a Arc<Lists>,
+    ) -> Self {
+        Self {
+            spawner: Some(spawner),
+            hooks: Some(hooks),
+            projects: Some(projects),
+            settings: Some(settings),
+            lists: Some(lists),
+        }
+    }
 }
 
 /// The rate limiter a host counts with (S7), by the time of `clock`.
@@ -611,31 +677,43 @@ fn limiter_over(clock: Arc<dyn Clock>) -> Arc<RateLimiter> {
     Arc::new(RateLimiter::new(RATE_PER_SEC, RATE_BURST, clock))
 }
 
-/// [`assemble`] over the agent table `sessions`, which the host's hook listener shares, and the
-/// rate `limiter`, which the host keeps a hand on. With a `spawner` the table also has
-/// `agent.spawn`, and with a `hooks` channel `hook.deliver`.
-fn assemble_over(
-    sessions: &Arc<Sessions>,
-    owner: Owner,
-    proto: Proto,
-    identity: Identity,
-    limiter: Arc<RateLimiter>,
-    spawner: Option<&Arc<AgentSpawner>>,
-    hooks: Option<HookChannel>,
-) -> Server {
+/// The ops a server answers: the ones every server has, and those of the `extras`.
+fn op_table(sessions: &Arc<Sessions>, proto: Proto, extras: Extras<'_>) -> OpTable {
     let info = HostInfo {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         pid: std::process::id(),
     };
     let service = Arc::new(HostService::new(info, Arc::clone(sessions), proto));
     let mut ops = host::register(OpTable::new(), &service);
-    if let Some(spawner) = spawner {
+    if let Some(spawner) = extras.spawner {
         ops = agents::register(ops, spawner);
     }
-    if let Some(channel) = hooks {
+    if let Some(channel) = extras.hooks {
         ops = hook_ops::register(ops, sessions, channel);
     }
-    let table = Arc::new(ops);
+    if let Some(list) = extras.projects {
+        ops = projects::register(ops, list);
+    }
+    if let Some(service) = extras.settings {
+        ops = settings::register(ops, service);
+    }
+    if let Some(lists) = extras.lists {
+        ops = settings::register_lists(ops, lists);
+    }
+    ops
+}
+
+/// [`assemble`] over the agent table `sessions`, which the host's hook listener shares, and the
+/// rate `limiter`, which the host keeps a hand on. The table also has the ops of the `extras`.
+fn assemble_over(
+    sessions: &Arc<Sessions>,
+    owner: Owner,
+    proto: Proto,
+    identity: Identity,
+    limiter: Arc<RateLimiter>,
+    extras: Extras<'_>,
+) -> Server {
+    let table = Arc::new(op_table(sessions, proto, extras));
     // The server reads each client at its accept as the `identity` stage reads processes.
     let arrivals = identity.clone();
     let pipeline = Arc::new(pipeline(&table, sessions, proto, identity, limiter));
@@ -678,6 +756,10 @@ mod limits_tests;
 
 #[cfg(test)]
 mod log_tests;
+
+#[cfg(test)]
+#[cfg(feature = "test-fakes")]
+mod seed_tests;
 
 #[cfg(test)]
 mod tests {
@@ -781,6 +863,37 @@ mod tests {
             env!("CARGO_PKG_VERSION"),
             std::process::id()
         )
+    }
+
+    /// The ops of the lists.
+    const LIST_OPS: [OpName; 5] = [
+        OpName::ModelsList,
+        OpName::ModesList,
+        OpName::TemplatesList,
+        OpName::KindsList,
+        OpName::KindsSave,
+    ];
+
+    #[test]
+    fn pos_a_table_with_the_lists_has_their_ops_and_one_without_has_none() {
+        let temp = TempDir::new().unwrap();
+        let lists = settings_lists(&temp_paths(&temp), current_owner().unwrap());
+        let sessions = Arc::new(Sessions::new());
+
+        let with = op_table(
+            &sessions,
+            PROTO,
+            Extras {
+                lists: Some(&lists),
+                ..Extras::default()
+            },
+        );
+        let without = op_table(&sessions, PROTO, Extras::default());
+
+        for op in LIST_OPS {
+            assert!(with.get(op).is_some(), "{}", op.as_str());
+            assert!(without.get(op).is_none(), "{}", op.as_str());
+        }
     }
 
     #[test]
@@ -942,6 +1055,33 @@ mod tests {
 
         assert!(matches!(outcome, Err(HostError::Log(_))), "{outcome:?}");
         assert!(!paths.run.exists(), "nothing was claimed");
+    }
+
+    /// The folders are made and judged before anything is written below them: a linked config
+    /// folder stops the run with no log, lock or `host.json`.
+    #[test]
+    fn neg_a_linked_config_folder_stops_the_run_before_any_file_is_written() {
+        let temp = TempDir::new().unwrap();
+        let config = temp_config(&temp);
+        let paths = &config.paths;
+        let outside = temp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &paths.config).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&outside, &paths.config).unwrap();
+        let hardening = FakeHardening::new(&config, Ok(()));
+
+        let outcome = run_with(&config, &no_other_host(), &hardening);
+
+        assert!(
+            matches!(outcome, Err(HostError::Folders(FsError::Link))),
+            "{outcome:?}"
+        );
+        assert!(!paths.state.join("logs").exists(), "no log");
+        assert!(!paths.run.join("host.lock").exists(), "no lock");
+        assert!(!paths.run.join("host.json").exists(), "no record");
+        assert_eq!(names_in(&outside), Vec::<String>::new());
     }
 
     /// The app's file name on this OS.
