@@ -1,5 +1,9 @@
 //! Synthetic screens for the tests of the readers.
 
+pub(crate) mod nudge;
+pub(crate) mod subagents;
+pub(crate) mod tasks;
+
 use crate::screen::{Cell, Color, Cursor, Row, Screen, Style, Wide};
 use crate::text::{cell_width, width};
 
@@ -74,6 +78,12 @@ pub(crate) fn screen(cols: u16, rows: Vec<Row>, cursor: Option<(u16, u16)>) -> S
         cols,
         alt: false,
     }
+}
+
+/// A screen of these rows of text in the plain style, 120 columns wide, without a cursor.
+pub(crate) fn screen_of<S: AsRef<str>>(rows: &[S]) -> Screen {
+    let rows = rows.iter().map(|text| row(text.as_ref())).collect();
+    screen(120, rows, None)
 }
 
 /// The screen around Claude's input box, as `boxRows` of `test/helpers.js` draws it: top rule,

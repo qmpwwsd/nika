@@ -3,7 +3,12 @@
 
 mod above_box;
 mod above_box_misfits;
-mod builders;
+mod bypass;
+/// The builders the case files share; they live in `crate::fixture`.
+mod builders {
+    pub(super) use crate::fixture::subagents::{Agent, Pointer, Subagents, agent, agents};
+    pub(super) use crate::fixture::tasks::{Claim, Rule, Tasks, task_screen};
+}
 mod dialog_ends;
 mod dialogs;
 mod hover;
@@ -167,7 +172,7 @@ fn pos_a_prompt_gives_its_question_its_options_and_where_they_start() {
 }
 
 #[test]
-fn neg_an_empty_label_refuses_the_prompt_and_a_bare_number_continues_the_last_one() {
+fn neg_an_empty_label_or_a_number_and_a_dot_alone_refuses_the_prompt() {
     let rows = |last| {
         lines(&[
             "Proceed?",
@@ -177,9 +182,18 @@ fn neg_an_empty_label_refuses_the_prompt_and_a_bare_number_continues_the_last_on
             "Esc to cancel",
         ])
     };
-    assert!(prompt_parts(&rows("  3.   ")).is_none());
-    let options = prompt_parts(&rows("  3.")).map(|p| p.options);
-    let expected = vec![(1, "Yes".to_owned()), (2, "No 3.".to_owned())];
+    for last in [
+        "  3.   ",
+        "  3.",
+        "3.",
+        " \u{276f} 3.",
+        "\u{276f} 3.",
+        "  10.",
+    ] {
+        assert!(prompt_parts(&rows(last)).is_none(), "{last:?}");
+    }
+    let options = prompt_parts(&rows("     3.5 times")).map(|p| p.options);
+    let expected = vec![(1, "Yes".to_owned()), (2, "No 3.5 times".to_owned())];
     assert_eq!(options, Some(expected));
 }
 

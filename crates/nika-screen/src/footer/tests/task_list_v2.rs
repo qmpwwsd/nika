@@ -30,7 +30,7 @@ fn question() -> Vec<String> {
     ])
 }
 
-fn dialogs() -> Vec<(&'static str, Vec<String>)> {
+pub(super) fn dialogs() -> Vec<(&'static str, Vec<String>)> {
     let mut all = screens();
     all.push(("readable question", question()));
     all

@@ -41,10 +41,6 @@ pub(crate) const CONFIRM_FOOTER: &str = "Enter to confirm \u{b7} Esc to cancel";
 const MAX_OPTIONS: usize = 9;
 
 /// A permission prompt as its window shows it.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 3 of E4.1 reads the permission prompt")
-)]
 pub(crate) struct PromptParts {
     /// The row above option 1.
     pub(crate) question: String,
@@ -81,13 +77,22 @@ pub(crate) fn last_non_blank(texts: &[String], n: usize) -> Vec<String> {
 }
 
 /// The last `n` non-blank rows of `texts`, oldest first.
-fn tail(texts: &[String], n: usize) -> Vec<String> {
-    let mut rows: Vec<String> = texts
+pub(crate) fn tail(texts: &[String], n: usize) -> Vec<String> {
+    numbered_tail(texts, n)
+        .into_iter()
+        .map(|(_, row)| row.to_owned())
+        .collect()
+}
+
+/// [`tail`] with the number of each row.
+pub(crate) fn numbered_tail(texts: &[String], n: usize) -> Vec<(usize, &str)> {
+    let mut rows: Vec<(usize, &str)> = texts
         .iter()
+        .enumerate()
         .rev()
-        .filter(|row| !blank(row))
+        .filter(|(_, row)| !blank(row))
         .take(n)
-        .cloned()
+        .map(|(at, row)| (at, row.as_str()))
         .collect();
     rows.reverse();
     rows
@@ -114,14 +119,25 @@ fn digits(text: &str, max: usize) -> Option<(&str, &str)> {
     (1..=max).contains(&number.len()).then_some((number, rest))
 }
 
-/// An option row of a prompt: the digits and the label.
-fn option_row(row: &str) -> Option<(&str, &str)> {
+/// The digits that open an option row, with or without the pointer, and what follows their dot.
+fn numbered(row: &str) -> Option<(&str, &str)> {
     let rest = row.trim_start_matches(js_space);
     let rest = rest
         .strip_prefix('\u{276f}')
         .map_or(rest, |rest| rest.trim_start_matches(js_space));
     let (number, rest) = digits(rest, 3)?;
-    let rest = rest.strip_prefix('.')?;
+    Some((number, rest.strip_prefix('.')?))
+}
+
+/// A number and a dot alone: an option with an empty label. 0.x saw its trailing spaces and
+/// refused it; `Row::text` cuts them.
+fn bare_number(row: &str) -> bool {
+    numbered(row).is_some_and(|(_, rest)| blank(rest))
+}
+
+/// An option row of a prompt: the digits and the label.
+fn option_row(row: &str) -> Option<(&str, &str)> {
+    let (number, rest) = numbered(row)?;
     let label = rest.trim_start_matches(js_space);
     (label.len() < rest.len() && one_line(label)).then_some((number, label))
 }
@@ -130,6 +146,9 @@ fn option_row(row: &str) -> Option<(&str, &str)> {
 fn option_pieces(rows: &[String]) -> Option<Vec<Vec<&str>>> {
     let mut parts: Vec<Vec<&str>> = Vec::new();
     for row in rows {
+        if bare_number(row) {
+            return None;
+        }
         if let Some((number, label)) = option_row(row) {
             if parts.len() == MAX_OPTIONS || number != (parts.len() + 1).to_string() {
                 return None;

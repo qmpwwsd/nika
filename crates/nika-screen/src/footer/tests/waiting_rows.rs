@@ -13,7 +13,7 @@ const RUNNING: &str = "  \u{25ef} Explore  Count the lines                      
 const STOPPED: &str = "  \u{25ef} Explore  Read the log                                          \
                        stopped \u{b7} 1m 52s \u{b7} \u{2193} 36.3k tokens";
 
-fn pill(n: usize) -> String {
+pub(super) fn pill(n: usize) -> String {
     let s = if n == 1 { "" } else { "s" };
     format!("{MANUAL} \u{b7} {n} shell{s} \u{b7} \u{2193} to manage")
 }
@@ -28,11 +28,11 @@ fn waiting_as(label: &str, n: usize, at: &str, kind: &str) -> String {
     format!("  \u{25ef} {kind}  waiting on {n} shell{s} \u{b7} {label} \u{b7} since {at}")
 }
 
-fn waiting_row(label: &str, n: usize) -> String {
+pub(super) fn waiting_row(label: &str, n: usize) -> String {
     waiting_as(label, n, "4:48 PM", "general-purpose")
 }
 
-fn waiting() -> String {
+pub(super) fn waiting() -> String {
     waiting_row("Tidy the notes", 1)
 }
 
@@ -219,7 +219,7 @@ fn activity(text: &str, kind: &str) -> String {
 }
 
 /// An activity row padded with spaces to `cols`.
-fn live_row(cols: usize, text: &str) -> String {
+pub(super) fn live_row(cols: usize, text: &str) -> String {
     format!("{:<cols$}", activity(text, "general-purpose"))
 }
 

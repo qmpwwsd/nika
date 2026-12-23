@@ -65,10 +65,6 @@ pub(crate) fn width(text: &str) -> usize {
 }
 
 /// The first 16 hex digits of the sha256 of `bytes`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 3 of E4.1 signs the permission prompt")
-)]
 pub(crate) fn sig16(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest
@@ -83,10 +79,6 @@ pub(crate) fn sig16(bytes: &[u8]) -> String {
 
 /// Whether `text` holds the word `bypass`: only its letters count, after folding, so case,
 /// width, spacing, punctuation and invisible characters cannot hide it.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 3 of E4.1 flags a prompt that says bypass")
-)]
 pub(crate) fn mentions_bypass(text: &str) -> bool {
     text.chars()
         .map(folded)

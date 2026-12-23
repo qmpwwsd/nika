@@ -1,87 +1,4 @@
-//! `subagentRows`, `taskRows` and `taskScreen` of `test/helpers.js`, as texts.
-
-use crate::text::width;
-
-/// Claude's hover pointer: on `main`, or on the agent row of this index.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Pointer {
-    Main,
-    Agent(usize),
-}
-
-/// One agent row: type, label, elapsed time, tokens.
-#[derive(Clone)]
-pub(super) struct Agent {
-    pub label: String,
-    pub elapsed: &'static str,
-    pub tokens: Option<&'static str>,
-}
-
-pub(super) fn agent(label: &str) -> Agent {
-    Agent {
-        label: label.to_owned(),
-        elapsed: "5s",
-        tokens: Some("\u{2193} 23.4k"),
-    }
-}
-
-/// The rows Claude draws below the footer while subagents run.
-pub(super) struct Subagents {
-    pub cols: usize,
-    pub agents: Vec<Agent>,
-    pub more: usize,
-    pub blank: bool,
-    pub main: bool,
-    pub pointer: Option<Pointer>,
-}
-
-impl Subagents {
-    pub(super) fn of(n: usize) -> Self {
-        Self {
-            cols: 120,
-            agents: (1..=n).map(|i| agent(&format!("Agent {i}"))).collect(),
-            more: 0,
-            blank: true,
-            main: true,
-            pointer: None,
-        }
-    }
-
-    pub(super) fn rows(&self) -> Vec<String> {
-        let lead = |which| {
-            if self.pointer == Some(which) {
-                "\u{276f} "
-            } else {
-                "  "
-            }
-        };
-        let mut rows = Vec::new();
-        if self.blank {
-            rows.push(String::new());
-        }
-        if self.main {
-            rows.push(format!("{}\u{23fa} main", lead(Pointer::Main)));
-        }
-        for (i, a) in self.agents.iter().enumerate() {
-            let head = format!("{}\u{25ef} Explore  {}", lead(Pointer::Agent(i)), a.label);
-            let tail = match a.tokens {
-                Some(tokens) => format!("{} \u{b7} {tokens} tokens", a.elapsed),
-                None => a.elapsed.to_owned(),
-            };
-            let gap = self.cols.saturating_sub(width(&head) + width(&tail)).max(1);
-            rows.push(format!("{head}{}{tail}", " ".repeat(gap)));
-        }
-        if self.more > 0 {
-            rows.push(format!("  \u{2193} {} more", self.more));
-        }
-        rows
-    }
-}
-
-/// `n` agents under the footer.
-pub(super) fn agents(n: usize) -> Vec<String> {
-    Subagents::of(n).rows()
-}
+//! `taskRows` and `taskScreen` of `test/helpers.js`, as texts.
 
 const LABELS: [&str; 7] = [
     "Draft the outline",
@@ -95,7 +12,7 @@ const LABELS: [&str; 7] = [
 
 /// The rule row above the task block.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Rule {
+pub(crate) enum Rule {
     Labelled,
     Plain,
     Indented,
@@ -104,7 +21,7 @@ pub(super) enum Rule {
 
 /// Overrides of the header numbers.
 #[derive(Clone, Copy, Default)]
-pub(super) struct Claim {
+pub(crate) struct Claim {
     pub total: Option<usize>,
     pub done: Option<usize>,
     pub doing: Option<usize>,
@@ -113,7 +30,7 @@ pub(super) struct Claim {
 
 /// The rows Claude draws below a dialog while it keeps a task list (the 2.1.325 form).
 #[derive(Clone)]
-pub(super) struct Tasks {
+pub(crate) struct Tasks {
     pub cols: usize,
     pub rule: Rule,
     pub blank: Option<usize>,
@@ -155,7 +72,7 @@ impl Default for Tasks {
 
 impl Tasks {
     /// The session with a name (a labelled rule) or without one (no rule).
-    pub(super) fn named(named: bool) -> Self {
+    pub(crate) fn named(named: bool) -> Self {
         Self {
             rule: if named { Rule::Labelled } else { Rule::None },
             ..Self::default()
@@ -163,7 +80,7 @@ impl Tasks {
     }
 
     /// A block with no task at all, to which the caller adds numbers.
-    pub(super) fn bare() -> Self {
+    pub(crate) fn bare() -> Self {
         Self {
             doing: 0,
             open: 0,
@@ -234,7 +151,7 @@ impl Tasks {
         }
     }
 
-    pub(super) fn rows(&self) -> Vec<String> {
+    pub(crate) fn rows(&self) -> Vec<String> {
         let blank = self.blank.unwrap_or(usize::from(self.rule == Rule::None));
         let mut rows = vec![String::new(); blank];
         if let Some(rule) = self.rule_row() {
@@ -258,7 +175,7 @@ impl Tasks {
 }
 
 /// A whole screen of `rows` rows with the block at the bottom.
-pub(super) fn task_screen(dialog: &[String], rows: usize, named: bool) -> Vec<String> {
+pub(crate) fn task_screen(dialog: &[String], rows: usize, named: bool) -> Vec<String> {
     const TOP: usize = 12;
     let mut screen: Vec<String> = (0..TOP)
         .map(|i| {

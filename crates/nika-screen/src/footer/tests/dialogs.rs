@@ -2,49 +2,65 @@
 
 use super::builders::agents;
 use super::{AUTO, BOX, end_row, join, last_row, lines, mode, window};
+use crate::fixture::nudge::{FOOT, MODE, TITLE, nudge, nudge_of, rule};
 use crate::footer::{footer_end, last_non_blank, model_dialog_at, nudge_footer_at, prompt_parts};
 use crate::mode::{Footer, Mode, footer_of};
 use crate::text::mentions_bypass;
 
-const TITLE: &str = "  Teach auto mode about your environment?";
-const FOOT: &str = "  Enter to confirm \u{b7} Esc to cancel";
-const MODE: &str = "  -- INSERT -- \u{23f5}\u{23f5} auto mode on (shift+tab to cycle)";
-
-fn rule() -> String {
-    "\u{2500}".repeat(40)
+/// The nudge rows quoted in the preview of a permission prompt that offers bypass.
+pub(super) fn quoted_in_preview() -> Vec<String> {
+    lines(&[
+        "Bash command",
+        "",
+        "  echo 'quoted dialog'",
+        "  Teach auto mode about your environment?",
+        "  Enter to confirm \u{b7} Esc to cancel",
+        "",
+        "Do you want to proceed?",
+        "\u{276f} 1. Yes",
+        "  2. Yes, and switch to bypass permissions",
+        "  3. No",
+        "Esc to cancel",
+    ])
 }
 
-/// The nudge above the input box. `inside` are the box rows, `status` the rows between the lower
-/// rule and the mode line.
-fn nudge_of(inside: &[String], status: &[String], mode_line: &str) -> Vec<String> {
+const ASK: &str = "Enter to select \u{b7} \u{2191}/\u{2193} to navigate \u{b7} Esc to cancel";
+
+/// The nudge rows quoted above a question whose first option is bypass.
+pub(super) fn quoted_above_question() -> Vec<String> {
     let rule = rule();
-    let top = lines(&[
-        "\u{23fa} All done.",
-        "",
-        &rule,
+    lines(&[
+        "\u{23fa} The dialog reads:",
         TITLE,
-        "",
-        "  Auto mode works better when it knows your environment.",
-        "",
-        "  \u{276f} 1. Yes",
-        "    2. Not now",
-        "    3. Don't show again",
-        "",
         FOOT,
+        "",
         &rule,
-    ]);
-    [
-        &top,
-        inside,
-        std::slice::from_ref(&rule),
-        status,
-        &[mode_line.to_owned()],
-    ]
-    .concat()
+        "Which mode should I use?",
+        "",
+        "\u{276f} 1. bypass permissions",
+        "    Skip every check.",
+        "  2. Type something.",
+        &rule,
+        "  3. Chat about this",
+        "",
+        ASK,
+    ])
 }
 
-fn nudge() -> Vec<String> {
-    nudge_of(&lines(&["\u{276f}"]), &[], MODE)
+/// The title and the footer of the nudge quoted away from the input box.
+pub(super) fn quoted_away() -> Vec<String> {
+    let rule = rule();
+    lines(&[
+        "\u{23fa} I saw this dialog:",
+        TITLE,
+        FOOT,
+        "\u{23fa} Anyway, all done.",
+        "",
+        &rule,
+        "\u{276f}",
+        &rule,
+        MODE,
+    ])
 }
 
 fn foot_at(rows: &[String]) -> Option<usize> {
@@ -102,19 +118,7 @@ fn pos_a_status_line_of_up_to_three_rows_does_not_hide_the_nudge() {
 
 #[test]
 fn neg_nudge_rows_quoted_in_a_prompt_preview_cut_nothing() {
-    let rows = lines(&[
-        "Bash command",
-        "",
-        "  echo 'quoted dialog'",
-        "  Teach auto mode about your environment?",
-        "  Enter to confirm \u{b7} Esc to cancel",
-        "",
-        "Do you want to proceed?",
-        "\u{276f} 1. Yes",
-        "  2. Yes, and switch to bypass permissions",
-        "  3. No",
-        "Esc to cancel",
-    ]);
+    let rows = quoted_in_preview();
     assert_eq!(nudge_footer_at(&rows), None);
     assert_eq!(last_row(&rows), "Esc to cancel");
     assert!(prompt_parts(&window(&rows)).is_some());
@@ -122,26 +126,9 @@ fn neg_nudge_rows_quoted_in_a_prompt_preview_cut_nothing() {
 
 #[test]
 fn neg_nudge_rows_quoted_above_a_question_cut_nothing() {
-    let ask = "Enter to select \u{b7} \u{2191}/\u{2193} to navigate \u{b7} Esc to cancel";
-    let rule = rule();
-    let rows = lines(&[
-        "\u{23fa} The dialog reads:",
-        TITLE,
-        FOOT,
-        "",
-        &rule,
-        "Which mode should I use?",
-        "",
-        "\u{276f} 1. bypass permissions",
-        "    Skip every check.",
-        "  2. Type something.",
-        &rule,
-        "  3. Chat about this",
-        "",
-        ask,
-    ]);
+    let rows = quoted_above_question();
     assert_eq!(nudge_footer_at(&rows), None);
-    assert_eq!(last_row(&rows), ask);
+    assert_eq!(last_row(&rows), ASK);
     assert_eq!(footer_of(&rows), Footer::Unknown);
 }
 
@@ -155,18 +142,7 @@ fn neg_a_bypass_mode_line_under_a_nudge_is_outside_the_cut_window() {
 
 #[test]
 fn neg_the_pair_quoted_away_from_the_box_cuts_nothing() {
-    let rule = rule();
-    let rows = lines(&[
-        "\u{23fa} I saw this dialog:",
-        TITLE,
-        FOOT,
-        "\u{23fa} Anyway, all done.",
-        "",
-        &rule,
-        "\u{276f}",
-        &rule,
-        MODE,
-    ]);
+    let rows = quoted_away();
     assert_eq!(nudge_footer_at(&rows), None);
     assert_eq!(last_row(&rows), MODE);
     assert_eq!(footer_of(&rows), mode(Mode::Auto));

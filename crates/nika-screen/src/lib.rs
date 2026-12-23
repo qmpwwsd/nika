@@ -4,6 +4,8 @@
 #[cfg(test)]
 pub(crate) mod fixture;
 mod footer;
+pub mod marks;
 pub mod mode;
+pub mod prompt;
 pub mod screen;
 mod text;
