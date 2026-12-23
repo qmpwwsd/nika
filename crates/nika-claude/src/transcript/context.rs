@@ -76,12 +76,13 @@ fn is_boundary(line: &Map<String, Value>) -> bool {
 }
 
 /// The `message` of a reply of the model. One whose model starts with `<` is none: Claude writes
-/// it itself, with a usage of zeros.
+/// it itself, with a usage of zeros. A reply without a `message` is one with a null one: its size
+/// is not known, and an older reply's size must not stand for it.
 fn reply(line: &Map<String, Value>) -> Option<&Value> {
     if line.get("type")?.as_str()? != "assistant" {
         return None;
     }
-    let message = line.get("message")?;
+    let message = line.get("message").unwrap_or(&Value::Null);
     let synthetic = model_name(message).is_some_and(|model| model.starts_with('<'));
     (!synthetic).then_some(message)
 }

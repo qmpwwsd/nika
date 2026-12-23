@@ -5,6 +5,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::ids::{ProjectKey, SessionId, SubagentId};
 use crate::proto::AgentRow;
 
+mod history;
+
+pub use history::*;
+
 /// The wire word of [`GroupKey::General`].
 const GENERAL: &str = "general";
 

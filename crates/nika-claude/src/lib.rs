@@ -6,8 +6,10 @@
 pub mod argv;
 pub mod dates;
 pub mod dirs;
+pub mod history;
 pub mod hook;
 pub mod liveness;
+pub mod picture;
 pub mod registry;
 pub mod reports;
 pub mod settings;
