@@ -234,7 +234,7 @@ The trusted chain.
 | RES-19 | On Linux the primary-group exception also passes a primary group that several users share, a folder with a POSIX ACL (the group bits are then the ACL's mask), and a process started under another group. |
 | RES-20 | On Windows the right to write attributes is judged on the program and its folder only. Whether it lets another user set a reparse point on a folder that is not empty is not settled. |
 
-`config.json`, `kinds.json` and the migration.
+`config.json`, `kinds.json`, the migration and `hidden.json`.
 
 | # | What can still happen |
 |---|---|
@@ -247,6 +247,7 @@ The trusted chain.
 | RES-27 | A hand-made 0.x file with no `limits.maxAgents` gets the new default 5, not 3. |
 | RES-28 | `kinds.save` writes the whole file, so an entry the load dropped with a warning, an entry past the 32nd and an unknown top-level key are gone after the next save, with no copy. |
 | RES-30 | The warnings and notices of a migration live in the memory of the host that made it. When a command such as `nika spawn` or `nika projects add` started that host, and it ends (60 s with nothing to do) before `settings.get` or `projects.list` asked, nobody is told. The byte copy stays, and so do the log lines `config_migrated` (the names of the removed settings) and, when there are warnings, `config_warnings` (their count). Epic E7 keeps the notice until the app has shown it. |
+| RES-35 | A 0.x nika and 1.0 change the same `hidden.json` with no lock between them, so a save of one can lose a save of the other. The window is short, because 1.0 reads again before each write. Only removed rows are touched. |
 
 Starting an agent.
 

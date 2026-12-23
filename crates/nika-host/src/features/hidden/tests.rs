@@ -175,7 +175,7 @@ fn pos_the_store_round_trips_and_is_private() {
     };
     let owner = current_owner().unwrap();
     let store = HiddenStore::new(&paths, owner);
-    assert_eq!(store.load(), None);
+    assert_eq!(store.load(), Ok(None));
     assert!(!paths.state.exists(), "a read makes nothing");
     let removed = Removed {
         sessions: BTreeMap::from([(session(S1), 5)]),
@@ -184,7 +184,7 @@ fn pos_the_store_round_trips_and_is_private() {
 
     store.save(&encode(&removed)).unwrap();
 
-    let bytes = store.load().unwrap();
+    let bytes = store.load().unwrap().unwrap();
     let expected = format!(
         "{{\"v\":1,\"sessions\":{{\"{S1}\":{{\"at\":5}}}},\"groups\":{{\"{KA}\":{{\"at\":7}}}}}}\n"
     );
@@ -261,7 +261,7 @@ fn hides(contents: Option<&[u8]>, link: Option<bool>) -> (Removed, bool) {
         (None, _) => {}
     }
     let store = HiddenStore::new(&paths, current_owner().unwrap());
-    let loaded = store.load();
+    let loaded = store.load().unwrap();
     let (removed, warned) = loaded.map_or((Removed::default(), None), |b| parse(&b, NOW));
     assert_eq!(file.exists(), contents.is_some(), "a read makes nothing");
     (removed, warned.is_some())
@@ -396,7 +396,7 @@ fn pos_every_write_drops_live_agents_and_expired_entries() {
     // The live agent's and the expired entry go; the ended agent's stays; folders stay.
     assert_eq!(rig.hidden.remove(Target::Session(session(S2))), Ok(2));
 
-    let kept = parse(&file.load().unwrap(), now).0;
+    let kept = parse(&file.load().unwrap().unwrap(), now).0;
     assert_eq!(listed(&kept), (text(&[S2]), text(&[KA])));
 }
 
@@ -424,6 +424,28 @@ fn ignored_lines(paths: &Paths) -> Vec<String> {
                 .to_owned()
         })
         .collect()
+}
+
+#[test]
+fn neg_a_list_that_cannot_be_read_hides_nothing_and_says_so() {
+    let temp = TempDir::new().unwrap();
+    let paths = Paths {
+        config: temp.path().join("config"),
+        state: temp.path().join("state"),
+        run: temp.path().join("run"),
+    };
+    let log = Arc::new(HostLog::open(&paths).unwrap());
+    let file = Arc::new(FakeHiddenFile::default());
+    let rig = rig_over(file.clone(), Some(log));
+    rig.hidden.remove(Target::Group(key(KA))).unwrap();
+
+    file.fail_load.store(true, Ordering::SeqCst);
+    assert_eq!(rig.hidden.removed(), Removed::default());
+    file.fail_load.store(true, Ordering::SeqCst);
+    assert_eq!(rig.hidden.list().groups.len(), 0);
+
+    assert_eq!(ignored_lines(&paths), ["hidden_ignored why=cannot-read"]);
+    assert_eq!(rig.hidden.removed().groups.len(), 1, "the entry is there");
 }
 
 #[test]

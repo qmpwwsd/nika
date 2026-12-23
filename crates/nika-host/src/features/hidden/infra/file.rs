@@ -8,8 +8,8 @@ use nika_platform::private_fs::{FsError, ensure_private_dir};
 use nika_platform::safe_read::read_bounded;
 use nika_platform::user::Owner;
 
-use crate::features::hidden::domain::HiddenFile;
 use crate::features::hidden::domain::store::FILE_MAX;
+use crate::features::hidden::domain::{HiddenFile, Unread};
 use crate::shared::own_file::write_own_file;
 use crate::shared::pipeline::refusal;
 
@@ -29,11 +29,12 @@ impl HiddenStore {
 }
 
 impl HiddenFile for HiddenStore {
-    fn load(&self) -> Option<Vec<u8>> {
+    fn load(&self) -> Result<Option<Vec<u8>>, Unread> {
         match read_bounded(&self.paths.hidden_file(), FILE_MAX, &self.owner) {
-            Ok(bytes) => Some(bytes),
-            Err(FsError::Io(io::ErrorKind::NotFound)) => None,
-            Err(_) => Some(Vec::new()),
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(FsError::Io(io::ErrorKind::NotFound)) => Ok(None),
+            Err(FsError::Io(_)) => Err(Unread),
+            Err(_) => Ok(Some(Vec::new())),
         }
     }
 

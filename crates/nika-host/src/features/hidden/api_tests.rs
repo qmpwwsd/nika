@@ -5,7 +5,7 @@
 //! Over 400 lines: the cases of one feature, which share their rig.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -226,7 +226,7 @@ impl Rig {
     }
 
     fn stored(&self) -> Removed {
-        let bytes = self.file.load().unwrap_or_default();
+        let bytes = self.file.load().unwrap().unwrap_or_default();
         parse(&bytes, self.now()).0
     }
 }
@@ -509,6 +509,125 @@ fn neg_a_linked_list_refuses_the_save_and_keeps_its_target() {
         assert_eq!(rig.hidden.removed(), Removed::default());
         assert_eq!(rig.shown(), [session(S1)]);
     }
+}
+
+/// One request, made when asked.
+type Ask<'a> = &'a dyn Fn() -> Result<Value, ErrorBody>;
+
+#[test]
+fn neg_no_write_while_the_list_cannot_be_read() {
+    let rig = rig();
+    rig.transcript(S1, demo_project::DIR, 10);
+    let (folder, key) = demo_project::sibling("other");
+    rig.transcript(S3, &folder, 10);
+    // No session is in this one: only its entry names it.
+    let (_, gone) = demo_project::sibling("gone");
+    let (_, never) = demo_project::sibling("never");
+    rig.seed([
+        (Target::Session(session(S2)), 10),
+        (Target::Group(gone.clone()), 10),
+    ]);
+    let old = rig.stored();
+    let asks: [(&str, Ask<'_>); 6] = [
+        ("a removal", &|| rig.remove(S1)),
+        ("show again", &|| {
+            rig.ask(OpName::SessionUnhide, json!({"session": S2}))
+        }),
+        ("show nothing", &|| {
+            rig.ask(OpName::SessionUnhide, json!({"session": S9}))
+        }),
+        ("a folder", &|| rig.remove_group(&key)),
+        ("a stored folder that is gone", &|| rig.remove_group(&gone)),
+        ("a folder nika never saw", &|| rig.remove_group(&never)),
+    ];
+
+    for (what, ask) in asks {
+        rig.file.fail_load.store(true, Ordering::SeqCst);
+        let answer = ask();
+        let unavailable = Err((ErrorCode::Unavailable, None));
+        assert_eq!(
+            answer.map_err(|error| (error.code, error.reason)),
+            unavailable,
+            "{what}"
+        );
+        assert_eq!(rig.writes(), 0, "{what}");
+        assert_eq!(rig.stored(), old, "{what}");
+    }
+}
+
+#[test]
+fn neg_a_list_of_garbage_is_replaced_by_a_removal() {
+    let rig = rig();
+    rig.transcript(S1, demo_project::DIR, 10);
+    rig.file.save(b"{").unwrap();
+
+    assert_eq!(rig.remove(S1), Ok(json!({"hidden": true, "dropped": 0})));
+
+    assert!(rig.stored().sessions.contains_key(&session(S1)));
+}
+
+/// A rig whose list is the real store, and the path of its `hidden.json`, which holds `content`.
+fn stored_rig(temp: &TempDir, content: &str) -> (Rig, PathBuf) {
+    let paths = Paths {
+        config: temp.path().join("config"),
+        state: temp.path().join("state"),
+        run: temp.path().join("run"),
+    };
+    fs::create_dir(&paths.state).unwrap();
+    let file = paths.hidden_file();
+    fs::write(&file, content).unwrap();
+    let store = Arc::new(HiddenStore::new(&paths, current_owner().unwrap()));
+    (rig_over(store, Arc::new(FakeHiddenFile::default())), file)
+}
+
+/// A list that holds `S2`, removed at the time 1, padded with `spaces` spaces.
+fn list_of_s2(spaces: usize) -> String {
+    let doc = format!("{{\"v\":1,\"sessions\":{{\"{S2}\":{{\"at\":1}}}},\"groups\":{{}}}}");
+    format!("{doc}{}", " ".repeat(spaces))
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_a_list_of_mode_000_is_unavailable_and_keeps_its_bytes() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = TempDir::new().unwrap();
+    let kept = list_of_s2(0);
+    let (rig, file) = stored_rig(&temp, &kept);
+    rig.transcript(S1, demo_project::DIR, 10);
+    let mode = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    // Only root reads a file of mode 000; as root there is nothing to test, so the test ends.
+    if fs::read(&file).is_ok() {
+        return;
+    }
+
+    let answers = [
+        rig.remove(S1),
+        rig.ask(OpName::SessionUnhide, json!({"session": S2})),
+        rig.remove_group(&demo_project::sibling("gone").1),
+    ];
+    mode(0o600);
+
+    for answer in answers {
+        assert_eq!(refused(answer), (ErrorCode::Unavailable, None));
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), kept);
+}
+
+#[test]
+fn neg_a_list_over_the_read_limit_is_replaced_by_a_removal() {
+    let temp = TempDir::new().unwrap();
+    let (rig, file) = stored_rig(&temp, &list_of_s2(65_536));
+    rig.transcript(S1, demo_project::DIR, 10);
+
+    assert_eq!(rig.remove(S1), Ok(json!({"hidden": true, "dropped": 0})));
+
+    let written = fs::read_to_string(&file).unwrap();
+    assert!(
+        written.contains(S1) && !written.contains(S2),
+        "{}",
+        written.len()
+    );
 }
 
 #[test]

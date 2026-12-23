@@ -116,7 +116,8 @@ impl ReadService {
         Some(Arc::clone(&kept.picture))
     }
 
-    /// Drops the kept picture once it is [`KEEP`] old. Every request does this first.
+    /// Drops the kept picture once it is [`KEEP`] old. Every request of this service does this
+    /// first.
     fn forget_expired(&self) {
         let now = self.clock.now();
         let mut kept = self.kept();

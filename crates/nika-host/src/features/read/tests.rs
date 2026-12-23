@@ -305,7 +305,7 @@ fn pos_a_kept_picture_lasts_10_seconds() {
 }
 
 #[test]
-fn neg_an_expired_picture_is_dropped_by_the_next_request_of_any_kind() {
+fn neg_an_expired_picture_is_dropped_by_the_next_request_of_the_read_service() {
     let requests = [
         (OpName::HistoryPage, json!({"session": S1})),
         (OpName::ReportGet, json!({"session": S1})),

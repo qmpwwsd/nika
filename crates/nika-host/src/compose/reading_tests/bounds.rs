@@ -40,9 +40,12 @@ fn neg_an_agent_the_command_line_and_a_hook_get_none_of_it() {
     host.stop(app);
 }
 
-/// Every file and folder below `root`, with its size, its mode and the time it was last written.
+/// `root` and every file and folder below it, with its size, its mode and the time it was last
+/// written. The root's own time shows a file that was made there and removed again.
 fn listing(root: &Path) -> BTreeMap<OsString, (u64, Permissions, SystemTime)> {
-    let mut found = BTreeMap::new();
+    let meta = fs::symlink_metadata(root).unwrap();
+    let seen = (meta.len(), meta.permissions(), meta.modified().unwrap());
+    let mut found = BTreeMap::from([(root.as_os_str().to_owned(), seen)]);
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder).unwrap() {
@@ -194,22 +197,30 @@ fn neg_no_error_holds_a_path() {
         host.claude.root().to_path_buf(),
     ];
     // A temp folder's own name is in every spelling of a path below it.
-    let mut secrets = vec!["projects/".to_owned()];
+    let mut names = Vec::new();
     for temp in temps {
         for spelling in [temp.clone(), real_path(&temp).unwrap()] {
             let name = spelling.file_name().unwrap().to_str().unwrap().to_owned();
-            secrets.push(name);
+            names.push(name);
         }
     }
-    let said = |text: &str| secrets.iter().any(|secret| text.contains(secret.as_str()));
+    let holds = |text: &str, forms: &[&str]| {
+        let temp = names.iter().any(|name| text.contains(name.as_str()));
+        temp || forms.iter().any(|form| text.contains(form))
+    };
+    // A path relative to Claude's folder holds no temp folder's name. An answer is JSON, which
+    // writes a Windows separator twice. A log line is plain text, and a constant text in it has
+    // each separator written as `_` (`shared::log`).
+    let in_an_answer = ["projects/", r"projects\\"];
+    let in_the_log = ["projects/", r"projects\", "projects_"];
     for (op, error) in &errors {
         let sent = serde_json::to_string(error).unwrap();
-        assert!(!said(&sent), "{}: {sent}", op.as_str());
+        assert!(!holds(&sent, &in_an_answer), "{}: {sent}", op.as_str());
     }
     // Each line is written before the answer it belongs to; the stop removes the folder.
     let log = fs::read_to_string(paths.state.join("logs").join("host.log")).unwrap();
     assert!(log.contains("forbidden"), "{log}");
     assert!(log.contains("hidden_ignored"), "{log}");
-    assert!(!said(&log), "{log}");
+    assert!(!holds(&log, &in_the_log), "{log}");
     host.stop(app);
 }

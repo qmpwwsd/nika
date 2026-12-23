@@ -3,8 +3,12 @@
 //! Two locks, neither held while another service is called. `writes` makes one write of the list
 //! at a time: it is held across the read, the change and the save of the file. The sessions that
 //! always show are asked for right before it. `warned` guards the set of causes already logged
-//! and is held only to add to it. A write that finds something ignored takes `warned` and then
-//! the log's own lock below `writes`; nothing takes them the other way round.
+//! and is held only to add to it. A write that finds something ignored, or a file that cannot be
+//! read, takes `warned` and then the log's own lock below `writes`; nothing takes them the other
+//! way round.
+//!
+//! A list that cannot be read now may still be whole, so it hides nothing and no write replaces
+//! it.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,8 +19,8 @@ use nika_kernel::ids::{ProjectKey, SessionId};
 use nika_kernel::text::clean;
 use nika_kernel::view::{HiddenGroup, HiddenList, HiddenSession};
 
-use crate::features::hidden::domain::HiddenFile;
 use crate::features::hidden::domain::store::{Target, add, drop_one, encode, parse, prune};
+use crate::features::hidden::domain::{HiddenFile, Unread};
 use crate::features::index::{Found, Index, Removed};
 use crate::features::projects::Projects;
 use crate::shared::clock::Clock;
@@ -73,12 +77,18 @@ impl HiddenService {
         self
     }
 
-    /// What is removed now: the entries past their age or the cap do not count.
+    /// What is removed now: the entries past their age or the cap do not count. A list that
+    /// cannot be read now hides nothing.
     pub(crate) fn removed(&self) -> Removed {
+        self.current().unwrap_or_default()
+    }
+
+    /// [`Self::removed`], which tells a list that cannot be read from an empty one.
+    fn current(&self) -> Result<Removed, Unread> {
         let now = self.clock.unix_ms();
-        let mut removed = self.read(now);
+        let mut removed = self.read(now)?;
         prune(&mut removed, &BTreeSet::new(), now, None);
-        removed
+        Ok(removed)
     }
 
     /// The newest [`SHOWN`] of each kind, with what nika can tell of them.
@@ -134,8 +144,8 @@ impl HiddenService {
     ///
     /// # Errors
     ///
-    /// `unavailable` when the index cannot tell, `not_found` for a session no row is, `conflict`
-    /// `live` for one that always shows, and the refusal of the save.
+    /// `unavailable` when the index cannot tell or the list cannot be read, `not_found` for a
+    /// session no row is, `conflict` `live` for one that always shows, and the refusal of the save.
     pub(crate) fn remove_session(&self, session: SessionId) -> Result<u32, ErrorBody> {
         match self.index.find(&session) {
             Err(_) => Err(refusal(ErrorCode::Unavailable)),
@@ -150,7 +160,8 @@ impl HiddenService {
     /// # Errors
     ///
     /// `not_found` for no folder, `conflict` `registered` for a project, `unavailable` when the
-    /// index cannot tell that there is none, and the refusal of the save.
+    /// index cannot tell that there is none or the list cannot be read, and the refusal of the
+    /// save.
     pub(crate) fn remove_group(&self, key: ProjectKey) -> Result<GroupRemoved, ErrorBody> {
         if key == self.index.unknown_folder() {
             return Err(refusal(ErrorCode::NotFound));
@@ -161,7 +172,8 @@ impl HiddenService {
         }
         let folders = self.index.folders(std::slice::from_ref(&key));
         let folder = folders.found.get(&key);
-        if folder.is_none() && !self.removed().groups.contains_key(&key) {
+        let stored = || self.current().map_err(unavailable);
+        if folder.is_none() && !stored()?.groups.contains_key(&key) {
             return Err(refusal(if folders.readable {
                 ErrorCode::NotFound
             } else {
@@ -177,8 +189,8 @@ impl HiddenService {
     ///
     /// # Errors
     ///
-    /// `conflict` `live` for a session that always shows, and the refusal of the save; the list is
-    /// as it was.
+    /// `conflict` `live` for a session that always shows, `unavailable` when the list cannot be
+    /// read, and the refusal of the save; the list is as it was.
     pub(crate) fn remove(&self, target: Target) -> Result<u32, ErrorBody> {
         let shown = self.index.always_shown();
         if let Target::Session(session) = &target
@@ -188,7 +200,7 @@ impl HiddenService {
         }
         let _writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
         let now = self.clock.unix_ms();
-        let mut removed = self.read(now);
+        let mut removed = self.read(now).map_err(unavailable)?;
         let added = target.clone();
         add(&mut removed, target, now);
         let dropped = prune(&mut removed, &shown, now, Some(&added));
@@ -200,12 +212,13 @@ impl HiddenService {
     ///
     /// # Errors
     ///
-    /// The refusal of the save; the list is as it was.
+    /// `unavailable` when the list cannot be read, and the refusal of the save; the list is as it
+    /// was.
     pub(crate) fn show(&self, target: &Target) -> Result<(), ErrorBody> {
         let shown = self.index.always_shown();
         let _writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
         let now = self.clock.unix_ms();
-        let mut removed = self.read(now);
+        let mut removed = self.read(now).map_err(unavailable)?;
         let had = drop_one(&mut removed, target);
         if prune(&mut removed, &shown, now, None) == 0 && !had {
             return Ok(());
@@ -214,15 +227,16 @@ impl HiddenService {
     }
 
     /// The well-formed entries of the file.
-    fn read(&self, now_ms: u64) -> Removed {
-        let Some(bytes) = self.file.load() else {
-            return Removed::default();
+    fn read(&self, now_ms: u64) -> Result<Removed, Unread> {
+        let loaded = self.file.load().inspect_err(|_| self.warn("cannot-read"))?;
+        let Some(bytes) = loaded else {
+            return Ok(Removed::default());
         };
         let (removed, ignored) = parse(&bytes, now_ms);
         if let Some(why) = ignored {
             self.warn(why);
         }
-        removed
+        Ok(removed)
     }
 
     fn warn(&self, why: &'static str) {
@@ -236,6 +250,11 @@ impl HiddenService {
             log.write(LogEvent::HiddenIgnored { why });
         }
     }
+}
+
+/// The answer of a write when the list cannot be read.
+fn unavailable(_: Unread) -> ErrorBody {
+    refusal(ErrorCode::Unavailable)
 }
 
 /// The newest [`SHOWN`] entries, of two as new the lower id first, and how many are left out.
