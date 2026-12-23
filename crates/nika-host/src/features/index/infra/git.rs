@@ -3,7 +3,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use nika_kernel::ids::ProjectKey;
 use nika_platform::fsrules::{NameRules, is_drive_path};
+use nika_platform::paths::{project_key_for, project_key_of_text};
 use nika_platform::safe_read::{is_real_dir, read_bounded};
 use nika_platform::user::Owner;
 
@@ -64,7 +66,7 @@ impl OsGit {
         not(test),
         expect(
             dead_code,
-            reason = "Task 7 of E3.1 (the session list) is the first caller"
+            reason = "Task 8 of E3.1 (the index service) is the first caller"
         )
     )]
     pub(crate) fn new(owner: Owner) -> Self {
@@ -139,6 +141,15 @@ impl<D: Disk> GitRead for OsGit<D> {
             GitEntry::None
         }
     }
+
+    fn key(&self, root: Option<&Path>) -> ProjectKey {
+        match root {
+            // A root that is not UTF-8 has no real-path key; its lossy text still gives one.
+            Some(root) => project_key_for(root)
+                .unwrap_or_else(|_| project_key_of_text(&root.to_string_lossy())),
+            None => project_key_of_text(""),
+        }
+    }
 }
 
 /// The value of the `gitdir:` line.
@@ -185,8 +196,28 @@ mod tests {
         worktree
     }
 
+    #[test]
+    fn pos_the_key_of_a_folder_is_the_projects_key_of_its_root() {
+        let git = OsGit::new(current_owner().unwrap());
+        let root = Path::new("/w/demo");
+
+        assert_eq!(git.key(Some(root)), project_key_for(root).unwrap());
+        assert_eq!(git.key(None), project_key_of_text(""));
+    }
+
+    #[test]
+    fn neg_two_folders_do_not_share_a_key() {
+        let git = OsGit::new(current_owner().unwrap());
+
+        let one = git.key(Some(Path::new("/w/demo")));
+
+        assert_ne!(one, git.key(Some(Path::new("/w/demo-2"))));
+        assert_ne!(one, git.key(None));
+    }
+
     fn own_root(dir: &Path) -> Place {
         Place {
+            key: project_key_for(dir).unwrap(),
             root: Some(dir.to_path_buf()),
             label: dir.file_name().unwrap().to_str().unwrap().to_owned(),
             worktree: None,
@@ -195,6 +226,7 @@ mod tests {
 
     fn main_as_wt(temp: &Path) -> Place {
         Place {
+            key: project_key_for(&temp.join("main")).unwrap(),
             root: Some(temp.join("main")),
             label: "main".to_owned(),
             worktree: Some("wt".to_owned()),

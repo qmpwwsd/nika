@@ -64,6 +64,15 @@ impl AgentRecord {
     }
 }
 
+/// An agent the host owns and the Claude session it runs in, as the session list takes it.
+#[derive(Debug, Clone)]
+pub(crate) struct OwnedSession {
+    /// The agent as `status` lists it.
+    pub(crate) row: AgentRow,
+    /// The session the agent was started in.
+    pub(crate) session: SessionId,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

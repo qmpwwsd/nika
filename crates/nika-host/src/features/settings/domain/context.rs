@@ -27,7 +27,10 @@ pub(crate) struct CompactPoint {
 /// generation in the id.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "Task 7 of E3.1 gives each session its window")
+    expect(
+        dead_code,
+        reason = "Task 8 of E3.1 is the first to reach it, through the join"
+    )
 )]
 pub(crate) fn model_window(id: &str) -> u64 {
     match listed(id) {
@@ -43,7 +46,7 @@ pub(crate) fn model_window(id: &str) -> u64 {
     not(test),
     expect(
         dead_code,
-        reason = "Task 7 of E3.1 gives each session its model label"
+        reason = "Task 8 of E3.1 is the first to reach it, through the join"
     )
 )]
 pub(crate) fn model_label(id: &str) -> Option<String> {
@@ -58,7 +61,7 @@ pub(crate) fn model_label(id: &str) -> Option<String> {
     not(test),
     expect(
         dead_code,
-        reason = "Task 7 of E3.1 gives each session its compact point"
+        reason = "Task 8 of E3.1 is the first to reach it, through the join"
     )
 )]
 pub(crate) fn compact_point(model: &str, setting: &Compaction) -> Option<CompactPoint> {

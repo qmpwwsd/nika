@@ -2,12 +2,14 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use nika_kernel::ids::ProjectKey;
+
 /// The label of a session whose folder nika does not know.
 const UNKNOWN: &str = "(unknown)";
 
 /// The most bytes of a folder that is climbed. Each step of the climb copies the path, so the
 /// work grows with the square of its length, and the text is an agent's.
-const CWD_MAX: usize = 4096;
+pub(crate) const CWD_MAX: usize = 4096;
 
 /// What a folder's `.git` is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,11 +34,16 @@ pub(crate) trait GitRead: Send + Sync {
 
     /// The `.git` of `dir`.
     fn git(&self, dir: &Path) -> GitEntry;
+
+    /// The group key of the folder `root`, or the one of no folder. It reads nothing.
+    fn key(&self, root: Option<&Path>) -> ProjectKey;
 }
 
 /// The project a folder belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Place {
+    /// The group key of `root`.
+    pub(crate) key: ProjectKey,
     /// The project's folder; `None` when the session has no folder.
     pub(crate) root: Option<PathBuf>,
     /// The name of that folder.
@@ -52,12 +59,13 @@ pub(crate) struct Place {
     not(test),
     expect(
         dead_code,
-        reason = "Task 7 of E3.1 (the session list) is the first caller"
+        reason = "Task 8 of E3.1 (the index service) is the first caller"
     )
 )]
 pub(crate) fn place_of(cwd: Option<&str>, git: &dyn GitRead) -> Place {
     let Some(start) = cwd.map(Path::new).filter(|path| path.has_root()) else {
         return Place {
+            key: git.key(None),
             root: None,
             label: UNKNOWN.to_owned(),
             worktree: None,
@@ -66,6 +74,7 @@ pub(crate) fn place_of(cwd: Option<&str>, git: &dyn GitRead) -> Place {
     // Before `normalized`: a long text is given back as it is.
     if start.as_os_str().len() > CWD_MAX {
         return Place {
+            key: git.key(Some(start)),
             label: name_of(start),
             root: Some(start.to_path_buf()),
             worktree: None,
@@ -78,6 +87,7 @@ pub(crate) fn place_of(cwd: Option<&str>, git: &dyn GitRead) -> Place {
         worktree = claude_worktree(&start, &root);
     }
     Place {
+        key: git.key(Some(&root)),
         label: name_of(&root),
         root: Some(root),
         worktree,
@@ -152,7 +162,7 @@ pub(crate) fn slug(path: &str) -> String {
     not(test),
     expect(
         dead_code,
-        reason = "Task 7 of E3.1 (the session list) is the first caller"
+        reason = "Task 8 of E3.1 (the index service) is the first caller"
     )
 )]
 pub(crate) fn fold_scratchpad(cwd: &Path, temp_root: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
@@ -200,6 +210,19 @@ mod tests {
         fn git(&self, dir: &Path) -> GitEntry {
             self.entries.get(dir).cloned().unwrap_or(GitEntry::None)
         }
+
+        fn key(&self, root: Option<&Path>) -> ProjectKey {
+            fake_key(root)
+        }
+    }
+
+    /// A key that differs for each of the few roots used here.
+    fn fake_key(root: Option<&Path>) -> ProjectKey {
+        let text = root.map_or_else(Default::default, Path::to_string_lossy);
+        let digest = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |sum, byte| {
+            (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        ProjectKey::from_digest(digest.to_be_bytes())
     }
 
     fn file(gitdir: &str, commondir: Option<&str>) -> GitEntry {
@@ -211,6 +234,7 @@ mod tests {
 
     fn place(root: &str, label: &str, worktree: Option<&str>) -> Place {
         Place {
+            key: fake_key(Some(Path::new(root))),
             root: Some(PathBuf::from(root)),
             label: label.to_owned(),
             worktree: worktree.map(str::to_owned),
@@ -325,6 +349,7 @@ mod tests {
         );
         for cwd in [None, Some(""), Some("w/relative")] {
             let unknown = Place {
+                key: fake_key(None),
                 root: None,
                 label: "(unknown)".to_owned(),
                 worktree: None,
@@ -353,6 +378,11 @@ mod tests {
 
         fn git(&self, dir: &Path) -> GitEntry {
             panic!("git was asked of {} bytes", dir.as_os_str().len());
+        }
+
+        // A key is made of the text alone: no disk read.
+        fn key(&self, root: Option<&Path>) -> ProjectKey {
+            fake_key(root)
         }
     }
 
