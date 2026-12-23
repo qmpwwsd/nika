@@ -7,15 +7,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use nika_kernel::ids::SessionId;
+use nika_kernel::ids::{ModelId, SessionId};
+use nika_kernel::view::Speaker;
 use nika_platform::private_fs::FsError;
 use nika_platform::user::{Owner, current_owner};
 use serde_json::{Value, json};
 
 use super::lines::objects;
 use super::{
-    CACHE_SLACK, Ends, Facts, FactsCache, HEAD_BYTES, TAIL_BYTES, TranscriptFile, TranscriptIndex,
-    index_transcripts, read_facts,
+    CACHE_SLACK, ContextSize, Ends, Facts, FactsCache, HEAD_BYTES, LastTurn, TAIL_BYTES,
+    TOKENS_MAX, TranscriptFile, TranscriptIndex, index_transcripts, read_facts,
 };
 use crate::testing::{ClaudeFixture, S1, S2, S3};
 
@@ -245,6 +246,11 @@ fn pos_facts_of_a_small_file() {
             started_at: Some(T0),
             last_at: Some(T9),
             has_conversation: true,
+            context: None,
+            last_turn: Some(LastTurn {
+                by: Speaker::Assistant,
+                at: T9
+            }),
         }
     );
 }
@@ -607,4 +613,182 @@ fn neg_facts_of_a_link_a_hard_link_and_a_gone_file_are_errors() {
     assert!(read_facts(&file(hard), &me()).is_err());
     assert!(cache.facts(&file(real), &me()).is_err());
     assert_eq!(cache.held.len(), 0);
+}
+
+const SONNET: &str = "claude-sonnet-5-6";
+const HAIKU: &str = "claude-haiku-4-5";
+
+/// An assistant line with `model` and `usage`.
+fn a(model: &str, usage: &Value) -> Value {
+    json!({"type": "assistant", "message": {"model": model, "usage": usage},
+        "timestamp": "2025-12-15T12:00:05Z"})
+}
+
+/// A `compact_boundary` line with `postTokens` `v`.
+fn boundary(v: &Value) -> Value {
+    json!({"type": "system", "subtype": "compact_boundary", "compactMetadata": {"postTokens": v}})
+}
+
+fn input(tokens: u64) -> Value {
+    json!({"input_tokens": tokens})
+}
+
+fn sized(tokens: u64, model: &str) -> ContextSize {
+    ContextSize {
+        tokens,
+        model: Some(ModelId::parse(model).unwrap()),
+    }
+}
+
+fn context_of(lines: &[Value]) -> Option<ContextSize> {
+    facts_of(lines).context
+}
+
+#[test]
+fn pos_tokens_are_input_plus_both_cache_counts_of_the_last_reply() {
+    let usage = json!({"input_tokens": 10, "cache_read_input_tokens": 200,
+        "cache_creation_input_tokens": 3_000, "output_tokens": 9_999});
+    assert_eq!(
+        context_of(&[a(HAIKU, &input(1)), a(SONNET, &usage)]),
+        Some(sized(3_210, SONNET))
+    );
+}
+
+#[test]
+fn pos_a_missing_or_null_count_is_0_and_the_cap_is_accepted() {
+    assert_eq!(context_of(&[a(SONNET, &json!({}))]), Some(sized(0, SONNET)));
+    let nulls = json!({"input_tokens": 7, "cache_read_input_tokens": null,
+        "cache_creation_input_tokens": null});
+    assert_eq!(context_of(&[a(SONNET, &nulls)]), Some(sized(7, SONNET)));
+    assert_eq!(TOKENS_MAX, 10_000_000);
+    assert_eq!(
+        context_of(&[a(SONNET, &input(10_000_000))]),
+        Some(sized(10_000_000, SONNET))
+    );
+}
+
+#[test]
+fn pos_a_synthetic_reply_is_passed_over() {
+    let lines = [a(SONNET, &input(5)), a("<synthetic>", &input(0))];
+    assert_eq!(context_of(&lines), Some(sized(5, SONNET)));
+}
+
+#[test]
+fn neg_a_malformed_count_gives_no_size_and_no_fall_back() {
+    for bad in [json!("1"), json!(1.5), json!(-1), json!(10_000_001)] {
+        let last = a(SONNET, &json!({"input_tokens": bad}));
+        assert_eq!(context_of(&[a(SONNET, &input(5)), last]), None, "{bad}");
+    }
+    let over = json!({"input_tokens": TOKENS_MAX, "cache_read_input_tokens": 1});
+    let absent = json!({"type": "assistant", "message": {"model": SONNET}});
+    for last in [a(SONNET, &over), a(SONNET, &json!([])), absent] {
+        assert_eq!(
+            context_of(&[a(SONNET, &input(5)), last.clone()]),
+            None,
+            "{last}"
+        );
+    }
+}
+
+#[test]
+fn pos_a_boundary_after_the_last_reply_gives_its_post_tokens() {
+    for post in [0, 12_000, 10_000_000] {
+        let lines = [a(SONNET, &input(5)), boundary(&json!(post))];
+        assert_eq!(context_of(&lines), Some(sized(post, SONNET)), "{post}");
+    }
+    // No reply in the tail: the reply lies in the head, which gives the transcript's model.
+    let mut bytes = line(&a(SONNET, &input(5)));
+    bytes.extend(filler(400 * 1024));
+    bytes.extend(line(&boundary(&json!(12_000))));
+    assert_eq!(
+        facts_and_reads(&bytes).0.context,
+        Some(sized(12_000, SONNET))
+    );
+}
+
+#[test]
+fn neg_a_bad_boundary_is_no_size_and_an_earlier_one_changes_nothing() {
+    let reply = a(SONNET, &input(5));
+    for bad in [json!("12"), json!(-1), json!(1.5), json!(10_000_001)] {
+        assert_eq!(context_of(&[reply.clone(), boundary(&bad)]), None, "{bad}");
+    }
+    let bare = json!({"type": "system", "subtype": "compact_boundary"});
+    assert_eq!(context_of(&[reply.clone(), bare]), None);
+
+    let before = [boundary(&json!(9)), reply.clone()];
+    assert_eq!(context_of(&before), Some(sized(5, SONNET)));
+    let other = json!({"type": "system", "subtype": "x", "compactMetadata": {"postTokens": 9}});
+    let user = json!({"type": "user", "subtype": "compact_boundary",
+        "compactMetadata": {"postTokens": 9}});
+    for passed in [other, user] {
+        assert_eq!(
+            context_of(&[reply.clone(), passed.clone()]),
+            Some(sized(5, SONNET)),
+            "{passed}"
+        );
+    }
+}
+
+#[test]
+fn neg_a_usage_far_behind_the_end_is_not_used() {
+    let mut far = line(&a(SONNET, &input(5)));
+    far.extend(filler(1024 * 1024));
+    assert_eq!(facts_and_reads(&far).0.context, None);
+
+    let mut huge = line(&a(SONNET, &input(5)));
+    huge.extend(filler_line(3 * 1024 * 1024));
+    let facts = facts_and_reads(&huge).0;
+    assert_eq!((facts.context, facts.last_turn), (None, None));
+    assert_eq!(facts.model.as_deref(), Some(SONNET));
+}
+
+#[test]
+fn neg_a_model_that_is_no_model_id_is_dropped_and_the_tokens_stay() {
+    let unnamed = json!({"type": "assistant", "message": {"usage": {"input_tokens": 8}}});
+    let tokens = Some(ContextSize {
+        tokens: 8,
+        model: None,
+    });
+    for last in [a("gpt-x y", &input(8)), unnamed] {
+        assert_eq!(context_of(std::slice::from_ref(&last)), tokens, "{last}");
+    }
+}
+
+#[test]
+fn pos_the_last_turn_is_the_last_speaker_and_its_time() {
+    let facts = facts_of(&[
+        user("/work/demo", "2025-12-15T12:00:00Z"),
+        a(SONNET, &input(1)),
+        ai_title("after"),
+    ]);
+    assert_eq!(
+        facts.last_turn,
+        Some(LastTurn {
+            by: Speaker::Assistant,
+            at: T0 + 5_000
+        })
+    );
+    let asked = facts_of(&[a(SONNET, &input(1)), user("/w", "2025-12-15T12:00:09Z")]);
+    assert_eq!(
+        asked.last_turn,
+        Some(LastTurn {
+            by: Speaker::User,
+            at: T9
+        })
+    );
+}
+
+#[test]
+fn neg_no_turn_without_a_readable_time_or_a_conversation() {
+    assert_eq!(facts_of(&[ai_title("x")]).last_turn, None);
+    // The last speaker has no time to read: an earlier one is not who spoke last.
+    let earlier = user("/w", "2025-12-15T12:00:00Z");
+    for last in [
+        json!({"type": "assistant"}),
+        json!({"type": "user", "timestamp": "soon"}),
+        json!({"type": "user", "timestamp": 5}),
+    ] {
+        let facts = facts_of(&[earlier.clone(), last.clone()]);
+        assert_eq!(facts.last_turn, None, "{last}");
+    }
 }

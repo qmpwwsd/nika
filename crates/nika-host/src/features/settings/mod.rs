@@ -12,6 +12,13 @@ mod tests;
 
 pub(crate) use api::{register, register_lists};
 pub(crate) use app::{Lists, SettingsService};
+#[expect(
+    unused_imports,
+    reason = "Task 7 of E3.1 gives each session its window, label and compact point"
+)]
+pub(crate) use domain::context::{
+    CompactPoint, UNKNOWN_WINDOW, compact_point, model_label, model_window,
+};
 pub(crate) use infra::kinds_file::KindsFile;
 pub(crate) use infra::section::SettingsSection;
 pub(crate) use infra::templates::OsTemplates;

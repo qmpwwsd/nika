@@ -23,8 +23,11 @@ use serde_json::{Map, Value};
 use crate::dates::iso_ms;
 use crate::dirs::ClaudeDir;
 
+mod context;
 mod lines;
 
+pub use context::{ContextSize, LastTurn, TOKENS_MAX};
+use context::{context_size, last_turn};
 use lines::objects;
 
 /// The most bytes kept of one text of [`Facts`].
@@ -90,6 +93,11 @@ pub struct Facts {
     pub last_at: Option<u64>,
     /// A prompt or a reply was seen.
     pub has_conversation: bool,
+    /// How full the context is. It and `last_turn` come from the tail or the whole small file,
+    /// never from a head far behind the end.
+    pub context: Option<ContextSize>,
+    /// Who spoke last, and when.
+    pub last_turn: Option<LastTurn>,
 }
 
 /// Lists the transcripts of `dir`: regular files named `<uuid>.jsonl` in the folders of
@@ -198,7 +206,8 @@ impl Ends {
         let size = self.file.len();
         if size <= HEAD_BYTES + TAIL_BYTES {
             let whole = self.range(0, size)?;
-            return Ok(facts_of(&objects(&whole, false, false), &[]));
+            let lines = objects(&whole, false, false);
+            return Ok(with_end(facts_of(&lines, &[]), &lines));
         }
         let head = objects(&self.range(0, HEAD_BYTES)?, false, true);
         let mut tail = objects(&self.range(size - TAIL_BYTES, TAIL_BYTES)?, true, false);
@@ -207,7 +216,7 @@ impl Ends {
             let wide = size.min(WIDE_TAIL_BYTES);
             tail = objects(&self.range(size - wide, wide)?, size > wide, false);
         }
-        Ok(facts_of(&head, &tail))
+        Ok(with_end(facts_of(&head, &tail), &tail))
     }
 
     /// At most `length` bytes from `offset`.
@@ -238,7 +247,16 @@ fn facts_of(head: &[Map<String, Value>], tail: &[Map<String, Value>]) -> Facts {
         started_at: first.started_at.or(last.started_at),
         last_at: last.last_at.or(first.last_at),
         has_conversation: first.has_conversation || last.has_conversation,
+        context: None,
+        last_turn: None,
     }
+}
+
+/// `facts` with what only the lines at the end of the file say.
+fn with_end(mut facts: Facts, end: &[Map<String, Value>]) -> Facts {
+    facts.context = context_size(end, facts.model.as_deref());
+    facts.last_turn = last_turn(end);
+    facts
 }
 
 /// Which value of a key a scan keeps.

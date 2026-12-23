@@ -12,3 +12,4 @@ pub mod ops;
 pub mod proc;
 pub mod proto;
 pub mod text;
+pub mod view;
