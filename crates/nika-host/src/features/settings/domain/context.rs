@@ -5,7 +5,7 @@ use nika_kernel::text::clean;
 use crate::features::settings::domain::catalog::{ModelEntry, listed};
 use crate::features::settings::domain::schema::{CompactWindow, Compaction};
 
-/// The window of an unlisted model of generation 5 or later (R-37).
+/// The window of an unlisted id that ends in `[1m]`, or of a model of generation 5 or later (R-37).
 pub(crate) const NEW_UNKNOWN_WINDOW: u64 = 1_000_000;
 /// The window of every other unlisted model.
 pub(crate) const UNKNOWN_WINDOW: u64 = 200_000;
@@ -23,7 +23,8 @@ pub(crate) struct CompactPoint {
     pub(crate) at: u64,
 }
 
-/// The context window of `id` in tokens: the catalog's, else by the generation in the id.
+/// The context window of `id` in tokens: the catalog's, else by a `[1m]` suffix, else by the
+/// generation in the id.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "Task 7 of E3.1 gives each session its window")
@@ -31,6 +32,7 @@ pub(crate) struct CompactPoint {
 pub(crate) fn model_window(id: &str) -> u64 {
     match listed(id) {
         Some(entry) => u64::from(entry.window),
+        None if id.ends_with("[1m]") => NEW_UNKNOWN_WINDOW,
         None if generation(id).is_some_and(|major| major >= NEW_GENERATION) => NEW_UNKNOWN_WINDOW,
         None => UNKNOWN_WINDOW,
     }
@@ -120,6 +122,13 @@ mod tests {
     }
 
     #[test]
+    fn pos_an_unlisted_id_that_ends_in_1m_counts_as_1m() {
+        for id in ["claude-opus-4-6[1m]", "nova[1m]"] {
+            assert_eq!(model_window(id), 1_000_000, "{id}");
+        }
+    }
+
+    #[test]
     fn neg_every_other_unlisted_id_counts_as_200k() {
         assert_eq!(UNKNOWN_WINDOW, 200_000);
         for id in [
@@ -131,6 +140,7 @@ mod tests {
             "nova-9-1",
             "claude-Nova-9",
             "claude-nova-9x",
+            "claude-haiku-4-99[1m]x",
         ] {
             assert_eq!(model_window(id), 200_000, "{id}");
         }

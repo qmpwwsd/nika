@@ -448,6 +448,7 @@ fn pos_a_tail_inside_one_huge_line_widens_once() {
 
     // A last line of 3 MiB: neither tail holds a line, so the head gives the facts.
     let mut bytes = start;
+    bytes.extend(line(&assistant("claude-far-1", "2025-12-15T12:00:05Z")));
     bytes.extend(filler_line(3 * 1024 * 1024));
     let (facts, reads) = facts_and_reads(&bytes);
     assert_eq!(facts.cwd.as_deref(), Some("/work/demo"));
@@ -515,6 +516,7 @@ fn pos_the_cache_reads_an_unchanged_file_once() {
     let f = ClaudeFixture::new();
     let path = f.transcript("demo", S1, &[ai_title("one")]);
     let mut cache = FactsCache::new();
+    set_mtime(&path, 1_000);
     let file = listed(&f, S1);
 
     let first = cache.facts(&file, &me()).unwrap();
@@ -527,6 +529,8 @@ fn pos_the_cache_reads_an_unchanged_file_once() {
         .unwrap()
         .write_all(&line(&ai_title("two")))
         .unwrap();
+    // Only the size tells the two apart.
+    set_mtime(&path, 1_000);
     let grown = cache.facts(&listed(&f, S1), &me()).unwrap();
     assert!(!Arc::ptr_eq(&first, &grown));
     assert_eq!(grown.ai_title.as_deref(), Some("two"));

@@ -83,7 +83,7 @@ pub struct Facts {
     pub custom_title: Option<String>,
     /// The last prompt.
     pub last_prompt: Option<String>,
-    /// The id of the session on claude.ai.
+    /// The id of the session on claude.ai, raw: check it as an id before use (`clean()` is not).
     pub bridge: Option<String>,
     /// The model of the last reply.
     pub model: Option<String>,
