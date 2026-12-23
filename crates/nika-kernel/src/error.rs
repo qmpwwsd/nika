@@ -73,6 +73,20 @@ pub enum ConflictReason {
     NotAMessage,
     /// `config.json` would be, or is, larger than nika writes.
     ConfigFull,
+    /// The session is a live agent of nika's, which the list always shows.
+    Live,
+    /// The folder is a nika project, which the list never hides.
+    Registered,
+    /// No plugin of that name is installed in any scope, so its state cannot be set.
+    NotInstalled,
+    /// The skill belongs to a plugin, so it has no state of its own.
+    PluginSkill,
+    /// The skill is not in nika's listing of user and project skills.
+    SkillMissing,
+    /// The file changed after its preview, so nothing was written.
+    Changed,
+    /// A project file was refused; the answer's `detail` gives `why`.
+    FileRefused,
 }
 
 impl ConflictReason {
@@ -93,6 +107,13 @@ impl ConflictReason {
             Self::PromptOpen => "prompt-open",
             Self::NotAMessage => "not-a-message",
             Self::ConfigFull => "config-full",
+            Self::Live => "live",
+            Self::Registered => "registered",
+            Self::NotInstalled => "not-installed",
+            Self::PluginSkill => "plugin-skill",
+            Self::SkillMissing => "skill-missing",
+            Self::Changed => "changed",
+            Self::FileRefused => "file-refused",
         }
     }
 }
@@ -127,7 +148,7 @@ mod tests {
         (ErrorCode::Internal, "internal"),
     ];
 
-    const REASONS: [(ConflictReason, &str); 13] = [
+    const REASONS: [(ConflictReason, &str); 20] = [
         (ConflictReason::ConfigFull, "config-full"),
         (ConflictReason::Limit, "limit"),
         (ConflictReason::Depth, "depth"),
@@ -141,6 +162,13 @@ mod tests {
         (ConflictReason::HookPending, "hook-pending"),
         (ConflictReason::PromptOpen, "prompt-open"),
         (ConflictReason::NotAMessage, "not-a-message"),
+        (ConflictReason::Live, "live"),
+        (ConflictReason::Registered, "registered"),
+        (ConflictReason::NotInstalled, "not-installed"),
+        (ConflictReason::PluginSkill, "plugin-skill"),
+        (ConflictReason::SkillMissing, "skill-missing"),
+        (ConflictReason::Changed, "changed"),
+        (ConflictReason::FileRefused, "file-refused"),
     ];
 
     #[test]
