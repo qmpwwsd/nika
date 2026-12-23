@@ -673,8 +673,16 @@ fn pos_shutdown_ends_a_write_that_waits_in_another_thread() {
 
             end.shutdown().unwrap();
 
-            let got = written.recv_timeout(BOUND).expect("the write did not end");
-            assert!(got.is_err(), "{server_side} {limit:?}");
+            // Writes that ended before the shutdown may still be on their way; the first that
+            // fails ends the writer.
+            let deadline = Instant::now() + BOUND;
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let got = written.recv_timeout(left);
+                if got.expect("the write did not end").is_err() {
+                    break;
+                }
+            }
         }
     }
 }

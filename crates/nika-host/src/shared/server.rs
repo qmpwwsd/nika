@@ -11,8 +11,9 @@
 //! two of them kept for the app (up to 34 while refusals run, so that refusals cannot take the
 //! app's two); two connections for an agent and its hooks together, and two for all the clients
 //! whose process tree could not be read; and an idle close for every connection that is not the
-//! app's. A client with no slot is told `conflict` `limit`, and one for which there is not even a
-//! thread is closed unread.
+//! app's. Each subscribed connection runs one thread more, its event writer, which these counts
+//! leave out. A client with no slot is told `conflict` `limit`, and one for which there is not
+//! even a thread is closed unread.
 //!
 //! Each client is read once, when it is accepted ([`Arrival`]), and counted then, before a frame
 //! of it is read: a connection from an agent's process tree counts against that agent whether or
@@ -63,7 +64,8 @@ pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(2);
 /// At most `max_threads` connection threads run, with one exception that keeps the app's slots the
 /// app's: the threads that refuse clients are among the `max_threads`, so they can fill the limit
 /// while a slot of the app's is free, and the app takes that slot all the same. So at most
-/// `max_threads + app_reserved` threads run, 34 with the standard limits. `refusal_wait`
+/// `max_threads + app_reserved` threads run, 34 with the standard limits, and one event writer
+/// more for each subscribed connection. `refusal_wait`
 /// (2 seconds) bounds the read of a refusal. A write of a connection that is not parked, that of
 /// a refusal included, has no limit of time: these limits bound the threads that write. So the
 /// count is back to `max_threads` once the refusal's read deadline and its write end, and no new
@@ -359,7 +361,9 @@ impl Server {
         ctx.mailbox = self.bus.as_ref().map(EventBus::mailbox);
         self.on_thread(move |open| {
             let parked = connection(&mut conn, ctx, &serving);
-            // The places are given back before the client can see the end.
+            // The places are given back before the client can see the end, but for a failed event
+            // write: it shuts the connection down first, so a client back at once may find its
+            // place still taken.
             drop(place);
             drop(slot);
             // A parked answer is written by a thread that every held call shares, so a connection
@@ -526,7 +530,7 @@ impl EventWriter {
 }
 
 impl Drop for EventWriter {
-    /// Takes [`WRITE_LIMIT`] at most: a frame being written has no longer than that.
+    /// Takes [`WRITE_LIMIT`] at most for each event left in the batch being written.
     fn drop(&mut self) {
         self.mailbox.close();
         if let Some(thread) = self.thread.take() {
@@ -984,6 +988,31 @@ mod tests {
         // The other one is served as before.
         host.bus.publish(Topic::Agents, json!("after"));
         assert_eq!(frame(&mut reading)["data"], json!("after"));
+    }
+
+    #[test]
+    fn neg_an_event_read_one_byte_at_a_time_does_not_stretch_the_write_limit() {
+        let host = EventHost::start(false);
+        let mut client = host.client();
+        ask(&mut client, 1, SUBSCRIBE);
+        assert_eq!(frame(&mut client)["ok"], json!(true));
+        host.bus.publish(Topic::Agents, json!("x".repeat(900_000)));
+        // Fast enough that no single wait for room lasts as long as the limit, and too slow to
+        // take the whole frame within the test.
+        let (stop, stopped) = mpsc::channel::<()>();
+        let reader = thread::spawn(move || {
+            let mut byte = [0_u8; 1];
+            while stopped.recv_timeout(Duration::from_millis(1)) == Err(RecvTimeoutError::Timeout) {
+                if !(0..128).all(|_| matches!(client.read(&mut byte), Ok(1))) {
+                    break;
+                }
+            }
+        });
+
+        host.one_closed();
+
+        drop(stop);
+        reader.join().unwrap();
     }
 
     #[test]
