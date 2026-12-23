@@ -9,6 +9,7 @@ use nika_kernel::text::{clean, display_path};
 use nika_kernel::view::{Group, GroupKey, GroupKind};
 
 use crate::features::index::domain::folders::{CWD_MAX, Place};
+use crate::features::index::domain::removed::Removed;
 use crate::features::index::domain::rows::Row;
 
 /// The most characters of a group's name and of a worktree's.
@@ -60,13 +61,15 @@ pub(crate) fn key_of(
 
 /// The rows by group: every listed project in its order, also empty; the folders, newest first and
 /// the unknown one last; then General when it has a row. A group's rows are the live ones first,
-/// then by newest activity, then by id.
+/// then by newest activity, then by id. A row that `removed` leaves out is only counted, in its
+/// group and in the second value; a folder or General group with no row left is not given.
 pub(crate) fn group(
     mut rows: Vec<Row>,
     projects: &[Listed],
     home: Option<&str>,
     places: &dyn Fn(Option<&str>) -> Place,
-) -> Vec<Group> {
+    removed: &Removed,
+) -> (Vec<Group>, u32) {
     rows.sort_by(|a, b| {
         (b.live, b.wire.last_activity)
             .cmp(&(a.live, a.wire.last_activity))
@@ -80,6 +83,7 @@ pub(crate) fn group(
         .map(|(index, group)| (group.key.clone(), index))
         .collect();
     let mut unknown = None;
+    let mut hidden = 0u32;
     for mut row in rows {
         let place = places(row.place_cwd.as_deref());
         let key = key_of(row.project.as_ref(), row.general, &place, projects);
@@ -90,27 +94,48 @@ pub(crate) fn group(
             .worktree
             .as_deref()
             .and_then(|name| clean(name, NAME_MAX));
+        let left_out = removed.leaves_out(&row, folder_of(&key, projects));
         let index = *at.entry(key.clone()).or_insert_with(|| {
             groups.push(new_group(key, &place, home));
             groups.len() - 1
         });
         if let Some(group) = groups.get_mut(index) {
-            group.sessions.push(row.wire);
+            if left_out {
+                group.hidden = group.hidden.saturating_add(1);
+                hidden = hidden.saturating_add(1);
+            } else {
+                group.sessions.push(row.wire);
+            }
         }
     }
     if let Some(found) = groups.get_mut(listed..) {
-        found.sort_by_cached_key(|group| {
-            let newest = group.sessions.iter().filter_map(|row| row.last_activity);
-            (
-                group.kind == GroupKind::General,
-                unknown.as_ref() == Some(&group.key),
-                Reverse(newest.max()),
-                group.name.clone(),
-                group.key.clone(),
-            )
-        });
+        sort_found(found, unknown.as_ref());
     }
-    groups
+    groups.retain(|group| group.kind == GroupKind::Project || !group.sessions.is_empty());
+    (groups, hidden)
+}
+
+/// The key of a row's group when that group is a folder.
+fn folder_of<'a>(key: &'a GroupKey, projects: &[Listed]) -> Option<&'a ProjectKey> {
+    match key {
+        GroupKey::Project(own) if !projects.iter().any(|listed| listed.key == *own) => Some(own),
+        _ => None,
+    }
+}
+
+/// Orders the groups that are no listed project: the folders, newest first and the unknown one
+/// last, then General.
+fn sort_found(groups: &mut [Group], unknown: Option<&GroupKey>) {
+    groups.sort_by_cached_key(|group| {
+        let newest = group.sessions.iter().filter_map(|row| row.last_activity);
+        (
+            group.kind == GroupKind::General,
+            unknown == Some(&group.key),
+            Reverse(newest.max()),
+            group.name.clone(),
+            group.key.clone(),
+        )
+    });
 }
 
 fn empty_group(key: GroupKey, kind: GroupKind, name: String, dir: Option<String>) -> Group {

@@ -2,6 +2,7 @@
 //! and only through their facades.
 
 pub(crate) mod agents;
+pub(crate) mod hidden;
 pub(crate) mod hooks;
 pub(crate) mod host;
 pub(crate) mod index;

@@ -7,6 +7,7 @@ use crate::features::index::domain::facts::Facts;
 use crate::features::index::domain::facts::builders::{
     NOW, S1, S2, S3, id, key, live, owned, place, seen,
 };
+use crate::features::index::domain::removed::Removed;
 use crate::features::index::domain::rows::merge;
 use crate::features::settings::Compaction;
 
@@ -24,7 +25,7 @@ fn listed(name: &str, root: &str) -> Listed {
 /// The groups of `facts` with the projects `listed`.
 fn groups(facts: &Facts, projects: &[Listed]) -> Vec<Group> {
     let rows = merge(facts, NOW, &Compaction::default(), Some(HOME), &place);
-    group(rows, projects, Some(HOME), &place)
+    group(rows, projects, Some(HOME), &place, &Removed::default()).0
 }
 
 /// A live session of `session` in `cwd`.
@@ -274,7 +275,7 @@ fn pos_a_row_takes_the_worktree_of_its_place() {
         ..place(cwd)
     };
 
-    let found = group(rows, &[], None, &worktree);
+    let found = group(rows, &[], None, &worktree, &Removed::default()).0;
 
     assert_eq!(found[0].sessions[0].worktree.as_deref(), Some("fix it"));
     assert_eq!(found[0].dir.as_deref(), Some("/w/a"));
@@ -294,7 +295,7 @@ fn neg_a_long_worktree_name_is_cut_at_120() {
         ..place(cwd)
     };
 
-    let found = group(rows, &[], None, &worktree);
+    let found = group(rows, &[], None, &worktree, &Removed::default()).0;
 
     assert_eq!(found[0].sessions[0].worktree, Some("w".repeat(120)));
 }

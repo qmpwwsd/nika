@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -106,10 +106,14 @@ pub(crate) struct FakeGit {
     pub(crate) gone: BTreeSet<PathBuf>,
     /// The `.git` lookups asked for.
     pub(crate) asked: AtomicU32,
+    /// The longest path, in bytes, that was asked whether it is there.
+    pub(crate) longest_stat: AtomicUsize,
 }
 
 impl GitRead for FakeGit {
     fn exists(&self, dir: &Path) -> bool {
+        self.longest_stat
+            .fetch_max(dir.as_os_str().len(), Ordering::SeqCst);
         !self.gone.contains(dir)
     }
 

@@ -192,7 +192,7 @@ fn claim_and_serve_over(
     #[cfg(feature = "test-fakes")]
     config::seed(&config.seed_projects, &projects)?;
     let lists = settings_lists(&config.paths, owner.clone());
-    let views = index::views(config, sessions, &projects, &settings, &clock, &owner);
+    let views = index::views(config, sessions, &projects, &settings, &clock, &owner, &log);
     // The one limiter of the host: the `rate` stage counts with it, and an agent that ends lets go
     // of its buckets through the exit observer.
     let limiter = limiter_over(Arc::clone(&clock));

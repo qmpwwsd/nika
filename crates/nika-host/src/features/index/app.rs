@@ -1,18 +1,19 @@
 //! The index service: what Claude's files and the host's records say, joined into the list of
 //! sessions, and the answers about one session.
 //!
-//! One lock, `held`, keeps the last read of Claude's files and is held only around the source's
-//! read, never around another service. The source may lock its own cache below it, and nothing
-//! locks them the other way round. A reader that panics leaves `held` as it was, and the poison
-//! is ignored.
+//! `held` keeps the last read of Claude's files and is held only around the source's read, never
+//! around another service. The source may lock its own cache below it, and nothing locks them
+//! the other way round. `places`, kept with each read, holds the folders already looked up in it;
+//! it is taken alone, to read or to add one entry, never around a lookup. A reader that panics
+//! leaves both as they were, and the poison is ignored.
 //!
 //! Over 400 lines: the one service, with the size budget that only its snapshot uses.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::OnceCell;
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use nika_kernel::ids::{AgentId, SessionId};
@@ -20,8 +21,9 @@ use nika_kernel::text::{clean, home_tilde};
 use nika_kernel::view::{GroupKey, GroupKind, SessionRow, Snapshot};
 
 use crate::features::index::domain::facts::{Facts, Seen};
-use crate::features::index::domain::folders::{GitRead, Place, fold_scratchpad, place_of};
+use crate::features::index::domain::folders::{CWD_MAX, GitRead, Place, fold_scratchpad, place_of};
 use crate::features::index::domain::groups::{Listed, group, key_of};
+use crate::features::index::domain::removed::Removed;
 use crate::features::index::domain::rows::{Row, is_running, merge};
 use crate::features::index::domain::sources::{
     GeneralRecords, SessionSource, Sources, TranscriptRef,
@@ -86,6 +88,14 @@ struct Taken {
     sources: Sources,
     /// The agents that had ended or failed before the read began (see `resumes` in `rows`).
     ended_before: BTreeSet<AgentId>,
+    /// The folders looked up while this read is used, so that a folder is climbed once per read.
+    places: Mutex<HashMap<Option<String>, Place>>,
+}
+
+impl Taken {
+    fn places(&self) -> MutexGuard<'_, HashMap<Option<String>, Place>> {
+        self.places.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// The last read of Claude's files, and when it was made.
@@ -100,23 +110,23 @@ pub(crate) struct Index {
     held: Mutex<Option<Held>>,
 }
 
-/// The projects and the folder lookups of one operation: each folder is looked up once.
+/// The projects and the folder lookups of one operation over one read.
 struct Places<'a> {
     index: &'a Index,
+    taken: &'a Taken,
     listed: Vec<Listed>,
     /// The roots of the listed projects that exist, asked for once.
     roots: OnceCell<Vec<PathBuf>>,
-    seen: RefCell<HashMap<Option<String>, Place>>,
 }
 
 impl Places<'_> {
     fn of(&self, cwd: Option<&str>) -> Place {
         let key = cwd.map(str::to_owned);
-        if let Some(place) = self.seen.borrow().get(&key) {
+        if let Some(place) = self.taken.places().get(&key) {
             return place.clone();
         }
         let place = self.index.place(cwd, &|| self.roots());
-        self.seen.borrow_mut().insert(key, place.clone());
+        self.taken.places().insert(key, place.clone());
         place
     }
 
@@ -139,12 +149,13 @@ impl Index {
 
     /// The list the app is shown, at most [`SNAPSHOT_MAX`] bytes: rows of sessions that do not
     /// run go first, then subagents, then running rows that no agent owns. Only the running rows
-    /// of nika's own agents can keep it above that.
-    pub(crate) fn snapshot(&self) -> Snapshot {
+    /// of nika's own agents can keep it above that. What `removed` covers is left out and only
+    /// counted.
+    pub(crate) fn snapshot(&self, removed: &Removed) -> Snapshot {
         let taken = self.taken();
         let sources = &taken.sources;
         let facts = self.facts(&taken, sources.seen.clone());
-        let places = self.places();
+        let places = self.places(&taken);
         let rows = self.rows(&facts, self.ports.clock.unix_ms(), &places);
         let live: BTreeSet<SessionId> = rows
             .iter()
@@ -152,9 +163,11 @@ impl Index {
             .map(|row| row.wire.session.clone())
             .collect();
         let of = |cwd: Option<&str>| places.of(cwd);
+        let home = self.ports.home.as_deref();
+        let (groups, hidden) = group(rows, &places.listed, home, &of, removed);
         let mut snapshot = Snapshot {
-            groups: group(rows, &places.listed, self.ports.home.as_deref(), &of),
-            hidden: 0,
+            groups,
+            hidden,
             skipped: sources.skipped,
             more: sources.more,
             sessions_readable: sources.sessions_readable,
@@ -188,7 +201,7 @@ impl Index {
             .map(|file| (file.session.clone(), file))
             .collect();
         let facts = self.facts(&taken, seen);
-        let places = self.places();
+        let places = self.places(&taken);
         // A time of 0 sets no age limit: `merge` drops only what is older than a week before it.
         let rows = self.rows(&facts, 0, &places);
         let mut found = Vec::new();
@@ -219,7 +232,7 @@ impl Index {
     pub(crate) fn find(&self, session: &SessionId) -> Result<Found, IndexUnreadable> {
         let taken = self.taken();
         let sources = &taken.sources;
-        let places = self.places();
+        let places = self.places(&taken);
         let mut facts = self.facts(&taken, sources.seen.clone());
         let now = self.ports.clock.unix_ms();
         let complete = sources.sessions_readable && sources.skipped == 0;
@@ -264,6 +277,7 @@ impl Index {
         let taken = Arc::new(Taken {
             sources: self.ports.source.read(self.ports.clock.unix_ms(), &owned),
             ended_before,
+            places: Mutex::default(),
         });
         *held = Some(Held {
             // After the read: a slow one is not old on arrival.
@@ -288,11 +302,12 @@ impl Index {
         }
     }
 
-    fn places(&self) -> Places<'_> {
+    fn places<'a>(&'a self, taken: &'a Taken) -> Places<'a> {
         let home = self.ports.home.as_deref().unwrap_or_default();
         let listed = self.ports.projects.listed_roots();
         Places {
             index: self,
+            taken,
             listed: listed
                 .into_iter()
                 .map(|(key, name, root)| Listed {
@@ -303,7 +318,6 @@ impl Index {
                 })
                 .collect(),
             roots: OnceCell::new(),
-            seen: RefCell::default(),
         }
     }
 
@@ -318,7 +332,8 @@ impl Index {
         else {
             return place;
         };
-        if place.worktree.is_some() || git.exists(root) {
+        // A folder over the limit is not asked about: the stat could only fail.
+        if place.worktree.is_some() || cwd.len() > CWD_MAX || git.exists(root) {
             return place;
         }
         let cwd = Path::new(cwd);

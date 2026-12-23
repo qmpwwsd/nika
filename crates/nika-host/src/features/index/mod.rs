@@ -7,6 +7,7 @@ mod infra;
 mod tests;
 
 pub(crate) use app::{Index, IndexPorts};
+pub(crate) use domain::removed::Removed;
 pub(crate) use infra::{
     claude::{ClaudeSource, temp_root},
     general::{NoGeneral, NoSource},

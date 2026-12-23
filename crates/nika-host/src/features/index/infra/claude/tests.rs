@@ -412,6 +412,31 @@ fn neg_an_owner_with_no_uid_has_no_temp_root() {
     assert_eq!(temp_root(&Owner::Sid("S-1-5-21".to_owned())), None);
 }
 
+#[test]
+fn neg_a_cache_poisoned_by_a_panic_still_gives_the_transcripts() {
+    let fixture = ClaudeFixture::new();
+    let _ = fixture.transcript("-w-demo", S1, &[prompt("one")]);
+    let source = source(&fixture, None, 16);
+    let panicked = std::thread::scope(|scope| {
+        let holder = scope.spawn(|| {
+            let _held = source.cache.lock().unwrap();
+            panic!("a reader that fails while it holds the cache");
+        });
+        holder.join().is_err()
+    });
+    assert!(panicked && source.cache.is_poisoned());
+
+    let sources = read(&source);
+
+    assert_eq!(sources.seen.len(), 1);
+    assert!(
+        source
+            .all()
+            .first()
+            .is_some_and(|(seen, _)| seen.session.as_str() == S1)
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn neg_a_linked_temp_root_lists_no_report() {
