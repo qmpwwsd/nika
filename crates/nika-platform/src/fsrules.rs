@@ -153,7 +153,9 @@ pub fn is_network_path(real: &str, rules: NameRules) -> bool {
 }
 
 /// `text` is a path on a drive of this machine: on Windows, with `/` read as `\`, one that starts
-/// with `X:\` or `\\?\X:\`. Unix has no other kind of path.
+/// with `X:\`, or with `\\?\X:\` where the prefix is written with backslashes. Any other spelling
+/// of the prefix leaves Windows' path folding on, so a later `..` can lead away from the drive.
+/// Unix has no other kind of path.
 ///
 /// Ask this before the disk sees a path that came from data: every other spelling on Windows may
 /// name another machine or a device.
@@ -162,8 +164,8 @@ pub fn is_drive_path(text: &str, rules: NameRules) -> bool {
     match rules {
         NameRules::Unix => true,
         NameRules::Windows => {
-            let text = text.replace('/', r"\");
-            starts_with_drive(text.strip_prefix(VERBATIM).unwrap_or(&text))
+            let rest = text.strip_prefix(VERBATIM).unwrap_or(text);
+            starts_with_drive(&rest.replace('/', r"\"))
         }
     }
 }

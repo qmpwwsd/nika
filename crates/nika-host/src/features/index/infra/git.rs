@@ -249,7 +249,12 @@ mod tests {
     }
 
     /// A folder on another machine, in each spelling that must not reach the disk.
-    const ELSEWHERE: [&str; 3] = [r"\\srv\x", "//srv/x", r"\??\UNC\srv\x"];
+    const ELSEWHERE: [&str; 4] = [
+        r"\\srv\x",
+        "//srv/x",
+        r"\??\UNC\srv\x",
+        "//?/C:/../UNC/srv/x",
+    ];
 
     /// A disk where every `.git` is a file that says `gitdir`, and every `commondir` says
     /// `commondir`. It notes what it is asked.

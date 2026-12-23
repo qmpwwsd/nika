@@ -74,7 +74,9 @@ mod tests {
 
     use super::*;
 
-    const NETWORK_SPELLINGS: [&str; 6] = [
+    const NETWORK_SPELLINGS: [&str; 8] = [
+        "//?/C:/../UNC/srv/x",
+        "//?/C:/work",
         r"\??\UNC\localhost\c$",
         r"\\?\UNC\localhost\c$\Windows",
         r"\\localhost\c$",
@@ -117,7 +119,7 @@ mod tests {
 
     #[test]
     fn pos_a_path_of_this_machine_is_no_network_path() {
-        for path in [r"C:\work", r"\\?\C:\work", "C:/work", "//?/C:/work"] {
+        for path in [r"C:\work", r"\\?\C:\work", "C:/work"] {
             assert!(!names_a_network(path, NameRules::Windows), "{path}");
         }
     }
