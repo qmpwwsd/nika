@@ -9,9 +9,12 @@
 //! outside. The file found there must be the one written.
 //!
 //! What differs between the OSes lives in `unix` and `windows`; the order of the steps is here.
+//!
+//! Over 400 lines: the reads, the listing and the write share one walk of the folders and its
+//! rules, which are easier to hold side by side.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 #[cfg(any(windows, test))]
@@ -35,6 +38,9 @@ use self::windows as sys;
 pub(crate) use self::sys::check_folder;
 /// The user's primary group on Unix, `None` on Windows.
 pub(crate) use self::sys::primary_gid;
+
+/// Takes the bytes of an open file, whose size at the open it is given.
+type Content<'a> = dyn Fn(&fs::File, u64) -> Result<Vec<u8>, FsError> + 'a;
 
 /// The step of a write that gives the temp file, by its open handle, the old file's permissions.
 type SetAccess = dyn Fn(&fs::File, Option<&sys::Access>, u32) -> io::Result<()>;
@@ -132,6 +138,16 @@ impl ProjectRoot {
         self.read_inner(rel, max, &|| {}, &|| {}, &|| {})
     }
 
+    /// The first `max` bytes of the file `rel`, which may be of any size; with every check of
+    /// [`Self::read`], and its errors but [`FsError::TooLarge`]. Nothing past `max` is read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`].
+    pub fn read_head(&self, rel: &str, max: u64) -> Result<Vec<u8>, FsError> {
+        self.read_head_inner(rel, max, &|| {}, &|| {}, &|| {})
+    }
+
     /// [`Self::read`] with three hooks where a test changes the project: `before_open` runs after
     /// the first check of the folders, `after_open` after the open, `after_look` after the look at
     /// the path.
@@ -139,6 +155,37 @@ impl ProjectRoot {
         &self,
         rel: &str,
         max: u64,
+        before_open: &dyn Fn(),
+        after_open: &dyn Fn(),
+        after_look: &dyn Fn(),
+    ) -> Result<Vec<u8>, FsError> {
+        let whole = |file: &fs::File, len| private_fs::read_bounded(file, len, max);
+        self.read_checked(rel, &whole, before_open, after_open, after_look)
+    }
+
+    /// [`Self::read_head`] with the hooks of [`Self::read_inner`].
+    pub(crate) fn read_head_inner(
+        &self,
+        rel: &str,
+        max: u64,
+        before_open: &dyn Fn(),
+        after_open: &dyn Fn(),
+        after_look: &dyn Fn(),
+    ) -> Result<Vec<u8>, FsError> {
+        let head = |file: &fs::File, _| {
+            let mut bytes = Vec::new();
+            file.take(max).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        };
+        self.read_checked(rel, &head, before_open, after_open, after_look)
+    }
+
+    /// The one read of a file below the root: every check, with `content` taking the bytes of the
+    /// open file, whose size at the open it is given.
+    fn read_checked(
+        &self,
+        rel: &str,
+        content: &Content<'_>,
         before_open: &dyn Fn(),
         after_open: &dyn Fn(),
         after_look: &dyn Fn(),
@@ -158,7 +205,7 @@ impl ProjectRoot {
             return Err(FsError::NotRegular);
         }
         after_open();
-        let bytes = private_fs::read_bounded(&file, len, max)?;
+        let bytes = content(&file, len)?;
         self.walk(folders, false)?;
         // `file` stays open to here, so its identity cannot pass to another file. The path's
         // identity and link count come from one look: a second name would let the path be a hard

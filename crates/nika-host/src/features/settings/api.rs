@@ -3,12 +3,14 @@
 
 use std::sync::Arc;
 
-use nika_kernel::error::ErrorCode;
+use nika_kernel::error::{ErrorBody, ErrorCode};
+use nika_kernel::ids::ProjectKey;
 use nika_kernel::ops::OpName;
+use nika_kernel::view::{CommandRow, PAGE_MAX};
 use serde::Deserialize;
-use serde_json::{Map, Value, json, to_value};
+use serde_json::{Map, Value, json, to_value, to_vec};
 
-use crate::features::settings::app::{Lists, SettingsService, modes_answer};
+use crate::features::settings::app::{CommandsService, Lists, SettingsService, modes_answer};
 use crate::features::settings::domain::catalog::MODEL_CATALOG;
 use crate::shared::op_args::{NoArgs, args, parsed};
 use crate::shared::optable::OpTable;
@@ -24,6 +26,48 @@ struct SetArgs {
 #[serde(deny_unknown_fields)]
 struct SaveKindsArgs {
     kinds: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandsArgs {
+    project: Option<ProjectKey>,
+}
+
+/// Adds `commands.list` to `table`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Task 15 of E3.2 wires `commands.list`")
+)]
+pub(crate) fn register_commands(table: OpTable, commands: &Arc<CommandsService>) -> OpTable {
+    let commands = Arc::clone(commands);
+    table.with(
+        OpName::CommandsList,
+        |args| parsed::<CommandsArgs>(args).map(drop),
+        Box::new(move |ctx| {
+            let CommandsArgs { project } = parsed(args(ctx)?)?;
+            let rows = fitting(commands.list(project.as_ref())?)?;
+            Ok(json!({"commands": rows}))
+        }),
+    )
+}
+
+/// The first rows of `rows`, in the order they are shown, whose answer is at most [`PAGE_MAX`]
+/// bytes, so that it fits one frame.
+fn fitting(mut rows: Vec<CommandRow>) -> Result<Vec<CommandRow>, ErrorBody> {
+    let mut bytes = r#"{"commands":[]}"#.len();
+    let mut kept = 0;
+    for row in &rows {
+        let row = to_vec(row).map_err(|_| refusal(ErrorCode::Internal))?;
+        // A comma before every row but the first.
+        bytes += row.len() + usize::from(kept > 0);
+        if bytes > PAGE_MAX {
+            break;
+        }
+        kept += 1;
+    }
+    rows.truncate(kept);
+    Ok(rows)
 }
 
 /// Adds `kinds.list` and `kinds.save` to `table`.

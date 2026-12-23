@@ -9,6 +9,7 @@ use nika_platform::user::current_owner;
 use crate::features::settings::{KindsFile, Lists, OsTemplates, lists};
 use crate::shared::config_fixture::ConfigDir;
 
+mod commands;
 mod ops;
 mod use_cases;
 

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
 use nika_kernel::ids::ProjectKey;
 use nika_kernel::text::{clean, display_path};
+use nika_kernel::view::ItemStates;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -97,6 +98,20 @@ impl Projects {
         let stored = list.projects.into_iter().find(|p| p.key == *key)?;
         let folder = self.folders.resolve(&stored.dir).ok()?;
         (folder.is_dir && folder.key == *key).then(|| PathBuf::from(stored.dir))
+    }
+
+    /// The states of plugins and skills the project of `key` sets for itself. `None` when no
+    /// listed project has the key.
+    pub(crate) fn items(&self, key: &ProjectKey) -> Option<ItemStates> {
+        let mut list = self.listed(&self.store.load().doc);
+        if !list.lists(key) {
+            return None;
+        }
+        let own = list.per_project.remove(key).unwrap_or_default();
+        Some(ItemStates {
+            plugins: own.plugins,
+            skills: own.skills,
+        })
     }
 
     /// The key, name and stored folder of every listed project, in the order they were added. No

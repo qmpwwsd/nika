@@ -1,10 +1,15 @@
 //! The use cases of the settings: read and change the global ones, and give the lists their page
 //! picks from, the user's kinds among them.
 
+mod commands;
+
+pub(crate) use commands::CommandsService;
+
 use std::sync::Arc;
 
 use nika_kernel::error::ErrorBody;
 use nika_kernel::ids::{PermissionMode, TemplateName};
+use nika_kernel::view::ItemStates;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -107,6 +112,15 @@ pub(crate) struct SettingsService {
 impl SettingsService {
     pub(crate) fn new(store: Arc<ConfigStore>) -> Self {
         Self { store }
+    }
+
+    /// The states of plugins and skills that hold for every project.
+    pub(crate) fn items(&self) -> ItemStates {
+        let defaults = settings_from(&self.store.load().doc, &mut Vec::new()).defaults;
+        ItemStates {
+            plugins: defaults.plugins,
+            skills: defaults.skills,
+        }
     }
 
     /// The auto-compact settings as they are.

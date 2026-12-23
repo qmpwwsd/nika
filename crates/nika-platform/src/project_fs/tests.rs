@@ -862,6 +862,43 @@ mod reads {
     }
 
     #[test]
+    fn pos_read_head_gives_the_first_bytes_of_a_file_of_any_size() {
+        let (_tmp, real, root) = project();
+        put(&real, SKILL, b"abcdef");
+        assert_eq!(root.read_head(SKILL, 4), Ok(b"abcd".to_vec()));
+        assert_eq!(root.read_head(SKILL, 6), Ok(b"abcdef".to_vec()));
+        assert_eq!(root.read_head(SKILL, 100), Ok(b"abcdef".to_vec()));
+        assert_eq!(root.read_head(SKILL, 0), Ok(Vec::new()));
+        // Over the bound of `read`, which refuses it whole.
+        assert_eq!(root.read(SKILL, 4), Err(FsError::TooLarge));
+    }
+
+    #[test]
+    fn neg_read_head_refuses_a_link_and_a_folder_swapped_after_the_open() {
+        let outside = outside_skills();
+        let (_tmp, real, root) = project();
+        put(&real, "other", b"y");
+        fs::create_dir_all(real.join(".claude/skills/a")).unwrap();
+        link_to_file(&real.join("other"), &real.join(SKILL));
+        assert_eq!(root.read_head(SKILL, 8), Err(FsError::Link));
+
+        let (_tmp, real, root) = project();
+        put(&real, SKILL, b"own");
+        let after = || {
+            swap_skills(&real, outside.path());
+        };
+        let got = root.read_head_inner(SKILL, 16, &|| {}, &after, &|| {});
+        if cfg!(unix) {
+            assert_eq!(got, Err(FsError::Link));
+        } else {
+            assert!(
+                matches!(got, Err(FsError::Link | FsError::Escaped)) || got == Ok(b"own".to_vec()),
+                "{got:?}"
+            );
+        }
+    }
+
+    #[test]
     fn neg_a_folder_swapped_for_a_link_during_a_read_gives_nothing() {
         let outside = outside_skills();
 

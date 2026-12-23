@@ -4,12 +4,15 @@
 #![forbid(unsafe_code)]
 
 pub mod argv;
+pub mod commands;
 pub mod dates;
 pub mod dirs;
+pub mod front_matter;
 pub mod history;
 pub mod hook;
 pub mod liveness;
 pub mod picture;
+pub mod plugins;
 pub mod registry;
 pub mod reports;
 pub mod settings;

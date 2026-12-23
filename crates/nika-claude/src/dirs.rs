@@ -47,6 +47,18 @@ impl ClaudeDir {
     pub fn plugins(&self) -> PathBuf {
         self.root.join("plugins")
     }
+
+    /// `commands`, the user's own commands.
+    #[must_use]
+    pub fn commands(&self) -> PathBuf {
+        self.root.join("commands")
+    }
+
+    /// `skills`, the user's own skills.
+    #[must_use]
+    pub fn skills(&self) -> PathBuf {
+        self.root.join("skills")
+    }
 }
 
 #[cfg(test)]
@@ -95,6 +107,8 @@ mod tests {
         assert_eq!(dir.sessions(), abs("c").join("sessions"));
         assert_eq!(dir.projects(), abs("c").join("projects"));
         assert_eq!(dir.plugins(), abs("c").join("plugins"));
+        assert_eq!(dir.commands(), abs("c").join("commands"));
+        assert_eq!(dir.skills(), abs("c").join("skills"));
     }
 
     #[test]
