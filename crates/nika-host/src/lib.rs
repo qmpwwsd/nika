@@ -58,6 +58,10 @@ pub struct HostConfig {
     pub hold_timeout: Duration,
     /// How the hooks of the agents the host starts reach it.
     pub transport: Transport,
+    /// Claude's folder, for a test with a synthetic one. `None` is the folder `CLAUDE_CONFIG_DIR`
+    /// names, else `.claude` in the home folder. With a folder given here the host also reads no
+    /// scratchpad of the machine.
+    pub claude_dir: Option<PathBuf>,
     /// Projects a test puts in the host's list at its start, by key, with the folder of each. Only
     /// a build for tests has this.
     #[cfg(feature = "test-fakes")]

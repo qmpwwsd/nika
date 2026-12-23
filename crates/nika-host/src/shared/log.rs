@@ -99,6 +99,11 @@ pub(crate) enum LogEvent {
     ConfigMigrated { dropped: Vec<&'static str> },
     /// Loading `config.json` gave `count` warnings; the line holds none of them.
     ConfigWarnings { count: usize },
+    /// The list of sessions could not be made. Written for the first failure in a row; the panic's
+    /// text is left out, as it could hold a path.
+    AgentsTickFailed,
+    /// `hidden.json`, or a part of it, is ignored: `why` is constant text.
+    HiddenIgnored { why: &'static str },
 }
 
 impl LogEvent {
@@ -201,6 +206,8 @@ impl fmt::Display for LogEvent {
                 Ok(())
             }
             Self::ConfigWarnings { count } => write!(f, "config_warnings count={count}"),
+            Self::AgentsTickFailed => f.write_str("agents_tick_failed"),
+            Self::HiddenIgnored { why } => write!(f, "hidden_ignored why={}", Word(why)),
         }
     }
 }
@@ -429,6 +436,10 @@ mod tests {
                 LogEvent::ConfigWarnings { count: 51 },
                 "config_warnings count=51",
             ),
+            (
+                LogEvent::HiddenIgnored { why: "shape" },
+                "hidden_ignored why=shape",
+            ),
         ]
     }
 
@@ -473,6 +484,7 @@ mod tests {
                 "hardening policy=none yama=none",
             ),
             (LogEvent::YamaOff, "yama_off"),
+            (LogEvent::AgentsTickFailed, "agents_tick_failed"),
             (
                 LogEvent::HardeningFailed { code: Some(5) },
                 "hardening_failed code=5",
@@ -616,7 +628,7 @@ mod tests {
                 LogEvent::Started { version, pid } => {
                     let _: (&'static str, u32) = (version, pid);
                 }
-                LogEvent::Rebound { what } => {
+                LogEvent::Rebound { what } | LogEvent::HiddenIgnored { why: what } => {
                     let _: &'static str = what;
                 }
                 LogEvent::ConnRefused { reason, suppressed } => {
@@ -656,7 +668,7 @@ mod tests {
                 LogEvent::Hardening { policy, yama } => {
                     let _: (&'static str, Option<u8>) = (policy, yama);
                 }
-                LogEvent::YamaOff => {}
+                LogEvent::YamaOff | LogEvent::AgentsTickFailed => {}
                 LogEvent::HardeningFailed { code } => {
                     let _: Option<i32> = code;
                 }
@@ -706,6 +718,7 @@ mod tests {
             LogEvent::ConfigMigrated {
                 dropped: vec![text],
             },
+            LogEvent::HiddenIgnored { why: text },
         ]
     }
 

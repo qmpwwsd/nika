@@ -62,8 +62,8 @@ A project folder that the group can write is accepted only on Linux, and only fo
 others can write is never accepted. On Unix an existing file keeps its permissions minus group and other write. A new
 private file is 0600 and a new shared file 0644.
 
-No operation of the host writes into a project yet. The first one that does also decides which wire error `Escaped`
-becomes.
+The first operation that writes into a project is `skills.apply` (E3.2). There `Escaped` becomes the conflict
+`file-refused` with `why: "escaped"`, or a success with a note when the file holds the new text.
 
 ### Backups
 
@@ -181,10 +181,10 @@ copy. That migration writes no log line.
 2. A network folder cannot be a project. A Windows user whose profile is on a share cannot start the host.
 3. A nika that is not elevated refuses a file the Administrators group owns, for example one made by an elevated shell
    (spec 4.2, known edge).
-4. Before any operation shows or copies a project file, `project_fs` needs a read that walks the folders like its write
-   does, and the backup must take the file through it.
-5. Before the first project write on Windows, the replaced file's DACL must be copied to the temp file, or the owner
-   must accept the loss (RES-13).
+4. An operation that shows or copies a project file reads it with `ProjectRoot::read`, which walks the folders like the
+   write does, and a backup takes the bytes of that read (built in E3.2).
+5. On Windows the DACL of a replaced project file is set on the new file as it was. Entries the folder gives now are not
+   added, so a write never lets in more people (built in E3.2, RES-13).
 6. A restore of a failed change must treat an empty original by itself (RES-17), treat an I/O error as "the new content
    may be there", keep the old mode, and never overwrite a newer save.
 
@@ -207,12 +207,16 @@ Reads, and Windows.
 
 | # | What can still happen |
 |---|---|
-| RES-9 | A read follows a link in a middle folder, which 0.x refuses. Backups read project files this way. |
+| RES-9 | A project read checks every folder before and after it, and the path must still name the open file. On Unix a program that can write the project and makes three swaps at the right moments can still have nika read a file outside it: one of the same user, with one name. nika shows the bytes to that user only. |
 | RES-10 | A mapped drive letter or a linked parent folder can reach a network host before the real path is judged. |
 | RES-11 | Windows compares paths in lower case. That folds more letters than NTFS does (the Kelvin sign), and a case-sensitive folder can hold a sibling of the root that passes. Rare scripts can differ too. |
 | RES-12 | Windows project folders get no "open to others" check of their ACL. |
-| RES-13 | On Windows a replaced project file takes its folder's ACL, so rights the user set on the old file are lost. |
+| RES-13 | A change that someone makes to the mode or the DACL of a project file between nika's read of it and the rename is lost. On Windows a file with no DACL at all, open to everyone, gets the ACL of its folder. |
 | RES-14 | On Windows the bytes can stay outside although the answer is `Escaped`, when the escaped file cannot be opened or another process holds it without delete sharing. |
+| RES-31 | A project folder swapped for a link before a listing opens it, and put back before the second check, gives the names and kinds of what the link leads to, never the content. |
+| RES-32 | When a rename fails on Windows and the old DACL denies delete, a temp file with the new bytes and that DACL can stay beside the old file. |
+| RES-33 | A plugin's folder in Claude's cache is judged by its real path before and after each read. A swap for a link that is put back before the second look is not seen, as in 0.x. |
+| RES-34 | A save by another program between the second read of `skills.apply` and its rename is replaced. The backup holds the bytes of the first read, not that save. A removal in that window is undone too: the file (and its folder) is made again. |
 
 Other file systems, and file permissions.
 
@@ -230,7 +234,7 @@ The trusted chain.
 | RES-19 | On Linux the primary-group exception also passes a primary group that several users share, a folder with a POSIX ACL (the group bits are then the ACL's mask), and a process started under another group. |
 | RES-20 | On Windows the right to write attributes is judged on the program and its folder only. Whether it lets another user set a reparse point on a folder that is not empty is not settled. |
 
-`config.json`, `kinds.json` and the migration.
+`config.json`, `kinds.json`, the migration and `hidden.json`.
 
 | # | What can still happen |
 |---|---|
@@ -243,6 +247,7 @@ The trusted chain.
 | RES-27 | A hand-made 0.x file with no `limits.maxAgents` gets the new default 5, not 3. |
 | RES-28 | `kinds.save` writes the whole file, so an entry the load dropped with a warning, an entry past the 32nd and an unknown top-level key are gone after the next save, with no copy. |
 | RES-30 | The warnings and notices of a migration live in the memory of the host that made it. When a command such as `nika spawn` or `nika projects add` started that host, and it ends (60 s with nothing to do) before `settings.get` or `projects.list` asked, nobody is told. The byte copy stays, and so do the log lines `config_migrated` (the names of the removed settings) and, when there are warnings, `config_warnings` (their count). Epic E7 keeps the notice until the app has shown it. |
+| RES-35 | A 0.x nika and 1.0 change the same `hidden.json` with no lock between them, so a save of one can lose a save of the other. The window is short, because 1.0 reads again before each write. Only removed rows are touched. |
 
 Starting an agent.
 

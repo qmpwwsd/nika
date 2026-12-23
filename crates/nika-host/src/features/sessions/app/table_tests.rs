@@ -43,6 +43,39 @@ fn record(n: u8, project: &str, name: &str) -> AgentRecord {
     }
 }
 
+#[test]
+fn pos_owned_gives_every_agent_with_its_session_ended_and_failed_ones_too() {
+    let sessions = table_with_demo();
+    sessions.insert(record(2, PROJECT, "two")).unwrap();
+    sessions.insert(record(3, PROJECT, "three")).unwrap();
+    exit(&sessions, 2, Some(0));
+    exit(&sessions, 3, Some(1));
+    sessions.revoke(&id(2));
+
+    let owned = sessions.owned();
+
+    let got: Vec<_> = owned
+        .iter()
+        .map(|one| (one.row.id.clone(), one.session.clone(), one.row.status))
+        .collect();
+    let session = |n: u8| SessionId::from_random([n; 16]);
+    assert_eq!(
+        got,
+        [
+            (id(1), session(1), AgentStatus::Working),
+            (id(2), session(2), AgentStatus::Ended),
+            (id(3), session(3), AgentStatus::Failed),
+        ]
+    );
+    let rows: Vec<_> = owned.into_iter().map(|one| one.row).collect();
+    assert_eq!(rows, sessions.rows(&Caller::User));
+}
+
+#[test]
+fn neg_a_host_with_no_agent_owns_no_session() {
+    assert!(Sessions::new().owned().is_empty());
+}
+
 /// A table with agent 1, `demo` of the first project, in it.
 fn table_with_demo() -> Sessions {
     let sessions = Sessions::new();

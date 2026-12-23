@@ -126,6 +126,33 @@ fn parts(error: ErrorBody) -> (ErrorCode, Option<String>, Option<Value>) {
 }
 
 #[test]
+fn pos_listed_roots_are_the_keys_names_and_stored_folders_in_order() {
+    let setup = Setup::new();
+    setup.listed(2);
+    // No folder is there to open: what is stored is given as it is.
+    let projects = setup.over(FakeFolders::default(), None);
+
+    let listed = projects.listed_roots();
+
+    let expected: Vec<_> = (0..2)
+        .map(|n| {
+            let dir = beside(&format!("p{n}"));
+            (key_of(&dir), format!("p{n}"), PathBuf::from(dir))
+        })
+        .collect();
+    assert_eq!(listed, expected);
+}
+
+#[test]
+fn neg_no_project_or_a_broken_file_lists_no_root() {
+    let setup = Setup::new();
+    let projects = setup.over(demo(), None);
+    assert_eq!(projects.listed_roots().len(), 0);
+    setup.write_config(b"not json");
+    assert_eq!(projects.listed_roots().len(), 0);
+}
+
+#[test]
 fn pos_root_is_the_stored_folder_of_a_listed_project() {
     let setup = Setup::new();
     let projects = setup.over(demo(), None);

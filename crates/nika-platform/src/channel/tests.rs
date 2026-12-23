@@ -15,6 +15,7 @@ mod windows;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::{
@@ -566,6 +567,179 @@ fn pos_a_clone_reads_while_the_original_writes() {
     // Now the client answers, and the clone's read ends.
     client.write_all(b"reply").unwrap();
     assert_eq!(&reader.join().unwrap().unwrap(), b"reply");
+}
+
+/// The longest any wait of the shutdown tests takes.
+const BOUND: Duration = Duration::from_secs(5);
+
+/// How long a call has to stay silent to count as one that waits.
+const WAITS: Duration = Duration::from_millis(200);
+
+/// Runs `call` on a thread of its own and gives what it returned, within [`BOUND`].
+fn bounded<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, result) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(call());
+    });
+    result.recv_timeout(BOUND).expect("the call did not end")
+}
+
+/// Both ends of a connection: the server's, then the client's.
+fn both_ends(place: &Place) -> (Listener, Conn, Conn) {
+    let (listener, client, accepted) = connected(place);
+    (listener, accepted.conn, client)
+}
+
+#[test]
+fn pos_a_clone_writes_while_the_original_waits_in_a_read() {
+    let place = Place::new();
+    let (_listener, mut server, mut client) = both_ends(&place);
+    let mut writer = server.try_clone().unwrap();
+    let (done, read) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut got = [0_u8; 1];
+        let _ = done.send(server.read_exact(&mut got).map(|()| got));
+    });
+    assert!(read.recv_timeout(WAITS).is_err(), "the read did not wait");
+
+    // The client gets this before it writes anything.
+    bounded(move || writer.write_all(b"x")).unwrap();
+    let (got, mut client) = bounded(move || {
+        let mut got = [0_u8; 1];
+        client.read_exact(&mut got).unwrap();
+        (got, client)
+    });
+    assert_eq!(&got, b"x");
+    client.write_all(b"y").unwrap();
+    assert_eq!(&read.recv_timeout(BOUND).unwrap().unwrap(), b"y");
+}
+
+#[test]
+fn pos_shutdown_ends_a_read_that_waits_in_another_thread() {
+    for server_side in [true, false] {
+        let place = Place::new();
+        let (_listener, server, client) = both_ends(&place);
+        let (end, _peer) = if server_side {
+            (server, client)
+        } else {
+            (client, server)
+        };
+        let mut reader = end.try_clone().unwrap();
+        let (done, read) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(reader.read(&mut [0_u8; 1]));
+        });
+        assert!(read.recv_timeout(WAITS).is_err(), "the read did not wait");
+
+        end.shutdown().unwrap();
+
+        let got = read.recv_timeout(BOUND).expect("the read did not end");
+        assert!(matches!(got, Ok(0) | Err(_)), "{server_side}: {got:?}");
+    }
+}
+
+#[test]
+fn pos_shutdown_ends_a_write_that_waits_in_another_thread() {
+    // With no limit, and with one far longer than the test.
+    for limit in [None, Some(Duration::from_secs(60))] {
+        for server_side in [true, false] {
+            let place = Place::new();
+            let (_listener, server, client) = both_ends(&place);
+            let (end, _peer) = if server_side {
+                (server, client)
+            } else {
+                (client, server)
+            };
+            end.set_write_timeout(limit).unwrap();
+            let mut writer = end.try_clone().unwrap();
+            let (wrote, written) = mpsc::channel();
+            std::thread::spawn(move || {
+                let chunk = vec![0_u8; 64 * 1024];
+                loop {
+                    let result = writer.write_all(&chunk);
+                    let ended = result.is_err();
+                    if wrote.send(result).is_err() || ended {
+                        return;
+                    }
+                }
+            });
+            // The peer reads nothing: its buffer is full once a write stays unanswered.
+            let mut chunks = 0;
+            while let Ok(result) = written.recv_timeout(WAITS) {
+                result.unwrap();
+                chunks += 1;
+                assert!(chunks < 1024, "the writes never waited");
+            }
+
+            end.shutdown().unwrap();
+
+            // Writes that ended before the shutdown may still be on their way; the first that
+            // fails ends the writer.
+            let deadline = Instant::now() + BOUND;
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let got = written.recv_timeout(left);
+                if got.expect("the write did not end").is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn neg_the_peer_reads_the_end_after_a_shutdown() {
+    // On Windows a client's shutdown ends its own calls only: the server is told when the
+    // client's last handle closes.
+    let sides: &[bool] = if cfg!(windows) {
+        &[true]
+    } else {
+        &[true, false]
+    };
+    for &server_side in sides {
+        let place = Place::new();
+        let (_listener, server, client) = both_ends(&place);
+        let (end, mut peer) = if server_side {
+            (server, client)
+        } else {
+            (client, server)
+        };
+        let _clone = end.try_clone().unwrap();
+
+        end.shutdown().unwrap();
+
+        let got = bounded(move || peer.read(&mut [0_u8; 1]));
+        assert!(matches!(got, Ok(0)), "{server_side}: {got:?}");
+    }
+}
+
+#[test]
+fn neg_a_call_after_a_shutdown_fails_on_every_clone() {
+    for server_side in [true, false] {
+        let place = Place::new();
+        let (_listener, server, client) = both_ends(&place);
+        let (end, _peer) = if server_side {
+            (server, client)
+        } else {
+            (client, server)
+        };
+        let clone = end.try_clone().unwrap();
+
+        end.shutdown().unwrap();
+        // A second time is not an error.
+        clone.shutdown().unwrap();
+
+        let late = end.try_clone().unwrap();
+        for mut conn in [end, clone, late] {
+            let (read, write) = bounded(move || {
+                let read = conn.read(&mut [0_u8; 1]);
+                (read, conn.write(b"x"))
+            });
+            let not_connected = io::ErrorKind::NotConnected;
+            assert_eq!(read.unwrap_err().kind(), not_connected, "{server_side}");
+            assert_eq!(write.unwrap_err().kind(), not_connected, "{server_side}");
+        }
+    }
 }
 
 #[test]

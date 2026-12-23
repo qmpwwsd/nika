@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use nika_kernel::ids::ProjectKey;
-use nika_platform::fsrules::{NameRules, is_network_path};
+use nika_platform::fsrules::{NameRules, is_drive_path};
 use nika_platform::paths::{project_key_for, real_path};
 use nika_platform::safe_read::is_real_dir;
 
@@ -57,9 +57,10 @@ fn refuse_network(path: &str, rules: NameRules) -> Result<(), FolderError> {
     }
 }
 
-/// The text of `path` names another machine. Windows reads `/` as `\`; Unix has no such path.
+/// The text of `path` may name another machine: on Windows, anything but a path on a drive. Unix
+/// has no such path.
 fn names_a_network(path: &str, rules: NameRules) -> bool {
-    is_network_path(&path.replace('/', r"\"), rules)
+    !is_drive_path(path, rules)
 }
 
 #[cfg(test)]
@@ -73,7 +74,10 @@ mod tests {
 
     use super::*;
 
-    const NETWORK_SPELLINGS: [&str; 5] = [
+    const NETWORK_SPELLINGS: [&str; 8] = [
+        "//?/C:/../UNC/srv/x",
+        "//?/C:/work",
+        r"\??\UNC\localhost\c$",
         r"\\?\UNC\localhost\c$\Windows",
         r"\\localhost\c$",
         "//localhost/c$",
@@ -115,7 +119,7 @@ mod tests {
 
     #[test]
     fn pos_a_path_of_this_machine_is_no_network_path() {
-        for path in [r"C:\work", r"\\?\C:\work", "C:/work", "//?/C:/work"] {
+        for path in [r"C:\work", r"\\?\C:\work", "C:/work"] {
             assert!(!names_a_network(path, NameRules::Windows), "{path}");
         }
     }

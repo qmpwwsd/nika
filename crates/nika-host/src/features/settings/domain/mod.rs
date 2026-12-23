@@ -2,6 +2,9 @@
 //! page picks from.
 
 pub(crate) mod catalog;
+pub(crate) mod commands;
+pub(crate) mod context;
+pub(crate) mod items;
 pub(crate) mod kinds;
 pub(crate) mod patch;
 pub(crate) mod schema;
