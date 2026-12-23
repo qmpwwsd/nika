@@ -26,8 +26,8 @@ use ::windows::Win32::Security::{
 use ::windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ALL_ACCESS, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, GetFileInformationByHandle, MOVEFILE_REPLACE_EXISTING,
-    MOVEFILE_WRITE_THROUGH, MoveFileExW, READ_CONTROL, WRITE_DAC,
+    FILE_READ_ATTRIBUTES, FILE_TYPE_DISK, GetFileInformationByHandle, GetFileType,
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, READ_CONTROL, WRITE_DAC,
 };
 use ::windows::core::PCWSTR;
 
@@ -43,6 +43,13 @@ pub(super) fn create_dir_all_private(path: &Path) -> Result<(), FsError> {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e.into()),
         Ok(()) | Err(_) => Ok(()),
     }
+}
+
+/// The handle names something on a disk, not a pipe or a device.
+#[allow(unsafe_code, reason = "GetFileType only reads the handle's kind")]
+pub(crate) fn is_disk(file: &File) -> bool {
+    // SAFETY: the handle is borrowed from `file`, which stays open for the call.
+    unsafe { GetFileType(HANDLE(file.as_raw_handle())) == FILE_TYPE_DISK }
 }
 
 /// Opens `path` itself (a link is not followed, a folder can be opened) with the access rights
@@ -259,12 +266,14 @@ pub(super) fn check_target(path: &Path, owner: &Owner) -> Result<(), FsError> {
 
 /// Creates the new file `path`, never following a link and never reusing a name. It takes the
 /// DACL of its folder (of a private folder: the user only). The handle may set another one, as a
-/// project write does to keep the replaced file's.
+/// project write does to keep the replaced file's. The handle shares nothing, so no other process
+/// can open the file for its data until it is closed, with its final list set.
 pub(super) fn create_temp(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         // `create_new` asks for `write`; the rights below take the place of the ones it means.
         .write(true)
         .access_mode(GENERIC_WRITE.0 | WRITE_DAC.0)
+        .share_mode(0)
         .create_new(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)
@@ -367,14 +376,15 @@ pub(super) fn open_for_append(path: &Path, owner: &Owner) -> Result<File, FsErro
     Ok(file)
 }
 
-/// The identity of whatever is at `path`: refused when it is a link, which is not followed.
-pub(super) fn identity_of_path(path: &Path) -> Result<FileId, FsError> {
+/// The identity and the link count of whatever is at `path`, from one query of one handle:
+/// refused when it is a link, which is not followed.
+pub(super) fn identity_and_links(path: &Path) -> Result<(FileId, u64), FsError> {
     let file = open_handle(path, FILE_READ_ATTRIBUTES.0)?;
     let info = handle_info(&file)?;
     if is_link(&info) {
         return Err(FsError::Link);
     }
-    Ok(id_of(&info))
+    Ok((id_of(&info), u64::from(info.nNumberOfLinks)))
 }
 
 /// The identity of the file an open handle names.

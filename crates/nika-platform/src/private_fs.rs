@@ -32,10 +32,10 @@ use self::windows as sys;
 #[cfg(windows)]
 pub(crate) use self::windows::{user_only_acl, with_sid};
 
-/// The open of a file or folder itself and the facts of its handle, which the project writes
-/// share.
+/// The open of a file or folder itself and the facts of its handle, which the safe reads and the
+/// project reads and writes share.
 #[cfg(windows)]
-pub(crate) use self::windows::{handle_info, is_dir, is_link, open_handle};
+pub(crate) use self::windows::{handle_info, is_dir, is_disk, is_link, open_handle};
 
 /// How often a temp file name is drawn again when it is taken.
 const TEMP_TRIES: u32 = 8;
@@ -77,8 +77,9 @@ pub enum FsError {
     BadName,
     /// A folder other users can write to.
     LooseMode,
-    /// A written file did not stay below the project's root, or the file found where it was
-    /// written is another one.
+    /// What is at a path of a project is not where or what it must be: a written file did not
+    /// stay below the root or another file is found where it was written, a read's path no longer
+    /// names the file it opened, or a listed folder became another one.
     Escaped,
     /// Any other error of the OS.
     Io(io::ErrorKind),
@@ -290,7 +291,12 @@ pub fn open_private_append(path: &Path, owner: &Owner) -> Result<File, FsError> 
 /// [`FsError::Link`] when `path` is a link, [`FsError::Io`] otherwise (a missing path is
 /// `Io(NotFound)`).
 pub fn file_identity(path: &Path) -> Result<FileId, FsError> {
-    sys::identity_of_path(path)
+    identity_and_links(path).map(|(identity, _)| identity)
+}
+
+/// [`file_identity`] and how many names (hard links) that file has, both from one look.
+pub(crate) fn identity_and_links(path: &Path) -> Result<(FileId, u64), FsError> {
+    sys::identity_and_links(path)
 }
 
 /// The identity of the file an open handle names.

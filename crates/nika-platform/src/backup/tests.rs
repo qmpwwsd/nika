@@ -294,6 +294,20 @@ fn pos_prune_removes_exactly_the_oldest_beyond_keep_and_orders_suffixes_numerica
 }
 
 #[test]
+fn neg_prune_leaves_names_that_are_never_given() {
+    let (_tmp, dir) = backups();
+    begin_backup(&dir, STAMP, &me()).unwrap();
+    for name in ["20260101T000000Z-0", "20260101T000000Z-01"] {
+        stamp_folder(&dir, name);
+    }
+    assert_eq!(
+        prune_backups(&dir, 0, "", &me()),
+        Ok(vec![STAMP.to_owned()])
+    );
+    assert_eq!(listing(&dir), ["20260101T000000Z-0", "20260101T000000Z-01"]);
+}
+
+#[test]
 fn pos_prune_never_removes_current_and_a_missing_folder_is_nothing() {
     let (_tmp, dir) = backups();
     assert_eq!(prune_backups(&dir, 0, "", &me()), Ok(vec![]));

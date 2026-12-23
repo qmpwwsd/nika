@@ -110,15 +110,16 @@ impl ProjectRoot {
     /// below the root is followed, the file is `owner`'s with one name, and no folder is made.
     ///
     /// The folders are checked from the root down, the file is opened and read, and the folders
-    /// are checked again. Then the path must name the open file, which must still have one name.
-    /// So a folder swapped for a link before the open and put back before that check gives
-    /// [`FsError::Escaped`], and one swapped after the open and put back changes nothing: the
-    /// bytes are those of the file that sat at `rel` under real folders at the check.
+    /// are checked again. Then one look at the path must find the open file, with one name. So a
+    /// folder swapped for a link before the open and put back before that look gives
+    /// [`FsError::Escaped`], and one swapped after the open and put back changes nothing. A
+    /// folder above the root is not looked at again.
     ///
-    /// What this cannot stop, on Unix: a program that can write the project swaps a folder for a
-    /// link before the open, puts it back for the second walk and swaps it again before the look
-    /// at the path. The bytes are then those of the file the link leads to, a file of `owner`
-    /// with one name. Windows also asks the open file for its path, which that does not change.
+    /// What this cannot stop, on Unix: a program that can write the project lets the open reach a
+    /// file outside (through a folder swapped for a link, or a hard link of that file at `rel`
+    /// that is gone before the count), has real folders there for the second walk, and swaps a
+    /// folder for a link again before the look at the path. The bytes are then those of that
+    /// file, one of `owner`'s with one name. Windows also compares the path of the open file.
     ///
     /// # Errors
     ///
@@ -128,17 +129,19 @@ impl ProjectRoot {
     /// [`FsError::Escaped`] when the path no longer names the open file; [`FsError::Io`] otherwise
     /// (a missing part is `Io(NotFound)`).
     pub fn read(&self, rel: &str, max: u64) -> Result<Vec<u8>, FsError> {
-        self.read_inner(rel, max, &|| {}, &|| {})
+        self.read_inner(rel, max, &|| {}, &|| {}, &|| {})
     }
 
-    /// [`Self::read`] with two hooks where a test swaps a folder: `before_open` runs after the
-    /// first check of the folders, `after_open` after the open.
+    /// [`Self::read`] with three hooks where a test changes the project: `before_open` runs after
+    /// the first check of the folders, `after_open` after the open, `after_look` after the look at
+    /// the path.
     pub(crate) fn read_inner(
         &self,
         rel: &str,
         max: u64,
         before_open: &dyn Fn(),
         after_open: &dyn Fn(),
+        after_look: &dyn Fn(),
     ) -> Result<Vec<u8>, FsError> {
         let parts = check_rel_path(rel, NameRules::HOST)?;
         let Some((name, folders)) = parts.split_last() else {
@@ -157,10 +160,15 @@ impl ProjectRoot {
         after_open();
         let bytes = private_fs::read_bounded(&file, len, max)?;
         self.walk(folders, false)?;
-        // `file` stays open to here, so its identity cannot pass to another file. The count is
-        // read again: a second name would let the path be a hard link to a file from outside.
-        let same = private_fs::file_identity(&target)? == private_fs::identity_of_file(&file)?;
-        if !same || private_fs::link_count(&file)? != 1 || !sys::is_at(&file, &target) {
+        // `file` stays open to here, so its identity cannot pass to another file. The path's
+        // identity and link count come from one look: a second name would let the path be a hard
+        // link to a file from outside, and could be gone again before a second look.
+        let (found, names) = private_fs::identity_and_links(&target)?;
+        after_look();
+        if found != private_fs::identity_of_file(&file)?
+            || names != 1
+            || !sys::is_at(&file, &target)
+        {
             return Err(FsError::Escaped);
         }
         Ok(bytes)
@@ -184,16 +192,18 @@ impl ProjectRoot {
     /// when `rel` became another folder; [`FsError::Io`] otherwise (a missing part is
     /// `Io(NotFound)`).
     pub fn list(&self, rel: &str, max: usize) -> Result<Vec<(String, NodeKind)>, FsError> {
-        self.list_inner(rel, max, LIST_READ_MAX, &|| {})
+        self.list_inner(rel, max, LIST_READ_MAX, &|| {}, &|| {})
     }
 
-    /// [`Self::list`] reading at most `bound` entries, with a hook where a test swaps a folder:
-    /// `after_list` runs after the entries are read.
+    /// [`Self::list`] reading at most `bound` entries, with two hooks where a test swaps a
+    /// folder: `before_list` runs after the first check of the folders, `after_list` after the
+    /// entries are read.
     pub(crate) fn list_inner(
         &self,
         rel: &str,
         max: usize,
         bound: usize,
+        before_list: &dyn Fn(),
         after_list: &dyn Fn(),
     ) -> Result<Vec<(String, NodeKind)>, FsError> {
         let parts = check_rel_path(rel, NameRules::HOST)?;
@@ -201,6 +211,7 @@ impl ProjectRoot {
         target.extend(&parts);
         check_built_path(&target.to_string_lossy(), NameRules::HOST)?;
         self.walk(&parts, false)?;
+        before_list();
         let listed = private_fs::file_identity(&target)?;
         let mut entries = read_entries(&target, bound)?;
         after_list();

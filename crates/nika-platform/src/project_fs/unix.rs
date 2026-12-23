@@ -1,5 +1,6 @@
-//! The Unix side of the project writes: modes and owners from `lstat`, new folders and the temp
-//! file's mode set through open handles, and the rename flushed through the folder.
+//! The Unix side of the project reads, listings and writes: modes and owners from `lstat`, the
+//! open and the kind of an entry, new folders and the temp file's mode set through open handles,
+//! and the rename flushed through the folder.
 
 use std::convert::Infallible;
 use std::fs::{self, DirBuilder, DirEntry, File, OpenOptions, Permissions};

@@ -155,7 +155,7 @@ pub fn backup_bytes(
 /// [`FsError::NotADir`] or [`FsError::ForeignOwner`] for the set, which then stays;
 /// [`FsError::Io`] otherwise.
 pub fn drop_backup(dir: &Path, set: &str, owner: &Owner) -> Result<(), FsError> {
-    if parse_stamp(set).is_none_or(|(time, suffix)| set_name(time, suffix) != set) {
+    if parse_stamp(set).is_none() {
         return Err(FsError::BadName);
     }
     check_folder(dir, owner, None, false)?;
@@ -232,7 +232,8 @@ pub fn prune_backups(
 }
 
 /// The time and the suffix (0 when there is none) of a name nika wrote: `YYYYMMDDTHHMMSSZ` with
-/// ASCII digits, then nothing or `-` and one or two digits.
+/// ASCII digits, then nothing or `-` and a suffix of one or two digits with no leading zero.
+/// Every such name is one [`set_name`] gives.
 fn parse_stamp(name: &str) -> Option<(&str, u32)> {
     let (time, rest) = name.split_at_checked(STAMP_LEN)?;
     let shaped = time.bytes().enumerate().all(|(at, byte)| match at {
@@ -247,7 +248,9 @@ fn parse_stamp(name: &str) -> Option<(&str, u32)> {
         return Some((time, 0));
     }
     let digits = rest.strip_prefix('-')?;
-    let numbered = (1..=2).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit());
+    let numbered = (1..=2).contains(&digits.len())
+        && !digits.starts_with('0')
+        && digits.bytes().all(|b| b.is_ascii_digit());
     if !numbered {
         return None;
     }

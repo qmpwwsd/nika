@@ -1,11 +1,13 @@
 //! A replaced project file keeps its access list. The lists are set and read back here through
 //! Win32 calls of the tests' own, not through the code under test.
 
+use std::cell::Cell;
 use std::fs;
 use std::io;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::rc::Rc;
 
 use ::windows::Win32::Foundation::HANDLE;
 use ::windows::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
@@ -23,6 +25,7 @@ use crate::private_fs::tests::me;
 use crate::private_fs::{self, FsError};
 use crate::project_fs::{NewFile, ProjectRoot, sys};
 use crate::testing::TempDir;
+use crate::testing::windows::make_junction;
 use crate::user::Owner;
 
 /// The SID `Everyone`.
@@ -195,6 +198,54 @@ fn neg_windows_a_write_whose_dacl_cannot_be_set_leaves_the_old_file() {
     assert_eq!(fs::read(&target).unwrap(), b"old");
     assert_eq!(dacl_of(&target).unwrap(), before);
     assert_eq!(listing(&folder), ["a.txt"]);
+}
+
+#[test]
+fn neg_windows_a_file_reached_through_a_junction_is_not_at_that_path() {
+    let (_tmp, real, _root) = project();
+    let folder = real.join("folder");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("a.txt"), b"x").unwrap();
+    let junction = real.join("junction");
+    make_junction(&junction, &folder).unwrap();
+
+    let (file, _) = sys::open_file(&junction.join("a.txt"), &me()).unwrap();
+
+    assert!(!sys::is_at(&file, &junction.join("a.txt")));
+    assert!(sys::is_at(&file, &folder.join("a.txt")));
+}
+
+/// Until it is closed, with its final list set, the temp file is not to be read by anyone else.
+#[test]
+fn neg_windows_the_temp_file_cannot_be_opened_while_it_is_made() {
+    let (_tmp, folder, root) = shared_project();
+    // The step borrows nothing: it is given its own copies.
+    let refused = Rc::new(Cell::new(None));
+    let (seen, inside) = (Rc::clone(&refused), folder.clone());
+    let try_to_read = move |file: &fs::File, access: Option<&sys::Access>, mode: u32| {
+        let temps: Vec<String> = listing(&inside)
+            .into_iter()
+            .filter(|name| Path::new(name).extension() == Some("tmp".as_ref()))
+            .collect();
+        assert_eq!(temps.len(), 1, "{temps:?}");
+        let opened = fs::File::open(inside.join(&temps[0]));
+        seen.set(opened.err().and_then(|e| e.raw_os_error()));
+        sys::set_access(file, access, mode)
+    };
+
+    let written = root.write_with(
+        "shared/a.txt",
+        b"new",
+        NewFile::Shared,
+        &|| {},
+        &|| {},
+        &try_to_read,
+    );
+
+    // ERROR_SHARING_VIOLATION.
+    assert_eq!(refused.get(), Some(32));
+    written.unwrap();
+    assert_eq!(fs::read(folder.join("a.txt")).unwrap(), b"new");
 }
 
 /// A null list is open to everyone. It is not carried over: the new file takes the folder's list,

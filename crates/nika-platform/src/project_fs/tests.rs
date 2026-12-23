@@ -827,7 +827,14 @@ mod reads {
         #[cfg(unix)]
         {
             make_fifo(&real.join("fifo"));
-            assert_eq!(root.read("fifo", 8), Err(FsError::NotRegular));
+            // An open that blocks fails the test instead of hanging it.
+            let (done, answer) = std::sync::mpsc::channel();
+            let reader = root.clone();
+            std::thread::spawn(move || done.send(reader.read("fifo", 8)));
+            assert_eq!(
+                answer.recv_timeout(std::time::Duration::from_secs(5)),
+                Ok(Err(FsError::NotRegular))
+            );
         }
         put(&real, "big", b"abc");
         assert_eq!(root.read("big", 3), Ok(b"abc".to_vec()));
@@ -865,7 +872,7 @@ mod reads {
             swap_skills(&real, outside.path());
         };
         assert_eq!(
-            root.read_inner(SKILL, 16, &before, &|| {}),
+            root.read_inner(SKILL, 16, &before, &|| {}, &|| {}),
             Err(FsError::Link)
         );
 
@@ -875,7 +882,7 @@ mod reads {
         let after = || {
             swap_skills(&real, outside.path());
         };
-        let got = root.read_inner(SKILL, 16, &|| {}, &after);
+        let got = root.read_inner(SKILL, 16, &|| {}, &after, &|| {});
         if cfg!(unix) {
             assert_eq!(got, Err(FsError::Link));
         } else {
@@ -894,7 +901,7 @@ mod reads {
             }
         };
         assert_eq!(
-            root.read_inner(SKILL, 16, &|| {}, &after),
+            root.read_inner(SKILL, 16, &|| {}, &after, &|| {}),
             Ok(b"own".to_vec())
         );
     }
@@ -909,7 +916,7 @@ mod reads {
         };
         let after = || restore_skills(&real);
         assert_eq!(
-            root.read_inner(SKILL, 16, &before, &after),
+            root.read_inner(SKILL, 16, &before, &after, &|| {}),
             Err(FsError::Escaped)
         );
     }
@@ -930,7 +937,7 @@ mod reads {
             fs::hard_link(outside.path().join("a/SKILL.md"), real.join(SKILL)).unwrap();
         };
         assert_eq!(
-            root.read_inner(SKILL, 16, &before, &after),
+            root.read_inner(SKILL, 16, &before, &after, &|| {}),
             Err(FsError::Escaped)
         );
     }
@@ -945,11 +952,37 @@ mod reads {
             fs::rename(real.join("new"), real.join("f")).unwrap();
         };
         assert_eq!(
-            root.read_inner("f", 8, &|| {}, &replace),
+            root.read_inner("f", 8, &|| {}, &replace, &|| {}),
             Err(FsError::Escaped)
         );
         let remove = || fs::remove_file(real.join("f")).unwrap();
-        assert_eq!(root.read_inner("f", 8, &|| {}, &remove), Err(NOT_FOUND));
+        assert_eq!(
+            root.read_inner("f", 8, &|| {}, &remove, &|| {}),
+            Err(NOT_FOUND)
+        );
+    }
+
+    /// The path's identity and its link count must come from one look: here the second name is
+    /// gone again right after it.
+    #[cfg(unix)]
+    #[test]
+    fn neg_a_hard_link_removed_after_the_look_at_the_path_is_escaped() {
+        let outside = outside_skills();
+        let (_tmp, real, root) = project();
+        put(&real, SKILL, b"own");
+        let before = || {
+            swap_skills(&real, outside.path());
+        };
+        let after = || {
+            restore_skills(&real);
+            fs::remove_file(real.join(SKILL)).unwrap();
+            fs::hard_link(outside.path().join("a/SKILL.md"), real.join(SKILL)).unwrap();
+        };
+        let unlink = || fs::remove_file(real.join(SKILL)).unwrap();
+        assert_eq!(
+            root.read_inner(SKILL, 16, &before, &after, &unlink),
+            Err(FsError::Escaped)
+        );
     }
 
     fn names(entries: &[(String, NodeKind)]) -> Vec<(&str, NodeKind)> {
@@ -998,9 +1031,9 @@ mod reads {
         for name in ["d/a", "d/b", "d/c"] {
             put(&real, name, b"x");
         }
-        let under = root.list_inner("d", 8, 2, &|| {}).unwrap();
+        let under = root.list_inner("d", 8, 2, &|| {}, &|| {}).unwrap();
         assert_eq!(under.len(), 2);
-        let all = root.list_inner("d", 8, 3, &|| {}).unwrap();
+        let all = root.list_inner("d", 8, 3, &|| {}, &|| {}).unwrap();
         assert_eq!(
             names(&all),
             [
@@ -1020,7 +1053,7 @@ mod reads {
             swap_skills(&real, outside.path());
         };
         assert_eq!(
-            root.list_inner(".claude/skills", 8, LIST_READ_MAX, &link),
+            root.list_inner(".claude/skills", 8, LIST_READ_MAX, &|| {}, &link),
             Err(FsError::Link)
         );
         restore_skills(&real);
@@ -1034,8 +1067,24 @@ mod reads {
             fs::create_dir(real.join(".claude/skills")).unwrap();
         };
         assert_eq!(
-            root.list_inner(".claude/skills", 8, LIST_READ_MAX, &other),
+            root.list_inner(".claude/skills", 8, LIST_READ_MAX, &|| {}, &other),
             Err(FsError::Escaped)
+        );
+    }
+
+    /// The folder asked for is then the same one at both looks at it, through the link: only the
+    /// second walk sees that its parent is one.
+    #[test]
+    fn neg_a_parent_that_becomes_a_link_and_stays_one_is_refused_by_a_listing() {
+        let outside = outside_skills();
+        let (_tmp, real, root) = project();
+        put(&real, SKILL, b"own");
+        let link = || {
+            swap_skills(&real, outside.path());
+        };
+        assert_eq!(
+            root.list_inner(".claude/skills/a", 8, LIST_READ_MAX, &link, &|| {}),
+            Err(FsError::Link)
         );
     }
 }

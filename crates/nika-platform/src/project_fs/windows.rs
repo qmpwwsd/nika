@@ -1,6 +1,7 @@
-//! The Windows side of the project writes. A folder is judged on its own handle (a reparse point
-//! is refused, the owner is read from it); a new file takes the ACL of its folder and a replaced
-//! one keeps its DACL; what was written is judged by the path of its handle.
+//! The Windows side of the project reads, listings and writes. A folder is judged on its own
+//! handle (a reparse point is refused, the owner is read from it); a new file takes the ACL of
+//! its folder and a replaced one keeps its DACL; what was written is judged by the path of its
+//! handle.
 //!
 //! This module compiles on every CI run but its tests run only on Windows.
 
@@ -21,8 +22,8 @@ use ::windows::Win32::Security::{
 };
 use ::windows::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_NAME_NORMALIZED,
-    FILE_READ_ATTRIBUTES, FILE_TYPE_DISK, FileDispositionInfo, GetFileType,
-    GetFinalPathNameByHandleW, READ_CONTROL, SetFileInformationByHandle,
+    FILE_READ_ATTRIBUTES, FileDispositionInfo, GetFinalPathNameByHandleW, READ_CONTROL,
+    SetFileInformationByHandle,
 };
 
 use super::{NodeKind, is_below};
@@ -71,11 +72,9 @@ pub(super) fn create_folder(path: &Path) -> Result<(), FsError> {
 
 /// Opens the file at `path` to read it, as [`private_fs::open_for_read`] does; the handle must
 /// also be on a disk, not a pipe or a device.
-#[allow(unsafe_code, reason = "GetFileType only reads the handle's kind")]
 pub(super) fn open_file(path: &Path, owner: &Owner) -> Result<(File, u64), FsError> {
     let (file, len) = private_fs::open_for_read(path, owner)?;
-    // SAFETY: the handle is borrowed from `file`, which stays open for the call.
-    if unsafe { GetFileType(HANDLE(file.as_raw_handle())) } != FILE_TYPE_DISK {
+    if !private_fs::is_disk(&file) {
         return Err(FsError::NotRegular);
     }
     Ok((file, len))
