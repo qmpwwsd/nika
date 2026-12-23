@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::api::register;
 use super::app::ExtensionsService;
 use super::infra::claude::ClaudeLibrary;
-use super::infra::fake::HookedFiles;
+use super::infra::fake::{HookedFiles, HookedLibrary};
 use super::infra::project_files::OsProjectFiles;
 use super::tests::{Setup, call, error};
 use crate::shared::clock::FakeClock;
@@ -25,6 +25,7 @@ use crate::shared::optable::OpTable;
 
 mod apply;
 mod diffs;
+mod failed_writes;
 mod refusals;
 
 /// The file of the skill `demo`, as answers name it.
@@ -41,6 +42,7 @@ struct Rig {
     root: PathBuf,
     clock: Arc<FakeClock>,
     files: Arc<HookedFiles>,
+    library: Arc<HookedLibrary>,
     table: OpTable,
 }
 
@@ -55,8 +57,9 @@ impl Rig {
             clock.clone(),
         )));
         let library = ClaudeLibrary::new(ClaudeDir::at(setup.claude()), current_owner().unwrap());
+        let library = Arc::new(HookedLibrary::new(library));
         let service = ExtensionsService::new(
-            Arc::new(library),
+            library.clone(),
             Arc::clone(&setup.projects),
             Arc::clone(&setup.settings),
             files.clone(),
@@ -68,6 +71,7 @@ impl Rig {
             root,
             clock,
             files,
+            library,
             table,
         };
         rig.put(OLD.as_bytes());

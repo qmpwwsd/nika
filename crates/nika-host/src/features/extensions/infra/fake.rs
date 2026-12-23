@@ -1,5 +1,5 @@
 //! A library that records what it is asked and gives the same answer every time, and the real
-//! project files with hooks between the steps of an apply.
+//! library and project files with hooks between the steps of an apply.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,6 +11,7 @@ use nika_kernel::view::{PluginInfo, PluginRow, SkillReason};
 use crate::features::extensions::domain::{
     Judged, Library, PluginError, ProjectFiles, ReadProblem, SkillEntry,
 };
+use crate::features::extensions::infra::claude::ClaudeLibrary;
 use crate::features::extensions::infra::project_files::OsProjectFiles;
 
 /// What a test changes of the files; nothing until it says so.
@@ -113,6 +114,50 @@ impl ProjectFiles for HookedFiles {
             return Err(ReadProblem::Unavailable);
         }
         self.inner.prune(key, current)
+    }
+}
+
+type Hook = Arc<dyn Fn() + Send + Sync>;
+
+/// The real library, with a hook before each listing of the skills.
+pub(crate) struct HookedLibrary {
+    inner: ClaudeLibrary,
+    on_listing: Mutex<Option<Hook>>,
+}
+
+impl HookedLibrary {
+    pub(crate) fn new(inner: ClaudeLibrary) -> Self {
+        Self {
+            inner,
+            on_listing: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn on_listing(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self.on_listing.lock().unwrap() = Some(Arc::new(hook));
+    }
+}
+
+impl Library for HookedLibrary {
+    fn plugins(&self, root: Option<&Path>) -> Vec<PluginRow> {
+        self.inner.plugins(root)
+    }
+
+    fn plugin(&self, id: &PluginName, root: Option<&Path>) -> Result<PluginInfo, PluginError> {
+        self.inner.plugin(id, root)
+    }
+
+    fn skills(&self, root: Option<&Path>) -> Vec<SkillEntry> {
+        // Let go before the hook runs, which may wait.
+        let hook = self.on_listing.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+        self.inner.skills(root)
+    }
+
+    fn skill_text(&self, root: &Path, folder: &str) -> Result<String, SkillReason> {
+        self.inner.skill_text(root, folder)
     }
 }
 

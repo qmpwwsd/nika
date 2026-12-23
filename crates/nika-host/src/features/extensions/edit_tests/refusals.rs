@@ -86,7 +86,7 @@ fn neg_a_skill_of_another_place() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(&elsewhere, rig.root.join(".claude/skills/linked")).unwrap();
 
-    for name in ["mine", "brought", "linked", "unknown"] {
+    for name in ["mine", "brought", "linked", "unknown", "Demo"] {
         let args = json!({"project": rig.key, "name": name, "text": NEW});
         let answer = call(&rig.table, OpName::SkillsPreview, args);
         assert_eq!(answer, Err(conflict("skill-missing")), "{name}");

@@ -63,7 +63,7 @@ impl ExtensionsService {
         text: &str,
     ) -> Result<SkillPreview, EditError> {
         self.checked(text)?;
-        let target = self.target(key, name)?;
+        let target = self.target(self.root(key)?, name)?;
         let Planned { current, plan } = self.planned(&target, text)?;
         let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
         Ok(SkillPreview {
@@ -89,10 +89,12 @@ impl ExtensionsService {
         hash: &str,
     ) -> Result<SkillApplied, EditError> {
         self.checked(text)?;
-        // Both load nika's config, so before the project's lock is taken.
-        let target = self.target(key, name)?;
+        // The root loads nika's config, so it is taken before the project's lock. The skills are
+        // listed under it: another apply's rename would else hide the file from the listing.
+        let root = self.root(key)?;
         let lock = self.projects.write_lock(key);
         let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let target = self.target(root, name)?;
         let planned = self.planned(&target, text)?;
         if planned.plan.hash != hash {
             return Err(EditError::Changed);
@@ -126,7 +128,7 @@ impl ExtensionsService {
         }
         let mut notes = Vec::new();
         if let Err(problem) = self.files.write(root, rel, &planned.plan.next) {
-            self.landed(target, &planned.plan.next, problem)?;
+            self.landed(key, target, &planned, &set, problem)?;
             notes.push("the write reported an error, but the file holds the new text".to_owned());
         }
         if self.files.prune(key, &set).is_err() {
@@ -139,22 +141,33 @@ impl ExtensionsService {
         })
     }
 
-    /// After a write that failed with `problem`: whether the file holds `next` all the same, which
-    /// only an unclear answer can leave. Whatever else it holds stays.
-    fn landed(&self, target: &Target, next: &[u8], problem: ReadProblem) -> Result<(), EditError> {
+    /// After a write that failed with `problem`: whether the file holds the new text all the same,
+    /// which only an unclear answer can leave. When it holds what it held before, the set of this
+    /// apply goes, or a write that keeps failing would push the real backups out. Else it stays.
+    fn landed(
+        &self,
+        key: &ProjectKey,
+        target: &Target,
+        planned: &Planned,
+        set: &str,
+        problem: ReadProblem,
+    ) -> Result<(), EditError> {
         let unclear = matches!(
             problem,
-            ReadProblem::Unavailable | ReadProblem::Refused(FileRefusal::Escaped)
+            ReadProblem::Unavailable
+                | ReadProblem::Missing
+                | ReadProblem::Refused(FileRefusal::Escaped)
         );
-        if unclear
-            && self
-                .files
-                .read(&target.root, &target.rel)
-                .is_ok_and(|now| now == next)
-        {
-            return Ok(());
+        match self.files.read(&target.root, &target.rel) {
+            Ok(now) if unclear && now == planned.plan.next => Ok(()),
+            now => {
+                if now.as_ref() == Ok(&planned.current) {
+                    // Best effort: the answer is the write's in either case.
+                    let _ = self.files.drop_backup(key, set);
+                }
+                Err(failed(problem))
+            }
         }
-        Err(failed(problem))
     }
 
     /// The page's text, before anything is looked at.
@@ -163,9 +176,13 @@ impl ExtensionsService {
         check_text(text, judged).map_err(EditError::Text)
     }
 
+    /// The folder of the project of `key`.
+    fn root(&self, key: &ProjectKey) -> Result<PathBuf, EditError> {
+        self.projects.root(key).ok_or(EditError::NoProject)
+    }
+
     /// The file of the skill, from nika's own listing: no part of its path is the request's.
-    fn target(&self, key: &ProjectKey, name: &SkillName) -> Result<Target, EditError> {
-        let root = self.projects.root(key).ok_or(EditError::NoProject)?;
+    fn target(&self, root: PathBuf, name: &SkillName) -> Result<Target, EditError> {
         let folder = self
             .library
             .skills(Some(&root))

@@ -22,7 +22,7 @@ fn save_between_backup_and_write(rig: &Rig) {
 }
 
 /// The text of the nth edit.
-fn numbered(n: u32) -> String {
+pub(super) fn numbered(n: u32) -> String {
     format!("---\ndescription: demo\n---\nedit {n}\n")
 }
 
@@ -206,6 +206,7 @@ fn neg_a_save_right_after_the_rename_is_kept_and_named() {
 fn pos_a_write_that_landed_with_an_error_is_a_success_with_a_note() {
     for problem in [
         ReadProblem::Unavailable,
+        ReadProblem::Missing,
         ReadProblem::Refused(FileRefusal::Escaped),
     ] {
         let rig = Rig::new();
