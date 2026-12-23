@@ -5,12 +5,24 @@ mod ready;
 mod refused;
 mod support;
 
-use support::{ASK_FOOTER, O, PLAN_FOOTER, PROMPT, Q, Shot, prompt_screen, ready, text_screen};
+pub(crate) use support::PROMPT;
+use support::{ASK_FOOTER, O, PLAN_FOOTER, Q, Shot, prompt_screen, ready, text_screen};
 
 use super::{Survey, SurveyStop, survey};
 use crate::dialog::dialog;
 use crate::marks::survey_shown;
 use crate::prompt::permission_prompt;
+
+/// One screen of each survey fixture, for the hostile corpus.
+pub(crate) fn corpus_screens() -> Vec<crate::screen::Screen> {
+    vec![
+        Shot::default().screen(),
+        Shot::narrow(42).screen(),
+        Shot::default().bash(),
+        prompt_screen(PROMPT),
+        text_screen(&[Q, O, "", "Ready to code?", "- Stop.", "", PLAN_FOOTER]),
+    ]
+}
 
 #[test]
 fn pos_the_rating_question_is_ready() {

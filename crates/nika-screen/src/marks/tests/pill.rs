@@ -58,6 +58,15 @@ fn neg_the_pill_text_without_its_colours_is_no_pill() {
     assert!(!up(vec![spans(&[(JUMP, on_default)])]));
 }
 
+/// A view scrolled up, with its pill, for the hostile corpus.
+pub(crate) fn corpus_screens() -> Vec<Screen> {
+    vec![alt(vec![
+        row("older output"),
+        pill(JUMP, &blank_left()),
+        row("  input"),
+    ])]
+}
+
 // M15.
 
 #[test]

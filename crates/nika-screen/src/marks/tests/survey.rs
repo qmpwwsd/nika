@@ -41,6 +41,11 @@ fn either(screen: &Screen) -> bool {
     survey_shown(screen) || follow_up_shown(screen)
 }
 
+/// The row after a rating, for the hostile corpus.
+pub(super) fn corpus_screen() -> Screen {
+    shown(&[THANKS, ROW])
+}
+
 // M13.
 
 #[test]

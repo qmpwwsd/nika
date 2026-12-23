@@ -8,6 +8,8 @@ mod ghost;
 mod hint;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::corpus_screens;
 mod types;
 mod wrap;
 

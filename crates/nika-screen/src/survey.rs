@@ -6,6 +6,8 @@
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{PROMPT, corpus_screens};
 
 use serde_json::Value;
 

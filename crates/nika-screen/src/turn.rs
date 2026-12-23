@@ -8,6 +8,8 @@
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::corpus_screens;
 
 use crate::draft::survey_box;
 use crate::footer::{last_non_blank, tail};

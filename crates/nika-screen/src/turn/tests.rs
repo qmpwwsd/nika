@@ -11,6 +11,11 @@ const SPIN: &str = "\u{273b} Thinking\u{2026} (12s \u{b7} esc to interrupt)";
 const HINT: &str = "\u{23f5}\u{23f5} auto mode on (shift+tab to cycle) \u{b7} esc to interrupt";
 const MANUAL: &str = "\u{23f8} manual mode on";
 
+/// A running turn above the box and one in the footer, for the hostile corpus.
+pub(crate) fn corpus_screens() -> Vec<Screen> {
+    vec![Turn::above(&[SPIN]).screen(), Turn::footer(HINT).screen()]
+}
+
 /// `above` rows, then the empty box with a suggestion, the status row and the footer, then
 /// `below` rows. The box's top rule is row `above.len()`.
 #[derive(Clone, Default)]

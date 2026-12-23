@@ -26,6 +26,11 @@ fn plain(line: &str) -> Option<Draft> {
     hinted(&boxed(&[line]), HINT, &[])
 }
 
+/// A pasted box under the hint, for the hostile corpus.
+pub(super) fn corpus_screen() -> crate::screen::Screen {
+    screens(&boxed(&["[Pasted text #6]"]), HINT, &[]).1.screen()
+}
+
 #[test]
 fn pos_a_pasted_box_under_the_hint_reads_as_it_does_once_the_hint_has_gone() {
     for line in ["[Pasted text #11]", "[Pasted text #12 +6 lines]"] {

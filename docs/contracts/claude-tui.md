@@ -502,6 +502,7 @@ same menu. Removed and hidden commands are left out.
   bypassPermissions; the exact phrase is checked in 0.4.
 - Whether transcripts record the permission mode (V12): moved to the 0.4 plan.
 - Whether don't-ask is part of the Shift+Tab cycle: nika never switches to or from it.
+- The trust dialog and "Allow external CLAUDE.md file imports?": no capture of either (§17, live check LC-1).
 
 ## 8. Registry status
 
@@ -1738,3 +1739,15 @@ Checked 2026-11-17, Claude Code 2.1.326, tmux 3.8, macOS, a 120 x 40 pane, throw
 - nika reads nothing on this screen: the footer is no mode line, `promptFromRows`, `dialogCapture`, `readDraft` and `surveyOf` are null, so
   the page shows no form and plain-input routes answer 409 `screen-unclear`. Since 0.5 (F18) `nika spawn` passes its reports dir in
   `permissions.additionalDirectories` (`agentSettings`, `src/spawn.js`), so its agents never see this question.
+
+## 17. Dialogs before the first hook (nika 1.0, `confirm_shown`)
+
+Claude can stop before its first hook runs, to ask whether to trust the folder or to allow external CLAUDE.md imports. No capture of those
+two dialogs exists yet: **the rows below come from the documented form and wait for the live check LC-1.**
+
+- `confirm_shown` (`crates/nika-screen/src/confirm.rs`) is true only when all of these hold: the last non-blank row, trimmed, is
+  `Enter to confirm · Esc to cancel`; one of the 12 non-blank rows above it starts, after spaces, with `❯ `; and the permission prompt,
+  dialog and draft readers all find nothing. No title is matched.
+- It says "needs you" and nothing else: nika never answers such a dialog.
+- A start dialog with numbered options may be read by another reader instead; `confirm_shown` is then false and the pane needs the user
+  all the same.

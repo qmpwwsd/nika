@@ -305,3 +305,5 @@ pub fn dialog(screen: &Screen) -> Option<Dialog> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{corpus_screens, switch_screens};

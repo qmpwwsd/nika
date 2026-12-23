@@ -335,3 +335,58 @@ fn pos_open_notes_are_seen_on_a_step_that_cannot_be_read() {
     assert!(notes_open(&screen));
     assert!(notes_open(&screen_of(&pv)), "a readable one too");
 }
+
+/// A box wide enough for a row longer than the 200 units a preview row may have.
+fn long_row(text: String) -> Preview {
+    Preview {
+        cols: 400,
+        w: 300,
+        rows: vec![text],
+        ..Preview::default()
+    }
+}
+
+#[test]
+fn neg_a_preview_row_longer_than_200_is_not_cut_at_a_space() {
+    let pv = long_row(format!("{} more", "a".repeat(200)));
+    assert_eq!(reason_of(&pv), Some(Reason::Layout));
+}
+
+#[test]
+fn pos_a_preview_row_of_200_and_spaces_is_read() {
+    let pv = long_row(format!("{}{}", "a".repeat(200), " ".repeat(60)));
+    assert_eq!(super::preview::read_pv(&pv).rows, ["a".repeat(200)]);
+}
+
+#[test]
+fn neg_a_wide_character_across_the_box_left_column_is_layout() {
+    // The box's left column is 34: the character takes 33 and 34.
+    assert_edit(
+        &Preview::default(),
+        "long and round",
+        |t| {
+            let rest: String = t.chars().skip(35).collect();
+            format!("{}\u{65e5}{rest}", " ".repeat(33))
+        },
+        Reason::Layout,
+    );
+}
+
+#[test]
+fn neg_a_hidden_count_of_6_digits_is_layout() {
+    let pv = Preview {
+        hidden: 100_000,
+        ..Preview::default()
+    };
+    assert_eq!(reason_of(&pv), Some(Reason::Layout));
+}
+
+#[test]
+fn pos_a_box_of_the_least_width_reads() {
+    let pv = Preview {
+        w: 4,
+        rows: vec![String::new()],
+        ..Preview::default()
+    };
+    assert_eq!(super::preview::read_pv(&pv).rows, [""]);
+}

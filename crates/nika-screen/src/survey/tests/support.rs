@@ -8,7 +8,7 @@ use crate::text::width;
 pub(super) const Q: &str = "\u{25cf} How is Claude doing this session? (optional)";
 pub(super) const O: &str = "  1: Bad    2: Fine   3: Good   0: Dismiss";
 pub(super) const GHOST: &str = "Try \"write a test for <filepath>\"";
-pub(super) const PROMPT: &[&str] = &[
+pub(crate) const PROMPT: &[&str] = &[
     "Edit file notes.txt",
     " Do you want to proceed?",
     " \u{276f} 1. Yes",

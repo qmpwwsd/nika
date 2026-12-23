@@ -7,6 +7,15 @@ pub(crate) mod tasks;
 use crate::screen::{Cell, Color, Cursor, Row, Screen, Style, Wide};
 use crate::text::{cell_width, width};
 
+/// The trust dialog in its documented form; no capture of it exists yet (live check LC-1).
+pub(crate) const TRUST: [&str; 5] = [
+    "Do you trust the files in this folder?",
+    "",
+    "\u{276f} Yes, I trust this folder",
+    "  No, exit",
+    "Enter to confirm \u{b7} Esc to cancel",
+];
+
 /// Appends the cells of `text`: a wide character takes two, a mark of no width joins the cell
 /// before it, or takes a cell of its own at the start of a row.
 fn push(cells: &mut Vec<Cell>, text: &str, style: Style) {

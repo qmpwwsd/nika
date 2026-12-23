@@ -170,7 +170,9 @@ fn line(screen: &Screen, side: &Side, x: usize, w: usize) -> Option<String> {
         side.right.starts_with('\u{2502}') && side.right.ends_with('\u{2502}') && side.width == w;
     let padded = inside(x + 1, x + 2)? == " "
         && inside((x + w).saturating_sub(2), (x + w).saturating_sub(1))? == " ";
-    if !bordered || !padded {
+    // Measured before the cut: a cut at a space would drop the rest without a word.
+    let long = text.trim_end_matches(js_space).encode_utf16().count() > LINE_MAX;
+    if !bordered || !padded || long {
         return None;
     }
     let text = clean_block(&text, LINE_MAX + 1).unwrap_or_default();

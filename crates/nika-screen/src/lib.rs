@@ -1,6 +1,9 @@
 //! Pure screen model: SGR whitelist, output filter and parsers of Claude's terminal screen.
 #![forbid(unsafe_code)]
 
+pub mod confirm;
+#[cfg(test)]
+mod corpus;
 pub mod dialog;
 pub mod draft;
 #[cfg(test)]

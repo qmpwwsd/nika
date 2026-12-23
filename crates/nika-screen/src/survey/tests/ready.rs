@@ -114,8 +114,20 @@ fn pos_the_row_between_the_options_and_the_box_can_hold_anything() {
 }
 
 #[test]
-fn pos_vim_insert_plain_and_unknown_read() {
-    // `vim_normal` is the caller's memory of INSERT with no mark now: false in all four.
+fn pos_the_sig_of_quotes_a_backslash_and_other_scripts_is_that_of_0x() {
+    let shot = Shot::above(&[
+        "Done: \"quoted\" text",
+        "path C:\\tmp\\a \\ b",
+        "caf\u{e9} \u{65e5}\u{672c} \u{2192} ok",
+        "",
+    ]);
+    // Computed with `surveyOf` of `src/survey.js`.
+    assert_eq!(ready(&shot).0, "90f412c158781def");
+}
+
+#[test]
+fn pos_a_box_in_vim_insert_and_a_plain_box_read() {
+    // `vim_normal` is the caller's memory of INSERT with no mark now: false for both.
     let insert = Shot {
         insert: true,
         ..Shot::default()

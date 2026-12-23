@@ -16,6 +16,24 @@ mod tasks;
 mod unreadable;
 mod wrapped;
 
+/// One screen of each kind of box, for the hostile corpus.
+pub(crate) fn corpus_screens() -> Vec<crate::screen::Screen> {
+    let bash = support::Claude {
+        bash: true,
+        ..support::Claude::default()
+    };
+    let insert = support::Claude {
+        insert: true,
+        ..support::ghost_box("run the tests in acme-api")
+    };
+    vec![
+        support::Claude::default().screen(),
+        insert.screen(),
+        bash.drawn().padded(),
+        hint::corpus_screen(),
+    ]
+}
+
 use support::{Claude, PROMPT, boxed, ghost_box, open, rule, txt};
 
 use super::{Draft, DraftText, Unreadable, draft, squashed, survey_box};
