@@ -139,11 +139,36 @@ pub fn clock_now() -> ProcStart {
     sys::clock_now()
 }
 
+/// The moment `start` as Unix milliseconds, rounded down. `None` on Linux, where a start counts
+/// ticks from boot, and on Windows for a moment before 1970.
+#[must_use]
+pub fn unix_ms(start: ProcStart) -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(start.0 / 1000)
+    }
+    #[cfg(windows)]
+    {
+        start
+            .0
+            .checked_sub(UNIX_EPOCH_AS_FILETIME)
+            .map(|steps| steps / 10_000)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = start;
+        None
+    }
+}
+
+/// 1970 as a `FILETIME` value.
+#[cfg(any(windows, test))]
+const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
+
 /// The `FILETIME` value (100 ns steps since 1601) of the moment `since_unix_epoch` after 1970.
 /// `None` when it does not fit a `u64`.
 #[cfg(any(windows, test))]
 fn filetime_since_1601(since_unix_epoch: Duration) -> Option<u64> {
-    const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
     u64::try_from(since_unix_epoch.as_nanos() / 100)
         .ok()?
         .checked_add(UNIX_EPOCH_AS_FILETIME)

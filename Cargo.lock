@@ -153,6 +153,7 @@ name = "nika-claude"
 version = "1.0.0-dev.1"
 dependencies = [
  "nika-kernel",
+ "nika-platform",
  "serde_json",
 ]
 

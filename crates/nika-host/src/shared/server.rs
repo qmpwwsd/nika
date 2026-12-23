@@ -11,17 +11,23 @@
 //! two of them kept for the app (up to 34 while refusals run, so that refusals cannot take the
 //! app's two); two connections for an agent and its hooks together, and two for all the clients
 //! whose process tree could not be read; and an idle close for every connection that is not the
-//! app's. A client with no slot is told `conflict` `limit`, and one for which there is not even a
-//! thread is closed unread.
+//! app's. Each subscribed connection runs one thread more, its event writer, which these counts
+//! leave out. A client with no slot is told `conflict` `limit`, and one for which there is not
+//! even a thread is closed unread.
 //!
 //! Each client is read once, when it is accepted ([`Arrival`]), and counted then, before a frame
 //! of it is read: a connection from an agent's process tree counts against that agent whether or
 //! not it ever says `hello` (owner decision R-27). `hello` decides with the same facts.
+//!
+//! A server with an [`EventBus`] also pushes events. A connection that subscribed gets a writer
+//! thread of its own ([`EventWriter`]), and from then on each of its frames, answer or event, is
+//! written whole under one lock within [`WRITE_LIMIT`]. A client that does not take a frame in
+//! that time loses the connection, and only that client.
 
 use std::convert::Infallible;
 use std::io::{self, Read, Write};
-use std::sync::Arc;
-use std::thread;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
@@ -30,10 +36,12 @@ use nika_kernel::ops::OpName;
 use nika_kernel::proto::{Answer, PROTO_REASON};
 use nika_platform::channel::{Accepted, ChannelError, Conn, Listener};
 use nika_platform::user::Owner;
+use serde::Serialize;
 use serde_json::{Value, from_slice, json};
 
 use crate::DEFAULT_CONN_IDLE;
 use crate::shared::caller::{AcceptedView, Caller, ChainResult, PeerFacts};
+use crate::shared::events::{EventBus, Mailbox};
 use crate::shared::limiter::CallerKey;
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::{ConnInfo, Deferred, Pipeline, PipelineOutcome, RequestCtx, refusal};
@@ -47,7 +55,8 @@ const ACCEPT_RETRY: Duration = Duration::from_millis(50);
 const REFUSAL_WAIT: Duration = Duration::from_secs(2);
 
 /// How long writing the answer of a held hook call may take in all, on either transport: the
-/// thread that writes it serves every held call.
+/// thread that writes it serves every held call. Also the limit of each frame of a connection
+/// that subscribed to events.
 pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(2);
 
 /// What the connections of one host may take (S7).
@@ -55,7 +64,8 @@ pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(2);
 /// At most `max_threads` connection threads run, with one exception that keeps the app's slots the
 /// app's: the threads that refuse clients are among the `max_threads`, so they can fill the limit
 /// while a slot of the app's is free, and the app takes that slot all the same. So at most
-/// `max_threads + app_reserved` threads run, 34 with the standard limits. `refusal_wait`
+/// `max_threads + app_reserved` threads run, 34 with the standard limits, and one event writer
+/// more for each subscribed connection. `refusal_wait`
 /// (2 seconds) bounds the read of a refusal. A write of a connection that is not parked, that of
 /// a refusal included, has no limit of time: these limits bound the threads that write. So the
 /// count is back to `max_threads` once the refusal's read deadline and its write end, and no new
@@ -158,6 +168,16 @@ pub(crate) struct Server {
     is_app: AppCheck,
     arrival: Arrival,
     refusals: RefusalSink,
+    bus: Option<Arc<EventBus>>,
+}
+
+/// What a connection thread needs to serve its frames.
+struct Serving {
+    pipeline: Arc<Pipeline>,
+    table: Arc<OpTable>,
+    stop: StopHook,
+    refusals: RefusalSink,
+    idle_close: Duration,
 }
 
 impl Server {
@@ -174,7 +194,14 @@ impl Server {
             is_app: Arc::new(|_| false),
             arrival: Arc::new(|accepted| PeerFacts::unread(accepted.pid, accepted.at)),
             refusals: Arc::new(|_| {}),
+            bus: None,
         }
+    }
+
+    /// Gives every connection a mailbox on `bus`, and pushes to those that subscribe.
+    pub(crate) fn events(mut self, bus: Arc<EventBus>) -> Self {
+        self.bus = Some(bus);
+        self
     }
 
     /// Tells `refusals` of every refusal from now on.
@@ -319,16 +346,20 @@ impl Server {
             _pin: Some(accepted.pin),
         };
         let mut conn = accepted.conn;
-        let pipeline = Arc::clone(&self.pipeline);
-        let table = Arc::clone(&self.table);
-        let stop = Arc::clone(&self.stop);
-        let idle_close = self.slots.limits.idle_close;
-        let refusals = Arc::clone(&self.refusals);
+        let serving = Serving {
+            pipeline: Arc::clone(&self.pipeline),
+            table: Arc::clone(&self.table),
+            stop: Arc::clone(&self.stop),
+            refusals: Arc::clone(&self.refusals),
+            idle_close: self.slots.limits.idle_close,
+        };
+        let mut ctx = RequestCtx::new(info);
+        ctx.mailbox = self.bus.as_ref().map(EventBus::mailbox);
         self.on_thread(move |open| {
-            let parked = connection(
-                &mut conn, info, &pipeline, &table, &stop, &refusals, idle_close,
-            );
-            // The places are given back before the client can see the end.
+            let parked = connection(&mut conn, ctx, &serving);
+            // The places are given back before the client can see the end, but for a failed event
+            // write: it shuts the connection down first, so a client back at once may find its
+            // place still taken.
             drop(place);
             drop(slot);
             // A parked answer is written by a thread that every held call shares, so a connection
@@ -399,24 +430,20 @@ impl Drop for Open {
 ///
 /// `refusals` is told of each refusal before the client can see its answer: an answer of
 /// `forbidden` and a `hello` of another protocol.
-fn connection(
-    conn: &mut Conn,
-    info: ConnInfo,
-    pipeline: &Pipeline,
-    table: &OpTable,
-    stop: &StopHook,
-    refusals: &RefusalSink,
-    idle_close: Duration,
-) -> Option<(u32, Deferred)> {
+///
+/// A connection that an answer leaves subscribed gets its [`EventWriter`] after that answer, so
+/// the answer goes out before the first event. The writer is closed and joined before this
+/// returns, whichever way it does.
+fn connection(conn: &mut Conn, mut ctx: RequestCtx, serving: &Serving) -> Option<(u32, Deferred)> {
     // Every connection may be closed for being quiet until a `hello` makes it the app's. One
     // whose timeout cannot be set is not served.
-    if conn.set_read_timeout(Some(idle_close)).is_err() {
+    if conn.set_read_timeout(Some(serving.idle_close)).is_err() {
         return None;
     }
-    let mut ctx = RequestCtx::new(info);
+    let mut events: Option<EventWriter> = None;
     while let Ok(frame) = read_frame(conn) {
         ctx.begin(frame);
-        let (mut answer, mut keep_open) = match pipeline.run(&mut ctx, table) {
+        let (mut answer, mut keep_open) = match serving.pipeline.run(&mut ctx, &serving.table) {
             PipelineOutcome::Answer(answer) => (answer, true),
             PipelineOutcome::AnswerAndClose(answer) => (answer, false),
         };
@@ -431,21 +458,100 @@ fn connection(
             keep_open = false;
         }
         if let Some(refused) = refusal_of(&ctx, &answer, !keep_open) {
-            refusals(refused);
+            (serving.refusals)(refused);
         }
         // An answer that ends the connection is sent first; one that cannot be sent ends it too.
-        let sent = send(conn, &answer);
+        let sent = match &events {
+            Some(writer) => writer.send(&answer),
+            None => send(conn, &answer),
+        };
         // The host stops after its answer is written, and also when it could not be written: the
         // `shutdown` was allowed.
         if stops_the_host(ctx.op, &answer) {
-            stop();
+            (serving.stop)();
             break;
         }
         if !sent || !keep_open {
             break;
         }
+        if events.is_none()
+            && let Some(mailbox) = ctx.mailbox.as_ref().filter(|mailbox| mailbox.is_wanted())
+        {
+            // A subscriber that would never get an event is not served on.
+            let Ok(writer) = EventWriter::start(conn, mailbox) else {
+                break;
+            };
+            events = Some(writer);
+        }
     }
     None
+}
+
+/// The thread `nika-host-events` that pushes a connection's events, and the lock under which that
+/// thread and the connection's own write. Dropping it closes the mailbox and joins the thread.
+struct EventWriter {
+    out: Arc<Mutex<Conn>>,
+    mailbox: Arc<Mailbox>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl EventWriter {
+    /// Starts pushing what waits in `mailbox` over a clone of `conn`.
+    fn start(conn: &Conn, mailbox: &Arc<Mailbox>) -> io::Result<Self> {
+        let out = Arc::new(Mutex::new(conn.try_clone()?));
+        let (writes, takes) = (Arc::clone(&out), Arc::clone(mailbox));
+        let thread = thread::Builder::new()
+            .name("nika-host-events".to_owned())
+            .spawn(move || {
+                while let Some(events) = takes.next() {
+                    if !events
+                        .iter()
+                        .all(|event| send_whole(&writes, &takes, event))
+                    {
+                        return;
+                    }
+                }
+            })?;
+        Ok(Self {
+            out,
+            mailbox: Arc::clone(mailbox),
+            thread: Some(thread),
+        })
+    }
+
+    /// Writes `answer` between two events; `false` when the connection is at its end.
+    fn send(&self, answer: &Answer) -> bool {
+        send_whole(&self.out, &self.mailbox, answer)
+    }
+}
+
+impl Drop for EventWriter {
+    /// Takes [`WRITE_LIMIT`] at most for each event left in the batch being written.
+    fn drop(&mut self) {
+        self.mailbox.close();
+        if let Some(thread) = self.thread.take() {
+            // A writer that panicked has nothing left to end.
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Writes `message` as one frame under the lock of `out`, within [`WRITE_LIMIT`] in all. A
+/// failure may leave the stream in the middle of a frame, so it ends the connection: the mailbox
+/// is closed and the connection shut down, which also ends the read of the connection's thread.
+fn send_whole(out: &Mutex<Conn>, mailbox: &Mailbox, message: &impl Serialize) -> bool {
+    let mut conn = out.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut limited = Until {
+        conn: &mut conn,
+        deadline: Instant::now() + WRITE_LIMIT,
+    };
+    let sent = send(&mut limited, message);
+    if !sent {
+        mailbox.close();
+        // Already at its end when this fails.
+        let _ = conn.shutdown();
+    }
+    sent
 }
 
 /// The refusal that the log is told of when the connection of `ctx` is about to get `answer`, and
@@ -562,9 +668,9 @@ fn too_many_connections(running: u32, max: u32) -> ErrorBody {
     }
 }
 
-/// Writes `answer` as one frame; `false` when it could not be written.
-fn send(conn: &mut impl Write, answer: &Answer) -> bool {
-    serde_json::to_vec(answer).is_ok_and(|body| write_frame(conn, &body).is_ok())
+/// Writes `message` as one frame; `false` when it could not be written.
+fn send(conn: &mut impl Write, message: &impl Serialize) -> bool {
+    serde_json::to_vec(message).is_ok_and(|body| write_frame(conn, &body).is_ok())
 }
 
 /// Whether the host has to stop once `answer` to the request `op` is sent: it is the answer that
@@ -579,21 +685,23 @@ mod tests {
 
     use nika_kernel::error::ErrorCode;
     use nika_kernel::ids::AgentId;
+    use nika_kernel::proto::{Request, Topic};
     use nika_platform::channel::Endpoint;
     #[cfg(unix)]
     use nika_platform::private_fs::ensure_private_dir;
     #[cfg(windows)]
     use nika_platform::rand::random_bytes;
     use nika_platform::testing::TempDir;
-    #[cfg(unix)]
     use nika_platform::user::current_owner;
     use serde_json::json;
 
     use super::*;
+    use crate::shared::events::EventBus;
     use crate::shared::pipeline::refusal;
+    use crate::shared::stages::Decode;
 
-    /// A connection to a listener of the test's own, for a rule that sets something on it.
-    fn a_connection(temp: &TempDir) -> (Listener, Conn) {
+    /// A place of the test's own to listen.
+    fn an_endpoint(temp: &TempDir) -> Endpoint {
         #[cfg(unix)]
         let endpoint = {
             let run = temp.path().join("run");
@@ -607,6 +715,12 @@ mod tests {
         ));
         #[cfg(windows)]
         let _ = temp;
+        endpoint
+    }
+
+    /// A connection to a listener of the test's own, for a rule that sets something on it.
+    fn a_connection(temp: &TempDir) -> (Listener, Conn) {
+        let endpoint = an_endpoint(temp);
         let listener = Listener::bind(&endpoint).unwrap();
         let conn = Conn::connect(&endpoint).unwrap();
         (listener, conn)
@@ -698,5 +812,218 @@ mod tests {
         for op in [None, Some(OpName::Ping), Some(OpName::Hello)] {
             assert!(!stops_the_host(op, &allowed()), "{op:?}");
         }
+    }
+
+    /// The longest any wait of the event tests takes.
+    const BOUND: Duration = Duration::from_secs(5);
+
+    /// The op the test host takes as "subscribe": it uses `status` as its stand-in for a
+    /// subscribing op.
+    const SUBSCRIBE: &str = "status";
+
+    /// A server with an event bus, running until the test process ends.
+    struct EventHost {
+        endpoint: Endpoint,
+        bus: Arc<EventBus>,
+        connections: mpsc::Receiver<Connection>,
+        _temp: TempDir,
+    }
+
+    /// `SUBSCRIBE` subscribes its connection to the agents and, when `publishing`, publishes
+    /// `"first"` before the answer is sent.
+    fn subscribing_table(bus: &Arc<EventBus>, publishing: bool) -> OpTable {
+        let bus = Arc::clone(bus);
+        let subscribe = move |ctx: &RequestCtx| {
+            let mailbox = ctx.mailbox.as_ref().expect("a server with a bus");
+            mailbox.subscribe(&[Topic::Agents]);
+            if publishing {
+                bus.publish(Topic::Agents, json!("first"));
+            }
+            Ok(json!({}))
+        };
+        OpTable::new()
+            .with(OpName::Ping, |_| Ok(()), Box::new(|_| Ok(json!({}))))
+            .with(OpName::Status, |_| Ok(()), Box::new(subscribe))
+    }
+
+    impl EventHost {
+        fn start(publishing: bool) -> Self {
+            let temp = TempDir::new().unwrap();
+            let endpoint = an_endpoint(&temp);
+            let listener = Listener::bind(&endpoint).unwrap();
+            let bus = EventBus::new();
+            let table = Arc::new(subscribing_table(&bus, publishing));
+            let pipeline = Arc::new(Pipeline::new(vec![Box::new(Decode::new(table.ops()))]));
+            let (seen, connections) = mpsc::channel();
+            // No idle close within the test: only the write limit can end a quiet connection.
+            let limits = ServerLimits {
+                idle_close: Duration::from_secs(60),
+                ..ServerLimits::default()
+            };
+            let server = Server::new(current_owner().unwrap(), pipeline, table)
+                .limited(limits)
+                .watched(Arc::new(move |connection| {
+                    let _ = seen.send(connection);
+                }))
+                .events(Arc::clone(&bus));
+            thread::spawn(move || server.serve(&listener));
+            Self {
+                endpoint,
+                bus,
+                connections,
+                _temp: temp,
+            }
+        }
+
+        fn client(&self) -> Conn {
+            let conn = Conn::connect(&self.endpoint).unwrap();
+            conn.set_read_timeout(Some(BOUND)).unwrap();
+            conn.set_write_timeout(Some(BOUND)).unwrap();
+            conn
+        }
+
+        /// Waits until the server has counted one connection closed.
+        fn one_closed(&self) {
+            let deadline = Instant::now() + BOUND;
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let seen = self.connections.recv_timeout(left);
+                if seen.expect("no connection was closed") == Connection::Closed {
+                    return;
+                }
+            }
+        }
+    }
+
+    fn ask(conn: &mut Conn, id: u32, op: &str) {
+        let request = Request::new(id, op, json!({}));
+        write_frame(conn, &serde_json::to_vec(&request).unwrap()).unwrap();
+    }
+
+    fn frame(conn: &mut Conn) -> Value {
+        serde_json::from_slice(&read_frame(conn).expect("no frame")).expect("a broken frame")
+    }
+
+    #[test]
+    fn pos_the_answer_comes_before_the_first_event() {
+        let host = EventHost::start(true);
+        let mut client = host.client();
+        ask(&mut client, 1, SUBSCRIBE);
+        assert_eq!(frame(&mut client), json!({"id": 1, "ok": true, "data": {}}));
+        assert_eq!(
+            frame(&mut client),
+            json!({"ev": "agents", "seq": 1, "data": "first"})
+        );
+    }
+
+    #[test]
+    fn pos_answers_and_events_share_one_connection_whole() {
+        let host = EventHost::start(false);
+        let mut client = host.client();
+        ask(&mut client, 0, SUBSCRIBE);
+        assert_eq!(frame(&mut client)["ok"], json!(true));
+        let mut asker = client.try_clone().unwrap();
+        let asking = thread::spawn(move || {
+            for id in 1..=200 {
+                ask(&mut asker, id, "ping");
+            }
+        });
+        let bus = Arc::clone(&host.bus);
+        let publishing = thread::spawn(move || {
+            for value in 1..=200 {
+                // Long enough to be written in pieces.
+                let text = "x".repeat(10_000);
+                bus.publish(Topic::Agents, json!({"value": value, "text": text}));
+            }
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (mut answered, mut seq, mut value) = (0, 0, 0);
+        while answered < 200 || value < 200 {
+            assert!(
+                Instant::now() < deadline,
+                "{answered} answers, value {value}"
+            );
+            let got = frame(&mut client);
+            if got.get("ev").is_some() {
+                seq += 1;
+                assert_eq!(got["seq"], json!(seq));
+                value = got["data"]["value"].as_u64().unwrap();
+            } else {
+                answered += 1;
+                assert_eq!(got["id"], json!(answered));
+            }
+        }
+        asking.join().unwrap();
+        publishing.join().unwrap();
+    }
+
+    #[test]
+    fn neg_a_subscriber_that_does_not_read_is_dropped_and_delays_nobody() {
+        let host = EventHost::start(false);
+        let mut stuck = host.client();
+        ask(&mut stuck, 1, SUBSCRIBE);
+        let mut reading = host.client();
+        ask(&mut reading, 1, SUBSCRIBE);
+        assert_eq!(frame(&mut reading)["ok"], json!(true));
+        // `stuck` has to be subscribed too before the first value: its answer's first byte says
+        // so. The rest of what it is sent is never read.
+        stuck.read_exact(&mut [0_u8; 1]).unwrap();
+
+        let large = |n: u32| json!(format!("{n}{}", "x".repeat(900_000)));
+        for n in 0..4 {
+            let value = large(n);
+            let published = Instant::now();
+            host.bus.publish(Topic::Agents, value);
+            assert!(published.elapsed() < Duration::from_millis(100));
+            let got = frame(&mut reading);
+            assert!(published.elapsed() < Duration::from_secs(2), "value {n}");
+            assert_eq!(got["data"], large(n));
+        }
+
+        host.one_closed();
+        // The other one is served as before.
+        host.bus.publish(Topic::Agents, json!("after"));
+        assert_eq!(frame(&mut reading)["data"], json!("after"));
+    }
+
+    #[test]
+    fn neg_an_event_read_one_byte_at_a_time_does_not_stretch_the_write_limit() {
+        let host = EventHost::start(false);
+        let mut client = host.client();
+        ask(&mut client, 1, SUBSCRIBE);
+        assert_eq!(frame(&mut client)["ok"], json!(true));
+        host.bus.publish(Topic::Agents, json!("x".repeat(900_000)));
+        // Fast enough that no single wait for room lasts as long as the limit, and too slow to
+        // take the whole frame within the test.
+        let (stop, stopped) = mpsc::channel::<()>();
+        let reader = thread::spawn(move || {
+            let mut byte = [0_u8; 1];
+            while stopped.recv_timeout(Duration::from_millis(1)) == Err(RecvTimeoutError::Timeout) {
+                if !(0..128).all(|_| matches!(client.read(&mut byte), Ok(1))) {
+                    break;
+                }
+            }
+        });
+
+        host.one_closed();
+
+        drop(stop);
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn neg_a_client_that_leaves_ends_its_writer_thread() {
+        let host = EventHost::start(true);
+        let mut client = host.client();
+        ask(&mut client, 1, SUBSCRIBE);
+        assert_eq!(frame(&mut client)["ok"], json!(true));
+        assert_eq!(frame(&mut client)["seq"], json!(1));
+
+        drop(client);
+
+        // Counted closed only once the writer has been joined.
+        host.one_closed();
+        assert!(!host.bus.wanted(Topic::Agents));
     }
 }

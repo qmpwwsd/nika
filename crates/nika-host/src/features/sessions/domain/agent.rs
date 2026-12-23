@@ -25,11 +25,8 @@ pub(crate) struct AgentRecord {
     pub(crate) model: ModelId,
     /// The part the agent plays.
     pub(crate) role: AgentRole,
-    /// The Claude session the agent runs in.
-    #[expect(
-        dead_code,
-        reason = "kept for the session-id checks of the hooks (spec 3.7, 4.3 S6), which E5 adds; no code reads it yet"
-    )]
+    /// The Claude session the agent runs in. The session list reads it, and E5 will check the
+    /// hooks' session ids against it (spec 3.7, 4.3 S6).
     pub(crate) session: SessionId,
     /// The agent's root process and when it started; `None` before the process exists.
     pub(crate) process: Option<(u32, ProcStart)>,
@@ -62,6 +59,15 @@ impl AgentRecord {
             since: self.state.since_ms,
         }
     }
+}
+
+/// An agent the host owns and the Claude session it runs in, as the session list takes it.
+#[derive(Debug, Clone)]
+pub(crate) struct OwnedSession {
+    /// The agent as `status` lists it.
+    pub(crate) row: AgentRow,
+    /// The session the agent was started in.
+    pub(crate) session: SessionId,
 }
 
 #[cfg(test)]

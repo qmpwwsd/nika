@@ -76,5 +76,15 @@ pub(crate) const MODEL_CATALOG: [ModelEntry; 22] = [
     small("claude-haiku-4-5", "Haiku 4.5"),
 ];
 
+/// The entry of `id`, or of `id` without a trailing `-<8 digits>`: a transcript records the
+/// dated id.
+pub(crate) fn listed(id: &str) -> Option<&'static ModelEntry> {
+    let undated = id
+        .rsplit_once('-')
+        .filter(|(_, date)| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(id, |(name, _)| name);
+    MODEL_CATALOG.iter().find(|entry| entry.id == undated)
+}
+
 #[cfg(test)]
 mod tests;

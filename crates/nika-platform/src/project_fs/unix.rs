@@ -1,11 +1,14 @@
-//! The Unix side of the project writes: modes and owners from `lstat`, new folders and the temp
-//! file's mode set through open handles, and the rename flushed through the folder.
+//! The Unix side of the project reads, listings and writes: modes and owners from `lstat`, the
+//! open and the kind of an entry, new folders and the temp file's mode set through open handles,
+//! and the rename flushed through the folder.
 
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::convert::Infallible;
+use std::fs::{self, DirBuilder, DirEntry, File, OpenOptions, Permissions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
+use super::NodeKind;
 use crate::fsrules::folder_mode_verdict;
 use crate::private_fs::{self, FileId, FsError};
 use crate::user::Owner;
@@ -65,6 +68,28 @@ pub(super) fn create_folder(path: &Path) -> Result<(), FsError> {
     Ok(())
 }
 
+/// Opens the file at `path` to read it, as [`private_fs::open_for_read`] does.
+pub(super) fn open_file(path: &Path, owner: &Owner) -> Result<(File, u64), FsError> {
+    private_fs::open_for_read(path, owner)
+}
+
+/// std gives no path of an open file, so the identity of the path is the whole check here.
+pub(super) fn is_at(_file: &File, _path: &Path) -> bool {
+    true
+}
+
+/// What the entry itself is; a link is not followed.
+pub(super) fn node_kind(entry: &DirEntry) -> io::Result<NodeKind> {
+    let kind = entry.file_type()?;
+    Ok(if kind.is_file() {
+        NodeKind::File
+    } else if kind.is_dir() {
+        NodeKind::Folder
+    } else {
+        NodeKind::Other
+    })
+}
+
 /// The mode of the file at `path`, `None` when there is none.
 pub(super) fn existing_mode(path: &Path) -> Result<Option<u32>, FsError> {
     match fs::symlink_metadata(path) {
@@ -74,8 +99,20 @@ pub(super) fn existing_mode(path: &Path) -> Result<Option<u32>, FsError> {
     }
 }
 
+/// What a replaced file keeps besides its mode: nothing on Unix, so none is ever made.
+pub(crate) struct Access(Infallible);
+
+/// The mode is all of a file's permissions here.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the Windows side, which reads the DACL"
+)]
+pub(super) fn existing_access(_target: &Path) -> Result<Option<Access>, FsError> {
+    Ok(None)
+}
+
 /// Gives the open `file` the mode `mode`.
-pub(super) fn set_mode(file: &File, mode: u32) -> io::Result<()> {
+pub(super) fn set_access(file: &File, _access: Option<&Access>, mode: u32) -> io::Result<()> {
     file.set_permissions(Permissions::from_mode(mode))
 }
 

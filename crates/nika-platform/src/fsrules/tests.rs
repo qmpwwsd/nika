@@ -2,7 +2,7 @@
 
 use super::{
     NameRules, check_built_path, check_data_name, check_rel_path, folder_mode_verdict,
-    is_network_path, key_text, new_file_mode, owner_verdict,
+    is_drive_path, is_network_path, key_text, new_file_mode, owner_verdict,
 };
 use crate::paths::project_key_of_text;
 use crate::private_fs::FsError;
@@ -96,6 +96,46 @@ fn neg_a_greater_than_sign_is_no_part_of_a_windows_name() {
 fn neg_a_drive_path_is_no_network_path() {
     for path in [r"C:\work", r"\\?\C:\work"] {
         assert!(!is_network_path(path, Windows), "{path}");
+    }
+}
+
+#[test]
+fn pos_only_a_drive_path_is_one_on_windows_and_every_text_is_on_unix() {
+    let cases = [
+        (r"C:\w", true),
+        ("c:/w", true),
+        (r"\\?\C:\w", true),
+        (r"\\srv\x", false),
+        ("//srv/x", false),
+        (r"\\?\UNC\srv\x", false),
+        (r"\??\UNC\srv\x", false),
+        ("/??/UNC/srv/x", false),
+        (r"\??\C:\w", false),
+        (r"\\.\C:\w", false),
+        (r"\\?\GLOBALROOT\x", false),
+        ("//?/C:/w", false),
+        ("//?/C:/../UNC/srv/x", false),
+        (r"\\?/C:\..\UNC\srv\x", false),
+        (r"/\?\C:\w", false),
+        (r"\w", false),
+        ("C:w", false),
+        ("", false),
+    ];
+    for (path, drive) in cases {
+        assert_eq!(is_drive_path(path, Windows), drive, "{path}");
+        assert!(is_drive_path(path, Unix), "{path}");
+    }
+}
+
+#[test]
+fn neg_built_path_refuses_a_question_mark() {
+    for path in [r"\??\UNC\srv\x", "/??/UNC/srv/x", r"\??\C:\w", r"C:\w\a?b"] {
+        assert_eq!(
+            check_built_path(path, Windows),
+            Err(FsError::BadName),
+            "{path}"
+        );
+        assert_eq!(check_built_path(path, Unix), Ok(()), "{path}");
     }
 }
 

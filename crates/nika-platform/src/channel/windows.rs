@@ -19,14 +19,15 @@ use std::iter;
 use std::mem::size_of;
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ::windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_DATA,
-    ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_SEM_TIMEOUT,
-    GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
+    ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED,
+    ERROR_SEM_TIMEOUT, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    WIN32_ERROR,
 };
 use ::windows::Win32::Security::{
     ACL, InitializeSecurityDescriptor, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
@@ -155,7 +156,7 @@ impl Listener {
         }
         // A client whose process cannot be read is dropped here, the connection with it; the
         // listener is untouched.
-        let conn = Conn::new(instance);
+        let conn = Conn::new(instance, true);
         let pin = PinnedPeer::of_pipe(conn.handle.as_handle(), at)
             .map_err(|e| ChannelError::Peer(e.kind()))?;
         let pid = pin.pid();
@@ -201,12 +202,16 @@ impl Listener {
     }
 }
 
-/// One end of a connection: an overlapped pipe handle and the read and write timeouts it shares
-/// with its clones.
+/// One end of a connection: an overlapped pipe handle, and the read and write timeouts and the
+/// shutdown it shares with its clones.
 #[derive(Debug)]
 pub(super) struct Conn {
     /// The pipe end; the Windows tests read its flags and its DACL back from the OS.
     pub(super) handle: OwnedHandle,
+    /// Whether this is the end a listener accepted, which a shutdown disconnects.
+    server: bool,
+    /// Set by a shutdown, and then every operation answers `NotConnected`.
+    closed: Arc<AtomicBool>,
     /// The milliseconds a read waits, `INFINITE` for no limit.
     read_timeout: Arc<AtomicU32>,
     /// The milliseconds a write waits, `INFINITE` for no limit.
@@ -226,9 +231,11 @@ fn limit_millis(timeout: Option<Duration>) -> io::Result<u32> {
 }
 
 impl Conn {
-    fn new(handle: OwnedHandle) -> Self {
+    fn new(handle: OwnedHandle, server: bool) -> Self {
         Self {
             handle,
+            server,
+            closed: Arc::default(),
             read_timeout: Arc::new(AtomicU32::new(INFINITE)),
             write_timeout: Arc::new(AtomicU32::new(INFINITE)),
         }
@@ -241,7 +248,7 @@ impl Conn {
         let started = Instant::now();
         loop {
             match open_client(&wide) {
-                Ok(handle) => return Ok(Self::new(handle)),
+                Ok(handle) => return Ok(Self::new(handle, false)),
                 Err(e) if is_code(&e, ERROR_FILE_NOT_FOUND) => {
                     return Err(ChannelError::NotRunning);
                 }
@@ -281,6 +288,8 @@ impl Conn {
     pub(super) fn try_clone(&self) -> io::Result<Self> {
         Ok(Self {
             handle: self.handle.try_clone()?,
+            server: self.server,
+            closed: Arc::clone(&self.closed),
             read_timeout: Arc::clone(&self.read_timeout),
             write_timeout: Arc::clone(&self.write_timeout),
         })
@@ -300,13 +309,36 @@ impl Conn {
         Ok(())
     }
 
-    /// Reads at most `buf.len()` bytes. The end of the stream (the other end closed) is `Ok(0)`;
-    /// a wait of the read timeout is `TimedOut`.
+    /// Marks the connection shut down first, then ends what is pending: the server's end is
+    /// disconnected, the client's has the pending calls of every clone cancelled. An operation
+    /// that starts in between sees the mark once it is pending and cancels itself.
+    #[allow(clippy::unnecessary_wraps, reason = "same signature as the Unix side")]
+    pub(super) fn shutdown(&self) -> io::Result<()> {
+        self.closed.store(true, Ordering::SeqCst);
+        if self.server {
+            disconnect(&self.handle);
+        } else {
+            cancel_all(&self.handle);
+        }
+        Ok(())
+    }
+
+    /// `NotConnected` once this end was shut down.
+    fn check_open(&self) -> io::Result<()> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        Ok(())
+    }
+
+    /// Reads at most `buf.len()` bytes. The end of the stream (the other end closed or shut the
+    /// connection down) is `Ok(0)`; a wait of the read timeout is `TimedOut`.
     #[allow(
         unsafe_code,
         reason = "ReadFile fills the caller's buffer through an overlapped operation"
     )]
     pub(super) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.check_open()?;
         if buf.is_empty() {
             return Ok(0);
         }
@@ -314,7 +346,7 @@ impl Conn {
         let buf = &mut buf[..len];
         let pipe = raw(&self.handle);
         let timeout = self.read_timeout.load(Ordering::Relaxed);
-        let done = run_overlapped(pipe, timeout, |overlapped| {
+        let done = run_overlapped(pipe, timeout, &self.closed, |overlapped| {
             // SAFETY: `pipe` is borrowed from `self.handle`, open for the whole call. `buf` and
             // the `OVERLAPPED` that `run_overlapped` passes in stay alive until the operation has
             // ended: `run_overlapped` returns only after it has seen it complete, or has
@@ -323,9 +355,15 @@ impl Conn {
         });
         match done {
             Ok(bytes) => count(bytes),
-            // The other end closed: the end of the stream.
-            Err(e) if is_code(&e, ERROR_BROKEN_PIPE) => Ok(0),
-            Err(e) => Err(e),
+            // This end was shut down while the read ran, however the OS then ended it.
+            Err(e) => self.check_open().and_then(|()| {
+                // The other end closed, or disconnected the pipe: the end of the stream.
+                if is_code(&e, ERROR_BROKEN_PIPE) || is_code(&e, ERROR_PIPE_NOT_CONNECTED) {
+                    Ok(0)
+                } else {
+                    Err(e)
+                }
+            }),
         }
     }
 
@@ -336,18 +374,22 @@ impl Conn {
         reason = "WriteFile reads the caller's buffer through an overlapped operation"
     )]
     pub(super) fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.check_open()?;
         if buf.is_empty() {
             return Ok(0);
         }
         let buf = &buf[..buf.len().min(MAX_IO)];
         let pipe = raw(&self.handle);
         let timeout = self.write_timeout.load(Ordering::Relaxed);
-        let bytes = run_overlapped(pipe, timeout, |overlapped| {
+        let done = run_overlapped(pipe, timeout, &self.closed, |overlapped| {
             // SAFETY: as for `ReadFile` in `read`: `buf`, the `OVERLAPPED` and the handle outlive
             // the operation, which `run_overlapped` waits out on every path.
             unsafe { WriteFile(pipe, Some(buf), None, Some(overlapped)) }
-        })?;
-        count(bytes)
+        });
+        match done {
+            Ok(bytes) => count(bytes),
+            Err(e) => self.check_open().and(Err(e)),
+        }
     }
 
     /// A pipe write is handed to the OS when `write` returns, and the other end can read it even
@@ -420,7 +462,9 @@ fn new_event() -> io::Result<OwnedHandle> {
 /// Runs one overlapped operation on `pipe` to its end and gives the bytes it moved.
 ///
 /// `start` issues the operation with the `OVERLAPPED` it is given. When that returns pending, this
-/// waits `timeout_ms` for the event. When the wait times out or fails, it cancels exactly that
+/// waits `timeout_ms` for the event, unless `closed` is set: a shutdown that came before the
+/// operation was pending cancelled nothing. When `closed` is set, or the wait times out or
+/// fails, it cancels exactly that
 /// operation (`CancelIoEx` with its own `OVERLAPPED`: the pipe's clones share one file object, and
 /// a cancel of everything would cancel their operations too) and waits for it to end.
 /// `GetOverlappedResult` with `wait` set is the last call on every path where the operation was
@@ -437,6 +481,7 @@ fn new_event() -> io::Result<OwnedHandle> {
 fn run_overlapped(
     pipe: HANDLE,
     timeout_ms: u32,
+    closed: &AtomicBool,
     start: impl FnOnce(*mut OVERLAPPED) -> ::windows::core::Result<()>,
 ) -> io::Result<u32> {
     let event = new_event()?;
@@ -455,9 +500,10 @@ fn run_overlapped(
                 return Err(e);
             }
             // SAFETY: `event` is a live event handle owned by this frame.
-            let waited = unsafe { WaitForSingleObject(raw(&event), timeout_ms) };
-            if waited != WAIT_OBJECT_0 {
-                cancelled_by_timeout = waited == WAIT_TIMEOUT;
+            let waited = (!closed.load(Ordering::SeqCst))
+                .then(|| unsafe { WaitForSingleObject(raw(&event), timeout_ms) });
+            if waited != Some(WAIT_OBJECT_0) {
+                cancelled_by_timeout = waited == Some(WAIT_TIMEOUT);
                 // SAFETY: `pipe` is open for the call, and `overlapped` is this frame's own and
                 // alive. The result is not needed: when the operation had completed already the
                 // cancel finds nothing, and `GetOverlappedResult` below says how it ended.
@@ -492,7 +538,9 @@ fn run_overlapped(
 )]
 fn connect(instance: &OwnedHandle) -> io::Result<()> {
     let pipe = raw(instance);
-    let done = run_overlapped(pipe, INFINITE, |overlapped| {
+    // Nothing shuts a waiting instance down.
+    let never = AtomicBool::new(false);
+    let done = run_overlapped(pipe, INFINITE, &never, |overlapped| {
         // SAFETY: `pipe` is borrowed from `instance`, open for the whole call; the `OVERLAPPED`
         // outlives the operation, which `run_overlapped` waits out on every path.
         unsafe { ConnectNamedPipe(pipe, Some(overlapped)) }
@@ -504,8 +552,20 @@ fn connect(instance: &OwnedHandle) -> io::Result<()> {
     }
 }
 
-/// Ends the connection on `instance`, which can then wait for a client again. A failure changes
-/// nothing: the next `ConnectNamedPipe` reports it.
+/// Cancels every pending operation on the file object of `handle`, those of its clones among
+/// them. That there is none to cancel (`ERROR_NOT_FOUND`) is as good.
+#[allow(
+    unsafe_code,
+    reason = "CancelIoEx with no OVERLAPPED takes the pipe handle and nothing else"
+)]
+fn cancel_all(handle: &OwnedHandle) {
+    // SAFETY: the handle is borrowed from `handle`, open for the call.
+    let _ = unsafe { CancelIoEx(raw(handle), None) };
+}
+
+/// Ends the connection on `instance`, which can then wait for a client again. Its pending
+/// operations complete with an error. A failure changes nothing: the next `ConnectNamedPipe`
+/// reports it, and a connection that was shut down answers `NotConnected` all the same.
 #[allow(
     unsafe_code,
     reason = "DisconnectNamedPipe takes the pipe handle and nothing else"

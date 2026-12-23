@@ -29,8 +29,10 @@ pub(crate) const fn allowed(caller: &Caller, op: OpName) -> bool {
             Caller::VerifiedApp | Caller::User | Caller::Agent { .. } | Caller::OutsideAgent
         ),
         OpName::HookDeliver => matches!(caller, Caller::Hook { .. }),
-        // The app alone: it stops the host and holds the settings, models, modes, templates and
-        // kinds.
+        // The app alone: it stops the host, holds the settings, models, modes, templates and
+        // kinds, is shown the list of sessions, and reads and changes the commands, histories,
+        // pictures, reports, plugins, skills and the hidden list (E3.2). E6 opens `history.page`
+        // and `report.get` to orchestrators; until then no other caller gets these.
         OpName::Shutdown
         | OpName::SettingsGet
         | OpName::SettingsSet
@@ -38,7 +40,27 @@ pub(crate) const fn allowed(caller: &Caller, op: OpName) -> bool {
         | OpName::ModesList
         | OpName::TemplatesList
         | OpName::KindsList
-        | OpName::KindsSave => matches!(caller, Caller::VerifiedApp),
+        | OpName::KindsSave
+        | OpName::SnapshotGet
+        | OpName::Subscribe
+        | OpName::Unsubscribe
+        | OpName::CommandsList
+        | OpName::HistoryPage
+        | OpName::SubagentPage
+        | OpName::ImageGet
+        | OpName::ReportGet
+        | OpName::PluginsList
+        | OpName::PluginsInfo
+        | OpName::SkillsList
+        | OpName::SkillsInfo
+        | OpName::ItemSet
+        | OpName::SkillsPreview
+        | OpName::SkillsApply
+        | OpName::HiddenList
+        | OpName::SessionRemove
+        | OpName::SessionUnhide
+        | OpName::GroupRemove
+        | OpName::GroupUnhide => matches!(caller, Caller::VerifiedApp),
     }
 }
 
@@ -53,7 +75,8 @@ mod tests {
     use OpName::{
         AgentSpawn, Hello, HookDeliver, KindsList, KindsSave, ModelsList, ModesList, Ping,
         ProjectsAdd, ProjectsList, ProjectsRemove, ProjectsSettingsGet, ProjectsSettingsSet,
-        SettingsGet, SettingsSet, Shutdown, Status, TemplatesList,
+        SettingsGet, SettingsSet, Shutdown, SnapshotGet, Status, Subscribe, TemplatesList,
+        Unsubscribe,
     };
 
     const PROJECT_OPS: [OpName; 5] = [
@@ -72,6 +95,28 @@ mod tests {
         TemplatesList,
         KindsList,
         KindsSave,
+    ];
+
+    const VIEW_OPS: [OpName; 3] = [SnapshotGet, Subscribe, Unsubscribe];
+
+    const READ_OPS: [OpName; 17] = [
+        OpName::CommandsList,
+        OpName::HistoryPage,
+        OpName::SubagentPage,
+        OpName::ImageGet,
+        OpName::ReportGet,
+        OpName::PluginsList,
+        OpName::PluginsInfo,
+        OpName::SkillsList,
+        OpName::SkillsInfo,
+        OpName::ItemSet,
+        OpName::SkillsPreview,
+        OpName::SkillsApply,
+        OpName::HiddenList,
+        OpName::SessionRemove,
+        OpName::SessionUnhide,
+        OpName::GroupRemove,
+        OpName::GroupUnhide,
     ];
 
     /// One cell for each of `callers` with each of `ops`.
@@ -107,15 +152,19 @@ mod tests {
         }
     }
 
-    /// The `yes` cells of the table: the E1 ops written out, then the callers of the E2 ops.
+    /// The `yes` cells of the table: the E1 ops written out, then the callers of the E2 ops and of
+    /// the E3.2 ops.
     fn yes() -> Vec<(Caller, OpName)> {
         let mut cells = e1_yes().to_vec();
         cells.extend(rows(&[VerifiedApp, User], &PROJECT_OPS));
         cells.extend(rows(&[VerifiedApp], &SETTINGS_OPS));
+        cells.extend(rows(&[VerifiedApp], &VIEW_OPS));
+        cells.extend(rows(&[VerifiedApp], &READ_OPS));
         cells
     }
 
-    /// The `no` cells of the table: the E1 ops written out, then every other caller of the E2 ops.
+    /// The `no` cells of the table: the E1 ops written out, then every other caller of the E2 ops
+    /// and of the E3.2 ops.
     fn no() -> Vec<(Caller, OpName)> {
         let mut cells = e1_no().to_vec();
         let agents = [
@@ -128,6 +177,10 @@ mod tests {
         cells.extend(rows(&agents, &PROJECT_OPS));
         cells.extend(rows(&[User], &SETTINGS_OPS));
         cells.extend(rows(&agents, &SETTINGS_OPS));
+        cells.extend(rows(&[User], &VIEW_OPS));
+        cells.extend(rows(&agents, &VIEW_OPS));
+        cells.extend(rows(&[User], &READ_OPS));
+        cells.extend(rows(&agents, &READ_OPS));
         cells
     }
 
@@ -232,6 +285,40 @@ mod tests {
     }
 
     #[test]
+    fn neg_the_list_of_sessions_is_for_the_app_only() {
+        for op in VIEW_OPS {
+            assert!(allowed(&VerifiedApp, op));
+            for c in [
+                User,
+                orchestrator(),
+                sub_orchestrator(),
+                worker(),
+                OutsideAgent,
+                hook(),
+            ] {
+                assert!(!allowed(&c, op), "{op:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn neg_the_read_ops_are_for_the_app_only() {
+        for op in READ_OPS {
+            assert!(allowed(&VerifiedApp, op));
+            for c in [
+                User,
+                orchestrator(),
+                sub_orchestrator(),
+                worker(),
+                OutsideAgent,
+                hook(),
+            ] {
+                assert!(!allowed(&c, op), "{op:?}");
+            }
+        }
+    }
+
+    #[test]
     fn neg_app_never_gets_hook_deliver_and_cli_never_gets_shutdown() {
         assert!(!allowed(&VerifiedApp, HookDeliver));
         assert!(!allowed(&User, Shutdown));
@@ -253,10 +340,12 @@ mod tests {
             .into_iter()
             .chain(PROJECT_OPS)
             .chain(SETTINGS_OPS)
+            .chain(VIEW_OPS)
+            .chain(READ_OPS)
             .collect();
-        assert_eq!(ops.len(), 18);
+        assert_eq!(ops.len(), 38);
         let cells: Vec<(Caller, OpName)> = yes().into_iter().chain(no()).collect();
-        assert_eq!(cells.len(), 126);
+        assert_eq!(cells.len(), 266);
         for caller in &callers {
             for &op in &ops {
                 let listed = cells.iter().filter(|(c, o)| c == caller && *o == op);

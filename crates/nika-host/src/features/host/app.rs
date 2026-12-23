@@ -5,11 +5,15 @@ use std::sync::Arc;
 
 use nika_kernel::error::ErrorBody;
 use nika_kernel::ids::{AgentName, ProjectKey};
-use nika_kernel::proto::{HelloReply, HostInfo, Proto, StatusData};
-use serde_json::Value;
+use nika_kernel::proto::{HelloReply, HostInfo, Proto, StatusData, Topic};
+use nika_kernel::view::Snapshot;
+use serde_json::{Value, to_value};
 
+use crate::features::hidden::HiddenService;
 use crate::features::host::domain::{self, Hardening, HardeningError, ShutdownArgs};
+use crate::features::index::Index;
 use crate::features::sessions::{Caller, Sessions};
+use crate::shared::events::EventBus;
 
 /// Hardens the host and only then runs `listen`, which is what binds its listener (S3): a host
 /// that cannot be hardened never listens.
@@ -23,6 +27,41 @@ pub(crate) fn harden_then<T, E: From<HardeningError>>(
 ) -> Result<T, E> {
     hardening.apply()?;
     listen()
+}
+
+/// What the app is shown of the host: the list of sessions, asked for or pushed.
+pub(crate) struct ViewService {
+    index: Arc<Index>,
+    hidden: Arc<HiddenService>,
+    bus: Arc<EventBus>,
+}
+
+impl ViewService {
+    /// The views of `index` without what `hidden` removed, pushed through `bus`.
+    pub(crate) const fn new(
+        index: Arc<Index>,
+        hidden: Arc<HiddenService>,
+        bus: Arc<EventBus>,
+    ) -> Self {
+        Self { index, hidden, bus }
+    }
+
+    /// The list of sessions as it is now.
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        self.index.snapshot(&self.hidden.removed())
+    }
+
+    /// Publishes the list of sessions when a connection asked for it, and reads nothing when none
+    /// did. The bus sends a list only to a connection that does not have it yet.
+    pub(crate) fn tick(&self) {
+        if !self.bus.wanted(Topic::Agents) {
+            return;
+        }
+        // A snapshot is plain data with text keys, so it always encodes.
+        if let Ok(list) = to_value(self.snapshot()) {
+            self.bus.publish(Topic::Agents, list);
+        }
+    }
 }
 
 /// The host's view of itself and of the agents it runs.
@@ -67,17 +106,148 @@ impl HostService {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::cell::RefCell;
     use std::io;
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     use nika_kernel::error::ErrorCode;
     use nika_kernel::ids::{AgentId, AgentToken, HookToken, ModelId, SessionId};
-    use nika_kernel::proto::{CallerKind, PROTO};
+    use nika_kernel::proto::{CallerKind, Event, PROTO};
     use serde_json::json;
 
     use super::*;
-    use crate::features::sessions::{AgentRecord, AgentRole, AgentState};
+    use crate::features::hidden::{FakeHiddenFile, Target};
+    use crate::features::index::{FakeGit, FakeSource, IndexPorts, NoGeneral};
+    use crate::features::projects::{OsFolders, Projects, ProjectsSection};
+    use crate::features::sessions::{AgentEvent, AgentRecord, AgentRole, AgentState};
+    use crate::features::settings::{SettingsSection, SettingsService};
+    use crate::shared::clock::FakeClock;
+    use crate::shared::config_fixture::ConfigDir;
+    use crate::shared::events::Mailbox;
+
+    /// A view service over a fake of Claude's files and a config folder of its own.
+    pub(crate) struct Views {
+        _config: ConfigDir,
+        pub(crate) source: Arc<FakeSource>,
+        pub(crate) sessions: Arc<Sessions>,
+        pub(crate) hidden: Arc<HiddenService>,
+        pub(crate) bus: Arc<EventBus>,
+        pub(crate) service: Arc<ViewService>,
+    }
+
+    pub(crate) fn views() -> Views {
+        let config = ConfigDir::new();
+        let clock = Arc::new(FakeClock::new());
+        let store = Arc::new(config.store(
+            vec![Arc::new(SettingsSection), Arc::new(ProjectsSection)],
+            clock.clone(),
+        ));
+        let source = Arc::new(FakeSource::default());
+        let sessions = Arc::new(Sessions::new());
+        let projects = Arc::new(Projects::new(
+            store.clone(),
+            Arc::new(OsFolders),
+            clock.clone(),
+            None,
+        ));
+        let index = Arc::new(Index::new(IndexPorts {
+            source: source.clone(),
+            sessions: sessions.clone(),
+            projects: projects.clone(),
+            settings: Arc::new(SettingsService::new(store)),
+            general: Arc::new(NoGeneral),
+            git: Arc::new(FakeGit::default()),
+            clock: clock.clone(),
+            home: None,
+            temp_root: None,
+        }));
+        let hidden = Arc::new(HiddenService::new(
+            Arc::new(FakeHiddenFile::default()),
+            index.clone(),
+            projects,
+            clock,
+        ));
+        let bus = EventBus::new();
+        let service = Arc::new(ViewService::new(index, hidden.clone(), Arc::clone(&bus)));
+        Views {
+            _config: config,
+            source,
+            sessions,
+            hidden,
+            bus,
+            service,
+        }
+    }
+
+    /// The events waiting in `mailbox`, with a limit so that a missing one fails the test.
+    fn events(mailbox: &Arc<Mailbox>) -> Vec<Event> {
+        let (send, receive) = mpsc::channel();
+        let taking = Arc::clone(mailbox);
+        std::thread::spawn(move || send.send(taking.next()));
+        receive
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn pos_the_view_leaves_out_what_was_removed() {
+        let views = views();
+        let session = SessionId::parse("11111111-1111-4111-8111-111111111111").unwrap();
+        let agent = AgentId::from_bytes([1; 8]);
+        views
+            .sessions
+            .insert(AgentRecord {
+                id: agent.clone(),
+                project: ProjectKey::parse("1111111111111111").unwrap(),
+                name: AgentName::parse("agent-1").unwrap(),
+                model: ModelId::parse("claude-haiku-5-5").unwrap(),
+                role: AgentRole::Agent,
+                session: session.clone(),
+                process: None,
+                agent_token: AgentToken::from_bytes([1; 32]),
+                hook_token: HookToken::from_bytes([1; 32]),
+                state: AgentState::started(1_000),
+            })
+            .unwrap();
+        views
+            .sessions
+            .apply(&agent, AgentEvent::Exited { code: Some(0) }, None, 2_000)
+            .unwrap();
+        assert_eq!(views.service.snapshot().hidden, 0);
+
+        views.hidden.remove(Target::Session(session)).unwrap();
+
+        assert_eq!(views.service.snapshot().hidden, 1);
+    }
+
+    #[test]
+    fn neg_a_tick_without_a_subscriber_reads_nothing() {
+        let views = views();
+        let unsubscribed = views.bus.mailbox();
+
+        views.service.tick();
+
+        assert_eq!(views.source.reads.load(Ordering::SeqCst), 0);
+        drop(unsubscribed);
+    }
+
+    #[test]
+    fn pos_a_tick_publishes_the_snapshot() {
+        let views = views();
+        let mailbox = views.bus.mailbox();
+        mailbox.subscribe(&[Topic::Agents]);
+
+        views.service.tick();
+
+        let events = events(&mailbox);
+        assert_eq!((events[0].ev.as_str(), events[0].seq), ("agents", 1));
+        let snapshot = serde_json::to_value(views.service.snapshot()).unwrap();
+        assert_eq!(events[0].data, snapshot);
+    }
 
     /// Records that it was applied and answers `result`.
     struct Recording<'a> {

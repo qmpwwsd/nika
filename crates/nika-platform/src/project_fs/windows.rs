@@ -1,21 +1,39 @@
-//! The Windows side of the project writes. A folder is judged on its own handle (a reparse point
-//! is refused, the owner is read from it); a file takes the ACL of its folder; what was written
-//! is judged by the path of its handle.
+//! The Windows side of the project reads, listings and writes. A folder is judged on its own
+//! handle (a reparse point is refused, the owner is read from it); a new file takes the ACL of
+//! its folder and a replaced one keeps its DACL; what was written is judged by the path of its
+//! handle.
 //!
 //! This module compiles on every CI run but its tests run only on Windows.
+//!
+//! Over 400 lines: the folder checks, the access lists and the judging of a written file share
+//! the handle helpers and the imports.
 
-use std::fs::{self, File};
+use std::ffi::c_void;
+use std::fs::{self, DirEntry, File};
 use std::io;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
+use std::ptr;
+use std::slice;
 
-use ::windows::Win32::Foundation::HANDLE;
-use ::windows::Win32::Storage::FileSystem::{
-    DELETE, FILE_DISPOSITION_INFO, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FileDispositionInfo,
-    GetFinalPathNameByHandleW, READ_CONTROL, SetFileInformationByHandle,
+use ::windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE};
+use ::windows::Win32::Security::{
+    ACL, DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetSecurityDescriptorControl,
+    GetSecurityDescriptorDacl, InitializeSecurityDescriptor, PSECURITY_DESCRIPTOR,
+    SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR,
+    SECURITY_DESCRIPTOR_CONTROL, SetKernelObjectSecurity, SetSecurityDescriptorControl,
+    SetSecurityDescriptorDacl,
 };
+use ::windows::Win32::Storage::FileSystem::{
+    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_NAME_NORMALIZED,
+    FILE_READ_ATTRIBUTES, FileDispositionInfo, GetFinalPathNameByHandleW, READ_CONTROL,
+    SetFileInformationByHandle,
+};
+use ::windows::core::BOOL;
 
-use super::is_below;
+use super::{NodeKind, is_below};
+use crate::fsrules::{NameRules, key_text};
 use crate::private_fs::{self, FileId, FsError};
 use crate::user::Owner;
 
@@ -24,6 +42,12 @@ const FINAL_PATH_TRIES: u32 = 4;
 
 /// The most UTF-16 units a Windows path can have.
 const MAX_FINAL_PATH_UNITS: usize = 32_768;
+
+/// The revision a security descriptor is initialised with (`SECURITY_DESCRIPTOR_REVISION`).
+const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+
+/// How often the stored descriptor is read while its size grows.
+const DESCRIPTOR_TRIES: u32 = 3;
 
 /// Windows has no primary group in the sense of the folder rules.
 pub(crate) fn primary_gid() -> Option<u32> {
@@ -58,6 +82,42 @@ pub(super) fn create_folder(path: &Path) -> Result<(), FsError> {
     }
 }
 
+/// Opens the file at `path` to read it, as [`private_fs::open_for_read`] does; the handle must
+/// also be on a disk, not a pipe or a device.
+pub(super) fn open_file(path: &Path, owner: &Owner) -> Result<(File, u64), FsError> {
+    let (file, len) = private_fs::open_for_read(path, owner)?;
+    if !private_fs::is_disk(&file) {
+        return Err(FsError::NotRegular);
+    }
+    Ok((file, len))
+}
+
+/// Windows gives for the open `file` the path `path`, case aside: no junction stood on the way
+/// to the file that was opened.
+pub(super) fn is_at(file: &File, path: &Path) -> bool {
+    let (Some(real), Some(asked)) = (final_path(file), path.to_str()) else {
+        return false;
+    };
+    key_text(&real, NameRules::Windows) == key_text(asked, NameRules::Windows)
+}
+
+/// What the entry itself is; a reparse point of any kind is [`NodeKind::Other`].
+pub(super) fn node_kind(entry: &DirEntry) -> io::Result<NodeKind> {
+    // Read from the listing, and a link is not followed.
+    let meta = entry.metadata()?;
+    Ok(
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            NodeKind::Other
+        } else if meta.is_file() {
+            NodeKind::File
+        } else if meta.is_dir() {
+            NodeKind::Folder
+        } else {
+            NodeKind::Other
+        },
+    )
+}
+
 /// A file has no mode here.
 #[allow(
     clippy::unnecessary_wraps,
@@ -67,12 +127,178 @@ pub(super) fn existing_mode(_path: &Path) -> Result<Option<u32>, FsError> {
     Ok(None)
 }
 
-/// A file takes the ACL of its folder.
+/// What a replaced file keeps: its DACL. The owner and the integrity label are not read.
+pub(crate) struct Access {
+    /// The ACL's bytes as 4-byte words (an ACL is aligned to 4). `None` is a file with no DACL
+    /// at all, which everyone may do anything with.
+    dacl: Option<Vec<u32>>,
+    /// The DACL's bits `SE_DACL_PROTECTED` and `SE_DACL_AUTO_INHERITED`.
+    control: SECURITY_DESCRIPTOR_CONTROL,
+}
+
+/// The DACL of the file at `target`, `None` when there is no file. A DACL that cannot be read is
+/// an error, never a missing one.
+pub(super) fn existing_access(target: &Path) -> Result<Option<Access>, FsError> {
+    let file = match private_fs::open_handle(target, (FILE_READ_ATTRIBUTES | READ_CONTROL).0) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    // A link put there since the check has a list of its own, which says nothing of a file.
+    if private_fs::is_link(&private_fs::handle_info(&file)?) {
+        return Err(FsError::Link);
+    }
+    Ok(Some(access_of(&file)?))
+}
+
+/// The DACL of the open `file`, which was opened with `READ_CONTROL`, as it is stored.
+fn access_of(file: &File) -> io::Result<Access> {
+    copy_access(&mut stored_descriptor(file)?)
+}
+
+/// The security descriptor of the open `file` with its DACL, self-relative and as it is stored,
+/// in 8-byte words so that it is aligned. `GetSecurityInfo` is not used for this: what it hands
+/// back for a list without `SE_DACL_AUTO_INHERITED` may be converted, and say "protected" of one
+/// that is not.
 #[allow(
-    clippy::unnecessary_wraps,
-    reason = "same signature as the Unix side, which sets the mode"
+    unsafe_code,
+    reason = "GetKernelObjectSecurity fills a buffer the caller owns"
 )]
-pub(super) fn set_mode(_file: &File, _mode: u32) -> io::Result<()> {
+fn stored_descriptor(file: &File) -> io::Result<Vec<u64>> {
+    let handle = HANDLE(file.as_raw_handle());
+    let mut needed = 0_u32;
+    // SAFETY: the handle is borrowed from `file`, which stays open for the call and was opened
+    // with READ_CONTROL; no buffer is given, and `needed` is live.
+    let sized = unsafe {
+        GetKernelObjectSecurity(
+            handle,
+            DACL_SECURITY_INFORMATION.0,
+            None,
+            0,
+            &raw mut needed,
+        )
+    };
+    match sized {
+        Err(e) if e.code() == ERROR_INSUFFICIENT_BUFFER.to_hresult() => {}
+        Err(e) => return Err(e.into()),
+        // No descriptor fits in no bytes.
+        Ok(()) => return Err(io::Error::from(io::ErrorKind::InvalidData)),
+    }
+    // The list can be replaced by a longer one between two calls, so the loop is bounded.
+    for _ in 0..DESCRIPTOR_TRIES {
+        let length = needed;
+        let words = usize::try_from(length)
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?
+            .div_ceil(size_of::<u64>());
+        let mut buffer = vec![0_u64; words];
+        let pointer = PSECURITY_DESCRIPTOR(buffer.as_mut_ptr().cast::<c_void>());
+        // SAFETY: the handle is as above, `buffer` holds at least `length` writable bytes, and
+        // `needed` is live.
+        let read = unsafe {
+            GetKernelObjectSecurity(
+                handle,
+                DACL_SECURITY_INFORMATION.0,
+                Some(pointer),
+                length,
+                &raw mut needed,
+            )
+        };
+        match read {
+            Ok(()) => return Ok(buffer),
+            Err(e) if e.code() == ERROR_INSUFFICIENT_BUFFER.to_hresult() => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(io::Error::other("the access list kept growing"))
+}
+
+/// Copies what [`Access`] keeps out of `stored`, which [`stored_descriptor`] filled.
+#[allow(
+    unsafe_code,
+    reason = "the descriptor and its ACL are read through raw pointers"
+)]
+fn copy_access(stored: &mut [u64]) -> io::Result<Access> {
+    let descriptor = PSECURITY_DESCRIPTOR(stored.as_mut_ptr().cast::<c_void>());
+    let mut bits = 0_u16;
+    let mut revision = 0_u32;
+    // SAFETY: `descriptor` is the self-relative descriptor in `stored`, which outlives every use
+    // of it here, and both out pointers are live.
+    unsafe { GetSecurityDescriptorControl(descriptor, &raw mut bits, &raw mut revision) }?;
+    let control = SECURITY_DESCRIPTOR_CONTROL(bits) & (SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED);
+    let mut present = BOOL::default();
+    let mut defaulted = BOOL::default();
+    let mut acl: *mut ACL = ptr::null_mut();
+    // SAFETY: `descriptor` is as above, and the three out pointers are live.
+    unsafe {
+        GetSecurityDescriptorDacl(
+            descriptor,
+            &raw mut present,
+            &raw mut acl,
+            &raw mut defaulted,
+        )
+    }?;
+    // A list that is not there and a null list are both open to everyone.
+    if !present.as_bool() || acl.is_null() {
+        return Ok(Access {
+            dacl: None,
+            control,
+        });
+    }
+    // SAFETY: `acl` is not null and points into the live descriptor; an ACL starts with its
+    // header.
+    let size = usize::from(unsafe { (*acl).AclSize });
+    if !size.is_multiple_of(size_of::<u32>()) {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    }
+    // SAFETY: an ACL is `AclSize` bytes long, all inside the live descriptor.
+    let bytes = unsafe { slice::from_raw_parts(acl.cast::<u8>(), size) };
+    let words = bytes.as_chunks().0.iter();
+    Ok(Access {
+        dacl: Some(words.map(|word| u32::from_ne_bytes(*word)).collect()),
+        control,
+    })
+}
+
+/// Gives the open `file`, which was opened with `WRITE_DAC`, exactly the old file's DACL: what
+/// the folder gives now is not merged in. With no old file, or an old one without a DACL, the file
+/// keeps the ACL it has from its folder.
+#[allow(
+    unsafe_code,
+    reason = "a security descriptor is built over an ACL the caller owns and set through a handle"
+)]
+pub(super) fn set_access(file: &File, access: Option<&Access>, _mode: u32) -> io::Result<()> {
+    let Some(Access {
+        dacl: Some(dacl),
+        control,
+    }) = access
+    else {
+        return Ok(());
+    };
+    let mut descriptor = SECURITY_DESCRIPTOR::default();
+    let pointer = PSECURITY_DESCRIPTOR((&raw mut descriptor).cast::<c_void>());
+    // SAFETY: `pointer` points at a live, writable `SECURITY_DESCRIPTOR`.
+    unsafe { InitializeSecurityDescriptor(pointer, SECURITY_DESCRIPTOR_REVISION) }?;
+    // SAFETY: the descriptor was initialised above; `dacl` holds a whole ACL, aligned to 4, and
+    // outlives the descriptor, which only points at it.
+    unsafe { SetSecurityDescriptorDacl(pointer, true, Some(dacl.as_ptr().cast::<ACL>()), false) }?;
+    // The flag that says the list was inherited is kept only when its request bit is set too.
+    let request = if control.contains(SE_DACL_AUTO_INHERITED) {
+        SE_DACL_AUTO_INHERIT_REQ
+    } else {
+        SECURITY_DESCRIPTOR_CONTROL(0)
+    };
+    let kept = SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ;
+    // SAFETY: the descriptor was initialised above.
+    unsafe { SetSecurityDescriptorControl(pointer, kept, *control | request) }?;
+    // SAFETY: the handle is borrowed from `file`, which stays open for the call and was opened
+    // with WRITE_DAC; the descriptor and its ACL are live.
+    unsafe {
+        SetKernelObjectSecurity(
+            HANDLE(file.as_raw_handle()),
+            DACL_SECURITY_INFORMATION,
+            pointer,
+        )
+    }?;
     Ok(())
 }
 

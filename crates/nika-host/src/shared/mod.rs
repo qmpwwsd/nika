@@ -8,7 +8,9 @@ pub(crate) mod config_doc;
 pub(crate) mod config_fixture;
 #[cfg(test)]
 pub(crate) mod demo_project;
+pub(crate) mod events;
 pub(crate) mod fields;
+pub(crate) mod fitting;
 pub(crate) mod idle;
 pub(crate) mod instance;
 pub(crate) mod limiter;

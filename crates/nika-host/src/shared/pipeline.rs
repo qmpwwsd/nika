@@ -6,6 +6,7 @@
 //! by `read_frame`.
 
 use std::cell::Cell;
+use std::sync::Arc;
 
 use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
 use nika_kernel::ids::{AgentName, ProjectKey};
@@ -15,6 +16,7 @@ use nika_platform::procinfo::PinnedPeer;
 use serde_json::{Value, json};
 
 use crate::shared::caller::{Caller, PeerFacts};
+use crate::shared::events::Mailbox;
 use crate::shared::limiter::CallerKey;
 use crate::shared::optable::OpTable;
 
@@ -65,6 +67,8 @@ pub(crate) struct RequestCtx {
     pub(crate) op: Option<OpName>,
     /// Set by a handler that answers later: its returned value is then not sent.
     pub(crate) deferred: Cell<Option<Deferred>>,
+    /// Where the connection's events wait; `None` in a server without a bus.
+    pub(crate) mailbox: Option<Arc<Mailbox>>,
 }
 
 /// Writes the one answer of a deferred request on its connection, and then ends the connection.
@@ -99,6 +103,7 @@ impl RequestCtx {
             req: None,
             op: None,
             deferred: Cell::new(None),
+            mailbox: None,
         }
     }
 

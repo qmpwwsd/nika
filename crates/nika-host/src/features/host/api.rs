@@ -5,15 +5,19 @@ use std::sync::Arc;
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::ops::OpName;
-use nika_kernel::proto::HelloArgs;
-use serde::Serialize;
-use serde_json::{Value, from_value, to_value};
+use nika_kernel::proto::{HelloArgs, Topic};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, from_value, json, to_value};
 
-use crate::features::host::app::HostService;
+use crate::features::host::app::{HostService, ViewService};
 use crate::features::host::domain::{self, ShutdownArgs};
 use crate::features::sessions::Caller;
+use crate::shared::events::Mailbox;
 use crate::shared::optable::OpTable;
-use crate::shared::pipeline::{RequestCtx, refusal};
+use crate::shared::pipeline::{RequestCtx, invalid_field, refusal};
+
+/// The most topics one `subscribe` names.
+const TOPICS_MAX: usize = 8;
 
 /// Adds the host's ops to `table`.
 pub(crate) fn register(table: OpTable, service: &Arc<HostService>) -> OpTable {
@@ -41,6 +45,74 @@ pub(crate) fn register(table: OpTable, service: &Arc<HostService>) -> OpTable {
             check_shutdown,
             Box::new(move |ctx| shutdown(&for_shutdown, ctx)),
         )
+}
+
+/// Adds the ops that show the app what the host knows.
+pub(crate) fn register_views(table: OpTable, views: &Arc<ViewService>) -> OpTable {
+    let for_snapshot = Arc::clone(views);
+    table
+        .with(
+            OpName::SnapshotGet,
+            check_no_args,
+            Box::new(move |_| encode(&for_snapshot.snapshot())),
+        )
+        .with(OpName::Subscribe, check_subscribe, Box::new(subscribe))
+        .with(OpName::Unsubscribe, check_no_args, Box::new(unsubscribe))
+}
+
+/// `subscribe` takes `{"topics": […]}`: 1 to 8 names of [`Topic`], each once.
+fn check_subscribe(args: &Value) -> Result<(), ErrorBody> {
+    topics(args).map(drop)
+}
+
+fn topics(args: &Value) -> Result<Vec<Topic>, ErrorBody> {
+    let object = args.as_object().filter(|o| o.keys().all(|k| k == "topics"));
+    let object = object.ok_or_else(|| refusal(ErrorCode::Invalid))?;
+    let bad = |why| invalid_field("topics", why);
+    let list = object.get("topics").and_then(Value::as_array);
+    let list = list.ok_or_else(|| bad("must be a list of topic names"))?;
+    if !(1..=TOPICS_MAX).contains(&list.len()) {
+        return Err(bad("must name 1 to 8 topics"));
+    }
+    let mut topics = Vec::new();
+    for name in list {
+        let topic = Topic::deserialize(name).map_err(|_| bad("has a name that is no topic"))?;
+        if topics.contains(&topic) {
+            return Err(bad("names a topic twice"));
+        }
+        topics.push(topic);
+    }
+    Ok(topics)
+}
+
+/// Makes the named topics what the connection is sent, in place of any it asked for before. The
+/// events follow the answer. An event that was already on its way, from an earlier subscription of
+/// the connection, may come before the answer to a second `subscribe` (Ruling T9-b).
+fn subscribe(ctx: &RequestCtx) -> Result<Value, ErrorBody> {
+    let topics = topics(args(ctx)?)?;
+    mailbox(ctx)?.subscribe(&topics);
+    Ok(json!({ "topics": topics }))
+}
+
+/// Ends the connection's events. One that was already on its way may follow the answer
+/// (Ruling T9-b).
+fn unsubscribe(ctx: &RequestCtx) -> Result<Value, ErrorBody> {
+    mailbox(ctx)?.unsubscribe();
+    Ok(json!({}))
+}
+
+/// The connection's mailbox. A server that pushes no events gives none, which is the host's fault.
+fn mailbox(ctx: &RequestCtx) -> Result<&Mailbox, ErrorBody> {
+    ctx.mailbox
+        .as_deref()
+        .ok_or_else(|| refusal(ErrorCode::Internal))
+}
+
+/// The arguments of the request.
+fn args(ctx: &RequestCtx) -> Result<&Value, ErrorBody> {
+    let req = ctx.req.as_ref();
+    req.map(|req| &req.args)
+        .ok_or_else(|| refusal(ErrorCode::Internal))
 }
 
 /// `hello` takes the arguments of a client's introduction.
@@ -89,19 +161,16 @@ fn status(service: &HostService, ctx: &RequestCtx) -> Result<Value, ErrorBody> {
 }
 
 fn shutdown(service: &HostService, ctx: &RequestCtx) -> Result<Value, ErrorBody> {
-    let req = ctx
-        .req
-        .as_ref()
-        .ok_or_else(|| refusal(ErrorCode::Internal))?;
-    service.shutdown(shutdown_args(&req.args)?)
+    service.shutdown(shutdown_args(args(ctx)?)?)
 }
 
 #[cfg(test)]
 mod tests {
-    use nika_kernel::proto::{CallerKind, HelloReply, PROTO, Request};
+    use nika_kernel::proto::{CallerKind, HelloReply, PROTO, Request, Topic};
     use serde_json::json;
 
     use super::*;
+    use crate::features::host::app::tests::views;
     use crate::features::sessions::Sessions;
     use crate::shared::pipeline::ConnInfo;
 
@@ -226,6 +295,82 @@ mod tests {
         for op in [OpName::Ping, OpName::Status] {
             for args in [json!({"x": 1}), json!([]), json!(""), json!(0), Value::Null] {
                 assert_eq!(check(op, &args), invalid(), "{op:?} {args}");
+            }
+        }
+    }
+
+    fn view_table() -> OpTable {
+        register_views(OpTable::new(), &views().service)
+    }
+
+    #[test]
+    fn pos_the_views_are_snapshot_get_subscribe_and_unsubscribe() {
+        assert_eq!(
+            view_table().ops(),
+            [OpName::SnapshotGet, OpName::Subscribe, OpName::Unsubscribe]
+        );
+    }
+
+    #[test]
+    fn pos_subscribe_answers_the_topics_and_moves_the_mailbox() {
+        let views = views();
+        let table = register_views(OpTable::new(), &views.service);
+        let mut ctx = ctx(OpName::Subscribe, json!({"topics": ["agents"]}), None);
+        ctx.mailbox = Some(views.bus.mailbox());
+
+        let subscribed = (table.get(OpName::Subscribe).unwrap().run)(&ctx);
+        assert_eq!(subscribed, Ok(json!({"topics": ["agents"]})));
+        assert!(views.bus.wanted(Topic::Agents));
+
+        let unsubscribed = (table.get(OpName::Unsubscribe).unwrap().run)(&ctx);
+        assert_eq!(unsubscribed, Ok(json!({})));
+        assert!(!views.bus.wanted(Topic::Agents));
+    }
+
+    #[test]
+    fn neg_subscribe_on_a_server_without_events_is_an_internal_error() {
+        let table = view_table();
+        for (op, args) in [
+            (OpName::Subscribe, json!({"topics": ["agents"]})),
+            (OpName::Unsubscribe, json!({})),
+        ] {
+            let answer = (table.get(op).unwrap().run)(&ctx(op, args, None));
+            assert_eq!(answer, Err(refusal(ErrorCode::Internal)), "{op:?}");
+        }
+    }
+
+    #[test]
+    fn neg_subscribe_arguments() {
+        let table = view_table();
+        let check = &table.get(OpName::Subscribe).unwrap().check;
+        for bad in [
+            json!({}),
+            json!({"topics": []}),
+            json!({"topics": ["screen"]}),
+            json!({"topics": ["agents", "agents"]}),
+            json!({"topics": "agents"}),
+        ] {
+            let err = check(&bad).unwrap_err();
+            assert_eq!(err.code, ErrorCode::Invalid, "{bad}");
+            assert_eq!(err.detail.unwrap()["field"], "topics", "{bad}");
+        }
+        for bad in [
+            json!({"topics": ["agents"], "x": 1}),
+            json!(["agents"]),
+            Value::Null,
+        ] {
+            assert_eq!(check(&bad), invalid(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn neg_snapshot_and_unsubscribe_take_no_arguments() {
+        let table = view_table();
+        for op in [OpName::SnapshotGet, OpName::Unsubscribe] {
+            let check = &table.get(op).unwrap().check;
+            assert_eq!(check(&json!({})), Ok(()));
+            for args in [json!({"x": 1}), json!([]), json!("agents"), Value::Null] {
+                assert_eq!(check(&args), invalid(), "{op:?} {args}");
             }
         }
     }

@@ -10,7 +10,29 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
-use super::{ProcError, clock_now, executable, filetime_since_1601, own_exe_realpath, start_time};
+use super::{
+    ProcError, ProcStart, clock_now, executable, filetime_since_1601, own_exe_realpath, start_time,
+    unix_ms,
+};
+
+#[test]
+fn pos_unix_ms_of_a_start() {
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        unix_ms(ProcStart(1_765_800_000_123_999)),
+        Some(1_765_800_000_123)
+    );
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            unix_ms(ProcStart(134_102_736_000_000_000)),
+            Some(1_765_800_000_000)
+        );
+        assert_eq!(unix_ms(ProcStart(1)), None);
+    }
+    #[cfg(target_os = "linux")]
+    assert_eq!(unix_ms(ProcStart(77)), None);
+}
 
 /// Set only by the tests that start a helper, so a plain `--ignored` run does nothing.
 const HELPER_VAR: &str = "NIKA_PROCINFO_HELPER";

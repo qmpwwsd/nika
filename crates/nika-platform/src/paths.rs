@@ -158,6 +158,12 @@ impl Paths {
         self.state.join("backups").join(key.as_str())
     }
 
+    /// `<state>/hidden.json`, the sessions and folders the user removed from the list.
+    #[must_use]
+    pub fn hidden_file(&self) -> PathBuf {
+        self.state.join("hidden.json")
+    }
+
     /// `<state>/migration`, the copies kept of a config before it was rewritten.
     #[must_use]
     pub fn migration_dir(&self) -> PathBuf {
@@ -786,6 +792,20 @@ mod tests {
             state.join("backups").join("111b1182b4b056ca")
         );
         assert_eq!(p.migration_dir(), state.join("migration"));
+        assert_eq!(p.hidden_file(), state.join("hidden.json"));
+    }
+
+    #[test]
+    fn neg_the_removed_list_is_in_the_state_folder_and_not_the_config_folder() {
+        let (h, c, s) = (abs("h"), abs("c"), abs("s"));
+        let p = Paths::resolve(&env(&[
+            (HOME_VAR, &h),
+            ("NIKA_CONFIG_DIR", &c),
+            ("XDG_STATE_HOME", &s),
+        ]))
+        .unwrap();
+        assert_eq!(p.hidden_file(), s.join("nika").join("hidden.json"));
+        assert!(!p.hidden_file().starts_with(&p.config));
     }
 
     #[test]
