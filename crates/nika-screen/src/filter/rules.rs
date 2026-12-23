@@ -4,6 +4,9 @@
 const PARAM_LIMIT: usize = 32;
 /// The final bytes kept without a prefix or an intermediate; `J` and `m` have rules of their own.
 const PLAIN: &[u8] = b"@ABCDEFGHIKLMPSTXZ`abdefrsu";
+/// The highest count of `CSI b` (repeat): one row of the widest terminal. A screen draws the
+/// character once per count, so a few bytes with large counts would keep it busy for seconds.
+const REPEAT_LIMIT: u16 = 400;
 
 /// What of a CSI is kept.
 pub(super) enum Kept<'a> {
@@ -14,7 +17,8 @@ pub(super) enum Kept<'a> {
 }
 
 /// Whether a character of more than one byte passes: no C1 control, no replacement character and
-/// no invisible format character but U+200D, which an emoji needs.
+/// none of the invisible characters named here; U+200D stays, because an emoji needs it. The tag
+/// characters are among them, so a flag built from them shows as the plain black flag.
 pub(super) fn shown(c: char) -> bool {
     !matches!(
         c,
@@ -26,7 +30,10 @@ pub(super) fn shown(c: char) -> bool {
             | '\u{200e}'
             | '\u{200f}'
             | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'
             | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}'
     )
 }
 
@@ -87,6 +94,10 @@ pub(super) fn csi(body: &[u8], last: u8) -> Option<Kept<'_>> {
         (_, b'J') if !params.contains(&b';') && number(params) <= 2 => keep(),
         (true, b'K') => keep(),
         (true, b'h' | b'l') => modes(params),
+        // `number` reads the first parameter, the only one that a repeat has.
+        (false, b'b') if number(params) > REPEAT_LIMIT => {
+            Some(Kept::Body(REPEAT_LIMIT.to_string().into_bytes()))
+        }
         (false, _) if PLAIN.contains(&last) => keep(),
         _ => None,
     }

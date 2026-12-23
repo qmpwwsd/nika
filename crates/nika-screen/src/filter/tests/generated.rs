@@ -33,6 +33,7 @@ fn mix() -> Vec<u8> {
             "\x1b_x\x18", "\x1b^y\x1a", "\x1b[1;58;2;3;4;7;31m", "\x1b[58;5;1;m",
             "\x1b[38;5;58m", "\x1b[4:3;38:5:9m", "\x1b[25?h", "\x1b#8", "\u{9b}31m",
             "\u{202e}\u{200b}", "\u{65e5}\u{672c}\u{8a9e}", "\u{1f469}\u{200d}\u{1f4bb}",
+            "\x1b[65535b", "\x1b[401;7b", "\u{2060}\u{feff}", "\u{1f3f4}\u{e0067}\u{e007f}",
         ]
         .map(str::to_owned),
     );
@@ -64,6 +65,27 @@ fn streams() -> Vec<Vec<u8>> {
                 bytes.extend_from_slice(PIECES[next(PIECES.len())]);
             }
             bytes
+        })
+        .collect()
+}
+
+/// The items of the generated SGR lists: the colour selectors and values that the removal of the
+/// underline colour depends on.
+const SGR_ITEMS: [&str; 8] = ["38", "48", "58", "5", "2", "9", "58:5:1", "5:3"];
+
+/// SGR lists of 8 to 25 items, from a fixed seed.
+fn sgr_lists() -> Vec<Vec<u8>> {
+    let mut seed = 0x0b5e_55ed_u32;
+    let mut next = move |n: usize| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        usize::try_from(seed >> 16).unwrap() % n
+    };
+    (0..50_000)
+        .map(|_| {
+            let items: Vec<&str> = (0..8 + next(18))
+                .map(|_| SGR_ITEMS[next(SGR_ITEMS.len())])
+                .collect();
+            format!("\x1b[{}m", items.join(";")).into_bytes()
         })
         .collect()
 }
@@ -111,7 +133,13 @@ fn pos_any_cut_gives_the_same_output() {
 
 #[test]
 fn pos_the_app_filter_over_the_attach_output_equals_the_app_filter() {
-    for input in streams().into_iter().chain([mix()]) {
+    // A list where a colour selector is followed by underline colours with and without `:`.
+    let list = b"\x1b[38;58:2::1:2:3;2;;38;5;58:2::1:2:3;5m".to_vec();
+    for input in sgr_lists()
+        .into_iter()
+        .chain(streams())
+        .chain([mix(), list])
+    {
         let attach = run_bytes(Profile::Attach, &input);
         assert_eq!(
             run_bytes(Profile::App, attach.as_bytes()),
@@ -146,7 +174,8 @@ fn check(profile: Profile, out: &str) -> usize {
             let shown = matches!(c, '\x08' | '\t' | '\n' | '\r' | ' '..='~')
                 || (c > '\u{9f}'
                     && !matches!(c, '\u{fffd}' | '\u{61c}' | '\u{200b}' | '\u{200c}' | '\u{200e}'
-                        | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'));
+                        | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}' | '\u{2066}'..='\u{2069}'
+                        | '\u{feff}' | '\u{e0000}'..='\u{e007f}'));
             assert!(shown, "{c:?} in {out:?}");
             continue;
         }
@@ -189,6 +218,12 @@ fn check_csi(profile: Profile, body: &str, last: char, out: &str) {
         match last {
             'm' => digits(body, ";:"),
             'J' => erase(body),
+            // A repeat: the first parameter is at most one row.
+            'b' => {
+                let count = body.split(';').next().unwrap_or("");
+                digits(body, ";")
+                    && (count.is_empty() || count.parse::<u16>().is_ok_and(|n| n <= 400))
+            }
             _ => "@ABCDEFGHIKLMPSTXZ`abdefrsu".contains(last) && digits(body, ";"),
         }
     };

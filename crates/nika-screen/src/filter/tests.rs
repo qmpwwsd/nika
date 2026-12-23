@@ -196,12 +196,91 @@ fn pos_a_colour_value_of_58_stays() {
 }
 
 #[test]
+fn neg_a_mode_number_over_u16_does_not_wrap_into_a_kept_mode() {
+    // 65561 is 25 once it wraps at 65536.
+    assert_eq!(run(Profile::Attach, "a\x1b[?65561hb"), "ab");
+}
+
+#[test]
+fn neg_a_colour_selector_with_a_colon_takes_no_arguments() {
+    assert_eq!(run(Profile::Attach, "a\x1b[38;5:3;58;5;1mb"), "ab");
+}
+
+#[test]
 fn pos_a_mode_list_keeps_the_allowed_ones() {
     let [mixed, mouse, unknown, empty] = MODE_LISTS;
     assert_eq!(run(Profile::App, mixed), "\x1b[?25;2004h");
     assert_eq!(run(Profile::App, mouse), "");
     assert_eq!(run(Profile::Attach, unknown), "\x1b[?25l");
     assert_eq!(run(Profile::Attach, empty), "");
+}
+
+#[test]
+fn neg_a_repeat_count_over_400_becomes_400() {
+    for profile in PROFILES {
+        for count in ["65535", "401", "99999999", "000401", "401;7"] {
+            let out = run(profile, &format!("a\x1b[{count}bz"));
+            assert_eq!(out, "a\x1b[400bz", "{count:?}");
+            assert_eq!(run(profile, &out), out, "{count:?}");
+        }
+    }
+}
+
+#[test]
+fn pos_a_repeat_count_of_400_or_less_stays() {
+    for count in ["", "0", "12", "400", "0400", "400;99999", ";65535"] {
+        let seq = format!("\x1b[{count}b");
+        for profile in PROFILES {
+            assert_eq!(run(profile, &seq), seq, "{seq:?}");
+        }
+    }
+}
+
+#[test]
+fn pos_the_app_filter_over_the_attach_output_keeps_the_capped_count() {
+    let raw = "a\x1b[?1003h\x1b[65535b";
+    let attach = run(Profile::Attach, raw);
+    assert_eq!(run(Profile::App, &attach), "a\x1b[400b");
+    assert_eq!(run(Profile::App, raw), "a\x1b[400b");
+}
+
+#[test]
+fn neg_a_repeat_count_cut_over_two_feeds_is_capped() {
+    let mut filter = Filter::new(Profile::Attach);
+    assert_eq!(filter.feed(b"a\x1b[655"), b"a");
+    assert_eq!(filter.feed(b"35b"), b"\x1b[400b");
+}
+
+#[test]
+fn neg_each_edge_of_the_invisible_characters_is_dropped() {
+    for c in ['\u{2060}', '\u{feff}', '\u{e0000}', '\u{e007f}'] {
+        assert_eq!(run(Profile::Attach, &format!("a{c}b")), "ab", "{c:?}");
+    }
+    // A flag of tag characters shows as the plain black flag.
+    assert_eq!(
+        run(Profile::App, "\u{1f3f4}\u{e0067}\u{e0062}\u{e007f}"),
+        "\u{1f3f4}"
+    );
+}
+
+#[test]
+fn pos_the_neighbours_of_the_invisible_characters_stay() {
+    for c in [
+        '\u{ad}',
+        '\u{2028}',
+        '\u{200d}',
+        '\u{fe0f}',
+        '\u{205f}',
+        '\u{2061}',
+        '\u{fefe}',
+        '\u{ff00}',
+        '\u{dffff}',
+        '\u{e0080}',
+        '\u{e0100}',
+    ] {
+        let text = format!("a{c}b");
+        assert_eq!(run(Profile::Attach, &text), text, "{c:?}");
+    }
 }
 
 #[test]

@@ -1,8 +1,10 @@
 //! The output filter: only what the keep-list names comes out of an agent's output (S9).
 //!
 //! The states are those of `vte` 0.15, so that the filter and a screen behind it agree on where a
-//! sequence ends. One difference: `vte` also ends a DCS at the byte 0x9C, which is a part of many
-//! UTF-8 characters; here a DCS goes on to ESC, CAN or SUB, so more is dropped, never less.
+//! sequence ends. Two differences, and with both more is dropped, never less. `vte` also ends a DCS
+//! at the byte 0x9C, which is a part of many UTF-8 characters; here a DCS goes on to ESC, CAN or
+//! SUB. And an escape or CSI sequence over 128 bytes is dropped here, where `vte` has no limit of
+//! bytes.
 
 mod rules;
 #[cfg(test)]
