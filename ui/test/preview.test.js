@@ -116,6 +116,21 @@ test('(−) preview refuses another Host, another method and a path outside its 
   }
 });
 
+test('(−) no answer lets another origin read it or guess its type', async () => {
+  const answers = [
+    await get('/'),
+    await get('/app/boot.js'),
+    await get('/nope.js'),
+    await get('/', { method: 'OPTIONS' }),
+    await get('/', { host: 'example.test' }),
+  ];
+  for (const answer of answers) {
+    assert.equal(answer.headers['x-content-type-options'], 'nosniff', String(answer.status));
+    const shared = Object.keys(answer.headers).filter((name) => name.startsWith('access-control-'));
+    assert.deepEqual(shared, [], String(answer.status));
+  }
+});
+
 test('(−) symlinks and files made after the start are not served', async () => {
   const devDir = path.join(tmp, 'dev');
   const srcDir = path.join(tmp, 'src');

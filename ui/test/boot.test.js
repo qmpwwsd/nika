@@ -21,19 +21,24 @@ after(() => restore());
 beforeEach(() => {
   for (const app of running.splice(0)) app.stop();
   document.body.replaceChildren(h('div', { id: 'app' }));
+  document.documentElement.removeAttribute('data-theme');
 });
+
+const themeShown = () => document.documentElement.getAttribute('data-theme');
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const part = (selector) => document.body.querySelector(selector);
 
 /**
  * The page over the fake host. `answer(op, args, real)` may replace what a host op answers; `ops` records the ops,
- * `unlistened` how often the shell was told to stop sending.
+ * `themes` the themes the shell was told, `unlistened` how often it was told to stop sending.
  */
-async function start({ scenario = 'busy', hash = '', fake = null, answer = null, storage = null } = {}) {
+async function start({ scenario = 'busy', hash = '', fake = null, answer = null, storage = null, shell = null } = {}) {
   const host = createFakeHost({ fixtures: FIXTURES, ops: OPS, scenario });
-  const seen = { ops: [], unlistened: 0 };
+  const seen = { ops: [], themes: [], unlistened: 0 };
   const invoke = (command, args) => {
+    if (command === 'theme') seen.themes.push(args.theme);
+    if (command === 'window' && shell) return shell(() => host.invoke(command, args));
     if (command !== 'host_call') return host.invoke(command, args);
     seen.ops.push(args.op);
     const real = () => host.invoke(command, args);
@@ -205,7 +210,8 @@ test('(−) an answer of a wrong shape changes nothing', async () => {
 });
 
 test('(−) an event of a wrong shape, or of a name the page does not know, changes nothing', async () => {
-  const { host, seen, state, win } = await start();
+  // Not the dashboard: an unknown address would take the page there.
+  const { host, seen, state, win } = await start({ hash: '#/settings' });
   const kept = state();
   const events = [
     ['agents', { groups: 'x' }],
@@ -223,8 +229,8 @@ test('(−) an event of a wrong shape, or of a name the page does not know, chan
   for (const [ev, data] of events) host.push({ ev, seq: 100, data });
   await settle();
   assert.equal(state(), kept);
-  // The first load put the dashboard in the empty address; no event moved it.
-  assert.equal(win.location.hash, '#/dashboard');
+  assert.equal(win.location.hash, '#/settings');
+  assert.equal(state().route.page, 'settings');
   assert.deepEqual(seen.ops, LOAD);
 });
 
@@ -309,13 +315,80 @@ test('(−) without a fake there is no ribbon and no suffix', async () => {
   assert.equal(document.title, 'Dashboard · nika');
 });
 
-test('(−) a store of the browser that throws is no error, and nothing is written to it', async () => {
-  const refuse = () => {
+/** A settings answer whose theme is `theme`. */
+const settingsOf = (theme) => ({
+  settings: { ...snapshotOf('settings.json').settings, ui: { theme } },
+  warnings: [],
+  notices: [],
+});
+
+test('(−) a store of the browser that throws is no error', async () => {
+  const calls = [];
+  const refuse = (key) => {
+    calls.push(key);
     throw new Error('storage');
   };
-  const storage = { getItem: refuse, setItem: refuse, removeItem: refuse };
-  const { state } = await start({ storage });
+  const answer = (op, _args, real) => (op === 'settings.get' ? Promise.resolve(settingsOf('dark')) : real());
+  const { state, seen } = await start({ storage: { getItem: refuse, setItem: refuse }, answer });
+  // One read before the first render and one write for the setting, both refused.
+  assert.deepEqual(calls, ['nika.theme', 'nika.theme']);
   assert.equal(state().snapshot.groups.length, 3);
+  assert.equal(themeShown(), 'dark');
+  assert.deepEqual(seen.themes, ['dark']);
+});
+
+test('(+) boot applies the stored theme first and the saved one when settings arrive', async () => {
+  const kept = new Map([['nika.theme', 'light']]);
+  const storage = { getItem: (key) => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value) };
+  const atFirstRender = [];
+  const { getElementById } = document;
+  document.getElementById = (id) => {
+    atFirstRender.push(themeShown());
+    return getElementById(id);
+  };
+  const { answer, waiting } = held('settings.get');
+  let page;
+  try {
+    page = await start({ storage, answer });
+  } finally {
+    document.getElementById = getElementById;
+  }
+  const { app, seen } = page;
+  assert.deepEqual(atFirstRender, ['light']);
+  assert.deepEqual(seen.themes, []);
+  waiting[0](settingsOf('dark'));
+  await settle();
+  assert.equal(themeShown(), 'dark');
+  assert.equal(kept.get('nika.theme'), 'dark');
+  assert.deepEqual(seen.themes, ['dark']);
+  app.store.set({ settings: settingsOf('system').settings });
+  assert.equal(themeShown(), null);
+  app.theme.set('light');
+  assert.equal(themeShown(), 'light');
+  assert.deepEqual(seen.themes, ['dark', 'system', 'light']);
+});
+
+test('(−) settings without a theme, or with an unknown one, change nothing', async () => {
+  for (const settings of [{}, { ui: null }, { ui: {} }, { ui: { theme: 'blue' } }]) {
+    const answer = (op, _args, real) =>
+      op === 'settings.get' ? Promise.resolve({ settings, warnings: [], notices: [] }) : real();
+    const { state, seen } = await start({ answer });
+    assert.deepEqual(state().settings, settings);
+    assert.equal(themeShown(), null);
+    assert.deepEqual(seen.themes, []);
+    running.splice(0)[0].stop();
+    document.body.replaceChildren(h('div', { id: 'app' }));
+  }
+});
+
+test('(−) after stop neither settings nor a page change the theme', async () => {
+  const { app, seen } = await start();
+  const told = [...seen.themes];
+  app.stop();
+  app.store.set({ settings: settingsOf('dark').settings });
+  app.theme.set('light');
+  assert.equal(themeShown(), null);
+  assert.deepEqual(seen.themes, told);
 });
 
 test('(−) after stop nothing changes', async () => {
@@ -334,9 +407,51 @@ test('(−) after stop nothing changes', async () => {
   win.open('#/agents');
   app.router.go('#/reports');
   app.clock.subscribe(() => calls++);
+  try {
+    await settle();
+    assert.equal(win.location.hash, '#/agents');
+    assert.equal(state(), kept);
+    assert.equal(calls, 0);
+    assert.equal(part('h1').textContent, 'Dashboard');
+    assert.deepEqual(seen.ops, LOAD);
+  } finally {
+    // A clock that stop left running must not hold the run open.
+    app.clock.stop();
+  }
+});
+
+test('(−) after stop a late window state changes nothing', async () => {
+  const waiting = [];
+  const shell = (real) => new Promise((resolve) => waiting.push(() => resolve(real())));
+  const { app, state } = await start({ shell });
+  app.stop();
+  assert.equal(waiting.length, 1);
+  waiting[0]();
   await settle();
-  assert.equal(state(), kept);
-  assert.equal(calls, 0);
-  assert.equal(part('h1').textContent, 'Dashboard');
-  assert.deepEqual(seen.ops, LOAD);
+  assert.equal(state().shell, null);
+});
+
+test("(−) after stop the clock's timer is ended", async () => {
+  const { setInterval, clearInterval } = globalThis;
+  const live = new Set();
+  globalThis.setInterval = (fn, ms) => {
+    const timer = setInterval(fn, ms);
+    live.add(timer);
+    return timer;
+  };
+  globalThis.clearInterval = (timer) => {
+    live.delete(timer);
+    clearInterval(timer);
+  };
+  try {
+    const { app } = await start();
+    app.clock.subscribe(() => {});
+    assert.equal(live.size, 1);
+    app.stop();
+    assert.equal(live.size, 0);
+  } finally {
+    // A timer that stop left behind must not hold the run open.
+    for (const timer of live) clearInterval(timer);
+    Object.assign(globalThis, { setInterval, clearInterval });
+  }
 });

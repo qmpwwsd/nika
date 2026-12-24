@@ -14,4 +14,8 @@ const options = SCENARIOS.map((name) => h('option', { value: name, text: name, s
 const select = h('select', { onchange: () => host.scenario(select.value) }, options);
 const fake = { label: 'Fake data', controls: h('label', null, 'Scenario ', select) };
 
-boot({ bridge: createBridge(host), doc: document, win: window, fake });
+// A store in memory: the preview writes nothing to the browser.
+const kept = new Map();
+const storage = { getItem: (key) => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value) };
+
+boot({ bridge: createBridge(host), doc: document, win: window, storage, fake });

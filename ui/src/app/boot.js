@@ -1,6 +1,6 @@
 // Starts the page: its state, its routes and what it reads from the host. Whatever comes from the shell or the host
 // is checked for its shape first; anything else changes nothing.
-import { createClock, createRouter, createStore, parseRoute } from '../shared/index.js';
+import { createClock, createRouter, createStore, createTheme, parseRoute } from '../shared/index.js';
 import { createFrame } from './frame.js';
 
 const LINK_STATES = ['connecting', 'online', 'offline', 'mismatch'];
@@ -145,14 +145,20 @@ function createFeed({ bridge, store, router }) {
 
 /**
  * The page over `bridge`, drawn into `doc`. It resolves once it listens to the shell: the host may answer later or
- * never. `storage` is the browser's store; nothing is kept in it yet.
+ * never. `storage` is the browser's store, or null; the theme's copy is kept in it.
  */
-export async function boot({ bridge, doc, win, fake = null }) {
+export async function boot({ bridge, doc, win, storage = null, fake = null }) {
+  const theme = createTheme({ doc, storage, bridge });
+  // Before anything is drawn, so the page starts in the theme it had.
+  theme.start();
   const router = createRouter({ win });
   const clock = createClock();
   const store = createStore(initialState(router.current()));
   createFrame({ doc, win, router, fake });
   router.subscribe((route) => store.set({ route }));
+  store.subscribe((state, prev) => {
+    if (state.settings !== prev.settings) theme.set(state.settings?.ui?.theme);
+  });
   const feed = createFeed({ bridge, store, router });
   await feed.ready;
   feed.readShell();
@@ -160,6 +166,7 @@ export async function boot({ bridge, doc, win, fake = null }) {
     feed.stop();
     router.stop();
     clock.stop();
+    theme.stop();
   };
-  return { store, router, clock, stop };
+  return { store, router, clock, theme, stop };
 }
