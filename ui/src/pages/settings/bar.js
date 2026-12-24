@@ -7,13 +7,14 @@ const SAVED_MS = 4000;
 const SAVING = 'Saving…';
 const OFFLINE = "nika's host is not connected.";
 const FULL = 'config.json is full. Remove something first.';
-const UNWRITTEN = 'nika could not write config.json. Your changes are still here.';
+const UNWRITTEN = 'nika could not write config.json.';
+const KEPT = 'Your changes are still here.';
 
-/** The words of why `error` refused a save. */
-function wordsOf(error) {
+/** The words of why `error` refused a save; `kept` says whether the draft still holds changes. */
+function wordsOf(error, kept) {
   const code = error instanceof HostError ? error.code : 'internal';
   if (code === 'conflict' && error.reason === 'config-full') return [FULL];
-  if (code === 'unavailable') return [UNWRITTEN];
+  if (code === 'unavailable') return [kept ? `${UNWRITTEN} ${KEPT}` : UNWRITTEN];
   return ['Could not save (', h('code', { text: code }), ').'];
 }
 
@@ -125,7 +126,14 @@ function refuse(error, patch, { draft, sections, hasRow, reveal, outcome }) {
     reveal(found.field);
     return;
   }
-  outcome.fail(h('p', { class: 'set-alert', role: 'alert' }, icon('alert'), h('span', null, wordsOf(error))));
+  outcome.fail(
+    h(
+      'p',
+      { class: 'set-alert', role: 'alert' },
+      icon('alert'),
+      h('span', null, wordsOf(error, draft.changed().length > 0)),
+    ),
+  );
 }
 
 /** What a press of Save sends, or null: a draft with a problem opens the row of the first one instead. */

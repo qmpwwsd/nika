@@ -3,14 +3,20 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 import { general } from '../src/pages/settings/general.js';
 import { SECTIONS } from '../src/pages/settings/sections.js';
+import { El } from './fake-dom.js';
 import { mountDom, part, parts, pressable, reset, settle, start, tab } from './settings-app.js';
 import { clear, draw, hintOf, radio, rowOf } from './settings-section.js';
 
 let restore;
 before(() => {
   restore = mountDom();
+  // The palette scrolls its marked entry into view; the fake DOM does not scroll.
+  El.prototype.scrollIntoView = () => {};
 });
-after(() => restore());
+after(() => {
+  delete El.prototype.scrollIntoView;
+  restore();
+});
 beforeEach(() => {
   clear();
   reset();
@@ -53,6 +59,59 @@ test('(+) the preview outlives other sections, a refused save and settings from 
   assert.equal(theme(), 'dark');
   app.draft.discard();
   assert.equal(theme(), 'light');
+});
+
+/** Picks the palette entry that `query` finds first. */
+function command(query) {
+  part('.topbar-search').click();
+  const field = part('.palette-input');
+  field.value = query;
+  field.dispatchEvent({ type: 'input', bubbles: true });
+  field.dispatchEvent({ type: 'keydown', bubbles: true, key: 'Enter', getModifierState: () => false });
+}
+
+test('(+) a theme picked in the palette wins over the unsaved one', async () => {
+  const { app, saves } = await start({ sections: SECTIONS });
+  app.draft.set('ui.theme', 'dark');
+  command('light theme');
+  await settle();
+  assert.deepEqual(saves, [{ ui: { theme: 'light' } }]);
+  assert.equal(theme(), 'light');
+  assert.deepEqual(app.draft.changed(), []);
+});
+
+test('(−) a refused palette theme stays as the unsaved one', async () => {
+  const { app, host, saves } = await start({ sections: SECTIONS });
+  app.draft.set('ui.theme', 'dark');
+  host.refuseNextSave({ code: 'internal' });
+  command('light theme');
+  await settle();
+  assert.deepEqual(saves, [{ ui: { theme: 'light' } }]);
+  assert.equal(theme(), 'light');
+  assert.deepEqual(app.draft.patch(), { ui: { theme: 'light' } });
+});
+
+test('(+) a palette theme leaves the other unsaved edits and does not send them', async () => {
+  const { app, saves } = await start({ sections: SECTIONS });
+  app.draft.set('ui.theme', 'dark');
+  app.draft.set('limits.maxAgents', 3);
+  command('light theme');
+  await settle();
+  assert.deepEqual(saves, [{ ui: { theme: 'light' } }]);
+  assert.equal(theme(), 'light');
+  assert.deepEqual(app.draft.patch(), { limits: { maxAgents: 3 } });
+});
+
+test('(−) without an unsaved theme the palette does not touch the draft', async () => {
+  const { app, saves } = await start({ sections: SECTIONS });
+  app.draft.set('limits.maxAgents', 3);
+  const sets = [];
+  const set = app.draft.set;
+  app.draft.set = (...args) => sets.push(args) && set(...args);
+  command('light theme');
+  await settle();
+  assert.deepEqual(saves, [{ ui: { theme: 'light' } }]);
+  assert.deepEqual(sets, []);
 });
 
 test('(+) density changes the row height class', async () => {

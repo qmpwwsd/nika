@@ -126,8 +126,8 @@ function createMover({ sections, router, panel, list }) {
 
 /** The list, the panel, the notes and the bar over settings that are there: `{ el, stop() }`. */
 function createLayout({ ctx, sections }) {
-  const { draft, store, router, bridge, theme, readShell, win, say } = ctx;
-  const panel = createPanel({ sections, ctx: { draft, store, bridge, theme, readShell } });
+  const { draft, store, router, bridge, readShell, win, say } = ctx;
+  const panel = createPanel({ sections, ctx: { draft, store, bridge, readShell } });
   const notes = createNotes();
   const list = createList({ sections, onPick: (id) => mover.pick(id) });
   const mover = createMover({ sections, router, panel, list });

@@ -6,8 +6,8 @@ const native = (combos) => Object.assign(combos, { native: true });
 
 const same = (combos) => ({ mac: combos.map((key) => ['Meta', key]), other: combos.map((key) => ['Control', key]) });
 
-function entry(group, label, action, keys, { inText = true, inDialog = false, single = false } = {}) {
-  return Object.freeze({ id: action, group, label, keys: Object.freeze(keys), action, inText, inDialog, single });
+function entry(group, label, action, keys, { inText = true, inDialog = false } = {}) {
+  return Object.freeze({ id: action, group, label, keys: Object.freeze(keys), action, inText, inDialog });
 }
 
 const ZOOM = 'Zoom in, zoom out, normal size';
@@ -23,14 +23,8 @@ export const SHORTCUTS = Object.freeze([
   entry('Window', ZOOM, 'zoom-out', same(['-']), ANYWHERE),
   entry('Window', ZOOM, 'zoom-reset', same(['0']), ANYWHERE),
   entry('Window', 'Close the window', 'close', { mac: native([['Meta', 'W']]), other: [['Control', 'W']] }, ANYWHERE),
-  entry(
-    'Help',
-    'Keyboard shortcuts',
-    'shortcuts',
-    {
-      mac: [['?'], ['Meta', '/']],
-      other: [['?'], ['Control', '/']],
-    },
-    { single: true },
-  ),
+  entry('Help', 'Keyboard shortcuts', 'shortcuts', {
+    mac: [['?'], ['Meta', '/']],
+    other: [['?'], ['Control', '/']],
+  }),
 ]);

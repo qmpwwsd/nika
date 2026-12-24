@@ -39,7 +39,11 @@ function actionsOf({ doc, win, ctx, speak, toggle }) {
     // The router has no way back of its own.
     back: () => win.history.back(),
     sidebar: toggle,
-    theme: (theme) => attempt(speak, () => ctx.saveSettings({ ui: { theme } })),
+    theme: (theme) => {
+      // An unsaved theme of the draft is shown over the saved one, and the next Save sends it: the pick replaces it.
+      if (ctx.draft.changed().includes('ui.theme')) ctx.draft.set('ui.theme', theme);
+      return attempt(speak, () => ctx.saveSettings({ ui: { theme } }));
+    },
     'zoom-in': tell('zoom-in'),
     'zoom-out': tell('zoom-out'),
     'zoom-reset': tell('zoom-reset'),

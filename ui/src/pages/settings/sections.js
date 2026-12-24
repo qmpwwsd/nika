@@ -1,5 +1,5 @@
 // The sections of Settings: their line, the settings each of them holds and what draws them. Their names and icons are
-// the entity's. A section's `render({ draft, store, bridge, theme, readShell })` gives `{ el, rows }`.
+// the entity's. A section's `render({ draft, store, bridge, readShell })` gives `{ el, rows }`.
 import { SETTINGS_PAGES } from '../../entities/site/index.js';
 import { about } from './about.js';
 import { agents } from './agents.js';

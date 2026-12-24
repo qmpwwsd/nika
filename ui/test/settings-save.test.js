@@ -275,6 +275,27 @@ test('(−) a refused save keeps every edit and says why in an alert', async () 
   }
 });
 
+const UNWRITTEN = 'nika could not write config.json.';
+
+test('(−) after a Discard during the save the refusal does not say the changes are still here', async () => {
+  for (const [code, words] of [
+    ['unavailable', UNWRITTEN],
+    ['invalid', 'Could not save (invalid).'],
+  ]) {
+    reset();
+    const { answer, waiting } = held();
+    const { app } = await start({ answer });
+    theme(app);
+    save().click();
+    discard().click();
+    waiting[0].reject({ code });
+    await settle();
+    assert.deepEqual(app.draft.changed(), [], code);
+    assert.equal(bar().hidden, false, code);
+    assert.equal(alert().textContent, words, code);
+  }
+});
+
 test('(−) the refusal goes with the next edit, save or discard', async () => {
   let refused = true;
   const answer = (op, _args, real) =>
