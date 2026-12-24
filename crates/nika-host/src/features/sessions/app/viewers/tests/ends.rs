@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// A hang limit that a healthy model does not reach on a loaded machine.
+fn soon_hangs() -> Waits {
+    Waits {
+        hang: Duration::from_secs(1),
+        ..Waits::default()
+    }
+}
+
 /// Both viewers' next thing, and it stays so.
 fn ends_with(viewer: &Viewer, reason: EndReason) {
     assert_eq!(next(viewer), Next::End(reason));
@@ -68,6 +76,43 @@ fn neg_an_end_stays_when_another_viewer_leaves_with_its_size() {
 }
 
 #[test]
+fn neg_an_exit_stays_when_the_screen_breaks_after_it() {
+    let screen = FakeScreen::default().on_repaint({
+        let mut calls = 0;
+        move || {
+            calls += 1;
+            assert!(calls == 1, "the second repaint broke");
+        }
+    });
+    let terminal = start(screen, Waits::default());
+    let told = watching(&terminal, View::Attach);
+    let late = watch(&terminal, View::Attach, TermSize::DEFAULT);
+    terminal.end();
+    ends_with(&told, EndReason::Exited);
+
+    ends_with(&late, EndReason::Unavailable);
+
+    ends_with(&told, EndReason::Exited);
+}
+
+#[test]
+fn neg_a_long_wait_finds_a_model_that_hangs() {
+    let (_release, gate) = mpsc::channel::<()>();
+    let screen = FakeScreen::default().block_on(b"stop", gate);
+    let record = screen.record();
+    let terminal = start(screen, soon_hangs());
+    let viewer = watching(&terminal, View::Attach);
+    terminal.feed(b"stop");
+    until("the model is in the call", || !read(&record).fed.is_empty());
+
+    // Nobody else looks: the wait itself must, long before the minute is over.
+    let next = in_time(move || viewer.next(Duration::from_secs(60)));
+
+    assert_eq!(next, Next::End(EndReason::Unavailable));
+    terminal.end();
+}
+
+#[test]
 fn neg_output_still_being_parsed_at_the_end_is_not_lost() {
     let (release, gate) = mpsc::channel::<()>();
     let screen = FakeScreen::default().block_on(b"stop", gate);
@@ -90,7 +135,7 @@ fn neg_viewers_of_a_broken_screen_end() {
     let (_release, gate) = mpsc::channel::<()>();
     let hangs = FakeScreen::default().block_on(b"stop", gate);
     let panics = FakeScreen::default().panic_on(b"stop");
-    for (screen, waits) in [(hangs, short_hang()), (panics, Waits::default())] {
+    for (screen, waits) in [(hangs, soon_hangs()), (panics, Waits::default())] {
         let terminal = start(screen, waits);
         let attach = watching(&terminal, View::Attach);
         let app = watching(&terminal, View::App);
@@ -124,7 +169,7 @@ fn neg_a_repaint_that_hangs_keeps_its_own_caller_only() {
             }
         }
     });
-    let terminal = start(screen, short_hang());
+    let terminal = start(screen, soon_hangs());
     let other = watching(&terminal, View::App);
     let hangs = watch(&terminal, View::Attach, TermSize::DEFAULT);
     let (done, answer) = mpsc::channel();

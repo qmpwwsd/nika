@@ -4,7 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::state::{Model, Screen, Shared, Typed, locked};
+use super::state::{Model, Screen, Shared, Turn, Typed, locked};
 use super::{PARSE_QUEUE_MAX, Unavailable};
 use crate::features::sessions::domain::terminal::{ScreenFacts, ScreenModel, TermIoError};
 
@@ -141,17 +141,24 @@ pub(super) fn fresh_facts(shared: &Shared) -> Result<ScreenFacts, Unavailable> {
             break None;
         }
         let late = asked.elapsed() >= waits.quiet_max;
-        let home = matches!(screen.model, Model::Home(_));
+        let home = matches!(screen.model, Model::Home(_)) && !screen.parser_first();
         let quiet_left = waits.quiet.saturating_sub(screen.fed_at.elapsed());
         let rested = screen.queue.is_empty() && quiet_left.is_zero() && !screen.in_frame;
         // The parser may not have come to it yet, or may have ended: the reading resizes.
         if home && screen.resize_due {
             screen = resize_model(shared, screen);
+            // A reading that waited as a reader has had the model.
+            if next {
+                screen.turn = Turn::Parser;
+            }
             continue;
         }
         if home && (late || rested) {
             let (back, facts) = read_facts(shared, screen);
             screen = back;
+            if next {
+                screen.turn = Turn::Parser;
+            }
             break facts;
         }
         if late && !next {
@@ -190,9 +197,13 @@ enum Step {
 
 fn next_step(shared: &Shared, screen: &Screen) -> Step {
     let waits = shared.waits;
-    if !matches!(screen.model, Model::Home(_)) || screen.readers > 0 {
+    let owed = screen.parser_first();
+    if !matches!(screen.model, Model::Home(_)) || (screen.readers > 0 && !owed) {
         // Looking again after the hang limit finds a reader whose call never returns.
         return Step::Wait(waits.hang);
+    }
+    if owed {
+        return Step::Feed;
     }
     if screen.resize_due {
         return Step::Resize;
@@ -220,6 +231,11 @@ fn feed_model<'a>(
     shared: &'a Shared,
     mut screen: MutexGuard<'a, Screen>,
 ) -> MutexGuard<'a, Screen> {
+    // A due resize first: these bytes were written for the new size.
+    if screen.resize_due {
+        screen = resize_model(shared, screen);
+    }
+    screen.turn = Turn::Anyone;
     let take = screen.queue.len().min(CHUNK);
     let chunk: Vec<u8> = screen.queue.drain(..take).collect();
     shared.screen_changed.notify_all();

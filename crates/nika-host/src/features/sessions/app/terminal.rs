@@ -16,7 +16,14 @@
 //!
 //! The viewers ([`super::viewers`]) add no lock: their queues are in `screen` and their claims in
 //! `program`. The parser never waits for a viewer: a full queue is emptied. It gives way only for
-//! the one call that makes a viewer's repaint, never for a queue.
+//! a call that makes a viewer's repaint or a reading of the facts, never for a queue.
+//!
+//! Turns with the model: a reading or a repaint that waits long enough is counted in `readers`,
+//! and the parser gives way to it. Once a caller has had the model, the parser feeds it once
+//! before the next caller, or callers that follow each other without a pause would fill the
+//! parse queue until the screen is lost. An empty queue holds no caller back, and a parser that
+//! has ended leaves an empty queue: it ends with one only after the end, and no byte is queued
+//! after that.
 
 use std::fmt;
 use std::io;
@@ -32,6 +39,7 @@ use crate::features::sessions::domain::terminal::{
     ScreenFacts, ScreenModel, TermInput, TermIoError, TermResize, TerminalSink,
 };
 
+mod claims;
 mod state;
 mod table;
 mod views;

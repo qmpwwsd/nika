@@ -18,6 +18,7 @@ use crate::shared::caller::Caller;
 mod claims;
 mod guards;
 mod ports;
+mod queues;
 
 /// The longest any condition is waited for.
 pub(in crate::features::sessions::app) const WAIT: Duration = Duration::from_secs(5);
@@ -74,7 +75,13 @@ pub(in crate::features::sessions::app) fn feed(terminal: &Arc<Terminal>, bytes: 
 fn pos_a_fresh_reading_waits_for_quiet_output() {
     let screen = FakeScreen::default();
     let record = screen.record();
-    let terminal = start(screen, Waits::default());
+    // A quiet time that no sleep of the feeder reaches on a loaded machine.
+    let waits = Waits {
+        quiet: Duration::from_millis(500),
+        quiet_max: Duration::from_secs(60),
+        ..Waits::default()
+    };
+    let terminal = start(screen, waits);
     terminal.feed(b".");
     let feeder = {
         let terminal = Arc::clone(&terminal);
@@ -96,7 +103,7 @@ fn pos_a_fresh_reading_waits_for_quiet_output() {
 
     assert_eq!(facts, Ok(ScreenFacts { needs_you: true }));
     assert!(read(&record).fed.ends_with(b"?"));
-    assert!(answered.duration_since(last) >= Duration::from_millis(30));
+    assert!(answered.duration_since(last) >= waits.quiet);
     terminal.end();
 }
 

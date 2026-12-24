@@ -4,12 +4,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::features::sessions::app::terminal::Waits;
 use crate::features::sessions::app::terminal::tests::{
-    WAIT, feed, in_time, record_of_ports, short_hang, start, until,
+    WAIT, feed, in_time, record_of_ports, start, until,
 };
 use crate::features::sessions::domain::terminal::TerminalSink;
 use crate::features::sessions::domain::terminal::fake::{
@@ -18,6 +18,7 @@ use crate::features::sessions::domain::terminal::fake::{
 
 mod claims;
 mod ends;
+mod turns;
 
 /// A hang limit no test reaches.
 fn never_hangs() -> Waits {
@@ -289,11 +290,16 @@ fn neg_a_wait_that_runs_out_gives_the_parser_its_turn_back() {
 
 #[test]
 fn neg_screen_bytes_reach_no_debug_text() {
-    let terminal = start(FakeScreen::default(), Waits::default());
+    let screen = FakeScreen::default();
+    let record = screen.record();
+    let terminal = start(screen, Waits::default());
     let viewer = watch(&terminal, View::Attach, TermSize::DEFAULT);
     terminal.feed(b"CANARY");
+    parsed(&terminal, &record, 6);
 
     let first = next(&viewer);
+    let painted = matches!(&first, Next::Repaint { bytes, .. } if bytes == b"CANARY");
+    assert!(painted, "the repaint holds the text");
     let texts = [
         format!("{first:?}"),
         format!("{:?}", Next::Out(b"CANARY".to_vec())),

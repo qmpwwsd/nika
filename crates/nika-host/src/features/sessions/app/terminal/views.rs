@@ -1,19 +1,12 @@
-//! What the viewers of a terminal share with its threads: their queues, under the `screen` lock,
-//! and their claims of the size, under the `program` lock.
-//!
-//! A claim, a leaving claimant and a `session.resize` each change the claims and the wanted size
-//! in one hold of `program`, so the wanted size is always that of the newest claim that is there.
-//! The program and the model read it anew when they apply it, so they end at it in whatever order
-//! the callers meet.
+//! What the viewers of a terminal share with its threads: their queues, under the `screen` lock.
+//! Their claims of the size are in [`claims`](super::claims).
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use super::state::{Model, Screen, locked};
+use super::state::{Model, Screen, Turn};
 use super::{Terminal, work};
-use crate::features::sessions::app::viewers::{
-    CHUNK_MAX, ClaimError, EndReason, Next, QUEUE_MAX, VIEWERS_MAX, WatchError,
-};
+use crate::features::sessions::app::viewers::{CHUNK_MAX, EndReason, Next, QUEUE_MAX, VIEWERS_MAX};
 use crate::features::sessions::domain::terminal::{Output, TermSize, View};
 
 /// The queues of the viewers.
@@ -27,7 +20,8 @@ pub(super) struct Views {
 struct Queue {
     id: u64,
     view: View,
-    /// The whole output of one filter call each.
+    /// The whole output of one or more filter calls each, [`CHUNK_MAX`] bytes at most unless one
+    /// call gave more.
     items: VecDeque<Vec<u8>>,
     /// The bytes of `items`.
     held: usize,
@@ -46,7 +40,7 @@ impl Queue {
 
 impl Views {
     /// A queue for one viewer more; `None` when there are [`VIEWERS_MAX`].
-    fn add(&mut self, view: View) -> Option<u64> {
+    pub(super) fn add(&mut self, view: View) -> Option<u64> {
         if self.queues.len() >= VIEWERS_MAX {
             return None;
         }
@@ -62,7 +56,7 @@ impl Views {
         Some(self.last_id)
     }
 
-    fn remove(&mut self, id: u64) {
+    pub(super) fn remove(&mut self, id: u64) {
         self.queues.retain(|queue| queue.id != id);
     }
 
@@ -83,9 +77,16 @@ impl Views {
             if queue.held.saturating_add(item.len()) > QUEUE_MAX {
                 queue.empty();
                 queue.repaint_due = true;
-            } else {
-                queue.held += item.len();
-                queue.items.push_back(item.clone());
+                continue;
+            }
+            queue.held += item.len();
+            // Small outputs share an item: without that the bound would count bytes and not
+            // what they are kept in.
+            match queue.items.back_mut() {
+                Some(last) if last.len().saturating_add(item.len()) <= CHUNK_MAX => {
+                    last.extend_from_slice(item);
+                }
+                _ => queue.items.push_back(item.clone()),
             }
         }
     }
@@ -119,184 +120,7 @@ impl Views {
     }
 }
 
-/// Who claims a size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Claimant {
-    Attach(u64),
-    /// All app views and `session.resize`.
-    App,
-}
-
-/// The claims of the size.
-#[derive(Default)]
-pub(super) struct Claims {
-    /// Every open view with the size it gave last.
-    views: Vec<(u64, View, TermSize)>,
-    /// One claim per claimant, the newest last.
-    newest: Vec<(Claimant, TermSize)>,
-}
-
-impl Claims {
-    fn claim(&mut self, claimant: Claimant, size: TermSize) {
-        self.newest.retain(|&(other, _)| other != claimant);
-        self.newest.push((claimant, size));
-    }
-
-    /// Claims `size` for the view `id`, or the size it gave last.
-    fn claim_view(&mut self, id: u64, size: Option<TermSize>) {
-        let Some((_, view, last)) = self.views.iter_mut().find(|(other, ..)| *other == id) else {
-            return;
-        };
-        *last = size.unwrap_or(*last);
-        let (view, size) = (*view, *last);
-        let claimant = match view {
-            View::Attach => Claimant::Attach(id),
-            View::App => Claimant::App,
-        };
-        self.claim(claimant, size);
-    }
-
-    /// The claim of `session.resize`. Every app view takes it as the size it gave last, or typing
-    /// in one would claim its older size again.
-    fn claim_app(&mut self, size: TermSize) {
-        for (_, view, last) in &mut self.views {
-            if *view == View::App {
-                *last = size;
-            }
-        }
-        self.claim(Claimant::App, size);
-    }
-
-    fn has_app_view(&self) -> bool {
-        self.views.iter().any(|&(_, view, _)| view == View::App)
-    }
-
-    fn leave(&mut self, id: u64) {
-        self.views.retain(|&(other, ..)| other != id);
-        let app = self.has_app_view();
-        self.newest.retain(|&(claimant, _)| match claimant {
-            Claimant::Attach(other) => other != id,
-            Claimant::App => app,
-        });
-    }
-}
-
 impl Terminal {
-    /// Files a viewer of `view` and claims `size` for it.
-    pub(in crate::features::sessions::app) fn join(
-        &self,
-        view: View,
-        size: TermSize,
-    ) -> Result<u64, WatchError> {
-        let id = {
-            let mut screen = self.shared.screen();
-            if self.shared.look(&mut screen) {
-                return Err(WatchError::Unavailable);
-            }
-            if screen.ended {
-                return Err(WatchError::Ended);
-            }
-            screen.views.add(view).ok_or(WatchError::Full)?
-        };
-        self.claimed(|claims| {
-            claims.views.push((id, view, size));
-            claims.claim_view(id, None);
-        });
-        Ok(id)
-    }
-
-    /// Takes the viewer `id` out, and its claim with it.
-    pub(in crate::features::sessions::app) fn leave(&self, id: u64) {
-        self.shared.screen().views.remove(id);
-        self.claimed(|claims| claims.leave(id));
-    }
-
-    /// Claims `size` for the viewer `id`, or the size it gave last.
-    pub(in crate::features::sessions::app) fn claim_for(&self, id: u64, size: Option<TermSize>) {
-        self.claimed(|claims| claims.claim_view(id, size));
-    }
-
-    /// The claim of `session.resize`, which the app views share.
-    ///
-    /// # Errors
-    ///
-    /// [`ClaimError`]: the screen is unavailable, the terminal has ended or no app view is open.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T10 `session.resize` claims")
-    )]
-    pub(crate) fn claim_app(&self, size: TermSize) -> Result<(), ClaimError> {
-        {
-            let mut screen = self.shared.screen();
-            if self.shared.look(&mut screen) {
-                return Err(ClaimError::Unavailable);
-            }
-            if screen.ended {
-                return Err(ClaimError::Ended);
-            }
-        }
-        self.claimed(|claims| {
-            if !claims.has_app_view() {
-                return Err(ClaimError::NoView);
-            }
-            claims.claim_app(size);
-            Ok(())
-        })
-    }
-
-    /// The size the program and the model shall have.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T10 tells a client the size")
-    )]
-    pub(crate) fn size(&self) -> TermSize {
-        locked(&self.shared.program).wanted
-    }
-
-    /// The viewers of [`View::Attach`].
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.3 T3 counts the badge with it")
-    )]
-    pub(crate) fn attached(&self) -> u32 {
-        let program = locked(&self.shared.program);
-        let views = program.claims.views.iter();
-        let count = views.filter(|&&(_, view, _)| view == View::Attach).count();
-        u32::try_from(count).unwrap_or(u32::MAX)
-    }
-
-    /// Changes the claims, takes the size of the newest and gives it to whoever has another.
-    fn claimed<R>(&self, change: impl FnOnce(&mut Claims) -> R) -> R {
-        let (result, before, wanted) = {
-            let mut program = locked(&self.shared.program);
-            let before = program.wanted;
-            let result = change(&mut program.claims);
-            if let Some(&(_, size)) = program.claims.newest.last() {
-                program.wanted = size;
-            }
-            (result, before, program.wanted)
-        };
-        self.sized(before, wanted);
-        result
-    }
-
-    /// Tells the model and the program that `wanted` follows `before`. Each leaves an equal size
-    /// alone.
-    pub(super) fn sized(&self, before: TermSize, wanted: TermSize) {
-        {
-            let mut screen = self.shared.screen();
-            // Also when nothing changed: another claim may have set the same size and not come
-            // here yet.
-            screen.resize_due = true;
-            // No viewer takes output of the old size once this call has returned.
-            if before != wanted || screen.model_size != Some(wanted) {
-                screen.views.repaint_all();
-            }
-        }
-        self.shared.screen_changed.notify_all();
-        self.shared.apply_size();
-    }
-
     /// What [`Viewer::next`](crate::features::sessions::app::viewers::Viewer::next) gives.
     pub(in crate::features::sessions::app) fn next_for(&self, id: u64, wait: Duration) -> Next {
         let shared = &*self.shared;
@@ -304,21 +128,28 @@ impl Terminal {
         let mut screen = shared.screen();
         let mut waiting = false;
         let next = loop {
-            if shared.look(&mut screen) {
-                break Next::End(EndReason::Unavailable);
-            }
+            // Before the look: a screen that breaks later takes no end back.
             if screen.views.queue(id).is_some_and(|queue| queue.done) {
                 break Next::End(EndReason::Exited);
             }
-            let home = matches!(screen.model, Model::Home(_));
+            if shared.look(&mut screen) {
+                break Next::End(EndReason::Unavailable);
+            }
+            let home = matches!(screen.model, Model::Home(_)) && !screen.parser_first();
             if home && screen.resize_due {
                 screen = work::resize_model(shared, screen);
+                screen.turn = Turn::Parser;
                 continue;
             }
             let Some(queue) = screen.views.queue(id) else {
                 break Next::End(EndReason::Unavailable);
             };
             let (behind, view) = (queue.repaint_due, queue.view);
+            // Another thread of this viewer has taken the repaint.
+            if !behind && std::mem::take(&mut waiting) {
+                screen.readers -= 1;
+                shared.screen_changed.notify_all();
+            }
             if behind && home {
                 let (back, repaint) = self.paint(screen, id, view);
                 screen = back;
@@ -375,7 +206,23 @@ impl Terminal {
             }
             Next::Repaint { size, bytes }
         });
+        screen.turn = Turn::Parser;
         (screen, repaint)
+    }
+}
+
+#[cfg(test)]
+impl Views {
+    /// Lets every queue hold output, as after its repaint.
+    pub(super) fn caught_up(&mut self) {
+        self.queues
+            .iter_mut()
+            .for_each(|queue| queue.repaint_due = false);
+    }
+
+    /// The items queued for each viewer.
+    pub(super) fn items(&self) -> Vec<usize> {
+        self.queues.iter().map(|queue| queue.items.len()).collect()
     }
 }
 

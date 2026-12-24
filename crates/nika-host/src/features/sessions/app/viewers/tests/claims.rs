@@ -111,6 +111,20 @@ fn pos_typing_in_an_app_view_keeps_what_claim_app_set() {
 }
 
 #[test]
+fn pos_typing_claims_the_size_the_viewer_gave_last() {
+    let (terminal, _ports) = connected(FakeScreen::default());
+    let a = watch(&terminal, View::Attach, size(120, 40));
+    let b = watch(&terminal, View::Attach, size(80, 24));
+    a.resize(size(100, 30));
+    b.resize(size(90, 20));
+
+    typed(&a, b"x");
+
+    assert_eq!(terminal.size(), size(100, 30));
+    terminal.end();
+}
+
+#[test]
 fn pos_an_equal_size_resizes_nothing() {
     let screen = FakeScreen::default();
     let record = screen.record();
@@ -214,7 +228,9 @@ fn neg_mouse_reports_and_a_lost_focus_are_no_claim() {
 
 #[test]
 fn pos_typed_text_and_cut_reports_are_claims() {
-    let claims: [&[u8]; 14] = [
+    let claims: [&[u8]; 15] = [
+        // An Esc typed where a cut report's third character would be.
+        b"\x1b[M !\x1b",
         b"x",
         b"\r",
         b"\x1b",

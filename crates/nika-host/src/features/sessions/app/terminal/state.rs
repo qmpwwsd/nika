@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::views::{Claims, Views};
+use super::claims::Claims;
+use super::views::Views;
 use super::{Waits, work};
 use crate::features::sessions::domain::terminal::{
     ScreenFacts, ScreenModel, TermInput, TermIoError, TermResize, TermSize,
@@ -18,6 +19,14 @@ pub(super) enum Model {
     Out(Instant),
     /// Unavailable for good.
     Gone,
+}
+
+/// Who the model is for next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Turn {
+    Anyone,
+    /// A caller has had it: the parser feeds once before the next one.
+    Parser,
 }
 
 /// The output side.
@@ -35,6 +44,8 @@ pub(super) struct Screen {
     pub(super) views: Views,
     /// Readings that have waited long enough and want the model next.
     pub(super) readers: u32,
+    /// Who is next with the model, see [`parser_first`](Self::parser_first).
+    pub(super) turn: Turn,
     /// When the last byte came.
     pub(super) fed_at: Instant,
     /// Whether the model was in a frame after its last bytes.
@@ -53,6 +64,12 @@ impl Screen {
             self.lose();
         }
         matches!(self.model, Model::Gone)
+    }
+
+    /// Whether the parser is next with the model, before any caller. With an empty queue it has
+    /// nothing to feed and holds nobody back.
+    pub(super) fn parser_first(&self) -> bool {
+        self.turn == Turn::Parser && !self.queue.is_empty()
     }
 
     /// Makes the screen unavailable. The caller wakes the waiters.
@@ -126,6 +143,7 @@ impl Shared {
             model_size: None,
             views: Views::default(),
             readers: 0,
+            turn: Turn::Anyone,
             fed_at: now,
             in_frame: false,
             facts: ScreenFacts::default(),

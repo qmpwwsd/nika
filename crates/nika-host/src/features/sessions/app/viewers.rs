@@ -16,6 +16,9 @@ use crate::features::sessions::domain::terminal::{TermIoError, TermSize, View};
 pub(crate) const VIEWERS_MAX: usize = 8;
 
 /// Filtered bytes queued for one viewer, at most. A queue that would pass it is emptied.
+///
+/// They are kept in 15 items at most: two neighbours together hold more than [`CHUNK_MAX`]
+/// bytes, or the second would have joined the first, and 8 such pairs pass this bound.
 pub(crate) const QUEUE_MAX: usize = 262_144;
 
 /// The bytes of one [`Next::Out`], at most: more than any one item of the queue.
@@ -120,9 +123,13 @@ impl Viewer {
     /// The next thing for this viewer, waiting `wait` at most. The first is a repaint, and so is
     /// the next after a change of size and after the viewer fell behind. An [`Next::End`] stays.
     ///
-    /// It makes a repaint on the caller's thread. Cost: a model that hangs in that call keeps
-    /// this one thread for ever, and no limit ends it; every other viewer still gets
-    /// [`EndReason::Unavailable`]. A call of the model that has begun is not bounded by `wait`.
+    /// It is made for one thread at a time: two that call it on one viewer share its output.
+    ///
+    /// It calls the model's `resize` and makes a repaint on the caller's thread. Cost: a model
+    /// that hangs in such a call keeps this one thread for ever, and no limit ends it; every
+    /// other viewer still gets [`EndReason::Unavailable`]. A call of the model that has begun is
+    /// not bounded by `wait`, and claims that follow each other without a pause can hold it past
+    /// `wait` too.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "E4.2 T10 streams a viewer over the channel")
