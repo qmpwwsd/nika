@@ -1,19 +1,14 @@
-//! The tests of the supply-chain rules, on the real lock and manifests and on synthetic ones.
+//! The tests of the supply-chain rules on the manifests, the real ones and synthetic ones. Those
+//! of the lock are in `lock_tests.rs`.
 
-use std::fs;
 use std::io;
 use std::path::Path;
 
 use nika_platform::testing::TempDir;
 
 use crate::rules::Violation;
-use crate::supply_chain::{NETWORK_CRATES, check_lock, check_manifests, manifests};
+use crate::supply_chain::{check_manifests, manifests};
 use crate::{rules_hit, spot, spots, workspace_root, write};
-
-/// The text of `rel` below the real workspace root, empty when it cannot be read.
-fn read(rel: &str) -> String {
-    fs::read_to_string(workspace_root().join(rel)).unwrap_or_default()
-}
 
 /// The violations of a synthetic workspace with one crate per manifest: `x0`, `x1`, …
 fn check(texts: &[&str]) -> io::Result<Vec<Violation>> {
@@ -22,32 +17,6 @@ fn check(texts: &[&str]) -> io::Result<Vec<Violation>> {
         write(dir.path(), &format!("crates/x{n}/Cargo.toml"), text)?;
     }
     Ok(check_manifests(dir.path()))
-}
-
-#[test]
-fn pos_root_lock_has_no_http_or_tls_client() {
-    let lock = read("Cargo.lock");
-    // An unreadable lock would pass with nothing to check.
-    assert!(lock.contains("name = \"nika-host\""));
-    let v = check_lock(&lock);
-    assert!(v.is_empty(), "{v:#?}");
-}
-
-#[test]
-fn neg_each_network_crate_in_a_lock_is_reported() {
-    for name in NETWORK_CRATES {
-        let lock = format!("[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n");
-        let v = check_lock(&lock);
-        assert_eq!(rules_hit(&v), ["no-network-crate"], "{name}");
-        assert_eq!((v[0].line, v[0].detail.as_str()), (2, *name));
-    }
-}
-
-#[test]
-fn pos_a_name_that_only_contains_a_listed_name_passes() {
-    let lock = "[[package]]\nname = \"hyperlink\"\n[[package]]\nname = \"curly\"\n";
-    let v = check_lock(lock);
-    assert!(v.is_empty(), "{v:#?}");
 }
 
 #[test]

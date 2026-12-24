@@ -1,0 +1,18 @@
+{
+  "kernel": {
+    "hello": { "fixture": "hello.json", "type": "HelloReply" },
+    "status": { "fixture": "status.json", "type": "StatusData" },
+    "snapshot.get": { "fixture": "snapshot-busy.json", "type": "Snapshot" },
+    "agents": { "fixture": "snapshot-busy.json", "type": "Snapshot", "event": true }
+  },
+  "host_wire": {
+    "settings.get": { "fixture": "settings.json" },
+    "settings.set": { "fixture": "settings.json" },
+    "models.list": { "fixture": "models.json" },
+    "modes.list": { "fixture": "modes.json" },
+    "kinds.list": { "fixture": "kinds.json" },
+    "subscribe": { "fixture": null },
+    "ping": { "fixture": null }
+  },
+  "spec_only": ["doctor", "session.new", "session.resume"]
+}

@@ -1,0 +1,162 @@
+/* The only sheet that holds a colour. The light values are on :root; the dark block is written twice, once for a dark
+   system and once for the chosen theme, and ui/test keeps both equal. */
+
+:root {
+  --scrim: rgba(5, 6, 8, 0.7);
+  --sp-1: 0.25rem;
+  --sp-2: 0.5rem;
+  --sp-3: 0.75rem;
+  --sp-4: 1rem;
+  --sp-5: 1.25rem;
+  --sp-6: 1.5rem;
+  --sp-7: 1.875rem;
+  --sp-8: 2.25rem;
+  --r-card: 14px;
+  --r-modal: 18px;
+  --r-menu: 12px;
+  --r-control: 9px;
+  --r-seg: 10px;
+  --r-tag: 6px;
+  --r-pill: 999px;
+  --h-button: 36px;
+  --h-button-sm: 30px;
+  --h-input: 38px;
+  --h-chip: 22px;
+  --h-topbar: 52px;
+  --w-side: 240px;
+  --w-rail: 72px;
+  --w-page: 1120px;
+  --t-knob: 150ms;
+  --t-rise: 180ms;
+  --t-slide: 200ms;
+  --font-ui: Inter, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+:root {
+  color-scheme: light;
+  --surface-0: #f4f5f8;
+  --surface-1: #ebedf2;
+  --surface-2: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-input: #ffffff;
+  --surface-hover: #e9ecf1;
+  --surface-active: #dee2ea;
+  --surface-selected: #dce5ff;
+  --border: #d5d9e1;
+  --border-control: #767e8c;
+  --text: #16181d;
+  --text-muted: #4a5260;
+  --text-faint: #555d6b;
+  --link: #2348bf;
+  --accent: #3f68ec;
+  --accent-fill: #3559d0;
+  --accent-fill-hover: #2b4ab3;
+  --on-accent: #ffffff;
+  --danger-fill: #b3261e;
+  --danger-fill-hover: #8f1d17;
+  --on-danger: #ffffff;
+  --focus: #2f55d4;
+  --status-attention: #a51263;
+  --status-attention-bg: #fbe3ef;
+  --status-waiting: #7a4f00;
+  --status-waiting-bg: #faedcf;
+  --status-working: #0e6232;
+  --status-working-bg: #daf2e2;
+  --status-ended: #4f5765;
+  --status-ended-bg: #e4e7ed;
+  --status-failed: #a8231c;
+  --status-failed-bg: #fbe4e2;
+  --mode-manual: #4a5260;
+  --mode-accept-edits: #5640bf;
+  --mode-plan: #0a6363;
+  --mode-auto: #655a00;
+  --mode-dont-ask: #852b93;
+  --mode-bypass: #a8231c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --surface-0: #0b0c0f;
+    --surface-1: #0e1014;
+    --surface-2: #121419;
+    --surface-raised: #181b21;
+    --surface-input: #0e1014;
+    --surface-hover: #161920;
+    --surface-active: #1c1f27;
+    --surface-selected: #16264a;
+    --border: #22252d;
+    --border-control: #6b7382;
+    --text: #e8eaee;
+    --text-muted: #9ba2ae;
+    --text-faint: #8f97a3;
+    --link: #8fb0ff;
+    --accent: #4f7bff;
+    --accent-fill: #3f68ec;
+    --accent-fill-hover: #3559d0;
+    --on-accent: #ffffff;
+    --danger-fill: #c9342b;
+    --danger-fill-hover: #b02a22;
+    --on-danger: #ffffff;
+    --focus: #7a9cff;
+    --status-attention: #ff85be;
+    --status-attention-bg: #301526;
+    --status-waiting: #f4b740;
+    --status-waiting-bg: #2b2210;
+    --status-working: #4ade80;
+    --status-working-bg: #0f2619;
+    --status-ended: #a3aab5;
+    --status-ended-bg: #1b1e24;
+    --status-failed: #ff948b;
+    --status-failed-bg: #2c1416;
+    --mode-manual: #c9ced6;
+    --mode-accept-edits: #b4a6ff;
+    --mode-plan: #6fd3d3;
+    --mode-auto: #e5d64a;
+    --mode-dont-ask: #e08bea;
+    --mode-bypass: #ff948b;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-0: #0b0c0f;
+  --surface-1: #0e1014;
+  --surface-2: #121419;
+  --surface-raised: #181b21;
+  --surface-input: #0e1014;
+  --surface-hover: #161920;
+  --surface-active: #1c1f27;
+  --surface-selected: #16264a;
+  --border: #22252d;
+  --border-control: #6b7382;
+  --text: #e8eaee;
+  --text-muted: #9ba2ae;
+  --text-faint: #8f97a3;
+  --link: #8fb0ff;
+  --accent: #4f7bff;
+  --accent-fill: #3f68ec;
+  --accent-fill-hover: #3559d0;
+  --on-accent: #ffffff;
+  --danger-fill: #c9342b;
+  --danger-fill-hover: #b02a22;
+  --on-danger: #ffffff;
+  --focus: #7a9cff;
+  --status-attention: #ff85be;
+  --status-attention-bg: #301526;
+  --status-waiting: #f4b740;
+  --status-waiting-bg: #2b2210;
+  --status-working: #4ade80;
+  --status-working-bg: #0f2619;
+  --status-ended: #a3aab5;
+  --status-ended-bg: #1b1e24;
+  --status-failed: #ff948b;
+  --status-failed-bg: #2c1416;
+  --mode-manual: #c9ced6;
+  --mode-accept-edits: #b4a6ff;
+  --mode-plan: #6fd3d3;
+  --mode-auto: #e5d64a;
+  --mode-dont-ask: #e08bea;
+  --mode-bypass: #ff948b;
+}

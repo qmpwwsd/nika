@@ -1,0 +1,21 @@
+/* The ribbon of the fake: fixed at the bottom right, over the page. */
+.ribbon {
+  position: fixed;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 8px;
+  border: 2px solid #b45309;
+  border-radius: 4px;
+  background: #fef3c7;
+  color: #451a03;
+  font:
+    12px system-ui,
+    sans-serif;
+}
+
+.ribbon select {
+  min-height: 24px;
+}

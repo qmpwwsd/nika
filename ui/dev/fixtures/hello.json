@@ -1,0 +1,5 @@
+{
+  "proto": [1, 0],
+  "host": { "version": "1.0.0", "pid": 4242 },
+  "caller": { "kind": "user" }
+}

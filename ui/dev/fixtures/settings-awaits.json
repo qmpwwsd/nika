@@ -1,0 +1,5 @@
+{
+  "ui": { "pageWidth": "compact", "density": "comfortable", "sessionView": "split" },
+  "host": { "afterRestart": "ask" },
+  "notifications": { "needsYou": true, "workflowFailed": true }
+}

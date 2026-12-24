@@ -1,0 +1,62 @@
+/* The page states and the banner over a page. */
+
+.page-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-3);
+}
+
+.page-state h2,
+.page-state p {
+  margin: 0;
+}
+
+.page-state code {
+  font-family: var(--font-mono);
+}
+
+.skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  width: 100%;
+  max-width: 32rem;
+}
+
+.skeleton-row {
+  height: 2.5rem;
+  border-radius: var(--r-control);
+  background: var(--surface-hover);
+}
+
+.banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-card);
+  background: var(--surface-raised);
+}
+
+.banner-text {
+  flex: 1 1 16rem;
+  margin: 0;
+}
+
+.banner-warn {
+  border-color: var(--status-waiting);
+  background: var(--status-waiting-bg);
+}
+
+.banner-error {
+  border-color: var(--status-failed);
+  background: var(--status-failed-bg);
+}
+
+/* The muted colour has no proven contrast on the tinted backgrounds. */
+.banner .why {
+  color: var(--text);
+}
