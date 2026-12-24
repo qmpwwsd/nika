@@ -1,6 +1,7 @@
-//! Supply-chain checks (S21): no HTTP or TLS client crate in the lock, `fake-claude` only as a
-//! dev-dependency or as the optional dependency of `nika-cli` that only `test-fakes` turns on, and
-//! `test-fakes` neither a default feature nor turned on by a shipped dependency.
+//! Supply-chain checks (S21): no HTTP or TLS client crate in the lock but those of [`LOCK_ONLY`],
+//! `fake-claude` only as a dev-dependency or as the optional dependency of `nika-cli` that only
+//! `test-fakes` turns on, and `test-fakes` neither a default feature nor turned on by a shipped
+//! dependency.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -10,7 +11,8 @@ use crate::manifest::{Entry, declared, dependency_table, entries, lines, unquote
 use crate::rules::{Violation, violation};
 use crate::scan;
 
-/// HTTP clients and TLS stacks, by exact package name. None may be in the lock.
+/// HTTP clients and TLS stacks, by exact package name. None may be in the lock, except as
+/// [`LOCK_ONLY`] says.
 pub(crate) const NETWORK_CRATES: &[&str] = &[
     "reqwest",
     "hyper",
@@ -37,18 +39,145 @@ pub(crate) const NETWORK_CRATES: &[&str] = &[
     "boring-sys",
 ];
 
-/// One violation for every package of a `Cargo.lock` text that [`NETWORK_CRATES`] names.
+/// Crates that the lock may name because Tauri lists them for phones only (owner R-43), each with
+/// the only packages that may depend on it, as a name or a name and version. A version pins the
+/// parent, so a bump of it reopens the check. A parent counts only when it comes from
+/// [`REGISTRY`]. That no shipped target builds them is not checked here.
+pub(crate) const LOCK_ONLY: &[(&str, &[&str])] = &[
+    ("reqwest", &["tauri 2.12.5"]),
+    ("hyper", &["hyper-util", "reqwest"]),
+    ("hyper-util", &["reqwest"]),
+];
+
+/// The source cargo writes for a crate of crates.io.
+const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+/// One violation for every package of a `Cargo.lock` text that [`NETWORK_CRATES`] names and
+/// [`LOCK_ONLY`] does not excuse, and for every package name with an escape, which cargo may read
+/// as one of those names.
 pub(crate) fn check_lock(lock_text: &str) -> Vec<Violation> {
+    // A block that cannot be read could depend on anything, so then nothing is excused.
+    let excused = packages(lock_text).map_or_else(Vec::new, |packages| excused(&packages));
+    let reported = |name: &&str| NETWORK_CRATES.contains(name) && !excused.contains(name);
     let mut out = Vec::new();
     for (n, line) in lock_text.lines().enumerate() {
         let quoted = line.strip_prefix("name = \"");
         let name = quoted.and_then(|rest| rest.strip_suffix('"'));
-        if let Some(name) = name.filter(|name| NETWORK_CRATES.contains(name)) {
+        let escaped = line.starts_with("name = ") && line.contains('\\');
+        let found = if escaped {
+            Some(line)
+        } else {
+            name.filter(reported)
+        };
+        if let Some(found) = found {
             let file = Path::new("Cargo.lock");
-            out.push(violation(file, n + 1, "no-network-crate", name));
+            out.push(violation(file, n + 1, "no-network-crate", found));
         }
     }
     out
+}
+
+/// One `[[package]]` block of a lock. `dependencies` holds the names only.
+#[derive(Default)]
+struct Package<'a> {
+    name: Option<&'a str>,
+    version: Option<&'a str>,
+    source: Option<&'a str>,
+    dependencies: Option<Vec<&'a str>>,
+}
+
+/// The blocks of a lock, or `None` when any line is not in the form cargo writes or a block has no
+/// name or no version.
+fn packages(lock_text: &str) -> Option<Vec<Package<'_>>> {
+    let mut lines = lock_text
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let mut out: Vec<Package<'_>> = Vec::new();
+    while let Some(line) = lines.next() {
+        if line == "[[package]]" {
+            out.push(Package::default());
+            continue;
+        }
+        let Some(package) = out.last_mut() else {
+            // Before the first block stands only the version of the lock's own format.
+            line.strip_prefix("version = ")?;
+            continue;
+        };
+        let twice = if line == "dependencies = [" {
+            let names = dependency_names(&mut lines)?;
+            package.dependencies.replace(names).is_some()
+        } else {
+            let (key, value) = line.split_once(" = ")?;
+            let value = string(value)?;
+            match key {
+                "name" => package.name.replace(value).is_some(),
+                "version" => package.version.replace(value).is_some(),
+                "source" => package.source.replace(value).is_some(),
+                "checksum" => false,
+                _ => return None,
+            }
+        };
+        if twice {
+            return None;
+        }
+    }
+    let whole = |p: &Package<'_>| p.name.is_some() && p.version.is_some();
+    out.iter().all(whole).then_some(out)
+}
+
+/// The names of a dependency list, read up to its `]`. An entry is `name`, `name version` or
+/// `name version (source)`, one on a line.
+fn dependency_names<'a>(lines: &mut impl Iterator<Item = &'a str>) -> Option<Vec<&'a str>> {
+    let mut out = Vec::new();
+    for line in lines {
+        if line == "]" {
+            return Some(out);
+        }
+        let entry = string(line.strip_prefix(' ')?.strip_suffix(',')?)?;
+        let mut words = entry.split(' ');
+        out.push(words.next().filter(|name| !name.is_empty())?);
+        if words.count() > 2 {
+            return None;
+        }
+    }
+    None
+}
+
+/// The text of one quoted string, of printable ASCII with no quote and no backslash. Cargo reads
+/// more than that, and a name it reads another way must not pass as some other name.
+fn string(value: &str) -> Option<&str> {
+    let inner = value.strip_prefix('"')?.strip_suffix('"')?;
+    let plain = |b: u8| (b' '..=b'~').contains(&b) && b != b'"' && b != b'\\';
+    inner.bytes().all(plain).then_some(inner)
+}
+
+/// The names of [`LOCK_ONLY`] that are excused. A listed parent has to be excused first, so the
+/// list grows until nothing more joins it.
+fn excused(packages: &[Package<'_>]) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    while let Some((name, _)) = LOCK_ONLY
+        .iter()
+        .find(|(name, parents)| !out.contains(name) && only_under(packages, name, parents, &out))
+    {
+        out.push(*name);
+    }
+    out
+}
+
+/// Some package depends on `name`, under any version, and each one that does is in `parents`, comes
+/// from [`REGISTRY`] and, when it is a network crate itself, is excused.
+fn only_under(packages: &[Package<'_>], name: &str, parents: &[&str], excused: &[&str]) -> bool {
+    let depends = |p: &&Package<'_>| p.dependencies.iter().flatten().any(|&d| d == name);
+    let allowed = |p: &Package<'_>| {
+        let listed = parents.iter().any(|parent| {
+            let mut words = parent.split(' ');
+            words.next() == p.name && words.next().is_none_or(|v| p.version == Some(v))
+        });
+        let clean = |n: &str| !NETWORK_CRATES.contains(&n) || excused.contains(&n);
+        listed && p.source == Some(REGISTRY) && p.name.is_some_and(clean)
+    };
+    let mut dependents = packages.iter().filter(depends).peekable();
+    dependents.peek().is_some() && dependents.all(allowed)
 }
 
 /// Every `crates/*/Cargo.toml` below `root`, sorted.

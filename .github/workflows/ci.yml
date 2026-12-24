@@ -38,6 +38,7 @@ jobs:
       - run: npm test
         env:
           NIKA_DFS_FULL: '1'
+      - run: node --test "ui/test/*.test.js"
 
   rust:
     name: rust (${{ matrix.os }})
@@ -111,6 +112,56 @@ jobs:
       - name: Workspace tests
         working-directory: .
         run: cargo gate-test --no-fail-fast
+      # gate-test turns test-fakes on, which empties this file: what the app ships is checked without it.
+      - name: The app ships only the page
+        working-directory: .
+        run: cargo test -p nika-app --test release --locked
+      # lib.rs refuses the fake host in a build without debug assertions. `check` in the release profile is the
+      # cheapest form that proves it: only build scripts and macros are built, and a profile that turns the assertions on
+      # fails the step.
+      - name: A release build refuses test-fakes
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: .
+        run: |
+          if out=$(cargo check -p nika-app --release --features test-fakes --locked 2>&1); then
+            echo "$out"
+            echo "a release build took test-fakes"
+            exit 1
+          fi
+          echo "$out"
+          if ! grep -qF 'test-fakes is for debug builds only' <<<"$out"; then
+            echo "it failed for another reason"
+            exit 1
+          fi
+      # Owner R-43: the lock names HTTP crates that Tauri lists for phones only. No target that ships may build one.
+      - name: No HTTP or TLS crate in a shipped build
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: .
+        run: |
+          network_crates='
+            reqwest hyper hyper-util h2 h3 ureq isahc curl curl-sys attohttpc surf minreq
+            rustls rustls-webpki rustls-native-certs webpki-roots native-tls tokio-rustls tokio-native-tls
+            openssl openssl-sys boring boring-sys
+          '
+          for target in aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+            if ! tree=$(cargo tree --locked --workspace --prefix none -e normal,build --target "$target"); then
+              echo "$target: the dependency tree cannot be read"
+              exit 1
+            fi
+            if [ -z "$tree" ]; then
+              echo "$target: the dependency tree is empty"
+              exit 1
+            fi
+            for name in $network_crates; do
+              if grep -q "^$name " <<<"$tree"; then
+                echo "$target: $name is built"
+                exit 1
+              fi
+            done
+            echo "$target: none of them is built"
+          done
       - name: Demo (fake-claude, H1 and H2)
         working-directory: .
         run: cargo test -p nika-cli --all-features --locked --test demo -- --nocapture
@@ -167,6 +218,21 @@ jobs:
           rustc --version
           rustc --version | grep -qF 'rustc 1.100.1 '
           cargo --version
+      # clippy builds nika-app, and Tauri needs these on Linux.
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
       - run: cargo gate-fmt
       - run: cargo gate-clippy
       - run: cargo gate-clippy-fakes
@@ -280,8 +346,11 @@ jobs:
           path: |
             ~/.cargo/registry
             app/src-tauri/target
-          key: cargo-gui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/src-tauri/Cargo.lock') }}
+            target
+          key: cargo-gui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock') }}
           restore-keys: |
             cargo-gui-${{ runner.os }}-${{ runner.arch }}-
             cargo-${{ runner.os }}-${{ runner.arch }}-
       - run: bash scripts/gui-smoke.sh
+      # The 1.0 window on fake data: its page's script runs.
+      - run: bash scripts/ui-smoke.sh

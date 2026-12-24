@@ -1,0 +1,15 @@
+{
+  "identifier": "main",
+  "description": "What the app's own window may call: the page commands and the two event permissions it listens with.",
+  "local": true,
+  "windows": ["main"],
+  "permissions": [
+    "allow-host-call",
+    "allow-open-link",
+    "allow-window",
+    "allow-theme",
+    "allow-pick-folder",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

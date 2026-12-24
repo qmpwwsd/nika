@@ -1,0 +1,143 @@
+//! Guards that no test of the running code can reach: the Windows manifest of the test programs,
+//! the settings of the one window, and the list of capability files.
+
+use std::fs;
+use std::io;
+use std::path::Path;
+
+fn here(file: &str) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(file)
+}
+
+fn read(file: &str) -> String {
+    let text = fs::read_to_string(here(file));
+    assert!(text.is_ok(), "{file}");
+    text.unwrap_or_default()
+}
+
+/// Rust source without line comments and white space, so only code is searched. A block comment
+/// is refused: it could hide a line from this reader.
+fn code(source: &str) -> String {
+    assert!(!source.contains("/*"), "block comment");
+    source
+        .lines()
+        .map(|line| {
+            // `//` after a colon is a part of an address in a string.
+            let cut = line
+                .match_indices("//")
+                .find(|(at, _)| !line[..*at].ends_with(':'))
+                .map_or(line.len(), |(at, _)| at);
+            &line[..cut]
+        })
+        .flat_map(str::split_whitespace)
+        .collect()
+}
+
+/// The guards of `window::build` that `source` lacks.
+fn missing_guards(source: &str) -> Vec<&'static str> {
+    let code = code(source);
+    let body = code
+        .split_once("fnbuild<")
+        .and_then(|(_, rest)| rest.split_once("builder.build()}"))
+        .map_or("", |(body, _)| body);
+    [
+        ".on_navigation(nav::own_page)",
+        ".on_new_window(|_,_|NewWindowResponse::Deny)",
+        ".on_download(|_,_|false)",
+        ".devtools(false)",
+        ".incognito(fake)",
+    ]
+    .into_iter()
+    .filter(|guard| !body.contains(guard))
+    .collect()
+}
+
+/// The names in `dir`, folders among them, sorted.
+fn names_in(dir: &Path) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        names.push(entry?.file_name().to_string_lossy().into_owned());
+    }
+    names.sort();
+    Ok(names)
+}
+
+#[test]
+fn pos_the_window_is_built_with_every_guard() {
+    assert_eq!(
+        missing_guards(&read("src/window.rs")),
+        Vec::<&str>::new(),
+        "src/window.rs"
+    );
+}
+
+#[test]
+fn neg_a_guard_in_a_comment_or_after_build_does_not_count() {
+    let source = "fn build<R>() {\n    // .devtools(false)\n    x(\"https://a\") // .incognito(fake)\n    builder.build()\n}\n.on_download(|_, _| false)";
+    let missing = missing_guards(source);
+    assert!(missing.contains(&".devtools(false)"));
+    assert!(missing.contains(&".incognito(fake)"));
+    assert!(missing.contains(&".on_download(|_,_|false)"));
+    assert!(code(source).contains("https://a"));
+}
+
+/// Tauri takes every file of the folder as a capability, so a second one would widen access.
+#[test]
+fn pos_the_only_capability_file_is_main_json() {
+    let names = names_in(&here("capabilities")).map_err(|error| error.to_string());
+    assert_eq!(names, Ok(vec!["main.json".to_owned()]));
+}
+
+#[test]
+fn neg_a_second_file_or_folder_is_listed() {
+    let dir = std::env::temp_dir().join(format!("nika-app-guards-{}", std::process::id()));
+    let made = fs::create_dir_all(dir.join("more")).and_then(|()| {
+        fs::write(dir.join("main.json"), "{}")?;
+        fs::write(dir.join("extra.toml"), "")
+    });
+    let names = made.and_then(|()| names_in(&dir));
+    let removed = fs::remove_dir_all(&dir);
+    assert_eq!(
+        names.map_err(|error| error.to_string()),
+        Ok(["extra.toml", "main.json", "more"]
+            .map(str::to_owned)
+            .to_vec())
+    );
+    assert!(removed.is_ok());
+}
+
+/// The dependency on Common Controls 6.0.0.0 that `tauri-build` would link into programs only.
+/// Test programs need it too: without it Windows stops them at load.
+#[test]
+fn pos_the_windows_manifest_names_common_controls_6_and_nothing_more() {
+    let manifest: String = read("windows-app-manifest.xml")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(
+        manifest,
+        concat!(
+            r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"> "#,
+            "<dependency> <dependentAssembly> <assemblyIdentity ",
+            r#"type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" "#,
+            r#"processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*" /> "#,
+            "</dependentAssembly> </dependency> </assembly>",
+        )
+    );
+}
+
+#[test]
+fn pos_build_rs_hands_the_manifest_to_the_linker_once() {
+    let script = code(&read("build.rs"));
+    for line in [
+        "WindowsAttributes::new_without_app_manifest()",
+        "cargo:rustc-link-arg=/MANIFEST:EMBED",
+        "cargo:rustc-link-arg=/MANIFESTINPUT:",
+        "cargo:rerun-if-changed=",
+        "join(\"windows-app-manifest.xml\")",
+        "CARGO_CFG_TARGET_OS",
+        "CARGO_CFG_TARGET_ENV",
+    ] {
+        assert_eq!(script.matches(line).count(), 1, "{line}");
+    }
+}
