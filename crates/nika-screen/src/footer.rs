@@ -25,6 +25,9 @@ pub(crate) use tasks::task_block_above;
 pub(crate) const PROMPT_ROWS: usize = 15;
 /// The footer of the auto-mode nudge and of the "Switch model?" question.
 pub(crate) const CONFIRM_FOOTER: &str = "Enter to confirm \u{b7} Esc to cancel";
+/// Both spellings of that footer: the trust dialog of Claude 2.1.357 writes it in lower case.
+pub(crate) const CONFIRM_FOOTERS: [&str; 2] =
+    [CONFIRM_FOOTER, "enter to confirm \u{b7} esc to cancel"];
 /// A digit answers a prompt without Enter, so Claude's options are numbered 1 to 9.
 const MAX_OPTIONS: usize = 9;
 
@@ -179,9 +182,9 @@ pub(crate) fn prompt_parts(window: &[String]) -> Option<PromptParts> {
     })
 }
 
-/// Whether a dialog row, read trimmed, is `CONFIRM_FOOTER`.
+/// Whether a dialog row, read trimmed, is one of `CONFIRM_FOOTERS`.
 fn is_confirm(row: &str) -> bool {
-    trimmed(row) == CONFIRM_FOOTER
+    CONFIRM_FOOTERS.contains(&trimmed(row).as_str())
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
-//! The bytes under the `sig`: compact JSON, as `JSON.stringify` of 0.x writes it.
+//! The bytes under the `sig`: compact JSON, as `JSON.stringify` of 0.x writes it, for rows
+//! without trailing spaces (1.0 hashes rows with trailing spaces cut).
 
 use serde_json::Value;
 

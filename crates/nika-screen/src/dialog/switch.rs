@@ -8,7 +8,7 @@ use super::question::take;
 use super::rows::option_row;
 use super::shape::Shape;
 use super::{Body, Focus, LABEL_MAX, MIN_COLS, PlanOption, Reason, Step, Switch, identity, strip};
-use crate::footer::ModelDialog;
+use crate::footer::{CONFIRM_FOOTER, ModelDialog};
 use crate::screen::Screen;
 use crate::text::trimmed;
 
@@ -88,7 +88,8 @@ pub(super) fn read(
     }))
 }
 
-/// The title once, a rule right over it and a row right under it.
+/// The title once, a rule right over it, a row right under it and the footer in capitals. The
+/// lower-case footer was never captured on this dialog: found, never answered.
 fn title(texts: &[String], model: &ModelDialog, bad: &mut BTreeSet<Reason>) {
     // Twice on the screen: the dialog is not told apart.
     let once = texts.iter().filter(|row| trimmed(row) == TITLE).count() == 1;
@@ -97,7 +98,10 @@ fn title(texts: &[String], model: &ModelDialog, bad: &mut BTreeSet<Reason>) {
     let explained = texts
         .get(model.title + 1)
         .is_some_and(|row| !trimmed(row).is_empty());
-    if !(once && ruled && explained) {
+    let captured = texts
+        .get(model.foot)
+        .is_some_and(|row| trimmed(row) == CONFIRM_FOOTER);
+    if !(once && ruled && explained && captured) {
         bad.insert(Reason::Layout);
     }
 }

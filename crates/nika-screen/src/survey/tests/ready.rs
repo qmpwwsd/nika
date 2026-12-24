@@ -1,6 +1,7 @@
 //! `surveyOf (+): the rating question` of `test/survey.test.js`.
 
 use super::support::{O, Q, Shot, ready, strings};
+use crate::draft::{draft, squashed};
 use crate::survey::{SURVEY_OPTIONS, Survey, SurveyStop, survey};
 use crate::text::sig16;
 
@@ -164,6 +165,35 @@ fn pos_no_break_and_trailing_spaces_are_ignored() {
         opt: Some(format!("{O}                ")),
         ..Shot::default()
     });
+}
+
+/// The survey rows `q` and `opt` with each space a no-break space: no box to type into.
+fn assert_no_box_with_no_break_spaces(q: &str, opt: Option<&str>) {
+    let nb = |text: &str| text.replace(' ', "\u{a0}");
+    let shot = Shot {
+        q: Some(nb(q)),
+        opt: opt.map(nb),
+        ..Shot::default()
+    };
+    assert_eq!(draft(&shot.screen()), None);
+    assert_eq!(squashed(&shot.screen()), None);
+}
+
+#[test]
+fn neg_a_survey_with_no_break_spaces_leaves_no_box_to_type_into() {
+    assert_no_box_with_no_break_spaces(Q, Some(O));
+}
+
+#[test]
+fn neg_the_transcript_question_with_no_break_spaces_leaves_no_box_to_type_into() {
+    let question = "\u{25cf} Can Anthropic look at your session transcript?";
+    assert_no_box_with_no_break_spaces(question, None);
+}
+
+#[test]
+fn neg_the_row_after_a_rating_with_no_break_spaces_leaves_no_box_to_type_into() {
+    let after = "(Optional) Press [1] to tell us more \u{b7} /feedback";
+    assert_no_box_with_no_break_spaces(after, None);
 }
 
 #[test]

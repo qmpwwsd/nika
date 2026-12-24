@@ -29,6 +29,7 @@ mod strip_marks;
 mod switch;
 mod switch_fixture;
 mod switch_inplace;
+mod switch_lower;
 mod switch_more;
 mod task_list;
 mod top;

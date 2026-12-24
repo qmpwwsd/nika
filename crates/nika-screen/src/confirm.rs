@@ -6,7 +6,7 @@
 
 use crate::dialog::dialog;
 use crate::draft::draft;
-use crate::footer::{CONFIRM_FOOTER, numbered_tail};
+use crate::footer::{CONFIRM_FOOTERS, numbered_tail};
 use crate::prompt::permission_prompt;
 use crate::screen::Screen;
 use crate::text::{js_space, plain, trimmed};
@@ -14,18 +14,15 @@ use crate::text::{js_space, plain, trimmed};
 /// The non-blank rows above the footer that are searched for the pointer.
 const ABOVE: usize = 12;
 
-/// Both spellings of the footer: the trust dialog of Claude 2.1.357 writes it in lower case.
-const FOOTERS: [&str; 2] = [CONFIRM_FOOTER, "enter to confirm \u{b7} esc to cancel"];
-
 /// The rows above the footer, which is the last row, or the last two when wrapped once.
 fn above_footer<'a, 't>(rows: &'a [(usize, &'t str)]) -> Option<&'a [(usize, &'t str)]> {
     let (&(last_at, last), above) = rows.split_last()?;
-    if FOOTERS.contains(&trimmed(last).as_str()) {
+    if CONFIRM_FOOTERS.contains(&trimmed(last).as_str()) {
         return Some(above);
     }
     let (&(at, first), above) = above.split_last()?;
     let joined = format!("{} {}", trimmed(first), trimmed(last));
-    (at + 1 == last_at && FOOTERS.contains(&joined.as_str())).then_some(above)
+    (at + 1 == last_at && CONFIRM_FOOTERS.contains(&joined.as_str())).then_some(above)
 }
 
 /// Whether a dialog without a reader of its own waits for the user: the screen ends in Claude's
