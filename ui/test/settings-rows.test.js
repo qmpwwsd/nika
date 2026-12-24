@@ -164,6 +164,32 @@ test('(+) a problem is a border, an icon, words and a description, and goes when
   }
 });
 
+const liveOf = (made) => made.el.querySelector('[aria-live="polite"]');
+
+test('(+) a problem is said by a polite region that was in the page before its words', () => {
+  const draft = createDraft(doc());
+  const made = rows(draft);
+  const live = liveOf(made.agents);
+  assert.ok(live);
+  assert.equal(live.textContent, '');
+  draft.setProblem('limits.maxAgents', 'Too many');
+  assert.equal(liveOf(made.agents), live);
+  assert.equal(live.textContent, 'Too many');
+  draft.setProblem('limits.maxAgents', null);
+  assert.equal(live.textContent, '');
+});
+
+test('(−) a change to another path does not write the problem again', () => {
+  const draft = createDraft(doc());
+  const made = rows(draft);
+  draft.setProblem('limits.maxAgents', 'Too many');
+  const words = liveOf(made.agents).querySelector('.set-problem').querySelector('span');
+  draft.set('permissionMode', 'plan');
+  assert.equal(liveOf(made.agents).querySelector('.set-problem').querySelector('span'), words);
+  draft.setProblem('limits.maxAgents', 'Still too many');
+  assert.equal(liveOf(made.agents).textContent, 'Still too many');
+});
+
 test('(−) a text that fails its check has the problem, and the typing is kept', () => {
   const draft = createDraft(doc());
   const made = rows(draft);

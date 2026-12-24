@@ -9,7 +9,7 @@ export { applyTheme, createTheme } from './theme.js';
 export { button, describe, disable } from './ui/button.js';
 export { chip } from './ui/chip.js';
 export { openDialog, returnFocus } from './ui/dialog.js';
-export { field } from './ui/field.js';
+export { field, spokenLine } from './ui/field.js';
 export { createMenu } from './ui/menu.js';
 export { place } from './ui/place.js';
 export { createPopover } from './ui/popover.js';

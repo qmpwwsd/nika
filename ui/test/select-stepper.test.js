@@ -312,6 +312,28 @@ test('(+) a stepper says its value in the words it is given, drawn and read out'
   assert.equal(made.target.getAttribute('aria-valuetext'), '50 %');
 });
 
+const ends = (made) => ['aria-valuemin', 'aria-valuemax'].map((name) => made.target.getAttribute(name));
+
+test('(+) a value below or above the range is the bound that says so', () => {
+  const made = stepper({ label: 'P', value: 45, min: 50, max: 95, step: 5 });
+  assert.deepEqual(ends(made), ['45', '95']);
+  made.set(99);
+  assert.deepEqual(ends(made), ['50', '99']);
+});
+
+test('(−) back inside the range the bounds are the real ones, and they move nothing', () => {
+  const made = stepper({ label: 'P', value: 45, min: 50, max: 95, step: 5 });
+  key(made, 'ArrowDown');
+  assert.equal(made.target.textContent, '45', 'the bound said is not a step');
+  key(made, 'ArrowUp');
+  assert.deepEqual(ends(made), ['50', '95']);
+  key(made, 'Home');
+  assert.equal(made.target.textContent, '50');
+  made.set(99);
+  made.set(null);
+  assert.deepEqual(ends(made), ['50', '95']);
+});
+
 test('(−) a stepper value that is no number shows empty, and a step starts at an end', () => {
   for (const wrong of [undefined, null, '5', Number.NaN]) {
     const made = stepper({ label: 'N', value: wrong, min: 1, max: 8 });

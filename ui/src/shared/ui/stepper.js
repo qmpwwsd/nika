@@ -59,8 +59,6 @@ export function stepper({
     role: 'spinbutton',
     tabindex: '0',
     'aria-label': label,
-    'aria-valuemin': min,
-    'aria-valuemax': max,
   });
   const next = (direction) => nextStep(current, direction, { min, max, step });
   const down = stepButton(`Decrease ${label}`, '−', () => move(next(-1)));
@@ -69,6 +67,10 @@ export function stepper({
 
   function show() {
     showNumber(spin, current, format);
+    // The value said is never outside the range said: a saved value beyond an end is that end while it is there.
+    const known = Number.isFinite(current);
+    spin.setAttribute('aria-valuemin', String(known ? Math.min(min, current) : min));
+    spin.setAttribute('aria-valuemax', String(known ? Math.max(max, current) : max));
     const off = isOff(spin);
     down.disabled = off || (Number.isFinite(current) && current <= min);
     up.disabled = off || (Number.isFinite(current) && current >= max);

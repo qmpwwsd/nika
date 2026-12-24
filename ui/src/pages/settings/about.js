@@ -7,7 +7,7 @@ const UNKNOWN = 'Not known yet';
 const COPIED = 'Copied';
 const FAILED = 'Could not copy this.';
 const COPIED_MS = 4000;
-const DOCTOR_WHY = 'Run `nika doctor` in a terminal once it is there.';
+const DOCTOR_WHY = 'Comes in a later version.';
 
 /** A Copy button for the text of `shown`, the words of how it went, and `stop()`. */
 function copier(title, shown) {

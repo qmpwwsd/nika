@@ -1,6 +1,6 @@
 // The rows of Settings: words on the left, a control on the right. A row with a path shows the value of the one draft,
 // writes into it and follows it. Every row is `{ el, path, focus(), redraw(), stop() }`.
-import { describe, field, h, icon, safeText, segmented, select, stepper, toggle } from '../../shared/index.js';
+import { describe, field, h, safeText, segmented, select, spokenLine, stepper, toggle } from '../../shared/index.js';
 
 const NEEDS = 'Needs a newer nika host.';
 let rows = 0;
@@ -27,16 +27,14 @@ function markInvalid(target, problemId, on) {
  * control's target.
  */
 function problemLineOf({ el, words, made, problemId }) {
-  const line = h('span', { class: 'set-problem', id: problemId });
+  const line = spokenLine({ className: 'set-problem', id: problemId });
+  words.append(line.live);
   const target = made?.target ?? null;
   // The element that holds the mark: it can leave the page before the problem ends.
   let marked = null;
   return (text) => {
     el.className = text ? 'set-row set-bad' : 'set-row';
-    if (text) {
-      line.replaceChildren(icon('alert'), h('span', null, safeText(text, 500)));
-      words.append(line);
-    } else line.remove();
+    line.say(text ? safeText(text, 500) : null);
     if (!target) return;
     const bad = made.input?.() ?? target;
     if (marked && marked !== bad) markInvalid(marked, problemId, false);

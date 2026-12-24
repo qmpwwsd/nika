@@ -176,5 +176,5 @@ test('(−) doctor is disabled and says why', () => {
   assert.equal(hintOf(row), 'Checks nika, Claude and your folders');
   const run = row.el.querySelector('button');
   assert.equal(run.getAttribute('aria-disabled'), 'true');
-  assert.equal(run.querySelector('.why').textContent, 'Run `nika doctor` in a terminal once it is there.');
+  assert.equal(run.querySelector('.why').textContent, 'Comes in a later version.');
 });
