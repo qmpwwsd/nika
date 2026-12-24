@@ -36,14 +36,20 @@ function takesFocus(doc, el) {
   return doc.activeElement === el;
 }
 
+/** The dialog on top: the last one opened, since each is appended to the body. */
+export const topDialog = (doc) => [...doc.body.querySelectorAll('dialog[open]')].at(-1) ?? null;
+
 /**
  * Gives the focus back: to `opener`; if it is gone or hidden, to what opened the dialog, menu or popover it was in,
- * and so on; else to the page's h1.
+ * and so on; else to the title of the dialog on top; with no dialog, to the page's h1.
  */
 export function returnFocus({ doc, opener }) {
   for (let el = opener; el; el = owners.get(el.closest('[data-layer]'))) {
     if (takesFocus(doc, el)) return;
   }
+  // A modal dialog leaves the rest of the page unable to take the focus.
+  const dialog = topDialog(doc);
+  if (dialog) return dialog.querySelector('.dialog-title')?.focus();
   const heading = doc.documentElement.querySelector('h1');
   // A heading takes focus only with a tabindex.
   if (heading && !heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');

@@ -123,8 +123,8 @@ test('(+) the pick sees the focus already back on the button', () => {
 test('(−) an outside press keeps the focus where the person pressed', () => {
   const one = menu();
   one.open();
-  press(outside);
   outside.focus();
+  press(outside);
   assert.equal(one.isOpen(), false);
   assert.equal(focus.el, outside);
   nothingLeft();
@@ -340,6 +340,97 @@ test('(+) a popover without a control takes focus itself, and its render may clo
   assert.equal(one.isOpen(), false);
 });
 
+/** An open popover with two buttons. */
+function twoButtons() {
+  const first = button({ label: 'First' });
+  const last = button({ label: 'Last' });
+  const one = popover({ render: () => [first, last] });
+  one.open();
+  return { one, first, last };
+}
+
+const focusOut = (el, to) => el.dispatchEvent({ type: 'focusout', bubbles: true, relatedTarget: to });
+
+test('(+) Shift+Tab on the popover box itself leaves like Shift+Tab on the first control', () => {
+  const { one } = twoButtons();
+  part('[role="dialog"]').focus();
+  assert.equal(key('Tab').defaultPrevented, false, 'forward goes into the box');
+  assert.equal(one.isOpen(), true);
+  const back = key('Tab', { shiftKey: true });
+  assert.deepEqual([one.isOpen(), focus.el, back.defaultPrevented], [false, opener, true]);
+  nothingLeft();
+});
+
+test('(+) a menu on the last control, then Tab past the popover, closes the popover too', () => {
+  const { one, last } = twoButtons();
+  const above = menu({ button: last });
+  above.open();
+  key('Tab');
+  assert.deepEqual([above.isOpen(), one.isOpen(), focus.el], [false, true, last]);
+  // The fake has no tab order: this is the browser going on from the button.
+  outside.focus();
+  assert.deepEqual([one.isOpen(), focus.el], [false, outside]);
+  nothingLeft();
+});
+
+test('(−) focus that goes nowhere, to the button or within the popover closes nothing', () => {
+  const { one, first, last } = twoButtons();
+  focusOut(first, null);
+  last.focus();
+  opener.focus();
+  assert.equal(one.isOpen(), true);
+});
+
+test('(−) a menu or a dialog opened from inside the popover keeps it open', () => {
+  const { one, last } = twoButtons();
+  const above = menu({ button: last });
+  above.open();
+  assert.deepEqual([above.isOpen(), one.isOpen()], [true, true]);
+  above.close();
+  const dialog = openDialog({ doc: document, title: 'Rename', opener: last });
+  assert.equal(one.isOpen(), true);
+  dialog.close();
+  assert.deepEqual([one.isOpen(), focus.el], [true, last]);
+});
+
+test('(−) a render that throws leaves a working button and no layer', () => {
+  let broken = true;
+  const one = popover({
+    render: () => {
+      if (broken) throw new Error('boom');
+      return 'Fine';
+    },
+  });
+  assert.throws(() => one.open(), /boom/);
+  assert.deepEqual([one.isOpen(), opener.getAttribute('aria-expanded')], [false, 'false']);
+  nothingLeft();
+  one.close();
+  broken = false;
+  opener.click();
+  assert.equal(one.isOpen(), true);
+  opener.click();
+  nothingLeft();
+});
+
+test('(−) a render that closes leaves a working button and no layer', () => {
+  let empty = true;
+  const one = popover({
+    render: (layer) => {
+      if (empty) layer.close();
+      return 'Text';
+    },
+  });
+  opener.focus();
+  opener.click();
+  assert.deepEqual([one.isOpen(), focus.el, opener.getAttribute('aria-expanded')], [false, opener, 'false']);
+  nothingLeft();
+  empty = false;
+  opener.click();
+  assert.equal(one.isOpen(), true);
+  one.close();
+  nothingLeft();
+});
+
 test('(+) the box goes where place says, through CSSOM', () => {
   opener.rect = { x: 660, y: 100, width: 40, height: 30 };
   const append = document.body.append;
@@ -363,6 +454,20 @@ test('(+) a layer whose button leaves the page closes', () => {
   assert.equal(one.isOpen(), false);
   assert.equal(focus.el, heading);
   nothingLeft();
+});
+
+test('(+) a menu whose button is redrawn in a dialog leaves the focus in the dialog', () => {
+  const inside = button({ label: 'More' });
+  const dialog = openDialog({ doc: document, title: 'Settings', body: inside });
+  const one = menu({ button: inside });
+  one.open();
+  const body = dialog.el.querySelector('.dialog-body');
+  inside.remove();
+  body.append(button({ label: 'More' }));
+  win.mutate();
+  assert.equal(one.isOpen(), false);
+  assert.equal(focus.el, dialog.el.querySelector('.dialog-title'));
+  dialog.close();
 });
 
 test('(+) an opener inside a closed menu gives the focus to its button', () => {

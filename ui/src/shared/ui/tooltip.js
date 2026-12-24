@@ -68,11 +68,9 @@ function createTip({ doc, win }) {
 
 /** What the pointer, the focus and the keys do to the tooltip, as `[type, listener]` of the document. */
 function listenersOf(tip) {
-  // A press gives the focus too, and then a tooltip would cover what was pressed.
-  let pressed = false;
-  const release = () => {
-    pressed = false;
-  };
+  // After a press, a focus is that press's own or one nika gives back: a tooltip would cover what was pressed. A key
+  // ends that.
+  let pointed = false;
   return Object.entries({
     pointerover(event) {
       const el = anchorOf(event.target);
@@ -85,7 +83,7 @@ function listenersOf(tip) {
     },
     focusin(event) {
       const el = anchorOf(event.target);
-      if (!el || pressed) return;
+      if (!el || pointed) return;
       tip.hide();
       tip.show(el);
       tip.state.byFocus = true;
@@ -94,14 +92,12 @@ function listenersOf(tip) {
       if (tip.holds(event.target) && !tip.holds(event.relatedTarget)) tip.hide();
     },
     pointerdown(event) {
-      pressed = true;
+      pointed = true;
       if (!tip.state.box?.contains(event.target)) tip.hide();
     },
-    pointerup: release,
-    pointercancel: release,
     // The key goes on: a tooltip alone does not stop Esc from closing a dialog.
     keydown(event) {
-      release();
+      pointed = false;
       if (event.key === 'Escape') tip.hide();
     },
   });

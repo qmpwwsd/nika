@@ -87,6 +87,8 @@ test('(−) leaving, a press and a resize hide or cancel', () => {
   named.focus();
   assert.equal(tip(), null, 'the focus of a press shows nothing');
   fire(named, 'pointerup');
+  // A keyboard focus: its key comes first.
+  tab();
   other.focus();
   named.focus();
   assert.ok(tip());
@@ -95,6 +97,36 @@ test('(−) leaving, a press and a resize hide or cancel', () => {
   named.focus();
   other.focus();
   assert.equal(tip(), null);
+});
+
+const down = (el) => {
+  fire(el, 'pointerdown');
+  fire(el, 'pointerup');
+};
+const tab = () => fire(document.body, 'keydown', { key: 'Tab' });
+
+test('(−) a focus given back after a mouse action shows no tooltip', () => {
+  // A menu pick: the press is over when nika puts the focus back.
+  down(other);
+  named.focus();
+  assert.equal(tip(), null);
+  // A rail button that was pressed and redrawn.
+  down(named);
+  const redrawn = h('button', { 'data-tip': 'Collapse' }, 'c');
+  named.remove();
+  document.body.append(redrawn);
+  redrawn.focus();
+  assert.equal(tip(), null);
+  over(told);
+  win.advance(400);
+  assert.ok(tip(), 'the pointer still brings one');
+});
+
+test('(+) a focus that comes by keyboard after a mouse action shows the tooltip', () => {
+  down(other);
+  tab();
+  named.focus();
+  assert.equal(tip().textContent, 'Close');
 });
 
 test('(+) a tooltip that says more than the name describes the element, one that repeats it does not', () => {

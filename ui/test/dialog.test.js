@@ -1,7 +1,7 @@
 // The dialog: how it opens, what closes it and where focus goes.
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
-import { button, h, openDialog, toggle } from '../src/shared/index.js';
+import { button, h, openDialog, returnFocus, toggle } from '../src/shared/index.js';
 import { focus, installDom } from './fake-dom.js';
 
 let restore;
@@ -119,6 +119,32 @@ test('(−) an opener disabled while the dialog was open sends focus to the head
   const made = open();
   opener.disabled = true;
   made.close();
+  assert.equal(focus.el, heading);
+});
+
+test('(+) a second dialog whose opener left the first one gives the focus to the first title', () => {
+  const next = button({ label: 'Next' });
+  const first = open({ body: next });
+  const second = openDialog({ doc: document, title: 'Second', opener: next });
+  next.remove();
+  second.close();
+  assert.equal(focus.el, first.el.querySelector('.dialog-title'));
+  first.close();
+});
+
+test('(+) the fallback is the last dialog that is open', () => {
+  const first = open();
+  const second = openDialog({ doc: document, title: 'Second' });
+  const third = openDialog({ doc: document, title: 'Third', opener: h('button', null, 'gone') });
+  third.close();
+  assert.equal(focus.el, second.el.querySelector('.dialog-title'));
+  second.close();
+  first.close();
+});
+
+test('(−) with no dialog open the fallback stays the page heading', () => {
+  open().close();
+  returnFocus({ doc: document, opener: h('button', null, 'gone') });
   assert.equal(focus.el, heading);
 });
 

@@ -2,7 +2,7 @@
 // menu is one of these too.
 import { h, setChildren } from '../dom.js';
 import { isOff } from './button.js';
-import { layerHost, ownLayer, returnFocus, tabbable } from './dialog.js';
+import { layerHost, ownLayer, returnFocus, tabbable, topDialog } from './dialog.js';
 import { place } from './place.js';
 
 const stacks = new WeakMap(); // doc → the open layers, the top one last
@@ -32,15 +32,20 @@ export function position({ win, box, anchor, gap, side }) {
  * button.
  */
 function isTop(doc, entry) {
-  const dialog = [...doc.body.querySelectorAll('dialog[open]')].at(-1);
+  const dialog = topDialog(doc);
   return stackOf(doc).at(-1) === entry && (!dialog || dialog.contains(entry.el()));
 }
 
 /**
  * The listeners of one open layer; returns what takes them off again. `entry` is its place in the stack, `close` its
- * close and `onKey(event)` the keys other than Esc.
+ * close and `onKey(event)` the keys other than Esc. With `leaves`, the layer closes when the focus leaves it.
  */
-function listen({ doc, win, button, entry, close, onKey }) {
+function listen({ doc, win, button, entry, close, onKey, leaves }) {
+  // In this layer, in one above it or on their buttons.
+  const within = (node) =>
+    stackOf(doc)
+      .slice(stackOf(doc).indexOf(entry))
+      .some((one) => one.has(node));
   const keydown = (event) => {
     if (event.isComposing || !isTop(doc, entry)) return;
     if (event.key !== 'Escape') return onKey(event);
@@ -50,9 +55,13 @@ function listen({ doc, win, button, entry, close, onKey }) {
     close();
   };
   const pointerdown = (event) => {
-    // A press in this layer, in one above it or on their buttons is not outside.
-    const above = stackOf(doc).slice(stackOf(doc).indexOf(entry));
-    if (!above.some((one) => one.has(event.target))) close({ focus: false });
+    if (!within(event.target)) close({ focus: false });
+  };
+  // Null is another window or a removed element. A dialog that does not hold this layer lies above it.
+  const focusout = ({ relatedTarget: to }) => {
+    if (!to || within(to)) return;
+    const dialog = to.closest('dialog[open]');
+    if (!dialog || dialog.contains(entry.el())) close({ focus: false });
   };
   const resize = () => close();
   const watcher = new win.MutationObserver(() => {
@@ -61,11 +70,13 @@ function listen({ doc, win, button, entry, close, onKey }) {
   });
   doc.addEventListener('keydown', keydown, true);
   doc.addEventListener('pointerdown', pointerdown, true);
+  if (leaves) doc.addEventListener('focusout', focusout, true);
   win.addEventListener('resize', resize);
   watcher.observe(doc.documentElement, { childList: true, subtree: true });
   return () => {
     doc.removeEventListener('keydown', keydown, true);
     doc.removeEventListener('pointerdown', pointerdown, true);
+    doc.removeEventListener('focusout', focusout, true);
     win.removeEventListener('resize', resize);
     watcher.disconnect();
   };
@@ -73,11 +84,14 @@ function listen({ doc, win, button, entry, close, onKey }) {
 
 /**
  * What a menu and a popover share. `role` is that of the box, `cls` its class, `fill(el, close)` puts its content in,
- * `start(el)` gives the first focus and `onKey(event, el, close)` takes the keys other than Esc.
+ * `start(el)` gives the first focus, `onKey(event, el, close)` takes the keys other than Esc and `leaves` closes it
+ * when the focus leaves it.
  */
-export function createLayer({ doc, win, button, role, cls, label, fill, start, onKey }) {
+export function createLayer({ doc, win, button, role, cls, label, fill, start, onKey, leaves }) {
   let el = null;
   let unlisten = null;
+  // Cleared by `close`, also by one that `fill` calls.
+  let wanted = false;
   const entry = { el: () => el, has: (node) => el.contains(node) || button.contains(node) };
   button.setAttribute('aria-haspopup', role);
   button.setAttribute('aria-expanded', 'false');
@@ -86,20 +100,25 @@ export function createLayer({ doc, win, button, role, cls, label, fill, start, o
     if (el || isOff(button) || button.disabled || !button.isConnected) return;
     layers += 1;
     const id = `nika-layer-${layers}`;
-    el = h('div', { class: `layer ${cls}`, id, role, 'aria-label': label, tabindex: -1 });
-    fill(el, close);
+    const box = h('div', { class: `layer ${cls}`, id, role, 'aria-label': label, tabindex: -1 });
+    // The content first: a `fill` that throws or closes leaves nothing behind.
+    wanted = true;
+    fill(box, close);
+    if (!wanted) return;
+    el = box;
     ownLayer(el, button);
     layerHost(doc, button).append(el);
     button.setAttribute('aria-expanded', 'true');
     button.setAttribute('aria-controls', id);
     stackOf(doc).push(entry);
-    unlisten = listen({ doc, win, button, entry, close, onKey: (event) => onKey(event, el, close) });
+    unlisten = listen({ doc, win, button, entry, close, leaves, onKey: (event) => onKey(event, el, close) });
     position({ win, box: el, anchor: button });
     start(el);
   }
 
   /** `focus: false` leaves the focus where it is. */
   function close({ focus = true } = {}) {
+    wanted = false;
     if (!el) return;
     unlisten();
     const stack = stackOf(doc);
@@ -132,7 +151,9 @@ function leave({ doc, event, el, close }) {
   const { activeElement } = doc;
   if (event.key !== 'Tab' || !el.contains(activeElement)) return;
   const controls = tabbable(el);
-  if (controls.length > 0 && activeElement !== (event.shiftKey ? controls[0] : controls.at(-1))) return;
+  // Back from the box itself is back from the first control.
+  const ends = event.shiftKey ? [el, controls[0]] : [controls.at(-1)];
+  if (controls.length > 0 && !ends.includes(activeElement)) return;
   // Forward, the browser goes on from the button by itself; back, the button is where it should stop.
   if (event.shiftKey) event.preventDefault();
   close();
@@ -150,6 +171,7 @@ export function createPopover({ doc, win, button, render, label }) {
     label,
     role: 'dialog',
     cls: 'popover',
+    leaves: true,
     fill: (el, close) => setChildren(el, render({ close })),
     start: (el) => (tabbable(el)[0] ?? el).focus(),
     onKey: (event, el, close) => leave({ doc, event, el, close }),

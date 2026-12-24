@@ -3,6 +3,8 @@
 // restore() in after().
 
 export const focus = { el: null };
+/** How many dialogs were shown, which orders the modal ones. */
+let shown = 0;
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 /** Tags that take the tab order without a `tabindex`; `a` only with an href. */
@@ -277,8 +279,16 @@ export class El {
     if (!this.disabled) this.dispatchEvent({ type: 'click', bubbles: true, defaultPrevented: false });
   }
 
+  /** As in a browser, what is outside the last opened modal dialog is inert. */
+  get inert() {
+    const root = globalThis.document?.documentElement;
+    const modals = root?.querySelectorAll('dialog[open]').filter((el) => el.shown) ?? [];
+    const top = modals.sort((a, b) => a.shown - b.shown).at(-1);
+    return Boolean(top) && !top.contains(this);
+  }
+
   focus(opts) {
-    if (this.disabled || !this.isConnected) return;
+    if (this.disabled || !this.isConnected || this.inert) return;
     const before = focus.el;
     focus.el = this;
     this.focusOpts = opts ?? null;
@@ -292,6 +302,8 @@ export class El {
     if (!this.isConnected || this.open) throw new Error('InvalidStateError');
     this.open = true;
     this.modal = true;
+    shown += 1;
+    this.shown = shown;
   }
 
   /** Closes an open dialog; its close event comes later, as a task does. */
