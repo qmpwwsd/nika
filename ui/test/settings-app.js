@@ -68,14 +68,16 @@ export const pressable = (name, root = document.body) =>
 export const bar = () => part('.set-bar');
 
 /**
- * The page over the fake host. `answer(op, args, real)` may replace what a host op answers; `saves` records the
- * patches that were sent.
+ * The page over the fake host. `answer(op, args, real)` may replace what a host op answers, `shell(action, real)` what
+ * the shell's window answers; `saves` records the patches that were sent.
  */
-export async function start({ hash = '#/settings', scenario = 'busy', answer = null, sections = testSections } = {}) {
+export async function start(asked = {}) {
+  const { hash = '#/settings', scenario = 'busy', answer = null, shell = null, sections = testSections } = asked;
   const host = createFakeHost({ fixtures: FIXTURES, ops: OPS, scenario });
   const ops = [];
   const saves = [];
   const invoke = (command, args) => {
+    if (command === 'window' && shell) return shell(args.action, () => host.invoke(command, args));
     if (command !== 'host_call') return host.invoke(command, args);
     ops.push(args.op);
     if (args.op === 'settings.set') saves.push(args.args.patch);

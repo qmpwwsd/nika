@@ -50,7 +50,8 @@ function optionsOf(list, ids) {
 
 /** The text field of a custom id, named for the screen reader only: the row already shows the role. */
 function customField(title, onInput) {
-  const made = field({ label: `${title} custom model id`, maxLength: 64, onInput });
+  // No maxlength: a browser would cut a pasted id without a word, and the cut one could pass the check.
+  const made = field({ label: `${title} custom model id`, onInput });
   made.el.querySelector('label').className = 'field-label visually-hidden';
   return made;
 }

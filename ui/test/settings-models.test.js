@@ -137,6 +137,42 @@ test('(+) a listed model takes the field and its problem away', () => {
   assert.equal(made.draft.get('models.builder'), 'best');
 });
 
+/** The marks of Custom chosen again, after a bad id was left by `leave`. */
+function marksAfter(leave) {
+  const made = draw(models);
+  const row = rowOf(made, 'Builder');
+  chooseCustom(row);
+  type(row, 'a b');
+  leave(made, row);
+  chooseCustom(row);
+  return [input(row).getAttribute('aria-invalid'), input(row).getAttribute('aria-describedby')];
+}
+
+test('(−) Custom chosen again after a bad id and a listed model is not marked as invalid', () => {
+  assert.deepEqual(
+    marksAfter((_made, row) => choose(row, 'best')),
+    [null, null],
+  );
+});
+
+test('(−) Custom chosen again after a bad id and Discard is not marked as invalid', () => {
+  assert.deepEqual(
+    marksAfter((made) => made.draft.discard()),
+    [null, null],
+  );
+});
+
+test('(−) a pasted id that is too long is not cut: it shows the problem', () => {
+  const made = draw(models);
+  const row = rowOf(made, 'Builder');
+  chooseCustom(row);
+  // A browser cuts a paste to maxlength without a word, so the field has none.
+  assert.equal(input(row).getAttribute('maxlength'), null);
+  type(row, 'x'.repeat(65));
+  assert.equal(problem(row), BAD);
+  assert.deepEqual(made.draft.problems(), ['models.builder']);
+});
+
 test('(+) typing the saved id back keeps the field; Discard brings the saved choice back', () => {
   const made = draw(models);
   const row = rowOf(made, 'Builder');

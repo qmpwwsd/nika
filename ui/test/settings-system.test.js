@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 import { general } from '../src/pages/settings/general.js';
 import { SECTIONS } from '../src/pages/settings/sections.js';
-import { mountDom, part, pressable, reset, settle, start, tab } from './settings-app.js';
+import { mountDom, part, parts, pressable, reset, settle, start, tab } from './settings-app.js';
 import { clear, draw, hintOf, radio, rowOf } from './settings-section.js';
 
 let restore;
@@ -109,6 +109,37 @@ test('(−) Start at login without a shell answer is disabled and says why', () 
     knob(made).click();
     assert.equal(knob(made).getAttribute('aria-checked'), 'false');
   }
+});
+
+test('(+) through boot, Start at login asks the shell, reads its state again and follows it', async () => {
+  const actions = [];
+  let on = false;
+  const answers = async (action, real) => {
+    actions.push(action);
+    if (action !== 'state') {
+      on = action === 'login-item-on';
+      return null;
+    }
+    return { ...(await real()), login_item: on };
+  };
+  await start({ hash: '#/settings/general', sections: SECTIONS, shell: answers });
+  const row = parts('.set-row').find((el) => el.querySelector('.set-title').textContent === 'Start at login');
+  const toggle = row.querySelector('[role="switch"]');
+  assert.equal(toggle.getAttribute('aria-checked'), 'false');
+  toggle.click();
+  await settle();
+  assert.deepEqual(actions, ['state', 'login-item-on', 'state']);
+  assert.equal(toggle.getAttribute('aria-checked'), 'true');
+  assert.equal(toggle.getAttribute('aria-disabled'), null);
+  assert.equal(row.querySelector('.set-problem'), null);
+});
+
+test('(+) a login row drawn before the shell answered follows the state that comes later', () => {
+  const made = draw(general, { state: { shell: null } });
+  made.store.set({ shell: shell(true) });
+  assert.equal(knob(made).getAttribute('aria-disabled'), null);
+  assert.equal(knob(made).getAttribute('aria-checked'), 'true');
+  assert.equal(reason(made), null);
 });
 
 test('(+) Start at login follows the shell, acts at once and makes no draft', async () => {

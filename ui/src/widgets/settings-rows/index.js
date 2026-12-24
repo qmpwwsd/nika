@@ -29,6 +29,8 @@ function markInvalid(target, problemId, on) {
 function problemLineOf({ el, words, made, problemId }) {
   const line = h('span', { class: 'set-problem', id: problemId });
   const target = made?.target ?? null;
+  // The element that holds the mark: it can leave the page before the problem ends.
+  let marked = null;
   return (text) => {
     el.className = text ? 'set-row set-bad' : 'set-row';
     if (text) {
@@ -37,8 +39,9 @@ function problemLineOf({ el, words, made, problemId }) {
     } else line.remove();
     if (!target) return;
     const bad = made.input?.() ?? target;
-    if (bad !== target) markInvalid(target, problemId, false);
+    if (marked && marked !== bad) markInvalid(marked, problemId, false);
     markInvalid(bad, problemId, Boolean(text));
+    marked = bad;
   };
 }
 
