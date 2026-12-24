@@ -10,7 +10,8 @@ import { fakeWindow } from './fake-window.js';
 const OPS = JSON.parse(FIXTURES['ops.json']);
 const LOAD = ['subscribe', 'snapshot.get', 'settings.get', 'models.list', 'modes.list'];
 const snapshotOf = (name) => JSON.parse(FIXTURES[name]);
-const named = (name) => ({ ...snapshotOf('snapshot-empty.json'), groups: [{ key: 'general', name, sessions: [] }] });
+const groupNamed = (name) => ({ key: 'general', kind: 'general', name, sessions: [] });
+const named = (name) => ({ ...snapshotOf('snapshot-empty.json'), groups: [groupNamed(name)] });
 
 let restore;
 const running = [];
@@ -194,8 +195,10 @@ test('(−) a read that is refused leaves its part empty and the others loaded',
 test('(−) an answer of a wrong shape changes nothing', async () => {
   const good = snapshotOf('snapshot-empty.json');
   const wrong = [42, null, 'x', [], {}, { ...good, groups: {} }, { ...good, groups: [null] }];
-  wrong.push({ ...good, groups: [{ key: 'general', name: 'x' }] }, { ...good, more: '1' });
-  wrong.push({ ...good, sessions_readable: 1 }, { ...good, groups: [{ key: 'general', name: 'x', sessions: [1] }] });
+  const group = { key: 'general', kind: 'general', name: 'x', sessions: [] };
+  wrong.push({ ...good, groups: [{ ...group, sessions: undefined }] }, { ...good, more: '1' });
+  wrong.push({ ...good, sessions_readable: 1 }, { ...good, groups: [{ ...group, sessions: [1] }] });
+  wrong.push({ ...good, groups: [{ ...group, kind: undefined }] }, { ...good, groups: [{ ...group, kind: 1 }] });
   wrong.push({ settings: [], warnings: [], notices: [] }, { settings: {}, warnings: [1], notices: [] });
   wrong.push({ models: [{}] }, { modes: [1] });
   for (const value of wrong) {

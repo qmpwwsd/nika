@@ -14,6 +14,7 @@ import {
   tablist,
   toggle,
 } from '/shared/index.js';
+import { banner, pageState } from '/widgets/page-state/index.js';
 
 // The sheet's own layout and swatches, as a constructed sheet: the CSP allows no inline style.
 const own = new CSSStyleSheet();
@@ -116,6 +117,26 @@ function icons() {
   return section('Icons', row(cells), row(sizes));
 }
 
+function states() {
+  const onAction = () => new Promise((resolve) => setTimeout(resolve, 1500));
+  const details = {
+    empty: { text: 'This page comes with a later version of nika.', action: null },
+    error: { code: 'internal' },
+    mismatch: { agents: 3 },
+  };
+  const kinds = ['loading', 'empty', 'error', 'unreadable', 'offline', 'mismatch'];
+  kinds.push('no-projects', 'no-claude', 'untrusted');
+  const all = kinds.map((kind) => [h('h3', null, kind), pageState(kind, { onAction, detail: details[kind] })]);
+  const banners = [
+    ['info', 'info'],
+    ['warn', 'power'],
+    ['error', 'alert'],
+  ].map(([kind, name]) =>
+    banner({ kind, icon: name, text: `A ${kind} banner over old data.`, action: { label: 'Act', onClick: onAction } }),
+  );
+  return section('Page states', all, banners);
+}
+
 /** The custom properties of every rule of `sheets`, imported ones included. */
 function tokenNames(rules, found = new Set()) {
   for (const rule of rules) {
@@ -162,6 +183,7 @@ document
     fields(),
     chips(),
     dialogs(),
+    states(),
     icons(),
     tokens(),
   );

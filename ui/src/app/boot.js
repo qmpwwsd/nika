@@ -12,7 +12,7 @@ const listOf = (value, fits) => Array.isArray(value) && value.every(fits);
 const orNull = (value, fits) => value === null || fits(value);
 
 const isGroup = (group) =>
-  isObject(group) && isString(group.key) && isString(group.name) && listOf(group.sessions, isObject);
+  isObject(group) && [group.key, group.kind, group.name].every(isString) && listOf(group.sessions, isObject);
 
 const isSnapshot = (value) =>
   isObject(value) &&
@@ -64,6 +64,15 @@ function createFeed({ bridge, store, router }) {
   let events = 0;
   let stopped = false;
 
+  /** Reads the snapshot once. An answer older than the link or an agents event changes nothing. */
+  function readSnapshot() {
+    const mine = generation;
+    const seen = events;
+    return bridge.call('snapshot.get').then((snapshot) => {
+      if (!stopped && mine === generation && seen === events && isSnapshot(snapshot)) store.set({ snapshot });
+    });
+  }
+
   async function load() {
     generation += 1;
     const mine = generation;
@@ -79,10 +88,8 @@ function createFeed({ bridge, store, router }) {
 
     await read('subscribe', () => {}, { topics: ['agents'] });
     if (!wanted()) return;
-    const seen = events;
-    read('snapshot.get', (snapshot) => {
-      if (seen === events && isSnapshot(snapshot)) store.set({ snapshot });
-    });
+    // A refused read leaves the snapshot as it was.
+    readSnapshot().catch(() => {});
     for (const [op, patchOf] of Object.entries(READS)) {
       read(op, (answer) => {
         const patch = isObject(answer) ? patchOf(answer) : null;
@@ -128,6 +135,7 @@ function createFeed({ bridge, store, router }) {
 
   return {
     ready: off.ready,
+    readSnapshot,
     readShell() {
       bridge.window('state').then(
         (shell) => {
@@ -154,12 +162,13 @@ export async function boot({ bridge, doc, win, storage = null, fake = null }) {
   const router = createRouter({ win });
   const clock = createClock();
   const store = createStore(initialState(router.current()));
-  createFrame({ doc, win, router, fake });
+  const feed = createFeed({ bridge, store, router });
+  const ctx = { store, bridge, router, clock, theme };
+  createFrame({ doc, win, ctx, retry: feed.readSnapshot, fake });
   router.subscribe((route) => store.set({ route }));
   store.subscribe((state, prev) => {
     if (state.settings !== prev.settings) theme.set(state.settings?.ui?.theme);
   });
-  const feed = createFeed({ bridge, store, router });
   await feed.ready;
   feed.readShell();
   const stop = () => {

@@ -1,4 +1,4 @@
-export { createBridge, HostError } from './bridge.js';
+export { createBridge, HostError, word } from './bridge.js';
 export { ago, createClock } from './clock.js';
 export { h, safeText, setChildren } from './dom.js';
 export { icon } from './icon.js';
@@ -6,7 +6,7 @@ export { ICONS, KIND_ICONS } from './icons-data.js';
 export { createRouter, parseRoute, ROUTES, routeHref } from './router.js';
 export { createStore } from './store.js';
 export { applyTheme, createTheme } from './theme.js';
-export { button } from './ui/button.js';
+export { button, disable } from './ui/button.js';
 export { chip } from './ui/chip.js';
 export { openDialog } from './ui/dialog.js';
 export { field } from './ui/field.js';

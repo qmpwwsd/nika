@@ -4,7 +4,8 @@
 const WORD = /^[a-z0-9._-]{1,64}$/;
 
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
-const word = (value) => (typeof value === 'string' && WORD.test(value) ? value : null);
+/** `value` when it is a short word as a code is, else null. */
+export const word = (value) => (typeof value === 'string' && WORD.test(value) ? value : null);
 
 /** A refusal of the shell or the host; its message is its code. */
 export class HostError extends Error {
