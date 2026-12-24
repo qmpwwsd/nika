@@ -40,7 +40,9 @@ function projects(snapshot, go) {
     .map(({ key, name, dir }) => {
       const open = () => go(routeHref('projects', key));
       const folder = typeof dir === 'string' ? whole(dir) : '';
-      return entry(`project:${key}`, 'project', whole(name), 'folder', open, folder);
+      // A name with nothing left to show gives way to the folder.
+      const label = whole(name);
+      return entry(`project:${key}`, 'project', label || folder, 'folder', open, label ? folder : '');
     });
 }
 

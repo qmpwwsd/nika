@@ -20,7 +20,15 @@ function parts() {
       'aria-controls': LIST,
       'aria-autocomplete': 'list',
     }),
-    list: h('div', { class: 'palette-list', id: LIST, role: 'listbox', 'aria-label': 'Results' }),
+    // Never focused: the keys are read on the field. A press on the list, its scrollbar too, leaves the focus there.
+    list: h('div', {
+      class: 'palette-list',
+      id: LIST,
+      role: 'listbox',
+      'aria-label': 'Results',
+      tabindex: '-1',
+      onmousedown: (event) => event.preventDefault(),
+    }),
     note: h('p', { class: 'palette-note' }),
     // Inside the dialog: the page's own live region is not read while a modal dialog is open.
     status: h('div', { class: 'visually-hidden', role: 'status' }),
@@ -83,14 +91,16 @@ function createList({ input, list, note, status }, all, run) {
     return words.said;
   }
   function key(event) {
-    // While an input method composes, its keys are its own.
-    if (event.isComposing) return;
+    // While an input method composes, its keys are its own. WebKit sends the Enter that confirms a composition with
+    // `isComposing` false and the key code 229.
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       mark(moveActive(marked, shown.length, event.key));
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      if (shown[marked]) run(shown[marked]);
+      // A held Enter, the one that opened the palette for one, runs nothing.
+      if (!event.repeat && shown[marked]) run(shown[marked]);
     }
   }
   input.addEventListener('input', () => {

@@ -258,8 +258,58 @@ test('(−) while an input method composes, its keys are left alone', async () =
   for (const key of ['Enter', 'ArrowDown']) {
     assert.equal(press(input(), key, { isComposing: true }).defaultPrevented, false, key);
   }
+  // WebKit sends the Enter that confirms a composition with `isComposing` false.
+  assert.equal(press(input(), 'Enter', { keyCode: 229 }).defaultPrevented, false, '229');
   assert.ok(part('dialog'));
   assert.equal(app.router.current().page, 'dashboard');
+});
+
+test('(−) a held Enter runs nothing; held arrows go on moving the mark', async () => {
+  const { app } = await start();
+  open();
+  press(input(), 'ArrowDown', { repeat: true });
+  assert.deepEqual(marked(), [options()[1]]);
+  assert.equal(press(input(), 'Enter', { repeat: true }).defaultPrevented, true);
+  assert.ok(part('dialog'));
+  assert.equal(app.router.current().page, 'dashboard');
+});
+
+test('(−) the list takes no focus, by Tab or by a press on it', async () => {
+  await start();
+  open();
+  assert.equal(part('[role="listbox"]').getAttribute('tabindex'), '-1');
+  for (const target of [part('[role="listbox"]'), options()[1]]) {
+    const event = { type: 'mousedown', bubbles: true, defaultPrevented: false };
+    target.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true);
+  }
+});
+
+test('(−) Mod+K while it is open makes no second palette', async () => {
+  for (const [platform, mods] of [
+    ['MacIntel', { metaKey: true }],
+    ['Linux x86_64', { ctrlKey: true }],
+  ]) {
+    const { app } = await start({ platform });
+    press(part('.side-link'), 'k', mods);
+    assert.equal(parts('dialog').length, 1, platform);
+    press(input(), 'k', mods);
+    assert.equal(parts('dialog').length, 1, platform);
+    app.stop();
+  }
+});
+
+test('(−) a theme pressed after the link dropped is refused in words', async () => {
+  const { host, saves } = await start();
+  open();
+  type('dark theme');
+  host.scenario('offline');
+  await settle();
+  press(input(), 'Enter');
+  await settle();
+  assert.deepEqual(saves, [{ ui: { theme: 'dark' } }]);
+  assert.equal(part('[id="say"]').textContent, 'That did not work. Try again.');
+  assert.notEqual(document.documentElement.getAttribute('data-theme'), 'dark');
 });
 
 test('(+) a theme entry saves the setting and the page takes it', async () => {

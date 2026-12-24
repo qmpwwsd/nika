@@ -125,6 +125,12 @@ test('(−) a hostile project name loses its controls and marks of direction', (
   assert.deepEqual([last.label, last.detail], ['<b>xy</b>', '~/w/z']);
 });
 
+test('(−) a project name with nothing left to show gives way to the folder, shown once', () => {
+  const snapshot = snapshotOf(project('\u200B\u202E\n', KEY, '~/w/x'));
+  const last = entries({ snapshot, settings: null, actions: recorded() }).at(-1);
+  assert.deepEqual([last.label, last.detail], ['~/w/x', '']);
+});
+
 test('(+) ranking: the four tiers, then the kind, then the given order', () => {
   const list = [
     entry('Other', 'page', '~/w/logs'),
