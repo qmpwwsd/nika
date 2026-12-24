@@ -1,3 +1,4 @@
-import { UI_PLACEHOLDER } from '../shared/index.js';
+import { h, setChildren } from '../shared/index.js';
 
-document.title = UI_PLACEHOLDER;
+// The page starts only inside the shell, which gives it `window.__TAURI__`. Only this file reads that name.
+if (window.__TAURI__) setChildren(document.getElementById('app'), h('h1', { text: 'nika' }));

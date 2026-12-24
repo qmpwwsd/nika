@@ -1,0 +1,63 @@
+// The one helper that builds elements from text of the host. Strings become text nodes or textContent, never markup.
+
+const COMMON = 'id role type name value title for scope href tabindex disabled hidden checked selected placeholder';
+const OTHER = 'autocomplete spellcheck maxlength min max step open lang viewBox d fill stroke width height';
+const NAMES = new Set(`${COMMON} ${OTHER}`.split(' '));
+const BOOLEAN = new Set(['disabled', 'hidden', 'checked', 'open', 'selected']);
+const PREFIXED = /^(?:aria|data)-[a-z0-9-]+$/;
+const HANDLER = /^on[a-z]+$/;
+// A route of the page, or the address of a claude.ai session.
+const HREF = /^(?:#\/.*|https:\/\/claude\.ai\/code\/session_[A-Za-z0-9]{1,64})$/;
+
+function setAttribute(element, name, value) {
+  const absent = value === null || value === undefined || value === false;
+  if (HANDLER.test(name)) {
+    if (absent) return;
+    if (typeof value !== 'function') throw new TypeError(`attribute: ${name}`);
+    element.addEventListener(name.slice(2), value);
+    return;
+  }
+  if (name !== 'class' && name !== 'text' && !NAMES.has(name) && !PREFIXED.test(name)) {
+    throw new TypeError(`attribute: ${name}`);
+  }
+  if (absent) return;
+  if (BOOLEAN.has(name) && value !== true) throw new TypeError(`attribute: ${name}`);
+  if (name === 'href' && !(typeof value === 'string' && HREF.test(value))) throw new TypeError('href');
+  if (name === 'class') element.className = value;
+  else if (name === 'text') element.textContent = value;
+  else element.setAttribute(name, value === true ? '' : String(value));
+}
+
+/** The children as nodes: nested arrays flattened, empty values skipped, everything else that is no node as text. */
+function nodes(children) {
+  return children
+    .flat(Infinity)
+    .filter((c) => c !== null && c !== undefined && c !== false)
+    .map((c) => (c instanceof Node ? c : document.createTextNode(String(c))));
+}
+
+/**
+ * An HTML element. `attrs` takes `class`, `text`, `on<event>` functions, `aria-*`, `data-*` and a fixed list of names;
+ * any other name throws. false, null and undefined leave an attribute out.
+ */
+export function h(tag, attrs, ...children) {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs ?? {})) setAttribute(element, name, value);
+  element.append(...nodes(children));
+  return element;
+}
+
+/** `el.replaceChildren` with the child rules of `h`. */
+export function setChildren(el, ...children) {
+  el.replaceChildren(...nodes(children));
+}
+
+// Controls (C0, DEL, C1), bidi controls, zero-width characters and line separators. The joiner U+200D is not one of
+// them: joined emoji need it.
+const UNSAFE = /[\p{Cc}\p{Bidi_Control}\u200B\u200C\u2060\uFEFF\u2028\u2029]/gu;
+
+/** `value` as one safe line of at most `max` code points; a longer one ends in "…". */
+export function safeText(value, max = 200) {
+  const points = [...String(value).replace(UNSAFE, '')];
+  return points.length > max ? `${points.slice(0, max - 1).join('')}…` : points.join('');
+}

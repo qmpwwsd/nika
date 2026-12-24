@@ -1,1 +1,1 @@
-export const UI_PLACEHOLDER = 'nika';
+export { h, safeText, setChildren } from './dom.js';
