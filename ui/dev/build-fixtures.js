@@ -157,6 +157,12 @@ const toJson = (value) => `${asFloats(JSON.stringify(value, null, 2)).replace(/[
 
 const literal = (text) => `'${text.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('\n', '\\n')}'`;
 
+/** One entry of the generated object as Biome formats it: a value that does not fit in 120 columns gets its own line. */
+function entry(name, text) {
+  const line = `  ${literal(name)}: ${literal(text)},`;
+  return line.length <= 120 ? `${line}\n` : `  ${literal(name)}:\n    ${literal(text)},\n`;
+}
+
 /** The generated files as `{ <path under ui/dev>: text }`, from the other fixtures and ops.json under `dir`. */
 export function render(dir = DEV) {
   const snapshots = {
@@ -167,7 +173,7 @@ export function render(dir = DEV) {
   const names = new Set([...fs.readdirSync(path.join(dir, 'fixtures')), ...Object.keys(snapshots)]);
   const entries = [...names].sort().map((name) => [name, snapshots[name] ?? read(path.join('fixtures', name))]);
   entries.push(['ops.json', read('ops.json')]);
-  const body = entries.map(([name, text]) => `  ${literal(name)}: ${literal(text)},\n`).join('');
+  const body = entries.map(([name, text]) => entry(name, text)).join('');
   return {
     ...Object.fromEntries(Object.entries(snapshots).map(([name, text]) => [`fixtures/${name}`, text])),
     'fixtures.gen.js': `// Written by build-fixtures.js; do not edit.\nexport const FIXTURES = {\n${body}};\n`,

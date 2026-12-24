@@ -253,6 +253,12 @@
   opacity: 0.45;
 }
 
+.tablist-vertical .tab {
+  margin-bottom: 0;
+  margin-inline-start: 2px;
+  text-align: start;
+}
+
 /* The chosen one keeps its own background under the pointer. */
 .segment:not([aria-disabled="true"]):not([aria-checked="true"]):hover,
 .tab:not([aria-selected="true"]):hover {
@@ -274,12 +280,6 @@
 .tablist-vertical {
   flex-direction: column;
   border-bottom: 0;
-}
-
-.tablist-vertical .tab {
-  margin-bottom: 0;
-  margin-inline-start: 2px;
-  text-align: start;
 }
 
 .tablist-vertical .tab[aria-selected="true"] {

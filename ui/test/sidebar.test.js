@@ -110,7 +110,10 @@ test('(+) eight nav links, the current one marked', async () => {
   for (const [i, el] of nav().entries()) {
     assert.equal(el.querySelector('path').getAttribute('d'), ICONS[PAGES[ROUTES[i]].icon]);
   }
-  const current = () => part('nav').querySelectorAll('[aria-current="page"]').map((el) => el.getAttribute('href'));
+  const current = () =>
+    part('nav')
+      .querySelectorAll('[aria-current="page"]')
+      .map((el) => el.getAttribute('href'));
   assert.deepEqual(current(), ['#/agents']);
   app.router.go('#/settings');
   assert.deepEqual(current(), ['#/settings']);
@@ -139,7 +142,10 @@ test('(+) the current nav link carries the accent line, in the rail too', () => 
   // No rule of the rail may take the line or its colour away again.
   const rail = rules.filter((rule) => rule.selector.includes('.side-rail'));
   assert.ok(rail.length > 0);
-  assert.deepEqual(rail.flatMap((rule) => rule.decls).filter(([name]) => name.startsWith('border')), []);
+  assert.deepEqual(
+    rail.flatMap((rule) => rule.decls).filter(([name]) => name.startsWith('border')),
+    [],
+  );
 });
 
 test('(+) the badge counts what needs you and is in the name, not read by itself', async () => {

@@ -112,7 +112,10 @@ const SINK_LINES = [
 
 test('(−) the scanner finds each sink', () => {
   const found = sinks(SINK_LINES.map(([code]) => code).join('\n'));
-  assert.deepEqual(found, SINK_LINES.map(([, sink], i) => ({ line: i + 1, sink })));
+  assert.deepEqual(
+    found,
+    SINK_LINES.map(([, sink], i) => ({ line: i + 1, sink })),
+  );
 });
 
 test('(−) the scanner finds the other spellings of a sink', () => {
@@ -141,7 +144,10 @@ test('(−) the scanner finds the spellings around a named sink', () => {
   const sink = ["setAttribute('style'", "setAttribute('style'", '.style =', '.cssText', 'new Function', 'eval('];
   sink.push('.srcdoc =', 'window.open(');
   const found = sinks(lines.join('\n'));
-  assert.deepEqual(found, sink.map((name, i) => ({ line: i + 1, sink: name })));
+  assert.deepEqual(
+    found,
+    sink.map((name, i) => ({ line: i + 1, sink: name })),
+  );
 });
 
 const HOST_TAGS = 'script style iframe frame object embed base meta link template noscript'.split(' ');
@@ -153,7 +159,10 @@ test('(−) the scanner finds an element of a tag that loads or runs something',
     `document.createElementNS(SVG, \`${t}\`);`,
   ]);
   const found = sinks(lines.join('\n')).map((f) => f.line);
-  assert.deepEqual(found, lines.map((_, i) => i + 1));
+  assert.deepEqual(
+    found,
+    lines.map((_, i) => i + 1),
+  );
 });
 
 test('(+) safe code is no sink', () => {

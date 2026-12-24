@@ -68,7 +68,11 @@ test('(+) a float field is written as the host writes it, with a decimal point',
   for (const name of ['snapshot-busy.json', 'snapshot-many.json']) {
     const values = [...FIXTURES[name].matchAll(/"pct": ([^,\n]+)/g)].map((match) => match[1]);
     assert.ok(values.length > 0, name);
-    assert.deepEqual(values.filter((value) => !/^\d+\.\d+$/.test(value)), [], name);
+    assert.deepEqual(
+      values.filter((value) => !/^\d+\.\d+$/.test(value)),
+      [],
+      name,
+    );
   }
 });
 
@@ -350,7 +354,7 @@ test('(+) the many snapshot has twelve projects, 120 working rows in one and one
 });
 
 test('(−) no file of ui/dev holds a hidden character as itself', () => {
-  const hidden = /[^\P{Cc}\n]|[\p{Bidi_Control}\u200B\u200C\u200D\u2060\uFEFF\u2028\u2029]/u;
+  const hidden = /[^\P{Cc}\n]|[\p{Bidi_Control}\u200B-\u200D\u2060\uFEFF\u2028\u2029]/u;
   const faults = filesOf(DEV, '').filter((file) => hidden.test(fs.readFileSync(file, 'utf8')));
   assert.deepEqual(faults, []);
 });

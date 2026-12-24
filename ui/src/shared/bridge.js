@@ -61,14 +61,13 @@ export function createBridge({ invoke, listen }) {
       unlisten = null;
     };
     // `listen` is asked at once; a refusal that it throws ends like a rejected one.
-    stop.ready = new Promise((resolve) => resolve(listen('host_event', handle)))
-      .then(
-        (done) => {
-          if (stopped) done();
-          else unlisten = done;
-        },
-        (error) => globalThis.reportError?.(error),
-      );
+    stop.ready = new Promise((resolve) => resolve(listen('host_event', handle))).then(
+      (done) => {
+        if (stopped) done();
+        else unlisten = done;
+      },
+      (error) => globalThis.reportError?.(error),
+    );
     return stop;
   }
 

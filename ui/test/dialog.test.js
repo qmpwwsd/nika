@@ -25,9 +25,12 @@ const closed = () => new Promise((resolve) => setImmediate(resolve));
 
 /** A press from `down` to `up`, ending in the click a browser sends to the common element. */
 function click(el, down, up = down, button = 0) {
-  el.listeners.pointerdown?.forEach((fn) => fn({ button, target: down }));
-  el.listeners.pointerup?.forEach((fn) => fn({ button, target: up }));
-  el.listeners.click?.forEach((fn) => fn({ button, target: down === up ? down : el }));
+  const send = (type, target) => {
+    for (const fn of el.listeners[type] ?? []) fn({ button, target });
+  };
+  send('pointerdown', down);
+  send('pointerup', up);
+  send('click', down === up ? down : el);
 }
 
 test('(+) a dialog is modal, named by its heading and holds the body and actions', () => {
@@ -160,5 +163,8 @@ test('(+) the listeners are gone after the close', () => {
   const counts = () => Object.values(made.el.listeners).map((list) => list.length);
   assert.ok(counts().some((n) => n > 0));
   made.close();
-  assert.deepEqual(counts().filter((n) => n > 0), []);
+  assert.deepEqual(
+    counts().filter((n) => n > 0),
+    [],
+  );
 });

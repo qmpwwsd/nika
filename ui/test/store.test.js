@@ -8,7 +8,12 @@ test('(+) a patch merges shallowly and tells each subscriber the new and the old
   store.subscribe((next, prev) => seen.push([next, prev]));
   store.set({ b: 3 });
   assert.deepEqual(store.get(), { a: 1, b: 3 });
-  assert.deepEqual(seen, [[{ a: 1, b: 3 }, { a: 1, b: 2 }]]);
+  assert.deepEqual(seen, [
+    [
+      { a: 1, b: 3 },
+      { a: 1, b: 2 },
+    ],
+  ]);
 });
 
 test('(+) a patch that changes nothing calls nobody', () => {

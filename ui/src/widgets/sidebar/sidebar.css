@@ -51,6 +51,13 @@
   gap: var(--sp-1);
 }
 
+.side-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--sp-4) var(--sp-2) var(--sp-1);
+}
+
 .side-rail .side-head,
 .side-rail .side-tools,
 .side-rail .side-section-head {
@@ -137,6 +144,11 @@
   text-decoration: none;
 }
 
+.side-rail .side-link,
+.side-rail .side-project {
+  justify-content: center;
+}
+
 .side-link:not([aria-current]):hover,
 .side-project:not([aria-current]):hover {
   background: var(--surface-hover);
@@ -168,13 +180,6 @@
   font-size: 0.75rem;
   font-weight: 650;
   text-align: center;
-}
-
-.side-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--sp-4) var(--sp-2) var(--sp-1);
 }
 
 .side-title {
@@ -289,8 +294,6 @@
 }
 
 /* The rail: the icons, the initials and the dots. The names stay as the labels of the links. */
-.side-rail .side-link,
-.side-rail .side-project,
 .side-rail .side-host-line {
   justify-content: center;
 }
