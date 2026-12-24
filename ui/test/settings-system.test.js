@@ -1,0 +1,153 @@
+// What General changes beyond the draft: the theme at once, the row height, and Start at login.
+import assert from 'node:assert/strict';
+import { after, before, beforeEach, test } from 'node:test';
+import { general } from '../src/pages/settings/general.js';
+import { SECTIONS } from '../src/pages/settings/sections.js';
+import { mountDom, part, pressable, reset, settle, start, tab } from './settings-app.js';
+import { clear, draw, hintOf, radio, rowOf } from './settings-section.js';
+
+let restore;
+before(() => {
+  restore = mountDom();
+});
+after(() => restore());
+beforeEach(() => {
+  clear();
+  reset();
+});
+
+const theme = () => document.documentElement.getAttribute('data-theme');
+const pick = (name) =>
+  part('.set-panel')
+    .querySelectorAll('[role="radio"]')
+    .find((el) => el.querySelector('.segment-label').textContent === name)
+    .click();
+
+test('(+) the theme shows at once and Discard brings the old one back', async () => {
+  const sent = [];
+  const { app, ops } = await start({ hash: '#/settings/general', sections: SECTIONS });
+  const before = theme();
+  const set = app.theme.set;
+  app.theme.set = (value) => sent.push(value) && set(value);
+  pick('Dark');
+  assert.equal(theme(), 'dark');
+  pick('Light');
+  assert.equal(theme(), 'light');
+  assert.equal(ops.includes('settings.set'), false);
+  assert.deepEqual(sent, []);
+  pressable('Discard').click();
+  assert.equal(theme(), before);
+});
+
+test('(+) the preview outlives other sections, a refused save and settings from elsewhere', async () => {
+  const { app, host } = await start({ hash: '#/settings/general', sections: SECTIONS });
+  pick('Dark');
+  tab('Agents').click();
+  assert.equal(theme(), 'dark');
+  host.refuseNextSave({ code: 'internal' });
+  pressable('Save').click();
+  await settle();
+  assert.equal(theme(), 'dark');
+  const { settings } = app.store.get();
+  app.store.set({ settings: { ...settings, ui: { ...settings.ui, theme: 'light' } } });
+  assert.equal(theme(), 'dark');
+  app.draft.discard();
+  assert.equal(theme(), 'light');
+});
+
+test('(+) density changes the row height class', async () => {
+  const { app } = await start({ sections: SECTIONS });
+  const main = () => document.body.querySelector('main').className;
+  const save = (ui) => app.store.set({ settings: { ...app.store.get().settings, ui } });
+  assert.equal(main(), 'compact');
+  save({ density: 'compact', pageWidth: 'full' });
+  assert.equal(main(), 'full compact-rows');
+  save({ density: 'compact' });
+  assert.equal(main(), 'compact compact-rows');
+  save({ density: 'comfortable', pageWidth: 'full' });
+  assert.equal(main(), 'full');
+  save({ density: 'other', pageWidth: 'full' });
+  assert.equal(main(), 'full');
+});
+
+const WHY = 'Available in the installed app';
+const login = (made) => rowOf(made, 'Start at login');
+const knob = (made) => login(made).el.querySelector('[role="switch"]');
+const reason = (made) => login(made).el.querySelector('.why')?.textContent ?? null;
+const shell = (value) => ({ version: '1.0.0', fake: true, login_item: value });
+
+/** General over a shell whose answers the test gives. */
+function withShell(value) {
+  const calls = [];
+  let answer;
+  const bridge = {
+    window(action) {
+      calls.push(action);
+      return new Promise((resolve, reject) => {
+        answer = { resolve, reject };
+      });
+    },
+  };
+  let next = value;
+  const ctx = {
+    bridge,
+    readShell: async () => {
+      calls.push('read');
+      made.store.set({ shell: shell(next) });
+    },
+  };
+  const made = draw(general, { state: { shell: shell(value) }, ctx });
+  return { made, calls, answer: () => answer, holds: (item) => (next = item) };
+}
+
+test('(−) Start at login without a shell answer is disabled and says why', () => {
+  for (const state of [{ shell: null }, { shell: shell(null) }]) {
+    const made = draw(general, { state });
+    assert.equal(knob(made).getAttribute('aria-disabled'), 'true');
+    assert.equal(knob(made).getAttribute('aria-checked'), 'false');
+    assert.equal(reason(made), WHY);
+    knob(made).click();
+    assert.equal(knob(made).getAttribute('aria-checked'), 'false');
+  }
+});
+
+test('(+) Start at login follows the shell, acts at once and makes no draft', async () => {
+  const { made, calls, answer, holds } = withShell(false);
+  assert.equal(reason(made), null);
+  knob(made).click();
+  assert.deepEqual(calls, ['login-item-on']);
+  assert.equal(knob(made).getAttribute('aria-disabled'), 'true');
+  knob(made).click();
+  assert.deepEqual(calls, ['login-item-on']);
+  holds(true);
+  answer().resolve(null);
+  await settle();
+  assert.deepEqual(calls, ['login-item-on', 'read']);
+  assert.equal(knob(made).getAttribute('aria-disabled'), null);
+  assert.equal(knob(made).getAttribute('aria-checked'), 'true');
+  knob(made).click();
+  assert.equal(calls.at(-1), 'login-item-off');
+  assert.deepEqual(made.draft.changed(), []);
+});
+
+test('(−) a refused change puts the switch back and says so', async () => {
+  const { made, answer } = withShell(true);
+  knob(made).click();
+  assert.equal(knob(made).getAttribute('aria-checked'), 'false');
+  answer().reject(new Error('invalid'));
+  await settle();
+  assert.equal(knob(made).getAttribute('aria-checked'), 'true');
+  assert.equal(knob(made).getAttribute('aria-disabled'), null);
+  assert.equal(login(made).el.querySelector('.set-problem').textContent, 'Could not change this.');
+  assert.equal(hintOf(login(made)), 'Opens nika when you sign in');
+  knob(made).click();
+  assert.equal(login(made).el.querySelector('.set-problem'), null);
+});
+
+test('(−) without the keys of a newer host the rows are off and say so', () => {
+  const made = draw(general);
+  made.draft.rebase({ ui: { theme: 'system' } });
+  const row = rowOf(made, 'Density');
+  assert.equal(radio(row, 'Compact').getAttribute('aria-disabled'), 'true');
+  assert.equal(row.el.querySelector('.why').textContent, 'Needs a newer nika host.');
+});

@@ -88,7 +88,10 @@ function createChrome({ doc, ctx, win, main, say, more }) {
   });
   const unkey = createShortcuts({ doc, win, store, actions });
   const widen = () => {
-    main.className = prefs.of(store.get().settings?.ui).pageWidth === 'full' ? 'full' : 'compact';
+    const width = prefs.of(store.get().settings?.ui).pageWidth === 'full' ? 'full' : 'compact';
+    // The row height is the saved one: it has no button here, so no choice waits for the host.
+    const rows = store.get().settings?.ui?.density === 'compact' ? ' compact-rows' : '';
+    main.className = `${width}${rows}`;
   };
   widen();
   prefs.subscribe(widen);

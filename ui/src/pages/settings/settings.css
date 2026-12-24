@@ -48,6 +48,45 @@
   gap: var(--sp-2);
 }
 
+.set-rows,
+.set-model {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+/* The chosen mode's icon beside its select, in the mode's colour. */
+.set-mode {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.set-mode-mark {
+  display: inline-flex;
+  color: var(--text-muted);
+}
+
+.set-mode-manual {
+  color: var(--mode-manual);
+}
+
+.set-mode-acceptEdits {
+  color: var(--mode-accept-edits);
+}
+
+.set-mode-plan {
+  color: var(--mode-plan);
+}
+
+.set-mode-auto {
+  color: var(--mode-auto);
+}
+
+.set-mode-dontAsk {
+  color: var(--mode-dont-ask);
+}
+
 .page-settings .tab-mark {
   display: inline-flex;
   align-items: center;

@@ -1,5 +1,5 @@
 // A native select: its options may come in groups, and it gives back a value with the type it was given.
-import { h, safeText } from '../dom.js';
+import { h, safeText, setChildren } from '../dom.js';
 import { isOff, needLabel, offable } from './button.js';
 
 /** The `<option>`s of `options`, groups in the order in which they first appear. */
@@ -24,17 +24,19 @@ function children(options) {
 }
 
 /**
- * `{ el, target, set(value), setOff(why) }` over `options` of `{ value, label, group? }`; a value may be a number or a
- * string. `set` shows a value without telling `onChange`, and a value that is no option leaves none chosen.
+ * `{ el, target, set(value), setOff(why), setOptions(next) }` over `options` of `{ value, label, group? }`; a value may
+ * be a number or a string. `set` shows a value without telling `onChange`, and a value that is no option leaves none
+ * chosen. `setOptions` replaces the options and keeps the element, the value and the focus.
  */
 export function select({ label, options, value, onChange = null, disabled = false, why = null }) {
   needLabel(label);
   const input = h('select', { class: 'select', 'aria-label': label }, children(options));
   const el = h('div', { class: 'select-wrap' }, input);
   let current = value;
+  let list = options;
 
   function show() {
-    const found = options.some((option) => Object.is(option.value, current));
+    const found = list.some((option) => Object.is(option.value, current));
     input.value = found ? String(current) : '';
   }
 
@@ -44,7 +46,7 @@ export function select({ label, options, value, onChange = null, disabled = fals
       show();
       return;
     }
-    const found = options.find((option) => String(option.value) === input.value);
+    const found = list.find((option) => String(option.value) === input.value);
     if (!found) return;
     current = found.value;
     onChange?.(current);
@@ -55,5 +57,10 @@ export function select({ label, options, value, onChange = null, disabled = fals
     current = next;
     show();
   };
-  return { el, target: input, set, setOff };
+  const setOptions = (next) => {
+    list = next;
+    setChildren(input, children(list));
+    show();
+  };
+  return { el, target: input, set, setOff, setOptions };
 }

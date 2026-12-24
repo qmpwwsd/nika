@@ -181,8 +181,9 @@ export function createFeed({ bridge, store, router }) {
       if (!saved) throw new HostError('internal');
       store.set(saved);
     },
+    /** Settles once the shell's state is stored, or the shell refused. */
     readShell() {
-      bridge.window('state').then(
+      return bridge.window('state').then(
         (shell) => {
           if (!life.stopped && isShell(shell)) store.set({ shell });
         },

@@ -1,5 +1,5 @@
 // The rows of Settings: words on the left, a control on the right. A row with a path shows the value of the one draft,
-// writes into it and follows it. Every row is `{ el, path, focus(), stop() }`.
+// writes into it and follows it. Every row is `{ el, path, focus(), redraw(), stop() }`.
 import { describe, field, h, icon, safeText, segmented, select, stepper, toggle } from '../../shared/index.js';
 
 const NEEDS = 'Needs a newer nika host.';
@@ -23,8 +23,40 @@ function markInvalid(target, problemId, on) {
 }
 
 /**
- * One row. `control` is a node of its own, a control `{ el, target, set?, setOff? }` that the title already names, or
- * nothing. `hint`, `why` and `error` are words, or a function of the draft; with a `path` the row needs the `draft`.
+ * Puts the problem `text`, or none, under the row's words and marks the element that holds it: `made.input()`, or the
+ * control's target.
+ */
+function problemLineOf({ el, words, made, problemId }) {
+  const line = h('span', { class: 'set-problem', id: problemId });
+  const target = made?.target ?? null;
+  return (text) => {
+    el.className = text ? 'set-row set-bad' : 'set-row';
+    if (text) {
+      line.replaceChildren(icon('alert'), h('span', null, safeText(text, 500)));
+      words.append(line);
+    } else line.remove();
+    if (!target) return;
+    const bad = made.input?.() ?? target;
+    if (bad !== target) markInvalid(target, problemId, false);
+    markInvalid(bad, problemId, Boolean(text));
+  };
+}
+
+/** A function that gives a select the options of its argument, only when they differ, so an open list is left alone. */
+export function optionKeeper(pick) {
+  let shown = '';
+  return (options) => {
+    const key = JSON.stringify(options);
+    if (key === shown) return;
+    shown = key;
+    pick.setOptions(options);
+  };
+}
+
+/**
+ * One row. `control` is a node of its own, a control `{ el, target, set?, setOff?, input? }` that the title already
+ * names, or nothing; `input()` gives the element that holds the problem and the focus when it is not the target.
+ * `hint`, `why` and `error` are words, or a function of the draft; with a `path` the row needs the `draft`.
  */
 export function row({ title, hint = null, control = null, path = null, draft = null, why = null, error = null }) {
   rows += 1;
@@ -35,9 +67,9 @@ export function row({ title, hint = null, control = null, path = null, draft = n
   // The control's name is the title, so a screen reader does not read the visible one too.
   const titleLine = h('span', { class: 'set-title', 'aria-hidden': target ? 'true' : null }, title);
   const hintLine = h('span', { class: 'set-hint', id: hintId });
-  const problemLine = h('span', { class: 'set-problem', id: problemId });
   const words = h('div', { class: 'set-words' }, titleLine, hintLine);
   const el = h('div', { class: 'set-row' }, words, made && h('div', { class: 'set-control' }, made.el));
+  const markProblem = problemLineOf({ el, words, made, problemId });
   const resolve = (value) => (typeof value === 'function' ? value(draft) : value);
   let reason = null;
 
@@ -56,21 +88,11 @@ export function row({ title, hint = null, control = null, path = null, draft = n
     reason = next;
   }
 
-  function showProblem() {
-    const text = (path === null ? null : draft.problemOf(path)) ?? resolve(error) ?? null;
-    el.className = text ? 'set-row set-bad' : 'set-row';
-    if (text) {
-      problemLine.replaceChildren(icon('alert'), h('span', null, safeText(text, 500)));
-      words.append(problemLine);
-    } else problemLine.remove();
-    if (target) markInvalid(target, problemId, Boolean(text));
-  }
-
   function render() {
     showHint();
     showReason();
     if (path !== null) made?.set?.(draft.get(path));
-    showProblem();
+    markProblem((path === null ? null : draft.problemOf(path)) ?? resolve(error) ?? null);
     if (target) order(target, hintId, problemId);
   }
 
@@ -81,15 +103,41 @@ export function row({ title, hint = null, control = null, path = null, draft = n
     path,
     focus() {
       // A segmented control is a group: its chosen choice is the tab stop.
-      (target?.querySelector('[tabindex="0"]') ?? target)?.focus();
+      (made?.input?.() ?? target?.querySelector('[tabindex="0"]') ?? target)?.focus();
     },
+    redraw: render,
     stop: () => unsubscribe?.(),
+  };
+}
+
+/** `made` that also draws itself again when what `pick` reads from the store's state changes. */
+export function followRow(made, store, pick) {
+  let seen = pick(store.get());
+  const off = store.subscribe((state) => {
+    const now = pick(state);
+    if (now.every((value, i) => Object.is(value, seen[i]))) return;
+    seen = now;
+    made.redraw();
+  });
+  return {
+    ...made,
+    stop() {
+      off();
+      made.stop();
+    },
   };
 }
 
 const hidden = (el) => {
   el.className = `${el.className} visually-hidden`;
 };
+
+/** A switch named by the row's title, so its own label is not shown. */
+export function switchOf({ title, ...rest }) {
+  const control = toggle({ label: title, ...rest });
+  hidden(control.el.querySelector('.switch-label'));
+  return control;
+}
 
 export function segmentedRow({ title, path, options, draft, ...rest }) {
   const control = segmented({ label: title, options, value: draft.get(path), onChange: (v) => draft.set(path, v) });
@@ -102,8 +150,7 @@ export function selectRow({ title, path, options, draft, ...rest }) {
 }
 
 export function toggleRow({ title, path, draft, ...rest }) {
-  const control = toggle({ label: title, on: draft.get(path) === true, onChange: (on) => draft.set(path, on) });
-  hidden(control.el.querySelector('.switch-label'));
+  const control = switchOf({ title, on: draft.get(path) === true, onChange: (on) => draft.set(path, on) });
   return row({ title, path, draft, control, ...rest });
 }
 

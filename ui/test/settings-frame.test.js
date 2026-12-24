@@ -64,7 +64,8 @@ test('(−) a path of no page has none', () => {
 });
 
 test('(+) the sections are stubs until their pages come', () => {
-  for (const section of SECTIONS) {
+  const filled = ['general', 'models', 'permissions', 'agents'];
+  for (const section of SECTIONS.filter((one) => !filled.includes(one.id))) {
     const made = section.render({});
     assert.deepEqual(made.rows, [], section.id);
     assert.equal(made.el.textContent, 'These settings come with the next step.');

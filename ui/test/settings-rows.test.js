@@ -3,8 +3,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { after, before, test } from 'node:test';
 import { createDraft } from '../src/features/settings-draft/index.js';
-import { h, ICONS } from '../src/shared/index.js';
-import { row, segmentedRow, selectRow, stepperRow, textRow, toggleRow } from '../src/widgets/settings-rows/index.js';
+import { createStore, h, ICONS } from '../src/shared/index.js';
+import {
+  followRow,
+  optionKeeper,
+  row,
+  segmentedRow,
+  selectRow,
+  stepperRow,
+  textRow,
+  toggleRow,
+} from '../src/widgets/settings-rows/index.js';
 import { parseSheet } from './contrast.js';
 import { focus, installDom } from './fake-dom.js';
 
@@ -282,12 +291,76 @@ test('(−) a problem or a reason from outside is text', () => {
   assert.equal(made.theme.el.querySelector('b'), null);
 });
 
+/** A row whose hint counts its drawings, following the `a` of a store. */
+function followed() {
+  let drawn = 0;
+  const store = createStore({ a: 1, b: 1 });
+  const hint = () => `drawn ${++drawn}`;
+  const made = followRow(row({ title: 'T', hint }), store, (state) => [state.a]);
+  const text = () => made.el.querySelector('.set-hint').textContent;
+  return { made, store, text };
+}
+
+test('(+) a followed row draws itself again when what it picks changes', () => {
+  const { made, store, text } = followed();
+  assert.equal(text(), 'drawn 1');
+  store.set({ a: 2 });
+  assert.equal(text(), 'drawn 2');
+  made.redraw();
+  assert.equal(text(), 'drawn 3');
+  made.stop();
+});
+
+test('(−) a followed row ignores other changes, and draws nothing once stopped', () => {
+  const { made, store, text } = followed();
+  store.set({ b: 2 });
+  assert.equal(text(), 'drawn 1');
+  made.stop();
+  store.set({ a: 2 });
+  assert.equal(text(), 'drawn 1');
+});
+
+test('(+) input() holds the focus and the problem in place of the target', () => {
+  const target = h('button', { type: 'button' }, 'target');
+  const field_ = h('input', { type: 'text' });
+  let open = true;
+  const control = { el: h('div', null, target, field_), target, input: () => (open ? field_ : null) };
+  const made = row({ title: 'T', control, error: 'bad' });
+  document.body.replaceChildren(made.el);
+  assert.equal(field_.getAttribute('aria-invalid'), 'true');
+  assert.equal(target.getAttribute('aria-invalid'), null);
+  made.focus();
+  assert.equal(focus.el, field_);
+  open = false;
+  made.redraw();
+  assert.equal(target.getAttribute('aria-invalid'), 'true');
+  made.focus();
+  assert.equal(focus.el, target);
+});
+
+test('(+) a kept select gets options that differ', () => {
+  const given = [];
+  const keep = optionKeeper({ setOptions: (options) => given.push(options) });
+  keep([{ value: 'a', label: 'A' }]);
+  keep([{ value: 'a', label: 'B' }]);
+  assert.equal(given.length, 2);
+});
+
+test('(−) a kept select is left alone by the same options', () => {
+  const given = [];
+  const keep = optionKeeper({ setOptions: (options) => given.push(options) });
+  keep([{ value: 'a', label: 'A' }]);
+  keep([{ value: 'a', label: 'A' }]);
+  assert.equal(given.length, 1);
+});
+
 test('(+) a row is at least 44 px high and puts the control under the words below 45 rem', () => {
   const file = new URL('../src/widgets/settings-rows/settings-rows.css', import.meta.url);
   const { rules } = parseSheet(fs.readFileSync(file, 'utf8'));
   const declarations = (selector, at = '') =>
     Object.fromEntries(rules.filter((r) => r.selector === selector && r.at.join(' ') === at).flatMap((r) => r.decls));
   assert.equal(declarations('.set-row')['min-height'], '44px');
+  assert.equal(declarations('#app > main.compact-rows .set-row')['min-height'], '34px');
   assert.equal(declarations('.set-row', '@media (max-width: 45rem)')['flex-direction'], 'column');
   assert.equal(declarations('.set-bad')['border-color'], 'var(--status-failed)');
 });

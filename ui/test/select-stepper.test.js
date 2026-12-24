@@ -184,6 +184,34 @@ test('(+) a select names itself, groups in order of appearance and gives back th
   assert.deepEqual(heard, [200000]);
 });
 
+test('(+) a select takes new options, keeps its element, value and focus, and gives back the new types', () => {
+  const heard = [];
+  const made = select({
+    label: 'N',
+    options: [{ value: 'b', label: 'Beta' }],
+    value: 'b',
+    onChange: (v) => heard.push(v),
+  });
+  mount(made.el);
+  made.target.focus();
+  made.setOptions([...OPTIONS, { value: 3, label: 'Three' }]);
+  assert.equal(made.target.value, 'b');
+  assert.equal(focus.el, made.target);
+  assert.deepEqual(
+    made.target.querySelectorAll('option').map((el) => el.textContent),
+    ['Alpha', 'Beta', 'Three'],
+  );
+  made.target.value = '3';
+  made.target.fire('change');
+  assert.deepEqual(heard, [3]);
+});
+
+test('(−) new options without the value leave none chosen', () => {
+  const made = select({ label: 'N', options: OPTIONS, value: 'b' });
+  made.setOptions([OPTIONS[0]]);
+  assert.equal(made.target.value, '');
+});
+
 test('(−) a select value that is no option leaves none chosen, and labels are text', () => {
   const made = select({ label: 'Model', options: [{ value: 'a', label: '<b>\u202ex', group: '<i>' }], value: 'z' });
   assert.equal(made.target.value, '');

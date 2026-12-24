@@ -12,6 +12,12 @@
   border-radius: var(--r-control);
 }
 
+/* The compact density of the saved settings. */
+#app > main.compact-rows .set-row {
+  min-height: 34px;
+  padding-block: var(--sp-1);
+}
+
 .set-bad {
   border-color: var(--status-failed);
 }

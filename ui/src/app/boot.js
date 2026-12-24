@@ -2,7 +2,7 @@
 import { createInbox } from '../entities/inbox/index.js';
 import { stateView } from '../entities/session/index.js';
 import { createDraft, guardLeaving } from '../features/settings-draft/index.js';
-import { attachTooltips, createClock, createRouter, createStore, createTheme } from '../shared/index.js';
+import { applyTheme, attachTooltips, createClock, createRouter, createStore, createTheme } from '../shared/index.js';
 import { createFeed } from './feed.js';
 import { createFrame } from './frame.js';
 
@@ -20,6 +20,32 @@ const initialState = (route) => ({
   read: new Set(),
   failed: {},
 });
+
+/** What of the feed the frame and its pages call. */
+const hostCalls = ({ saveSettings, readSettings, readShell }) => ({ saveSettings, readSettings, readShell });
+
+/**
+ * Keeps the theme of `doc`. A saved theme is applied, stored and told to the shell; the one of the draft shows at once,
+ * in every section, and is only shown. Returns the stop of the showing.
+ */
+function followTheme({ doc, store, draft, theme }) {
+  let stopped = false;
+  const preview = () => {
+    const chosen = draft.get('ui.theme');
+    if (!stopped && chosen !== undefined) applyTheme(doc, chosen);
+  };
+  const offDraft = draft.subscribe(preview);
+  const offStore = store.subscribe((state, prev) => {
+    if (state.settings === prev.settings) return;
+    theme.set(state.settings?.ui?.theme);
+    preview();
+  });
+  return () => {
+    stopped = true;
+    offDraft();
+    offStore();
+  };
+}
 
 /**
  * The page over `bridge`, drawn into `doc`. It resolves once it listens to the shell: the host may answer later or
@@ -42,17 +68,15 @@ export async function boot({ bridge, doc, win, storage = null, fake = null, acti
     if (state.settings !== prev.settings) draft.rebase(state.settings);
   });
   const unguard = guardLeaving({ doc, router, draft });
-  const { saveSettings, readSettings } = feed;
-  const ctx = { store, bridge, router, clock, theme, inbox, draft, win, sections, saveSettings, readSettings };
+  const ctx = { store, bridge, router, clock, theme, inbox, draft, win, sections, ...hostCalls(feed) };
   const frame = createFrame({ doc, win, ctx, retry: feed.readSnapshot, fake, actions });
   const untip = attachTooltips({ doc, win });
   router.subscribe((route) => store.set({ route }));
-  store.subscribe((state, prev) => {
-    if (state.settings !== prev.settings) theme.set(state.settings?.ui?.theme);
-  });
+  const unfollow = followTheme({ doc, store, draft, theme });
   await feed.ready;
   feed.readShell();
   const stop = () => {
+    unfollow();
     feed.stop();
     unguard();
     frame.stop();
