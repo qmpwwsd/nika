@@ -154,6 +154,9 @@ impl Terminal {
     /// longest wait for that. They are never of a size older than a `set_size` that returned
     /// before this call, nor than a claim that did.
     ///
+    /// Claims without a pause do not keep it past the longest wait: after that it resizes the
+    /// model once more and reads, even if a newer claim has come.
+    ///
     /// It may call the model on the caller's thread. Cost: a model that hangs in that call keeps
     /// the caller for ever, one thread for one agent whose model hangs, and no limit ends it.
     ///

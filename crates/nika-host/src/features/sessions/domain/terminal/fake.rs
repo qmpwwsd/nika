@@ -55,6 +55,7 @@ pub(crate) struct FakeScreen {
     block_on: Option<(&'static [u8], Receiver<()>)>,
     on_feed: Option<Hook>,
     on_repaint: Option<Mutex<Box<dyn FnMut() + Send>>>,
+    on_resize: Option<Box<dyn FnMut(TermSize) + Send>>,
     app_suffix: &'static [u8],
     in_frame: bool,
     needs_you: bool,
@@ -87,6 +88,12 @@ impl FakeScreen {
     /// Runs `hook` inside every call of `repaint`.
     pub(crate) fn on_repaint(mut self, hook: impl FnMut() + Send + 'static) -> Self {
         self.on_repaint = Some(Mutex::new(Box::new(hook)));
+        self
+    }
+
+    /// Runs `hook` inside every call of `resize`, with the size it gives.
+    pub(crate) fn on_resize(mut self, hook: impl FnMut(TermSize) + Send + 'static) -> Self {
+        self.on_resize = Some(Box::new(hook));
         self
     }
 
@@ -132,6 +139,9 @@ impl ScreenModel for FakeScreen {
 
     fn resize(&mut self, size: TermSize) {
         read(&self.record).sizes.push(size);
+        if let Some(hook) = self.on_resize.as_mut() {
+            hook(size);
+        }
     }
 
     fn facts(&self) -> ScreenFacts {

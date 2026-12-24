@@ -136,6 +136,9 @@ pub(super) fn fresh_facts(shared: &Shared) -> Result<ScreenFacts, Unavailable> {
     let asked = Instant::now();
     let mut screen = shared.screen();
     let mut next = false;
+    // Its own resize once it is late has every size claimed before the call: a newer claim does
+    // not hold the reading back.
+    let mut resized_late = false;
     let facts = loop {
         if shared.look(&mut screen) {
             break None;
@@ -145,7 +148,8 @@ pub(super) fn fresh_facts(shared: &Shared) -> Result<ScreenFacts, Unavailable> {
         let quiet_left = waits.quiet.saturating_sub(screen.fed_at.elapsed());
         let rested = screen.queue.is_empty() && quiet_left.is_zero() && !screen.in_frame;
         // The parser may not have come to it yet, or may have ended: the reading resizes.
-        if home && screen.resize_due {
+        if home && screen.resize_due && !resized_late {
+            resized_late = late;
             screen = resize_model(shared, screen);
             // A reading that waited as a reader has had the model.
             if next {
@@ -205,10 +209,11 @@ fn next_step(shared: &Shared, screen: &Screen) -> Step {
     if owed {
         return Step::Feed;
     }
-    if screen.resize_due {
-        return Step::Resize;
-    }
     let empty = screen.queue.is_empty();
+    if screen.resize_due {
+        // A feed resizes first: claims without a pause do not keep the parser from the queue.
+        return if empty { Step::Resize } else { Step::Feed };
+    }
     let quiet_left = waits.quiet.saturating_sub(screen.fed_at.elapsed());
     let rested = empty && (screen.ended || quiet_left.is_zero());
     // How long until stale facts are read even though output goes on.
@@ -231,12 +236,14 @@ fn feed_model<'a>(
     shared: &'a Shared,
     mut screen: MutexGuard<'a, Screen>,
 ) -> MutexGuard<'a, Screen> {
-    // A due resize first: these bytes were written for the new size.
+    // A due resize first: these bytes were written for the new size. No more is taken than was
+    // queued before it: a later byte may be for a size claimed during it.
+    let queued = screen.queue.len();
     if screen.resize_due {
         screen = resize_model(shared, screen);
     }
     screen.turn = Turn::Anyone;
-    let take = screen.queue.len().min(CHUNK);
+    let take = screen.queue.len().min(queued).min(CHUNK);
     let chunk: Vec<u8> = screen.queue.drain(..take).collect();
     shared.screen_changed.notify_all();
     let (mut screen, fed) = lend(shared, screen, |model| {

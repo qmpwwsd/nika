@@ -21,7 +21,9 @@ pub(crate) const VIEWERS_MAX: usize = 8;
 /// bytes, or the second would have joined the first, and 8 such pairs pass this bound.
 pub(crate) const QUEUE_MAX: usize = 262_144;
 
-/// The bytes of one [`Next::Out`], at most: more than any one item of the queue.
+/// The bytes of one [`Next::Out`], and of one item of the queue, at most. Items that join may
+/// reach it. The output of one filter call that is longer is not cut: it is an item and an `Out`
+/// of its own.
 pub(crate) const CHUNK_MAX: usize = 32_768;
 
 /// Why a viewer gets nothing more.
