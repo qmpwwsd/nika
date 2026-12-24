@@ -68,3 +68,76 @@ impl Screens for VtScreens {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::VtScreens;
+    use crate::features::sessions::domain::terminal::Screens;
+
+    fn needs_you(rows: &[&str]) -> bool {
+        let mut screen = VtScreens.open();
+        screen.feed(rows.join("\r\n").as_bytes());
+        screen.facts().needs_you
+    }
+
+    /// As wide as the screen a new agent has.
+    fn rule() -> String {
+        "\u{2500}".repeat(120)
+    }
+
+    #[test]
+    fn pos_a_permission_prompt_needs_the_user() {
+        assert!(needs_you(&[
+            "Edit file notes.txt",
+            " Do you want to proceed?",
+            " \u{276f} 1. Yes",
+            "   2. No",
+            " Esc to cancel",
+        ]));
+    }
+
+    #[test]
+    fn pos_a_question_dialog_needs_the_user() {
+        // The current tab is told by its colours alone.
+        let tab = "\x1b[38;5;16;48;5;153m \u{2610} Color \x1b[0m";
+        let rule = rule();
+        assert!(needs_you(&[
+            &rule,
+            tab,
+            "",
+            "Which color?",
+            "",
+            "\u{276f} 1. Red",
+            "  2. Blue",
+            "  3. Type something.",
+            &rule,
+            "  4. Chat about this",
+            "",
+            "Enter to select \u{b7} \u{2191}/\u{2193} to navigate \u{b7} Esc to cancel",
+        ]));
+    }
+
+    #[test]
+    fn pos_the_imports_dialog_needs_the_user() {
+        assert!(needs_you(&[
+            &rule(),
+            "  Allow external CLAUDE.md file imports?",
+            "  External imports:",
+            "    /work/shared/rules/one.md",
+            "  \u{276f} No, disable external imports",
+            "    Yes, allow external imports",
+            "  enter to confirm \u{b7} esc to disable",
+        ]));
+    }
+
+    #[test]
+    fn neg_an_input_box_needs_nobody() {
+        let rule = rule();
+        assert!(!needs_you(&[
+            &rule,
+            "\u{276f}\u{a0}",
+            &rule,
+            "  ? for shortcuts"
+        ]));
+    }
+}

@@ -41,6 +41,23 @@ pub(crate) const TRUST_NARROW: [&str; 14] = [
     " cancel",
 ];
 
+/// The dialog for external CLAUDE.md imports, as Claude 2.1.358 showed it at 120 columns (seen
+/// 2026-12-24). Its blank rows were not recorded; the paths are synthetic.
+pub(crate) const IMPORTS: [&str; 12] = [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  Allow external CLAUDE.md file imports?",
+    "  This project's CLAUDE.md or .claude/rules imports files outside the current working directory. Never allow this for",
+    "  third-party repositories.",
+    "  External imports:",
+    "    /work/shared/rules/one.md",
+    "    /work/shared/rules/two.md",
+    "  Important: Only use Claude Code with files you trust. Accessing untrusted files may pose security risks",
+    "  https://code.claude.com/docs/en/security",
+    "  \u{276f} No, disable external imports",
+    "    Yes, allow external imports",
+    "  enter to confirm \u{b7} esc to disable",
+];
+
 /// Appends the cells of `text`: a wide character takes two, a mark of no width joins the cell
 /// before it, or takes a cell of its own at the start of a row.
 fn push(cells: &mut Vec<Cell>, text: &str, style: Style) {

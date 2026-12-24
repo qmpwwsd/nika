@@ -122,7 +122,8 @@ impl Sessions {
         let id = id.clone();
         Box::new(move |code| {
             // Dropped on every way out, a panic too. The viewers hold the terminal themselves and
-            // still get its last output.
+            // still get what was parsed before the end; output that still waited for room after
+            // the drain limit is dropped.
             let _forget = DropTerminal(&sessions, &id);
             sessions.end(&ending, &id, AgentEvent::Exited { code }, code);
         })

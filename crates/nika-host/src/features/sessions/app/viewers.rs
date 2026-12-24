@@ -29,7 +29,8 @@ pub(crate) const CHUNK_MAX: usize = 32_768;
 /// Why a viewer gets nothing more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EndReason {
-    /// The program has ended and all its output was given.
+    /// The program has ended and what was parsed before the end is given; output that still
+    /// waited for room after the drain limit is dropped.
     Exited,
     /// The screen is unavailable.
     Unavailable,

@@ -1,6 +1,8 @@
 //! The guards around foreign code and the waits: what each of them keeps alive or lets go.
 
 use super::*;
+use crate::features::sessions::app::viewers::{EndReason, Next};
+use crate::features::sessions::domain::terminal::View;
 
 /// A hang limit no test reaches: only what the test does ends a wait.
 fn never_hangs() -> Waits {
@@ -58,6 +60,52 @@ fn neg_a_reading_that_waited_for_the_model_gives_the_parser_its_turn_back() {
     feed(&terminal, b"after".to_vec());
 
     until("the parser goes on", || read(&record).fed == b"stopafter");
+    terminal.end();
+}
+
+#[test]
+fn neg_a_queue_that_stays_full_loses_the_screen_and_frees_the_reader() {
+    // No one call reaches the hang limit; a feed and a repaint in a row pass it, and between
+    // them nothing is taken from the queue.
+    let hang = Duration::from_secs(1);
+    let call = hang * 7 / 10;
+    let (release, gate) = mpsc::channel::<()>();
+    let screen = FakeScreen::default()
+        // The first feed waits for the gate too; a dropped sender lets every later one by.
+        .on_feed(move |_| {
+            let _ = gate.recv();
+            thread::sleep(call);
+        })
+        .on_repaint(move || thread::sleep(call));
+    let record = screen.record();
+    let terminal = start(
+        screen,
+        Waits {
+            hang,
+            ..Waits::default()
+        },
+    );
+    let viewer = terminal.watch(View::Attach, TermSize::DEFAULT).unwrap();
+    let (done, answer) = mpsc::channel();
+    let feeder = Arc::clone(&terminal);
+    thread::spawn(move || {
+        feeder.feed(&vec![b'.'; 2 * PARSE_QUEUE_MAX]);
+        done.send(())
+    });
+    until("the queue is full behind a feed", || {
+        !read(&record).fed.is_empty() && terminal.shared.screen().queue.len() == PARSE_QUEUE_MAX
+    });
+    let (seen, next) = mpsc::channel();
+    thread::spawn(move || seen.send(viewer.next(WAIT)));
+    until("the viewer waits for the model", || terminal.readers() == 1);
+    drop(release);
+
+    answer.recv_timeout(WAIT).expect("the reader is freed");
+    assert_eq!(terminal.last_facts(), None);
+    assert_eq!(
+        next.recv_timeout(WAIT).expect("the viewer is answered"),
+        Next::End(EndReason::Unavailable)
+    );
     terminal.end();
 }
 
