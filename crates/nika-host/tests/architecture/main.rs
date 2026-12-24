@@ -12,6 +12,7 @@ use rules::Violation;
 
 mod edges_tests;
 mod fakes_tests;
+mod lock_tests;
 mod manifest;
 mod paths_tests;
 mod purity_tests;

@@ -41,16 +41,20 @@ pub(crate) const NETWORK_CRATES: &[&str] = &[
 
 /// Crates that the lock may name because Tauri lists them for phones only (owner R-43), each with
 /// the only packages that may depend on it, as a name or a name and version. A version pins the
-/// parent, so a bump of it reopens the check. That no shipped target builds them is not checked
-/// here.
+/// parent, so a bump of it reopens the check. A parent counts only when it comes from
+/// [`REGISTRY`]. That no shipped target builds them is not checked here.
 pub(crate) const LOCK_ONLY: &[(&str, &[&str])] = &[
     ("reqwest", &["tauri 2.12.5"]),
     ("hyper", &["hyper-util", "reqwest"]),
     ("hyper-util", &["reqwest"]),
 ];
 
+/// The source cargo writes for a crate of crates.io.
+const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
 /// One violation for every package of a `Cargo.lock` text that [`NETWORK_CRATES`] names and
-/// [`LOCK_ONLY`] does not excuse.
+/// [`LOCK_ONLY`] does not excuse, and for every package name with an escape, which cargo may read
+/// as one of those names.
 pub(crate) fn check_lock(lock_text: &str) -> Vec<Violation> {
     // A block that cannot be read could depend on anything, so then nothing is excused.
     let excused = packages(lock_text).map_or_else(Vec::new, |packages| excused(&packages));
@@ -59,9 +63,15 @@ pub(crate) fn check_lock(lock_text: &str) -> Vec<Violation> {
     for (n, line) in lock_text.lines().enumerate() {
         let quoted = line.strip_prefix("name = \"");
         let name = quoted.and_then(|rest| rest.strip_suffix('"'));
-        if let Some(name) = name.filter(reported) {
+        let escaped = line.starts_with("name = ") && line.contains('\\');
+        let found = if escaped {
+            Some(line)
+        } else {
+            name.filter(reported)
+        };
+        if let Some(found) = found {
             let file = Path::new("Cargo.lock");
-            out.push(violation(file, n + 1, "no-network-crate", name));
+            out.push(violation(file, n + 1, "no-network-crate", found));
         }
     }
     out
@@ -72,6 +82,7 @@ pub(crate) fn check_lock(lock_text: &str) -> Vec<Violation> {
 struct Package<'a> {
     name: Option<&'a str>,
     version: Option<&'a str>,
+    source: Option<&'a str>,
     dependencies: Option<Vec<&'a str>>,
 }
 
@@ -101,7 +112,8 @@ fn packages(lock_text: &str) -> Option<Vec<Package<'_>>> {
             match key {
                 "name" => package.name.replace(value).is_some(),
                 "version" => package.version.replace(value).is_some(),
-                "source" | "checksum" => false,
+                "source" => package.source.replace(value).is_some(),
+                "checksum" => false,
                 _ => return None,
             }
         };
@@ -131,10 +143,12 @@ fn dependency_names<'a>(lines: &mut impl Iterator<Item = &'a str>) -> Option<Vec
     None
 }
 
-/// The text of one quoted string, with no quote inside.
+/// The text of one quoted string, of printable ASCII with no quote and no backslash. Cargo reads
+/// more than that, and a name it reads another way must not pass as some other name.
 fn string(value: &str) -> Option<&str> {
     let inner = value.strip_prefix('"')?.strip_suffix('"')?;
-    (!inner.contains('"')).then_some(inner)
+    let plain = |b: u8| (b' '..=b'~').contains(&b) && b != b'"' && b != b'\\';
+    inner.bytes().all(plain).then_some(inner)
 }
 
 /// The names of [`LOCK_ONLY`] that are excused. A listed parent has to be excused first, so the
@@ -150,8 +164,8 @@ fn excused(packages: &[Package<'_>]) -> Vec<&'static str> {
     out
 }
 
-/// Some package depends on `name`, under any version, and each one that does is in `parents` and,
-/// when it is a network crate itself, excused.
+/// Some package depends on `name`, under any version, and each one that does is in `parents`, comes
+/// from [`REGISTRY`] and, when it is a network crate itself, is excused.
 fn only_under(packages: &[Package<'_>], name: &str, parents: &[&str], excused: &[&str]) -> bool {
     let depends = |p: &&Package<'_>| p.dependencies.iter().flatten().any(|&d| d == name);
     let allowed = |p: &Package<'_>| {
@@ -160,7 +174,7 @@ fn only_under(packages: &[Package<'_>], name: &str, parents: &[&str], excused: &
             words.next() == p.name && words.next().is_none_or(|v| p.version == Some(v))
         });
         let clean = |n: &str| !NETWORK_CRATES.contains(&n) || excused.contains(&n);
-        listed && p.name.is_some_and(clean)
+        listed && p.source == Some(REGISTRY) && p.name.is_some_and(clean)
     };
     let mut dependents = packages.iter().filter(depends).peekable();
     dependents.peek().is_some() && dependents.all(allowed)
