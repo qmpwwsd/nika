@@ -57,9 +57,10 @@ function listen({ doc, win, button, entry, close, onKey, leaves }) {
   const pointerdown = (event) => {
     if (!within(event.target)) close({ focus: false });
   };
-  // Null is another window or a removed element. A dialog that does not hold this layer lies above it.
+  // Null is another window or a removed element. A dialog that does not hold this layer lies above it. What holds the
+  // button gets the focus of a press on it in WebKit: the click that follows closes the layer.
   const focusout = ({ relatedTarget: to }) => {
-    if (!to || within(to)) return;
+    if (!to || within(to) || to.contains(button)) return;
     const dialog = to.closest('dialog[open]');
     if (!dialog || dialog.contains(entry.el())) close({ focus: false });
   };

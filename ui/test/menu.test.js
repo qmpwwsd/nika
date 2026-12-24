@@ -381,6 +381,29 @@ test('(−) focus that goes nowhere, to the button or within the popover closes 
   assert.equal(one.isOpen(), true);
 });
 
+test('(+) a press on the button closes a popover also when the focus first goes to what holds the button', () => {
+  // WebKit on macOS gives a pressed button's focus to its nearest focusable ancestor.
+  const main = h('main', { tabindex: -1 }, opener);
+  document.body.append(main);
+  const { one, first } = twoButtons();
+  assert.equal(focus.el, first);
+  main.focus();
+  opener.click();
+  assert.equal(one.isOpen(), false);
+  nothingLeft();
+});
+
+test('(+) a resize leaves the focus on its control in a dialog opened from the popover', () => {
+  const { one, last } = twoButtons();
+  const control = button({ label: 'Save' });
+  const dialog = openDialog({ doc: document, title: 'Rename', body: control, opener: last });
+  control.focus();
+  win.emit('resize');
+  assert.equal(one.isOpen(), false);
+  assert.equal(focus.el, control);
+  dialog.close();
+});
+
 test('(−) a menu or a dialog opened from inside the popover keeps it open', () => {
   const { one, last } = twoButtons();
   const above = menu({ button: last });

@@ -49,7 +49,11 @@ export function returnFocus({ doc, opener }) {
   }
   // A modal dialog leaves the rest of the page unable to take the focus.
   const dialog = topDialog(doc);
-  if (dialog) return dialog.querySelector('.dialog-title')?.focus();
+  if (dialog) {
+    // A dialog that already holds the focus keeps it where it is.
+    if (!dialog.contains(doc.activeElement)) dialog.querySelector('.dialog-title')?.focus();
+    return;
+  }
   const heading = doc.documentElement.querySelector('h1');
   // A heading takes focus only with a tabindex.
   if (heading && !heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');
