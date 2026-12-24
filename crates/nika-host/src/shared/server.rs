@@ -481,6 +481,11 @@ fn connection(conn: &mut Conn, mut ctx: RequestCtx, serving: &Serving) -> Option
         // before the client reads that answer.
         let takeover = ctx.takeover.take();
         let takeover = takeover.filter(|_| keep_open && matches!(answer, Answer::Ok { .. }));
+        // The event writer may still hold an event it took before an `unsubscribe`. It is ended
+        // and joined before the OK answer, after which only the take-over's frames may come.
+        if takeover.is_some() {
+            drop(events.take());
+        }
         // An answer that ends the connection is sent first; one that cannot be sent ends it too.
         let sent = answered(conn, events.as_ref(), &answer);
         // The host stops after its answer is written, and also when it could not be written: the
@@ -493,7 +498,6 @@ fn connection(conn: &mut Conn, mut ctx: RequestCtx, serving: &Serving) -> Option
             break;
         }
         if let Some(takeover) = takeover {
-            // An event writer is joined as this returns: the connection is the take-over's alone.
             return Some(Left::Taken(takeover, ctx.conn));
         }
         if events.is_none()

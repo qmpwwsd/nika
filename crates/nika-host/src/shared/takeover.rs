@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 use std::time::Duration;
 
 use nika_kernel::frame::read_frame;
@@ -72,6 +73,7 @@ impl Takeover {
         let (Ok(input), Ok(output)) = (conn.try_clone(), conn.try_clone()) else {
             return;
         };
+        let _end = EndOnPanic(conn);
         (self.0)(Duplex {
             input: FrameSource(input),
             output: FrameSink {
@@ -79,6 +81,20 @@ impl Takeover {
                 limit: STREAM_WRITE_LIMIT,
             },
         });
+    }
+}
+
+/// Shuts the connection down when the thread unwinds out of a take-over: a thread that `run` gave
+/// a part of the [`Duplex`] to would otherwise keep a connection that no limit counts any more.
+/// A normal return shuts nothing down, as a Windows pipe then loses the frames not yet read.
+struct EndOnPanic<'a>(&'a Conn);
+
+impl Drop for EndOnPanic<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            // Already at its end when this fails.
+            let _ = self.0.shutdown();
+        }
     }
 }
 
@@ -167,6 +183,7 @@ mod tests {
 
     use nika_kernel::error::{ErrorBody, ErrorCode};
     use nika_kernel::frame::{FrameError, read_frame, write_frame};
+    use nika_kernel::ids::AgentId;
     use nika_kernel::ops::OpName;
     use nika_kernel::proto::{Request, Topic};
     use nika_platform::channel::{Conn, Endpoint, Listener};
@@ -179,6 +196,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{Duplex, FrameSink, FrameSource};
+    use crate::shared::caller::{AcceptedView, ChainResult, PeerFacts};
     use crate::shared::events::EventBus;
     use crate::shared::optable::OpTable;
     use crate::shared::pipeline::{Pipeline, RequestCtx, refusal};
@@ -225,6 +243,15 @@ mod tests {
     impl Host {
         /// A host with `limits` that answers with `table`.
         fn start(table: OpTable, limits: ServerLimits) -> Self {
+            Self::start_with(table, limits, |server| server)
+        }
+
+        /// [`start`](Self::start), with what `set_up` adds to the server.
+        fn start_with(
+            table: OpTable,
+            limits: ServerLimits,
+            set_up: impl FnOnce(Server) -> Server,
+        ) -> Self {
             let temp = TempDir::new().unwrap();
             let endpoint = an_endpoint(&temp);
             let listener = Listener::bind(&endpoint).unwrap();
@@ -236,6 +263,7 @@ mod tests {
                 .watched(Arc::new(move |connection| {
                     let _ = seen.send(connection);
                 }));
+            let server = set_up(server);
             thread::spawn(move || server.serve(&listener));
             Self {
                 endpoint,
@@ -366,6 +394,15 @@ mod tests {
                     Ok(json!({}))
                 }),
             )
+            .with(
+                OpName::Unsubscribe,
+                |_| Ok(()),
+                Box::new(|ctx| {
+                    let mailbox = ctx.mailbox.as_ref().expect("a server with a bus");
+                    mailbox.unsubscribe();
+                    Ok(json!({}))
+                }),
+            )
     }
 
     /// Says hello, then answers each frame with what it got, until the source ends.
@@ -420,7 +457,7 @@ mod tests {
     #[test]
     fn pos_a_taken_over_connection_is_not_closed_for_being_idle() {
         let limits = ServerLimits {
-            idle_close: Duration::from_millis(100),
+            idle_close: Duration::from_secs(1),
             ..roomy()
         };
         let host = Host::start(streaming(echo), limits);
@@ -428,7 +465,7 @@ mod tests {
         assert_eq!(frame(&mut client), json!("hello"));
 
         // The silence is what is tested.
-        thread::sleep(Duration::from_millis(300));
+        thread::sleep(Duration::from_millis(1_500));
 
         say(&mut client, &json!("late"));
         assert_eq!(frame(&mut client), json!({"got": "late"}));
@@ -486,6 +523,102 @@ mod tests {
         assert_eq!(frame(&mut client)["err"]["code"], json!("unsupported"));
         bus.publish(Topic::Agents, json!("still"));
         assert_eq!(frame(&mut client)["data"], json!("still"));
+    }
+
+    /// How many times the race of the event writer and the OK answer is run. Without the writer
+    /// ended first, a few of each thousand rounds show an event after that answer.
+    const ROUNDS: usize = 2_500;
+
+    #[test]
+    fn neg_no_event_follows_the_ok_answer_of_a_take_over() {
+        let bus = EventBus::new();
+        let events = Arc::clone(&bus);
+        let host = Host::start_with(streaming(echo), roomy(), |server| server.events(events));
+        let mut strays = 0;
+        for _ in 0..ROUNDS {
+            let mut client = host.client();
+            ask(&mut client, 1, SUBSCRIBE);
+            assert_eq!(frame(&mut client)["ok"], json!(true));
+            // One write, so that the server has both requests while its writer has the event.
+            let mut both = Vec::new();
+            for (id, op) in [(2, "unsubscribe"), (3, STREAM)] {
+                let request = Request::new(id, op, json!({}));
+                write_frame(&mut both, &serde_json::to_vec(&request).unwrap()).unwrap();
+            }
+            client.write_all(&both).unwrap();
+            bus.publish(Topic::Agents, json!("stray"));
+
+            // Before the OK answer an event and the other answer may come, in any order.
+            let answer = loop {
+                let got = frame(&mut client);
+                if got["id"] == json!(3) {
+                    break got;
+                }
+            };
+            assert_eq!(answer["ok"], json!(true));
+            strays += usize::from(frame(&mut client) != json!("hello"));
+            drop(client);
+            host.one_closed();
+        }
+        assert_eq!(strays, 0, "streams that began with an event, of {ROUNDS}");
+    }
+
+    #[test]
+    fn neg_a_stream_keeps_its_agents_place() {
+        let limits = ServerLimits {
+            per_agent: 1,
+            ..roomy()
+        };
+        let of_one_agent = |accepted: &AcceptedView| PeerFacts {
+            chain: ChainResult::Agent(AgentId::from_bytes([1; 8])),
+            ..PeerFacts::unread(accepted.pid, accepted.at)
+        };
+        let host = Host::start_with(streaming(echo), limits, |server| {
+            server.arriving(Arc::new(of_one_agent))
+        });
+        let mut stream = a_stream(&host);
+        // `run` is on its way, so the connection is past everything but the take-over.
+        assert_eq!(frame(&mut stream), json!("hello"));
+
+        let mut second = host.client();
+        ask(&mut second, 1, "ping");
+
+        assert_eq!(
+            frame(&mut second)["err"],
+            json!({"code": "conflict", "reason": "limit",
+                   "detail": {"scope": "connections", "running": 1, "max": 1}})
+        );
+    }
+
+    #[test]
+    fn neg_a_run_that_panics_ends_the_connection_for_its_other_thread_too() {
+        let (ended, end) = mpsc::channel();
+        let run = move |duplex: Duplex| {
+            let Duplex { mut input, .. } = duplex;
+            let ended = ended.clone();
+            thread::spawn(move || ended.send(input.next()));
+            panic!("the view broke");
+        };
+        let host = Host::start(streaming(run), roomy());
+
+        // Kept: a client that leaves would end `next` by itself.
+        let _client = a_stream(&host);
+
+        assert_eq!(end.recv_timeout(BOUND), Ok(None));
+    }
+
+    #[test]
+    fn pos_a_run_that_returns_shuts_nothing_down() {
+        let (kept, keeps) = mpsc::channel();
+        let run = move |duplex: Duplex| kept.send(duplex.output).unwrap();
+        let host = Host::start(streaming(run), roomy());
+        let mut client = a_stream(&host);
+        let mut output: FrameSink = keeps.recv_timeout(BOUND).expect("run gave no sink");
+        // The server is done with the connection; the sink is what still holds it.
+        host.one_closed();
+
+        assert!(output.send(&json!("last")), "the connection was shut down");
+        assert_eq!(frame(&mut client), json!("last"));
     }
 
     #[test]
