@@ -1,0 +1,310 @@
+/* The sidebar, full and as a rail. The header and the host line stay; the links and the projects scroll. */
+
+.side {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: var(--w-side);
+  min-height: 0;
+  border-inline-end: 1px solid var(--border);
+  background: var(--surface-1);
+}
+
+.side-rail {
+  width: var(--w-rail);
+}
+
+.side-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+}
+
+.side-logo {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-control);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.side-name {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.side-name span {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.side-tools {
+  display: flex;
+  gap: var(--sp-1);
+}
+
+.side-rail .side-head,
+.side-rail .side-tools,
+.side-rail .side-section-head {
+  flex-direction: column;
+}
+
+/* The reason of a button that cannot be used: out of sight until the pointer or the keyboard is on the button, and
+   always there for a screen reader. */
+.side .btn {
+  position: relative;
+}
+
+.side .btn .why {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.side .btn:hover .why,
+.side .btn:focus-visible .why {
+  z-index: 2;
+  top: 100%;
+  left: 0;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: 12rem;
+  height: auto;
+  padding: var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-control);
+  background: var(--surface-raised);
+  color: var(--text);
+  text-align: start;
+  clip-path: none;
+  white-space: normal;
+}
+
+/* In the scrolling part the box stays inside the sidebar, or it would be cut off. */
+.side .side-section-head .btn:hover .why,
+.side .side-section-head .btn:focus-visible .why {
+  top: 0;
+  right: 100%;
+  left: auto;
+}
+
+.side-rail .side-section-head .btn:hover .why,
+.side-rail .side-section-head .btn:focus-visible .why {
+  top: 100%;
+  right: auto;
+  left: 0;
+}
+
+.side-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--sp-1) var(--sp-2) var(--sp-3);
+}
+
+.side-link,
+.side-project {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: var(--sp-1) var(--sp-2);
+  border-inline-start: 2px solid transparent;
+  border-radius: var(--r-tag);
+  color: var(--text-muted);
+  text-decoration: none;
+}
+
+.side-link:not([aria-current]):hover,
+.side-project:not([aria-current]):hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.side-link[aria-current="page"],
+.side-project[aria-current="true"] {
+  border-inline-start-color: var(--accent);
+  background: var(--surface-selected);
+  color: var(--text);
+}
+
+.side-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-badge {
+  box-sizing: border-box;
+  min-width: 1.25rem;
+  padding: 0 var(--sp-1);
+  border-radius: var(--r-pill);
+  background: var(--status-attention-bg);
+  color: var(--status-attention);
+  font-size: 0.75rem;
+  font-weight: 650;
+  text-align: center;
+}
+
+.side-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--sp-4) var(--sp-2) var(--sp-1);
+}
+
+.side-title {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+
+.side-projects {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.side-initial {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-tag);
+  background: var(--surface-active);
+  color: var(--text);
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+
+.side-mark {
+  display: flex;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* These two are icons, so that colour is not all that tells them apart. */
+.side-mark-attention,
+.side-mark-failed {
+  width: 14px;
+  height: 14px;
+  background: transparent;
+}
+
+.side-mark-attention {
+  color: var(--status-attention);
+}
+
+.side-mark-failed {
+  color: var(--status-failed);
+}
+
+.side-mark-working,
+.side-dot-working {
+  color: var(--status-working);
+}
+
+.side-mark-waiting,
+.side-dot-waiting {
+  color: var(--status-waiting);
+}
+
+.side-mark-ended,
+.side-dot-ended {
+  color: var(--status-ended);
+}
+
+.side-live {
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.side-skeleton {
+  height: 36px;
+  border-radius: var(--r-tag);
+  background: var(--surface-hover);
+}
+
+.side-none {
+  margin: 0;
+  padding: var(--sp-1) var(--sp-2);
+  color: var(--text-muted);
+}
+
+.side-host {
+  padding: var(--sp-3) var(--sp-4);
+  border-top: 1px solid var(--border);
+}
+
+.side-host-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 24px;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+}
+
+.side-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* The rail: the icons, the initials and the dots. The names stay as the labels of the links. */
+.side-rail .side-link,
+.side-rail .side-project,
+.side-rail .side-host-line {
+  justify-content: center;
+}
+
+.side-rail .side-label,
+.side-rail .side-live {
+  display: none;
+}
+
+.side-rail .side-badge,
+.side-rail .side-mark {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+}
+
+.side-rail .side-name,
+.side-rail .side-host-words {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

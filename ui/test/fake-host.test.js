@@ -178,6 +178,29 @@ test('(+) the keys the host lacks are merged into the settings only with awaits'
   assert.equal(plain.ui.density, undefined);
 });
 
+test('(+) settings.set lays its patch one level deep over the settings and remembers it', async () => {
+  const fake = host({ awaits: true });
+  const set = await call(fake, 'settings.set', { patch: { ui: { sidebar: 'rail' } } });
+  const read = await call(fake, 'settings.get');
+  for (const { settings } of [set, read]) {
+    assert.equal(settings.ui.sidebar, 'rail');
+    assert.equal(settings.ui.theme, 'system');
+    assert.equal(settings.ui.pageWidth, 'compact');
+  }
+  await call(fake, 'settings.set', { patch: { ui: { pageWidth: 'full' }, permissionMode: 'plan' } });
+  const { settings } = await call(fake, 'settings.get');
+  assert.deepEqual([settings.ui.sidebar, settings.ui.pageWidth, settings.permissionMode], ['rail', 'full', 'plan']);
+});
+
+test('(−) a settings.set without a patch, or while offline, remembers nothing', async () => {
+  const fake = host();
+  await call(fake, 'settings.set');
+  const down = host({ scenario: 'offline' });
+  await assert.rejects(call(down, 'settings.set', { patch: { ui: { sidebar: 'rail' } } }));
+  down.scenario('busy');
+  for (const one of [fake, down]) assert.equal((await call(one, 'settings.get')).settings.ui.sidebar, 'full');
+});
+
 // The shapes of nika-kernel (view.rs, proto.rs, ids.rs) and of the host's answers, as serde writes them.
 const keys = (value, names, what) => assert.deepEqual(Object.keys(value), names.split(' '), what);
 const oneOf = (value, words, what) => assert.ok(words.split(' ').includes(value), `${what}: ${value}`);

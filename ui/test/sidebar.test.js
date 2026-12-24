@@ -1,0 +1,470 @@
+// The sidebar: its links and project rows, the host line, the two saved toggles, and the window layout around it. It is
+// tested through boot, over the fake host.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { after, before, beforeEach, test } from 'node:test';
+import { createFakeHost } from '../dev/fake-host.js';
+import { FIXTURES } from '../dev/fixtures.gen.js';
+import { boot } from '../src/app/boot.js';
+import { PAGES } from '../src/app/frame.js';
+import { createBridge, h, ICONS, ROUTES, routeHref } from '../src/shared/index.js';
+import { parseSheet } from './contrast.js';
+import { focus, installDom } from './fake-dom.js';
+import { fakeWindow } from './fake-window.js';
+
+const OPS = JSON.parse(FIXTURES['ops.json']);
+const BUSY = JSON.parse(FIXTURES['snapshot-busy.json']);
+const EMPTY = JSON.parse(FIXTURES['snapshot-empty.json']);
+const WEB = 'a'.repeat(16);
+const TIDE = 'b'.repeat(16);
+const NARROW = '(max-width: 56.25rem)';
+const NOT_SAVED = 'Could not save the sidebar setting. The sidebar is back as it was.';
+const TOO_NARROW = 'The window is too narrow for the full sidebar.';
+const LATER = 'Comes with a host update';
+const sheet = (name) => parseSheet(fs.readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8')).rules;
+
+let restore;
+const running = [];
+before(() => {
+  restore = installDom({ getElementById: (id) => document.body.querySelector(`[id="${id}"]`) });
+});
+after(() => restore());
+beforeEach(() => {
+  for (const app of running.splice(0)) app.stop();
+  focus.el = null;
+  document.body.replaceChildren(h('div', { id: 'app' }));
+});
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+const part = (selector) => document.body.querySelector(selector);
+const parts = (selector) => document.body.querySelectorAll(selector);
+const said = () => part('[id="say"]').textContent;
+const nav = () => parts('.side-link');
+const rows = () => parts('.side-project');
+const names = (list) => list.map((el) => el.getAttribute('aria-label'));
+const tool = (label) => part('.side').querySelector(`[aria-label="${label}"]`);
+const side = () => part('.side');
+const inRail = () => side().className.split(' ').includes('side-rail');
+const isOff = (el) => el.getAttribute('aria-disabled') === 'true';
+
+/**
+ * The page over the fake host. `answer(op, args, real)` may replace what a host op answers, `command(name, real)` a
+ * command of the shell; `saves` records the patches of `settings.set`.
+ */
+async function start({ scenario = 'busy', hash = '', awaits = true, answer = null, command = null, win = null } = {}) {
+  const host = createFakeHost({ fixtures: FIXTURES, ops: OPS, scenario, awaits });
+  const saves = [];
+  const sent = [];
+  const invoke = (name, args) => {
+    const real = () => host.invoke(name, args);
+    if (name !== 'host_call') {
+      sent.push(name);
+      return command ? command(name, real) : real();
+    }
+    if (args.op === 'settings.set') saves.push(args.args.patch);
+    return answer ? answer(args.op, args.args, real) : real();
+  };
+  const window = win ?? fakeWindow(hash);
+  const app = await boot({ bridge: createBridge({ invoke, listen: host.listen }), doc: document, win: window });
+  running.push(app);
+  await settle();
+  return { app, host, saves, sent, win: window };
+}
+
+/** An `answer` that holds back every `settings.set` until the test lets it through or refuses it. */
+function heldSaves() {
+  const waiting = [];
+  const answer = (op, _args, real) =>
+    op === 'settings.set'
+      ? new Promise((resolve, reject) => waiting.push({ pass: () => resolve(real()), refuse: reject }))
+      : real();
+  return { answer, waiting };
+}
+
+const groupOf = (name, key = WEB) => ({ key, kind: 'project', name, sessions: [] });
+const snapshotOf = (...groups) => ({ ...EMPTY, groups });
+
+test('(+) the header has the logo, the name and two icon buttons', async () => {
+  await start();
+  assert.equal(part('.side-logo').querySelector('path').getAttribute('d'), ICONS.logo);
+  assert.equal(part('.side-name').textContent, 'nikaLocal');
+  assert.deepEqual(names(part('.side-tools').querySelectorAll('button')), ['Collapse sidebar', 'Full width']);
+});
+
+test('(+) the skip link stays first and the sidebar stands between header and main', async () => {
+  await start();
+  const app = part('[id="app"]');
+  assert.deepEqual(
+    app.children.map((el) => el.tag),
+    ['button', 'header', 'div', 'main', 'div'],
+  );
+  assert.equal(app.children[2].className, 'side');
+});
+
+test('(+) eight nav links, the current one marked', async () => {
+  const { app } = await start({ hash: '#/agents' });
+  assert.deepEqual(
+    nav().map((el) => [el.getAttribute('href'), el.querySelector('.side-label').textContent]),
+    ROUTES.map((page) => [routeHref(page), PAGES[page].title]),
+  );
+  for (const [i, el] of nav().entries()) {
+    assert.equal(el.querySelector('path').getAttribute('d'), ICONS[PAGES[ROUTES[i]].icon]);
+  }
+  const current = () => part('nav').querySelectorAll('[aria-current="page"]').map((el) => el.getAttribute('href'));
+  assert.deepEqual(current(), ['#/agents']);
+  app.router.go('#/settings');
+  assert.deepEqual(current(), ['#/settings']);
+});
+
+test('(+) on a project the Projects link and the project row are both current', async () => {
+  const { app } = await start({ hash: `#/projects/${TIDE}` });
+  assert.deepEqual(names(part('nav').querySelectorAll('[aria-current="page"]')), ['Projects']);
+  assert.deepEqual(
+    rows().map((el) => el.getAttribute('aria-current')),
+    [null, 'true', null],
+  );
+  app.router.go('#/agents');
+  assert.deepEqual(part('.side').querySelectorAll('[aria-current="true"]'), []);
+});
+
+test('(+) the current nav link carries the accent line, in the rail too', () => {
+  const rules = sheet('widgets/sidebar/sidebar.css');
+  const decls = (selector) =>
+    Object.fromEntries(
+      rules.filter((rule) => rule.selector.split(/\s*,\s*/).includes(selector)).flatMap((rule) => rule.decls),
+    );
+  for (const selector of ['.side-link[aria-current="page"]', '.side-project[aria-current="true"]']) {
+    assert.equal(decls(selector)['border-inline-start-color'], 'var(--accent)', selector);
+  }
+  // No rule of the rail may take the line or its colour away again.
+  const rail = rules.filter((rule) => rule.selector.includes('.side-rail'));
+  assert.ok(rail.length > 0);
+  assert.deepEqual(rail.flatMap((rule) => rule.decls).filter(([name]) => name.startsWith('border')), []);
+});
+
+test('(+) the badge counts what needs you and is in the name, not read by itself', async () => {
+  const { host } = await start();
+  const agents = () => nav()[ROUTES.indexOf('agents')];
+  assert.equal(agents().getAttribute('aria-label'), 'Agents, 2 need you');
+  assert.equal(part('.side-badge').textContent, '2');
+  assert.equal(part('.side-badge').getAttribute('aria-hidden'), 'true');
+  const asking = (n) => {
+    const sessions = Array.from({ length: n }, () => ({ state: 'attention', agent: null }));
+    host.push({ ev: 'agents', data: snapshotOf({ ...groupOf('web-shop'), sessions }) });
+  };
+  asking(1);
+  assert.equal(agents().getAttribute('aria-label'), 'Agents, 1 needs you');
+  asking(120);
+  assert.equal(part('.side-badge').textContent, '99+');
+  asking(0);
+  assert.equal(agents().getAttribute('aria-label'), 'Agents');
+  assert.equal(part('.side-badge'), null);
+});
+
+test('(+) a project row says its counts in words', async () => {
+  await start();
+  assert.deepEqual(names(rows()), ['web-shop, 1 needs you, 3 live', 'tide-api, 1 needs you, 3 live', 'notes, 3 live']);
+  assert.deepEqual(
+    rows().map((el) => el.getAttribute('href')),
+    ['a', 'b', 'c'].map((c) => `#/projects/${c.repeat(16)}`),
+  );
+  const [web, , notes] = rows();
+  assert.equal(web.querySelector('.side-initial').textContent, 'W');
+  assert.equal(web.querySelector('.side-live').textContent, '3');
+  // A needs-you dot differs in shape too: it is the chip's icon.
+  assert.equal(web.querySelector('.side-mark-attention').querySelector('path').getAttribute('d'), ICONS.alert);
+  assert.equal(notes.querySelector('.side-mark-working').querySelector('path'), null);
+});
+
+test('(+) two sessions that need you say so', async () => {
+  const sessions = [1, 2].map(() => ({ state: 'attention', agent: null }));
+  sessions.push({ state: 'working', agent: null }, { state: 'waiting', agent: null });
+  const { host } = await start();
+  host.push({ ev: 'agents', data: snapshotOf({ ...groupOf('web-shop'), sessions }) });
+  assert.deepEqual(names(rows()), ['web-shop, 2 need you, 4 live']);
+});
+
+test('(+) a failed project has the failed icon; folders are not listed', async () => {
+  const failed = [{ state: 'ended', agent: { status: 'failed' } }];
+  const { host } = await start();
+  const folder = { ...groupOf('tmp', TIDE), kind: 'folder' };
+  host.push({ ev: 'agents', data: snapshotOf({ ...groupOf('atlas'), sessions: failed }, folder) });
+  assert.deepEqual(names(rows()), ['atlas, 0 live']);
+  assert.equal(part('.side-mark-failed').querySelector('path').getAttribute('d'), ICONS.x);
+});
+
+test('(+) the initial is the first letter or digit, as a whole code point', async () => {
+  const { host } = await start();
+  const cases = [
+    ['  _élan', 'É'],
+    ['- 2fa', '2'],
+    ['\u{1F600}\u{10428}x', '\u{10400}'],
+    ['...', '?'],
+    ['', '?'],
+  ];
+  for (const [name, initial] of cases) {
+    host.push({ ev: 'agents', data: snapshotOf(groupOf(name)) });
+    assert.equal(part('.side-initial').textContent, initial, name);
+  }
+});
+
+test('(−) a hostile name is text', async () => {
+  const hostile = `<img src=x>\u202e${'a'.repeat(300)}`;
+  const clean = `<img src=x>${'a'.repeat(300)}`;
+  const { host } = await start();
+  host.push({ ev: 'agents', data: snapshotOf(groupOf(hostile)) });
+  const [row] = rows();
+  assert.equal(row.querySelector('.side-label').textContent, clean);
+  assert.equal(row.getAttribute('title'), clean);
+  assert.equal(row.getAttribute('aria-label'), `${clean}, 0 live`);
+  assert.equal(part('.side').querySelector('img'), null);
+});
+
+test('(+) loading shows a busy list, not "no projects"', async () => {
+  await start({ scenario: 'loading' });
+  const list = part('.side-projects');
+  assert.equal(list.getAttribute('aria-busy'), 'true');
+  assert.equal(list.querySelectorAll('.side-skeleton').length, 3);
+  assert.ok(!side().textContent.includes('No projects yet.'));
+});
+
+test('(−) a snapshot without projects says so', async () => {
+  await start({ scenario: 'empty' });
+  assert.equal(part('.side-none').textContent, 'No projects yet.');
+  assert.equal(part('.side-projects'), null);
+});
+
+test('(+) a redraw keeps focus on the same project', async () => {
+  const { host } = await start();
+  rows()[1].focus();
+  const before = rows()[1];
+  host.push({ ev: 'agents', data: { ...BUSY, groups: [...BUSY.groups].reverse() } });
+  assert.notEqual(focus.el, before);
+  assert.equal(focus.el, rows()[1]);
+  assert.equal(focus.el.getAttribute('href'), `#/projects/${TIDE}`);
+  host.push({ ev: 'agents', data: snapshotOf(groupOf('web-shop')) });
+  assert.equal(focus.el, part('.side-title'));
+  assert.equal(focus.el.textContent, 'Projects');
+  assert.equal(focus.el.getAttribute('tabindex'), '-1');
+});
+
+test('(−) the same snapshot twice draws once', async () => {
+  const { host } = await start();
+  const kept = [...nav(), ...rows(), part('.side-badge'), part('.side-host').firstElementChild];
+  host.push({ ev: 'agents', data: structuredClone(BUSY) });
+  const now = [...nav(), ...rows(), part('.side-badge'), part('.side-host').firstElementChild];
+  assert.ok(kept.every((el, i) => now[i] === el));
+});
+
+test('(+) the host box says each link state in words', async () => {
+  const { host } = await start();
+  const box = () => part('.side-host');
+  const state = () => [box().textContent, box().querySelector('.side-dot').className];
+  assert.deepEqual(state(), ['Host running · 1.0.0', 'side-dot side-dot-working']);
+  const cases = [
+    ['offline', 'Host not running', 'ended'],
+    ['mismatch', 'Host is an older version', 'waiting'],
+    ['connecting', 'Connecting…', 'waiting'],
+  ];
+  for (const [link, words, colour] of cases) {
+    host.push({ ev: 'shell.link', data: { state: link, reason: null, agents: null } });
+    assert.deepEqual(state(), [words, `side-dot side-dot-${colour}`], link);
+  }
+});
+
+test('(−) without the shell the host box names no version', async () => {
+  const command = (name, real) => (name === 'window' ? real().then(() => null) : real());
+  const { host } = await start({ command });
+  host.push({ ev: 'shell.link', data: { state: 'online', reason: null, agents: null } });
+  await settle();
+  assert.equal(part('.side-host').textContent, 'Host running');
+});
+
+test('(+) a toggle saves once and shows at once', async () => {
+  const { answer, waiting } = heldSaves();
+  const { saves, app } = await start({ answer });
+  tool('Collapse sidebar').focus();
+  tool('Collapse sidebar').click();
+  assert.equal(inRail(), true);
+  assert.deepEqual(saves, [{ ui: { sidebar: 'rail' } }]);
+  assert.equal(focus.el, tool('Expand sidebar'));
+  waiting[0].pass();
+  await settle();
+  assert.equal(app.store.get().settings.ui.sidebar, 'rail');
+  assert.equal(inRail(), true);
+  assert.equal(saves.length, 1);
+  assert.equal(said(), '');
+});
+
+test('(+) three fast toggles end on the last state', async () => {
+  for (const [presses, sent] of [
+    [3, ['rail']],
+    [2, ['rail', 'full']],
+  ]) {
+    const { answer, waiting } = heldSaves();
+    const { saves, app } = await start({ answer });
+    for (let i = 0; i < presses; i++) tool(inRail() ? 'Expand sidebar' : 'Collapse sidebar').click();
+    const last = sent.at(-1);
+    // One save at a time.
+    assert.equal(saves.length, 1);
+    waiting[0].pass();
+    await settle();
+    assert.equal(inRail(), last === 'rail', 'the choice shows while a save waits');
+    waiting[1]?.pass();
+    await settle();
+    assert.deepEqual(
+      saves.map((patch) => patch.ui.sidebar),
+      sent,
+    );
+    assert.equal(app.store.get().settings.ui.sidebar, last);
+    assert.equal(inRail(), last === 'rail');
+    running.splice(0)[0].stop();
+    document.body.replaceChildren(h('div', { id: 'app' }));
+  }
+});
+
+test('(−) a refused save puts the view back and says so', async () => {
+  for (const refusal of [(one) => one.refuse({ code: 'internal' }), null]) {
+    const { answer, waiting } = heldSaves();
+    const misshapen = (op, _args, real) => (op === 'settings.set' ? Promise.resolve({ settings: null }) : real());
+    const { app } = await start({ answer: refusal ? answer : misshapen });
+    const kept = app.store.get().settings;
+    tool('Collapse sidebar').click();
+    if (refusal) refusal(waiting[0]);
+    await settle();
+    assert.equal(inRail(), false);
+    assert.equal(said(), NOT_SAVED);
+    assert.equal(app.store.get().settings, kept);
+    running.splice(0)[0].stop();
+    document.body.replaceChildren(h('div', { id: 'app' }));
+  }
+});
+
+test('(+) the width button follows ui.pageWidth and saves the other one', async () => {
+  const { saves, app } = await start();
+  assert.equal(tool('Full width').querySelector('path').getAttribute('d'), ICONS.expand);
+  tool('Full width').click();
+  await settle();
+  assert.deepEqual(saves, [{ ui: { pageWidth: 'full' } }]);
+  assert.equal(app.store.get().settings.ui.pageWidth, 'full');
+  assert.equal(tool('Compact width').querySelector('path').getAttribute('d'), ICONS.compress);
+  tool('Compact width').click();
+  await settle();
+  assert.deepEqual(saves[1], { ui: { pageWidth: 'compact' } });
+  assert.ok(tool('Full width'));
+});
+
+test('(−) a missing pageWidth key disables the width button with a reason', async () => {
+  const { saves } = await start({ awaits: false });
+  const width = tool('Full width');
+  assert.equal(isOff(width), true);
+  assert.equal(width.disabled, false, 'it stays in the tab order');
+  assert.equal(width.querySelector('.why').textContent, LATER);
+  width.click();
+  assert.equal(said(), LATER);
+  assert.deepEqual(saves, []);
+});
+
+test('(+) the reason is a box by CSS alone: hidden until hover or focus, never taken from a screen reader', () => {
+  const rules = sheet('widgets/sidebar/sidebar.css');
+  const why = rules.filter((rule) => rule.selector.includes('.why'));
+  const selectors = why.flatMap((rule) => rule.selector.split(/\s*,\s*/));
+  for (const one of ['.side .btn:hover .why', '.side .btn:focus-visible .why']) assert.ok(selectors.includes(one), one);
+  const decls = why.flatMap((rule) => rule.decls);
+  assert.ok(decls.some(([name]) => name === 'clip-path'));
+  const hides = ([name, value]) => name === 'visibility' || (name === 'display' && value === 'none');
+  assert.deepEqual(decls.filter(hides), []);
+});
+
+test('(−) on a narrow window the toggle changes nothing and says why', async () => {
+  const win = fakeWindow();
+  win.media(NARROW, true);
+  const { saves } = await start({ win });
+  assert.equal(inRail(), true);
+  const expand = tool('Expand sidebar');
+  assert.equal(isOff(expand), true);
+  assert.equal(expand.querySelector('.why').textContent, TOO_NARROW);
+  expand.click();
+  assert.equal(said(), TOO_NARROW);
+  assert.equal(inRail(), true);
+  assert.deepEqual(saves, []);
+});
+
+test('(+) the content scrolls apart from the sidebar, with padding', () => {
+  const decls = (name, selector) =>
+    Object.fromEntries(
+      sheet(name)
+        .filter((rule) => rule.selector === selector)
+        .flatMap((rule) => rule.decls),
+    );
+  const main = decls('app/frame.css', '#app > main');
+  assert.deepEqual([main.overflow, main.position, main.padding], ['auto', 'relative', 'var(--sp-6)']);
+  assert.equal(decls('app/frame.css', '#app').height, '100vh');
+  assert.equal(decls('widgets/sidebar/sidebar.css', '.side-scroll').overflow, 'auto');
+});
+
+test('(+) a wider window shows the saved sidebar again', async () => {
+  const { saves, win } = await start();
+  win.media(NARROW, true);
+  assert.equal(inRail(), true);
+  win.media(NARROW, false);
+  assert.equal(inRail(), false);
+  assert.equal(isOff(tool('Collapse sidebar')), false);
+  assert.deepEqual(saves, []);
+});
+
+test('(+) in the rail every link keeps its name', async () => {
+  await start();
+  const all = () => names([...nav(), ...rows()]);
+  const full = all();
+  tool('Collapse sidebar').click();
+  assert.equal(inRail(), true);
+  assert.deepEqual(all(), full);
+  // The label of the full view is the name, but for the counts.
+  for (const el of nav()) {
+    assert.ok(el.getAttribute('aria-label').startsWith(el.querySelector('.side-label').textContent));
+  }
+});
+
+test('(+) Add a project opens the folder picker and is busy until it settles', async () => {
+  let release;
+  const command = (name, real) =>
+    name === 'pick_folder'
+      ? new Promise((resolve) => {
+          release = () => resolve(real());
+        })
+      : real();
+  const { sent } = await start({ command });
+  const add = tool('Add a project');
+  add.click();
+  add.click();
+  assert.equal(isOff(add), true);
+  assert.equal(sent.filter((name) => name === 'pick_folder').length, 1);
+  release();
+  await settle();
+  assert.equal(isOff(add), false);
+  assert.equal(said(), '');
+});
+
+test('(−) a refused folder picker is said', async () => {
+  const command = (name, real) => (name === 'pick_folder' ? Promise.reject({ code: 'internal' }) : real());
+  await start({ command });
+  tool('Add a project').click();
+  await settle();
+  assert.equal(said(), 'That did not work. Try again.');
+  assert.equal(isOff(tool('Add a project')), false);
+});
+
+test('(−) after stop the window and a late save change nothing', async () => {
+  const { answer, waiting } = heldSaves();
+  const { app, win } = await start({ answer });
+  assert.equal(win.count('change'), 1);
+  tool('Collapse sidebar').click();
+  app.stop();
+  assert.equal(win.count('change'), 0);
+  const kept = app.store.get().settings;
+  waiting[0].refuse({ code: 'internal' });
+  await settle();
+  assert.equal(said(), '');
+  assert.equal(app.store.get().settings, kept);
+});

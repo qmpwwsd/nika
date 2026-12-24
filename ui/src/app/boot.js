@@ -1,6 +1,6 @@
 // Starts the page: its state, its routes and what it reads from the host. Whatever comes from the shell or the host
 // is checked for its shape first; anything else changes nothing.
-import { createClock, createRouter, createStore, createTheme, parseRoute } from '../shared/index.js';
+import { createClock, createRouter, createStore, createTheme, HostError, parseRoute } from '../shared/index.js';
 import { createFrame } from './frame.js';
 
 const LINK_STATES = ['connecting', 'online', 'offline', 'mismatch'];
@@ -11,8 +11,11 @@ const isString = (value) => typeof value === 'string';
 const listOf = (value, fits) => Array.isArray(value) && value.every(fits);
 const orNull = (value, fits) => value === null || fits(value);
 
+const isAgent = (agent) => isObject(agent) && isString(agent.status);
+const isSession = (session) => isObject(session) && isString(session.state) && orNull(session.agent, isAgent);
+
 const isGroup = (group) =>
-  isObject(group) && [group.key, group.kind, group.name].every(isString) && listOf(group.sessions, isObject);
+  isObject(group) && [group.key, group.kind, group.name].every(isString) && listOf(group.sessions, isSession);
 
 const isSnapshot = (value) =>
   isObject(value) &&
@@ -136,6 +139,14 @@ function createFeed({ bridge, store, router }) {
   return {
     ready: off.ready,
     readSnapshot,
+    /** Saves `patch` and stores the settings the host answers with. A refusal, or another shape, rejects. */
+    async saveSettings(patch) {
+      const answer = await bridge.call('settings.set', { patch });
+      if (stopped) return;
+      const saved = isObject(answer) ? READS['settings.get'](answer) : null;
+      if (!saved) throw new HostError('internal');
+      store.set(saved);
+    },
     readShell() {
       bridge.window('state').then(
         (shell) => {
@@ -163,8 +174,8 @@ export async function boot({ bridge, doc, win, storage = null, fake = null }) {
   const clock = createClock();
   const store = createStore(initialState(router.current()));
   const feed = createFeed({ bridge, store, router });
-  const ctx = { store, bridge, router, clock, theme };
-  createFrame({ doc, win, ctx, retry: feed.readSnapshot, fake });
+  const ctx = { store, bridge, router, clock, theme, saveSettings: feed.saveSettings };
+  const frame = createFrame({ doc, win, ctx, retry: feed.readSnapshot, fake });
   router.subscribe((route) => store.set({ route }));
   store.subscribe((state, prev) => {
     if (state.settings !== prev.settings) theme.set(state.settings?.ui?.theme);
@@ -173,6 +184,7 @@ export async function boot({ bridge, doc, win, storage = null, fake = null }) {
   feed.readShell();
   const stop = () => {
     feed.stop();
+    frame.stop();
     router.stop();
     clock.stop();
     theme.stop();

@@ -154,8 +154,23 @@ test('(+) old data stays under the offline banner', async () => {
     ['div', 'h1', 'section'],
   );
   assert.equal(heading(), 'Nothing here yet');
-  assert.equal(said(), '');
+  assert.equal(said(), "nika's host is not running");
   assert.equal(app.store.get().snapshot.groups.length, 3);
+});
+
+test('(+) a link lost over old data is said, and unsaid when the link is back', async () => {
+  const { link } = await start();
+  for (const [state, title] of [
+    ['offline', "nika's host is not running"],
+    ['mismatch', 'nika was updated'],
+  ]) {
+    link(state, 1);
+    assert.ok(part('.banner'), state);
+    assert.equal(said(), title);
+    link('online');
+    await settle();
+    assert.equal(said(), '', state);
+  }
 });
 
 test('(+) the mismatch banner follows the number of agents', async () => {

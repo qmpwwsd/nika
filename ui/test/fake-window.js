@@ -10,7 +10,25 @@ export function fakeWindow(hash = '') {
     current = next;
     for (const fn of listeners.get('hashchange') ?? []) fn();
   };
+  const queries = new Map();
+  const query = (media) => {
+    if (!queries.has(media)) {
+      queries.set(media, {
+        media,
+        matches: false,
+        addEventListener: (type, fn) => win.addEventListener(type, fn),
+        removeEventListener: (type, fn) => win.removeEventListener(type, fn),
+      });
+    }
+    return queries.get(media);
+  };
   const win = {
+    matchMedia: query,
+    /** The window starts or stops matching `media`. */
+    media(media, matches) {
+      query(media).matches = matches;
+      for (const fn of listeners.get('change') ?? []) fn({ matches, media });
+    },
     replaced: [],
     scrolled: [],
     location: {

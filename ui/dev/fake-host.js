@@ -30,6 +30,7 @@ export function createFakeHost({ fixtures, ops, now = Date.now, scenario = 'busy
   const listeners = new Map();
   let current = SCENARIOS.includes(scenario) ? scenario : 'busy';
   let seq = 0;
+  const saved = {};
   const link = () => LINKS[current] ?? ONLINE;
 
   const read = (name) =>
@@ -43,11 +44,16 @@ export function createFakeHost({ fixtures, ops, now = Date.now, scenario = 'busy
     return list && !list[op].event ? list[op] : null;
   }
 
-  function settings(view) {
-    if (!awaits) return view;
-    for (const [group, values] of Object.entries(read('settings-awaits.json'))) {
-      view.settings[group] = { ...view.settings[group], ...values };
+  /** Lays `patch` one level deep over `target`: a group is merged, any other value replaces. */
+  function lay(target, patch) {
+    for (const [key, value] of Object.entries(patch)) {
+      target[key] = typeof value === 'object' && value !== null ? { ...target[key], ...value } : value;
     }
+  }
+
+  function settings(view) {
+    if (awaits) lay(view.settings, read('settings-awaits.json'));
+    lay(view.settings, saved);
     return view;
   }
 
@@ -59,6 +65,8 @@ export function createFakeHost({ fixtures, ops, now = Date.now, scenario = 'busy
     if (op === 'ping') return Promise.resolve({});
     if (op === 'subscribe') return Promise.resolve({ topics: args?.topics ?? [] });
     if (op === 'snapshot.get') return Promise.resolve(read(SNAPSHOTS[current] ?? entry.fixture));
+    // What was saved is remembered for the reads that follow.
+    if (op === 'settings.set') lay(saved, args?.patch ?? {});
     const answer = read(entry.fixture);
     return Promise.resolve(op.startsWith('settings.') ? settings(answer) : answer);
   }

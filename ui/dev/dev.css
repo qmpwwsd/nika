@@ -1,8 +1,8 @@
-/* The ribbon of the fake: fixed at the bottom left, over the page. */
+/* The ribbon of the fake: fixed at the bottom right, over the page. */
 .ribbon {
   position: fixed;
+  right: 8px;
   bottom: 8px;
-  left: 8px;
   display: flex;
   gap: 8px;
   align-items: center;

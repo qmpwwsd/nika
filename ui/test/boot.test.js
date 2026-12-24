@@ -199,6 +199,9 @@ test('(−) an answer of a wrong shape changes nothing', async () => {
   wrong.push({ ...good, groups: [{ ...group, sessions: undefined }] }, { ...good, more: '1' });
   wrong.push({ ...good, sessions_readable: 1 }, { ...good, groups: [{ ...group, sessions: [1] }] });
   wrong.push({ ...good, groups: [{ ...group, kind: undefined }] }, { ...good, groups: [{ ...group, kind: 1 }] });
+  const sessions = [{ agent: null }, { state: 1, agent: null }, { state: 'working' }, { state: 'working', agent: 1 }];
+  sessions.push({ state: 'working', agent: {} }, { state: 'working', agent: { status: 1 } });
+  wrong.push(...sessions.map((session) => ({ ...good, groups: [{ ...group, sessions: [session] }] })));
   wrong.push({ settings: [], warnings: [], notices: [] }, { settings: {}, warnings: [1], notices: [] });
   wrong.push({ models: [{}] }, { modes: [1] });
   for (const value of wrong) {
@@ -258,7 +261,7 @@ test('(+) the shell can send the page to a route', async () => {
 test('(+) the frame has its parts and a link to each route', async () => {
   await start();
   const tags = part('[id="app"]').childNodes.map((node) => node.tag);
-  assert.deepEqual(tags, ['button', 'header', 'nav', 'main', 'div']);
+  assert.deepEqual(tags, ['button', 'header', 'div', 'main', 'div']);
   assert.equal(part('main').getAttribute('tabindex'), '-1');
   const links = part('nav').querySelectorAll('a');
   assert.equal(links.length, 8);
