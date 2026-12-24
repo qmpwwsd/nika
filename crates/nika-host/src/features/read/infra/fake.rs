@@ -1,6 +1,7 @@
 //! The doubles of the read ports, for tests only.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
@@ -9,8 +10,10 @@ use nika_kernel::ids::{ImageRef, SubagentId};
 use nika_kernel::view::{GroupKey, HistoryPage, PageRequest};
 
 use crate::features::index::{ReportFile, TranscriptRef};
-use crate::features::read::domain::ledger::{Ledger, LedgerFiles};
-use crate::features::read::domain::{Picture, PictureError, ReadError, ReportText, Transcripts};
+use crate::features::read::domain::ledger::{Entry, Ledger, LedgerFiles, UsageKey};
+use crate::features::read::domain::{
+    Picture, PictureError, ReadError, ReportText, Scanned, Transcripts, UsageFile, UsageFiles,
+};
 use crate::shared::pipeline::refusal;
 
 /// Answers what a test says, and counts the calls.
@@ -121,6 +124,9 @@ impl Transcripts for FakeTranscripts {
 pub(crate) struct FakeLedgers {
     kept: Mutex<BTreeMap<GroupKey, Ledger>>,
     failing: AtomicBool,
+    failing_saves: AtomicBool,
+    loads: AtomicUsize,
+    saves: AtomicUsize,
 }
 
 impl FakeLedgers {
@@ -128,10 +134,32 @@ impl FakeLedgers {
     pub(crate) fn fail_loads(&self, failing: bool) {
         self.failing.store(failing, Ordering::SeqCst);
     }
+
+    /// Every save fails while `failing`, and keeps what was there.
+    pub(crate) fn fail_saves(&self, failing: bool) {
+        self.failing_saves.store(failing, Ordering::SeqCst);
+    }
+
+    /// The loads that were asked for.
+    pub(crate) fn loads(&self) -> usize {
+        self.loads.load(Ordering::SeqCst)
+    }
+
+    /// The saves that were asked for, the failed ones included.
+    pub(crate) fn saves(&self) -> usize {
+        self.saves.load(Ordering::SeqCst)
+    }
+
+    /// What is kept of `group`, `None` when nothing was saved.
+    pub(crate) fn kept(&self, group: &GroupKey) -> Option<Ledger> {
+        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.get(group).cloned()
+    }
 }
 
 impl LedgerFiles for FakeLedgers {
     fn load(&self, group: &GroupKey) -> Result<Ledger, ErrorBody> {
+        self.loads.fetch_add(1, Ordering::SeqCst);
         if self.failing.load(Ordering::SeqCst) {
             return Err(refusal(ErrorCode::Internal));
         }
@@ -140,9 +168,138 @@ impl LedgerFiles for FakeLedgers {
     }
 
     fn save(&self, group: &GroupKey, ledger: &Ledger) -> Result<(), ErrorBody> {
+        self.saves.fetch_add(1, Ordering::SeqCst);
+        if self.failing_saves.load(Ordering::SeqCst) {
+            return Err(refusal(ErrorCode::Internal));
+        }
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         kept.insert(group.clone(), ledger.clone());
         Ok(())
+    }
+}
+
+/// A transcript of the fake: the length of each of its lines and the entry the line holds.
+#[derive(Clone)]
+struct FakeFile {
+    size: u64,
+    mtime_ms: u64,
+    lines: Vec<(u64, Option<Entry>)>,
+}
+
+/// What a test runs inside a scan.
+type ScanHook = Box<dyn Fn() + Send + Sync>;
+
+/// Transcripts in memory, which are read line by line as the real ones are.
+#[derive(Default)]
+pub(crate) struct FakeUsage {
+    files: Mutex<BTreeMap<UsageKey, FakeFile>>,
+    /// The key, offset and budget of every scan.
+    scans: Mutex<Vec<(UsageKey, u64, u64)>>,
+    failing: Mutex<BTreeSet<UsageKey>>,
+    on_scan: Mutex<Option<ScanHook>>,
+}
+
+impl FakeUsage {
+    /// The transcript `key` is now `lines`, changed at `mtime_ms`.
+    pub(crate) fn put(&self, key: UsageKey, mtime_ms: u64, lines: Vec<(u64, Option<Entry>)>) {
+        let size = lines.iter().map(|(len, _)| len).sum();
+        let file = FakeFile {
+            size,
+            mtime_ms,
+            lines,
+        };
+        locked(&self.files).insert(key, file);
+    }
+
+    /// Adds `tail` bytes with no newline to the transcript `key`.
+    pub(crate) fn tail(&self, key: &UsageKey, tail: u64) {
+        if let Some(file) = locked(&self.files).get_mut(key) {
+            file.size += tail;
+        }
+    }
+
+    /// Every scan of `key` fails while `failing`.
+    pub(crate) fn fail(&self, key: &UsageKey, failing: bool) {
+        let mut set = locked(&self.failing);
+        if failing {
+            set.insert(key.clone());
+        } else {
+            set.remove(key);
+        }
+    }
+
+    /// Runs `hook` inside every scan.
+    pub(crate) fn on_scan(&self, hook: ScanHook) {
+        *locked(&self.on_scan) = Some(hook);
+    }
+
+    /// The scans since the last call: key, offset and budget.
+    pub(crate) fn scans(&self) -> Vec<(UsageKey, u64, u64)> {
+        std::mem::take(&mut *locked(&self.scans))
+    }
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl UsageFiles for FakeUsage {
+    fn list(&self, of: &[TranscriptRef]) -> Vec<UsageFile> {
+        let files = locked(&self.files);
+        files
+            .iter()
+            .filter(|(key, _)| of.iter().any(|at| at.session == key.session))
+            .map(|(key, file)| UsageFile {
+                key: key.clone(),
+                path: PathBuf::from(key.to_string()),
+                size: file.size,
+                mtime_ms: file.mtime_ms,
+            })
+            .collect()
+    }
+
+    fn scan(
+        &self,
+        file: &UsageFile,
+        offset: u64,
+        last: Option<&Entry>,
+        budget: u64,
+    ) -> Result<Scanned, ReadError> {
+        locked(&self.scans).push((file.key.clone(), offset, budget));
+        if let Some(hook) = locked(&self.on_scan).as_ref() {
+            hook();
+        }
+        if locked(&self.failing).contains(&file.key) {
+            return Err(ReadError::Unreadable);
+        }
+        let held = locked(&self.files).get(&file.key).cloned();
+        let held = held.ok_or(ReadError::Unreadable)?;
+        let mut scanned = Scanned {
+            entries: Vec::new(),
+            offset,
+            last: last.cloned(),
+            read: 0,
+            done: true,
+        };
+        let mut at = 0;
+        for (len, entry) in held.lines {
+            let start = at;
+            at += len;
+            if start < offset {
+                continue;
+            }
+            if scanned.read > 0 && scanned.read + len > budget {
+                scanned.done = false;
+                break;
+            }
+            scanned.read += len;
+            scanned.offset += len;
+            if let Some(entry) = entry {
+                scanned.last = Some(entry.clone());
+                scanned.entries.push(entry);
+            }
+        }
+        Ok(scanned)
     }
 }
 

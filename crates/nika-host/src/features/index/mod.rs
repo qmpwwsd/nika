@@ -27,4 +27,4 @@ pub(crate) use domain::facts::{
 };
 // For the tests of the view service and of the ticker, which are above this feature.
 #[cfg(test)]
-pub(crate) use infra::fake::{FakeGit, FakeSource};
+pub(crate) use infra::fake::{FakeGeneral, FakeGit, FakeSource};

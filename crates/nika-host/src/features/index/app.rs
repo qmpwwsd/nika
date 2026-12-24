@@ -216,10 +216,6 @@ impl Index {
 
     /// The transcripts of the group's sessions of any age, the newest first. `General` has only
     /// the sessions of nika's records that no listed project takes.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E3.3 T3 sums a group's usage with it")
-    )]
     pub(crate) fn transcripts_of(&self, group: &GroupKey) -> Vec<TranscriptRef> {
         let taken = self.taken();
         let (seen, files): (Vec<Seen>, Vec<TranscriptRef>) =

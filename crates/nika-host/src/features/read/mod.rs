@@ -7,5 +7,7 @@ mod domain;
 mod infra;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod usage_tests;
 
 pub(crate) use {api::register, app::ReadService, infra::claude::ClaudeTranscripts};

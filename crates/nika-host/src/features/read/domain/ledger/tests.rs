@@ -193,6 +193,26 @@ fn pos_old_hours_go_and_deleted_files_stay_until_then() {
 }
 
 #[test]
+fn neg_hours_more_than_a_day_ahead_are_dropped() {
+    let ahead = [HOUR, HOUR + 24, HOUR + 25, u64::MAX];
+    let file = FileUsage {
+        mtime_ms: HOUR * 3_600_000,
+        hours: (ahead.iter())
+            .map(|&hour| ((hour, model(OPUS)), tokens(1, 0, 0, 0)))
+            .collect(),
+        ..FileUsage::default()
+    };
+    let mut ledger = Ledger {
+        files: [(key(None), file)].into(),
+    };
+
+    ledger.prune(HOUR);
+
+    let kept: Vec<_> = ledger.files[&key(None)].hours.keys().collect();
+    assert_eq!(kept, [&(HOUR, model(OPUS)), &(HOUR + 24, model(OPUS))]);
+}
+
+#[test]
 fn neg_a_ledger_holds_no_path_and_no_text() {
     fn check(value: &Value) {
         const FIELDS: [&str; 7] = ["v", "files", "size", "mtime", "offset", "last", "hours"];

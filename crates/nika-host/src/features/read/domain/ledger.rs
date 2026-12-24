@@ -17,8 +17,16 @@ use serde::{Deserialize, Serialize};
 pub(crate) const LEDGER_MAX: u64 = 16 * 1024 * 1024;
 /// The hours a total is kept.
 const KEEP_HOURS: u64 = 30 * 24;
-const HOUR_MS: u64 = 3_600_000;
+pub(crate) const HOUR_MS: u64 = 3_600_000;
+/// The hours a transcript may be ahead of the clock. An agent can write a transcript, and hours
+/// further ahead would never age out.
+const AHEAD_HOURS: u64 = 24;
 const VERSION: u64 = 1;
+
+/// Whether `hour` is not too far ahead of `now_hour` to be kept.
+pub(crate) fn not_ahead(hour: u64, now_hour: u64) -> bool {
+    hour <= now_hour.saturating_add(AHEAD_HOURS)
+}
 
 /// The tokens of one or more assistant entries.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -217,10 +225,6 @@ impl Ledger {
     }
 
     /// What to read of the transcript `key`, which is now `size` bytes, changed at `mtime_ms`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 3 of E3.3 asks it for each transcript")
-    )]
     pub(crate) fn next(&self, key: &UsageKey, size: u64, mtime_ms: u64) -> Next {
         let Some(file) = self.files.get(key) else {
             return Next::From(0);
@@ -242,26 +246,19 @@ impl Ledger {
         Next::Again
     }
 
-    /// Drops the hours older than 30 days at the hour `now_hour`, then the files that have no
-    /// hour left and are as old.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 3 of E3.3 prunes before it saves")
-    )]
+    /// Drops the hours older than 30 days at the hour `now_hour` and those more than a day
+    /// ahead of it, then the files that have no hour left and are as old.
     pub(crate) fn prune(&mut self, now_hour: u64) {
         let oldest = now_hour.saturating_sub(KEEP_HOURS);
         self.files.retain(|_, file| {
-            file.hours.retain(|&(hour, _), _| hour >= oldest);
+            file.hours
+                .retain(|&(hour, _), _| hour >= oldest && not_ahead(hour, now_hour));
             !file.hours.is_empty() || file.mtime_ms / HOUR_MS >= oldest
         });
     }
 }
 
 /// Where the ledgers are kept, one for each group.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 3 of E3.3 loads and saves through it")
-)]
 pub(crate) trait LedgerFiles: Send + Sync {
     /// The ledger of `group`; empty when there is none, or what is there is no ledger.
     ///

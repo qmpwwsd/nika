@@ -10,7 +10,7 @@ use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::view::GroupKey;
 use nika_platform::paths::Paths;
 use nika_platform::private_fs::{FsError, ensure_private_dir};
-use nika_platform::safe_read::{is_real_dir, read_bounded};
+use nika_platform::safe_read::read_bounded;
 use nika_platform::user::Owner;
 
 use crate::features::read::domain::ledger::{LEDGER_MAX, Ledger, LedgerFiles};
@@ -27,7 +27,7 @@ pub(crate) struct OsLedgers {
 impl OsLedgers {
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "Task 3 of E3.3 keeps the totals in these files")
+        expect(dead_code, reason = "Task 5 of E3.3 builds it for the service")
     )]
     pub(crate) fn new(paths: &Paths, owner: Owner) -> Self {
         Self {
@@ -36,6 +36,19 @@ impl OsLedgers {
             owner,
         }
     }
+}
+
+/// A folder, and no link: on Windows a junction is a reparse point that reads as a folder.
+fn is_plain_dir(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    meta.is_dir()
 }
 
 fn file_name(group: &GroupKey) -> String {
@@ -48,15 +61,13 @@ fn file_name(group: &GroupKey) -> String {
 
 impl LedgerFiles for OsLedgers {
     fn load(&self, group: &GroupKey) -> Result<Ledger, ErrorBody> {
-        // The read below refuses a link as the file; a linked folder is refused here.
-        if !is_real_dir(&self.dir) {
-            // A folder that cannot be looked at may hold a good ledger.
-            return match fs::symlink_metadata(&self.dir) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                    Err(refusal(ErrorCode::Internal))
-                }
-                _ => Ok(Ledger::default()),
-            };
+        // The read below refuses a link as the file; a linked folder is refused here. It is
+        // looked at once, and one that cannot be looked at may hold a good ledger.
+        match fs::symlink_metadata(&self.dir) {
+            Ok(meta) if is_plain_dir(&meta) => {}
+            Ok(_) => return Ok(Ledger::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Ledger::default()),
+            Err(_) => return Err(refusal(ErrorCode::Internal)),
         }
         let path = self.dir.join(file_name(group));
         match read_bounded(&path, LEDGER_MAX, &self.owner) {
