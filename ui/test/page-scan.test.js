@@ -48,6 +48,13 @@ test('(+) the scans read the files of ui/src', () => {
 
 test('(+) no file of ui/src has a DOM sink', () => assert.deepEqual(faultsOf('ui/src', '.js', sinks), []));
 
+test('(+) the fake and its preview have no DOM sink and no markup fault', () => {
+  assert.ok(listed('ui/dev', '.js').includes('ui/dev/fake-host.js'));
+  assert.deepEqual(faultsOf('ui/dev', '.js', sinks), []);
+  assert.deepEqual(listed('ui/dev', '.html'), ['ui/dev/index.html']);
+  assert.deepEqual(faultsOf('ui/dev', '.html', markupFaults), []);
+});
+
 const SINK_LINES = [
   ['el.innerHTML = x;', 'innerHTML'],
   ['el.outerHTML = x;', 'outerHTML'],

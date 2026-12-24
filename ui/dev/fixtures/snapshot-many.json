@@ -1,0 +1,5718 @@
+{
+  "groups": [
+    {
+      "key": "aaaaaaaaaaaaaaaa",
+      "kind": "project",
+      "name": "web-shop",
+      "dir": "~/w/web-shop",
+      "hidden": 0,
+      "sessions": [
+        {
+          "session": "11111111-1111-4111-8111-222222222221",
+          "agent": {
+            "id": "2222222222222221",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-1",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1700000000000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-1",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 29000,
+            "window": 1000000,
+            "pct": 2.9,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699998200000,
+          "last_activity": 1700000000000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1700000000000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222222212",
+          "agent": {
+            "id": "2222222222222212",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-2",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699999940000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-2",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 38000,
+            "window": 1000000,
+            "pct": 3.8,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699998140000,
+          "last_activity": 1699999940000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699999940000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222222211",
+          "agent": {
+            "id": "2222222222222211",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-3",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699999880000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-3",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 47000,
+            "window": 1000000,
+            "pct": 4.7,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699998080000,
+          "last_activity": 1699999880000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699999880000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222222122",
+          "agent": {
+            "id": "2222222222222122",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-4",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699999820000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-4",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 56000,
+            "window": 1000000,
+            "pct": 5.6,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699998020000,
+          "last_activity": 1699999820000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699999820000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222222121",
+          "agent": {
+            "id": "2222222222222121",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-5",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699999760000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-5",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 65000,
+            "window": 1000000,
+            "pct": 6.5,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997960000,
+          "last_activity": 1699999760000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699999760000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222222112",
+          "agent": {
+            "id": "2222222222222112",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-6",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699999700000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-6",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 74000,
+            "window": 1000000,
+            "pct": 7.4,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997900000,
+          "last_activity": 1699999700000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699999700000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222222111",
+          "agent": {
+            "id": "2222222222222111",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-7",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699999640000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-7",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 83000,
+            "window": 1000000,
+            "pct": 8.3,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997840000,
+          "last_activity": 1699999640000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699999640000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222221222",
+          "agent": {
+            "id": "2222222222221222",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-8",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699999580000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-8",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 92000,
+            "window": 1000000,
+            "pct": 9.2,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997780000,
+          "last_activity": 1699999580000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699999580000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222221221",
+          "agent": {
+            "id": "2222222222221221",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-9",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699999520000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-9",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 101000,
+            "window": 1000000,
+            "pct": 10.1,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997720000,
+          "last_activity": 1699999520000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699999520000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222221212",
+          "agent": {
+            "id": "2222222222221212",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-10",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699999460000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-10",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 110000,
+            "window": 1000000,
+            "pct": 11.0,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997660000,
+          "last_activity": 1699999460000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699999460000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222221211",
+          "agent": {
+            "id": "2222222222221211",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-11",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699999400000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-11",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 119000,
+            "window": 1000000,
+            "pct": 11.9,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997600000,
+          "last_activity": 1699999400000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699999400000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222221122",
+          "agent": {
+            "id": "2222222222221122",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-12",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699999340000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-12",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 128000,
+            "window": 1000000,
+            "pct": 12.8,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997540000,
+          "last_activity": 1699999340000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699999340000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222221121",
+          "agent": {
+            "id": "2222222222221121",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-13",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699999280000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-13",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 137000,
+            "window": 1000000,
+            "pct": 13.7,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997480000,
+          "last_activity": 1699999280000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699999280000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222221112",
+          "agent": {
+            "id": "2222222222221112",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-14",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699999220000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-14",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 146000,
+            "window": 1000000,
+            "pct": 14.6,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997420000,
+          "last_activity": 1699999220000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699999220000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222221111",
+          "agent": {
+            "id": "2222222222221111",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-15",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699999160000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-15",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 155000,
+            "window": 1000000,
+            "pct": 15.5,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997360000,
+          "last_activity": 1699999160000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699999160000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222212222",
+          "agent": {
+            "id": "2222222222212222",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-16",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699999100000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-16",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 164000,
+            "window": 1000000,
+            "pct": 16.4,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997300000,
+          "last_activity": 1699999100000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699999100000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222212221",
+          "agent": {
+            "id": "2222222222212221",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-17",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699999040000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-17",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 173000,
+            "window": 1000000,
+            "pct": 17.3,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997240000,
+          "last_activity": 1699999040000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699999040000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222212212",
+          "agent": {
+            "id": "2222222222212212",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-18",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998980000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-18",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 182000,
+            "window": 1000000,
+            "pct": 18.2,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997180000,
+          "last_activity": 1699998980000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998980000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222212211",
+          "agent": {
+            "id": "2222222222212211",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-19",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998920000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-19",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 191000,
+            "window": 1000000,
+            "pct": 19.1,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997120000,
+          "last_activity": 1699998920000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998920000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222212122",
+          "agent": {
+            "id": "2222222222212122",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-20",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998860000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-20",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 200000,
+            "window": 1000000,
+            "pct": 20.0,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997060000,
+          "last_activity": 1699998860000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998860000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222212121",
+          "agent": {
+            "id": "2222222222212121",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-21",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998800000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-21",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 209000,
+            "window": 1000000,
+            "pct": 20.9,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997000000,
+          "last_activity": 1699998800000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998800000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222212112",
+          "agent": {
+            "id": "2222222222212112",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-22",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998740000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-22",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 218000,
+            "window": 1000000,
+            "pct": 21.8,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699996940000,
+          "last_activity": 1699998740000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998740000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222212111",
+          "agent": {
+            "id": "2222222222212111",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-23",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998680000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-23",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 227000,
+            "window": 1000000,
+            "pct": 22.7,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699996880000,
+          "last_activity": 1699998680000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998680000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222211222",
+          "agent": {
+            "id": "2222222222211222",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-24",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998620000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-24",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 236000,
+            "window": 1000000,
+            "pct": 23.6,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699996820000,
+          "last_activity": 1699998620000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998620000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222211221",
+          "agent": {
+            "id": "2222222222211221",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-25",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998560000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-25",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 245000,
+            "window": 1000000,
+            "pct": 24.5,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699996760000,
+          "last_activity": 1699998560000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998560000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222211212",
+          "agent": {
+            "id": "2222222222211212",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-26",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998500000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-26",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 254000,
+            "window": 1000000,
+            "pct": 25.4,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699996700000,
+          "last_activity": 1699998500000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998500000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222211211",
+          "agent": {
+            "id": "2222222222211211",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-27",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998440000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-27",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 263000,
+            "window": 1000000,
+            "pct": 26.3,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699996640000,
+          "last_activity": 1699998440000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998440000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222211122",
+          "agent": {
+            "id": "2222222222211122",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-28",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998380000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-28",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 272000,
+            "window": 1000000,
+            "pct": 27.2,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699996580000,
+          "last_activity": 1699998380000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998380000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222211121",
+          "agent": {
+            "id": "2222222222211121",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-29",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998320000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-29",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 281000,
+            "window": 1000000,
+            "pct": 28.1,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699996520000,
+          "last_activity": 1699998320000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998320000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222211112",
+          "agent": {
+            "id": "2222222222211112",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-30",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998260000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-30",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 20000,
+            "window": 1000000,
+            "pct": 2.0,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699996460000,
+          "last_activity": 1699998260000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998260000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222211111",
+          "agent": {
+            "id": "2222222222211111",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-31",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998200000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-31",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 29000,
+            "window": 1000000,
+            "pct": 2.9,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699996400000,
+          "last_activity": 1699998200000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998200000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222122222",
+          "agent": {
+            "id": "2222222222122222",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-32",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998140000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-32",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 38000,
+            "window": 1000000,
+            "pct": 3.8,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699996340000,
+          "last_activity": 1699998140000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998140000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222122221",
+          "agent": {
+            "id": "2222222222122221",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-33",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998080000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-33",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 47000,
+            "window": 1000000,
+            "pct": 4.7,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699996280000,
+          "last_activity": 1699998080000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998080000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222122212",
+          "agent": {
+            "id": "2222222222122212",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-34",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699998020000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-34",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 56000,
+            "window": 1000000,
+            "pct": 5.6,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699996220000,
+          "last_activity": 1699998020000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699998020000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222122211",
+          "agent": {
+            "id": "2222222222122211",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-35",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997960000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-35",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 65000,
+            "window": 1000000,
+            "pct": 6.5,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699996160000,
+          "last_activity": 1699997960000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997960000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222122122",
+          "agent": {
+            "id": "2222222222122122",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-36",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997900000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-36",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 74000,
+            "window": 1000000,
+            "pct": 7.4,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699996100000,
+          "last_activity": 1699997900000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997900000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222122121",
+          "agent": {
+            "id": "2222222222122121",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-37",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997840000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-37",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 83000,
+            "window": 1000000,
+            "pct": 8.3,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699996040000,
+          "last_activity": 1699997840000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997840000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222122112",
+          "agent": {
+            "id": "2222222222122112",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-38",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997780000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-38",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 92000,
+            "window": 1000000,
+            "pct": 9.2,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995980000,
+          "last_activity": 1699997780000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997780000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222122111",
+          "agent": {
+            "id": "2222222222122111",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-39",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997720000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-39",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 101000,
+            "window": 1000000,
+            "pct": 10.1,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995920000,
+          "last_activity": 1699997720000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997720000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222121222",
+          "agent": {
+            "id": "2222222222121222",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-40",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997660000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-40",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 110000,
+            "window": 1000000,
+            "pct": 11.0,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995860000,
+          "last_activity": 1699997660000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997660000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222121221",
+          "agent": {
+            "id": "2222222222121221",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-41",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997600000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-41",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 119000,
+            "window": 1000000,
+            "pct": 11.9,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995800000,
+          "last_activity": 1699997600000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997600000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222121212",
+          "agent": {
+            "id": "2222222222121212",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-42",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997540000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-42",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 128000,
+            "window": 1000000,
+            "pct": 12.8,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995740000,
+          "last_activity": 1699997540000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997540000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222121211",
+          "agent": {
+            "id": "2222222222121211",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-43",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997480000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-43",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 137000,
+            "window": 1000000,
+            "pct": 13.7,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995680000,
+          "last_activity": 1699997480000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997480000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222121122",
+          "agent": {
+            "id": "2222222222121122",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-44",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997420000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-44",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 146000,
+            "window": 1000000,
+            "pct": 14.6,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995620000,
+          "last_activity": 1699997420000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997420000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222121121",
+          "agent": {
+            "id": "2222222222121121",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-45",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997360000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-45",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 155000,
+            "window": 1000000,
+            "pct": 15.5,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995560000,
+          "last_activity": 1699997360000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997360000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222121112",
+          "agent": {
+            "id": "2222222222121112",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-46",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997300000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-46",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 164000,
+            "window": 1000000,
+            "pct": 16.4,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995500000,
+          "last_activity": 1699997300000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997300000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222121111",
+          "agent": {
+            "id": "2222222222121111",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-47",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997240000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-47",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 173000,
+            "window": 1000000,
+            "pct": 17.3,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995440000,
+          "last_activity": 1699997240000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997240000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222112222",
+          "agent": {
+            "id": "2222222222112222",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-48",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997180000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-48",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 182000,
+            "window": 1000000,
+            "pct": 18.2,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995380000,
+          "last_activity": 1699997180000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997180000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222112221",
+          "agent": {
+            "id": "2222222222112221",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-49",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997120000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-49",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 191000,
+            "window": 1000000,
+            "pct": 19.1,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995320000,
+          "last_activity": 1699997120000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997120000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222112212",
+          "agent": {
+            "id": "2222222222112212",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-50",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997060000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-50",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 200000,
+            "window": 1000000,
+            "pct": 20.0,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995260000,
+          "last_activity": 1699997060000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997060000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222112211",
+          "agent": {
+            "id": "2222222222112211",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-51",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699997000000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-51",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 209000,
+            "window": 1000000,
+            "pct": 20.9,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995200000,
+          "last_activity": 1699997000000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699997000000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222112122",
+          "agent": {
+            "id": "2222222222112122",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-52",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699996940000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-52",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 218000,
+            "window": 1000000,
+            "pct": 21.8,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995140000,
+          "last_activity": 1699996940000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699996940000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222112121",
+          "agent": {
+            "id": "2222222222112121",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-53",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699996880000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-53",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 227000,
+            "window": 1000000,
+            "pct": 22.7,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995080000,
+          "last_activity": 1699996880000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699996880000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222112112",
+          "agent": {
+            "id": "2222222222112112",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-54",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699996820000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-54",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 236000,
+            "window": 1000000,
+            "pct": 23.6,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699995020000,
+          "last_activity": 1699996820000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699996820000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222112111",
+          "agent": {
+            "id": "2222222222112111",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-55",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699996760000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-55",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 245000,
+            "window": 1000000,
+            "pct": 24.5,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994960000,
+          "last_activity": 1699996760000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699996760000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222111222",
+          "agent": {
+            "id": "2222222222111222",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-56",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699996700000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-56",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 254000,
+            "window": 1000000,
+            "pct": 25.4,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994900000,
+          "last_activity": 1699996700000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699996700000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222111221",
+          "agent": {
+            "id": "2222222222111221",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-57",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699996640000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-57",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 263000,
+            "window": 1000000,
+            "pct": 26.3,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994840000,
+          "last_activity": 1699996640000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699996640000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222111212",
+          "agent": {
+            "id": "2222222222111212",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-58",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699996580000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-58",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 272000,
+            "window": 1000000,
+            "pct": 27.2,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994780000,
+          "last_activity": 1699996580000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699996580000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222111211",
+          "agent": {
+            "id": "2222222222111211",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-59",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699996520000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-59",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 281000,
+            "window": 1000000,
+            "pct": 28.1,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994720000,
+          "last_activity": 1699996520000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699996520000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222111122",
+          "agent": {
+            "id": "2222222222111122",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-60",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699996460000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-60",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 20000,
+            "window": 1000000,
+            "pct": 2.0,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994660000,
+          "last_activity": 1699996460000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699996460000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222111121",
+          "agent": {
+            "id": "2222222222111121",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-61",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699996400000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-61",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 29000,
+            "window": 1000000,
+            "pct": 2.9,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994600000,
+          "last_activity": 1699996400000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699996400000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222111112",
+          "agent": {
+            "id": "2222222222111112",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-62",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699996340000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-62",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 38000,
+            "window": 1000000,
+            "pct": 3.8,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994540000,
+          "last_activity": 1699996340000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699996340000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222222111111",
+          "agent": {
+            "id": "2222222222111111",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-63",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699996280000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-63",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 47000,
+            "window": 1000000,
+            "pct": 4.7,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994480000,
+          "last_activity": 1699996280000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699996280000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221222222",
+          "agent": {
+            "id": "2222222221222222",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-64",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699996220000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-64",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 56000,
+            "window": 1000000,
+            "pct": 5.6,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994420000,
+          "last_activity": 1699996220000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699996220000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221222221",
+          "agent": {
+            "id": "2222222221222221",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-65",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699996160000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-65",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 65000,
+            "window": 1000000,
+            "pct": 6.5,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994360000,
+          "last_activity": 1699996160000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699996160000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221222212",
+          "agent": {
+            "id": "2222222221222212",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-66",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699996100000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-66",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 74000,
+            "window": 1000000,
+            "pct": 7.4,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994300000,
+          "last_activity": 1699996100000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699996100000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221222211",
+          "agent": {
+            "id": "2222222221222211",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-67",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699996040000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-67",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 83000,
+            "window": 1000000,
+            "pct": 8.3,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994240000,
+          "last_activity": 1699996040000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699996040000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221222122",
+          "agent": {
+            "id": "2222222221222122",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-68",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995980000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-68",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 92000,
+            "window": 1000000,
+            "pct": 9.2,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994180000,
+          "last_activity": 1699995980000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995980000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221222121",
+          "agent": {
+            "id": "2222222221222121",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-69",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995920000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-69",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 101000,
+            "window": 1000000,
+            "pct": 10.1,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994120000,
+          "last_activity": 1699995920000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995920000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221222112",
+          "agent": {
+            "id": "2222222221222112",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-70",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995860000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-70",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 110000,
+            "window": 1000000,
+            "pct": 11.0,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994060000,
+          "last_activity": 1699995860000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995860000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221222111",
+          "agent": {
+            "id": "2222222221222111",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-71",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995800000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-71",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 119000,
+            "window": 1000000,
+            "pct": 11.9,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699994000000,
+          "last_activity": 1699995800000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995800000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221221222",
+          "agent": {
+            "id": "2222222221221222",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-72",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995740000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-72",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 128000,
+            "window": 1000000,
+            "pct": 12.8,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699993940000,
+          "last_activity": 1699995740000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995740000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221221221",
+          "agent": {
+            "id": "2222222221221221",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-73",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995680000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-73",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 137000,
+            "window": 1000000,
+            "pct": 13.7,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699993880000,
+          "last_activity": 1699995680000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995680000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221221212",
+          "agent": {
+            "id": "2222222221221212",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-74",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995620000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-74",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 146000,
+            "window": 1000000,
+            "pct": 14.6,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699993820000,
+          "last_activity": 1699995620000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995620000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221221211",
+          "agent": {
+            "id": "2222222221221211",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-75",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995560000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-75",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 155000,
+            "window": 1000000,
+            "pct": 15.5,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699993760000,
+          "last_activity": 1699995560000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995560000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221221122",
+          "agent": {
+            "id": "2222222221221122",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-76",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995500000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-76",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 164000,
+            "window": 1000000,
+            "pct": 16.4,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699993700000,
+          "last_activity": 1699995500000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995500000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221221121",
+          "agent": {
+            "id": "2222222221221121",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-77",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995440000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-77",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 173000,
+            "window": 1000000,
+            "pct": 17.3,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699993640000,
+          "last_activity": 1699995440000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995440000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221221112",
+          "agent": {
+            "id": "2222222221221112",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-78",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995380000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-78",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 182000,
+            "window": 1000000,
+            "pct": 18.2,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699993580000,
+          "last_activity": 1699995380000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995380000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221221111",
+          "agent": {
+            "id": "2222222221221111",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-79",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995320000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-79",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 191000,
+            "window": 1000000,
+            "pct": 19.1,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699993520000,
+          "last_activity": 1699995320000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995320000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221212222",
+          "agent": {
+            "id": "2222222221212222",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-80",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995260000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-80",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 200000,
+            "window": 1000000,
+            "pct": 20.0,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699993460000,
+          "last_activity": 1699995260000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995260000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221212221",
+          "agent": {
+            "id": "2222222221212221",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-81",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995200000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-81",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 209000,
+            "window": 1000000,
+            "pct": 20.9,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699993400000,
+          "last_activity": 1699995200000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995200000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221212212",
+          "agent": {
+            "id": "2222222221212212",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-82",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995140000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-82",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 218000,
+            "window": 1000000,
+            "pct": 21.8,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699993340000,
+          "last_activity": 1699995140000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995140000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221212211",
+          "agent": {
+            "id": "2222222221212211",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-83",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995080000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-83",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 227000,
+            "window": 1000000,
+            "pct": 22.7,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699993280000,
+          "last_activity": 1699995080000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995080000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221212122",
+          "agent": {
+            "id": "2222222221212122",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-84",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699995020000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-84",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 236000,
+            "window": 1000000,
+            "pct": 23.6,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699993220000,
+          "last_activity": 1699995020000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699995020000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221212121",
+          "agent": {
+            "id": "2222222221212121",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-85",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994960000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-85",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 245000,
+            "window": 1000000,
+            "pct": 24.5,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699993160000,
+          "last_activity": 1699994960000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994960000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221212112",
+          "agent": {
+            "id": "2222222221212112",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-86",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994900000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-86",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 254000,
+            "window": 1000000,
+            "pct": 25.4,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699993100000,
+          "last_activity": 1699994900000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994900000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221212111",
+          "agent": {
+            "id": "2222222221212111",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-87",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994840000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-87",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 263000,
+            "window": 1000000,
+            "pct": 26.3,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699993040000,
+          "last_activity": 1699994840000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994840000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221211222",
+          "agent": {
+            "id": "2222222221211222",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-88",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994780000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-88",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 272000,
+            "window": 1000000,
+            "pct": 27.2,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992980000,
+          "last_activity": 1699994780000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994780000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221211221",
+          "agent": {
+            "id": "2222222221211221",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-89",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994720000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-89",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 281000,
+            "window": 1000000,
+            "pct": 28.1,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992920000,
+          "last_activity": 1699994720000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994720000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221211212",
+          "agent": {
+            "id": "2222222221211212",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-90",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994660000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-90",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 20000,
+            "window": 1000000,
+            "pct": 2.0,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992860000,
+          "last_activity": 1699994660000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994660000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221211211",
+          "agent": {
+            "id": "2222222221211211",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-91",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994600000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-91",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 29000,
+            "window": 1000000,
+            "pct": 2.9,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992800000,
+          "last_activity": 1699994600000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994600000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221211122",
+          "agent": {
+            "id": "2222222221211122",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-92",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994540000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-92",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 38000,
+            "window": 1000000,
+            "pct": 3.8,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992740000,
+          "last_activity": 1699994540000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994540000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221211121",
+          "agent": {
+            "id": "2222222221211121",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-93",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994480000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-93",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 47000,
+            "window": 1000000,
+            "pct": 4.7,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992680000,
+          "last_activity": 1699994480000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994480000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221211112",
+          "agent": {
+            "id": "2222222221211112",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-94",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994420000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-94",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 56000,
+            "window": 1000000,
+            "pct": 5.6,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992620000,
+          "last_activity": 1699994420000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994420000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221211111",
+          "agent": {
+            "id": "2222222221211111",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-95",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994360000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-95",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 65000,
+            "window": 1000000,
+            "pct": 6.5,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992560000,
+          "last_activity": 1699994360000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994360000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221122222",
+          "agent": {
+            "id": "2222222221122222",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-96",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994300000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-96",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 74000,
+            "window": 1000000,
+            "pct": 7.4,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992500000,
+          "last_activity": 1699994300000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994300000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221122221",
+          "agent": {
+            "id": "2222222221122221",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-97",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994240000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-97",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 83000,
+            "window": 1000000,
+            "pct": 8.3,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992440000,
+          "last_activity": 1699994240000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994240000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221122212",
+          "agent": {
+            "id": "2222222221122212",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-98",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994180000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-98",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 92000,
+            "window": 1000000,
+            "pct": 9.2,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992380000,
+          "last_activity": 1699994180000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994180000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221122211",
+          "agent": {
+            "id": "2222222221122211",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-99",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994120000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-99",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 101000,
+            "window": 1000000,
+            "pct": 10.1,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992320000,
+          "last_activity": 1699994120000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994120000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221122122",
+          "agent": {
+            "id": "2222222221122122",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-100",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994060000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-100",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 110000,
+            "window": 1000000,
+            "pct": 11.0,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992260000,
+          "last_activity": 1699994060000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994060000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221122121",
+          "agent": {
+            "id": "2222222221122121",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-101",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699994000000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-101",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 119000,
+            "window": 1000000,
+            "pct": 11.9,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992200000,
+          "last_activity": 1699994000000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699994000000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221122112",
+          "agent": {
+            "id": "2222222221122112",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-102",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699993940000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-102",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 128000,
+            "window": 1000000,
+            "pct": 12.8,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992140000,
+          "last_activity": 1699993940000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699993940000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221122111",
+          "agent": {
+            "id": "2222222221122111",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-103",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699993880000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-103",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 137000,
+            "window": 1000000,
+            "pct": 13.7,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992080000,
+          "last_activity": 1699993880000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699993880000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221121222",
+          "agent": {
+            "id": "2222222221121222",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-104",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699993820000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-104",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 146000,
+            "window": 1000000,
+            "pct": 14.6,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699992020000,
+          "last_activity": 1699993820000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699993820000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221121221",
+          "agent": {
+            "id": "2222222221121221",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-105",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699993760000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-105",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 155000,
+            "window": 1000000,
+            "pct": 15.5,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699991960000,
+          "last_activity": 1699993760000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699993760000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221121212",
+          "agent": {
+            "id": "2222222221121212",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-106",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699993700000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-106",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 164000,
+            "window": 1000000,
+            "pct": 16.4,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699991900000,
+          "last_activity": 1699993700000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699993700000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221121211",
+          "agent": {
+            "id": "2222222221121211",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-107",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699993640000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-107",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 173000,
+            "window": 1000000,
+            "pct": 17.3,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699991840000,
+          "last_activity": 1699993640000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699993640000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221121122",
+          "agent": {
+            "id": "2222222221121122",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-108",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699993580000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-108",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 182000,
+            "window": 1000000,
+            "pct": 18.2,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699991780000,
+          "last_activity": 1699993580000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699993580000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221121121",
+          "agent": {
+            "id": "2222222221121121",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-109",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699993520000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-109",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 191000,
+            "window": 1000000,
+            "pct": 19.1,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699991720000,
+          "last_activity": 1699993520000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699993520000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221121112",
+          "agent": {
+            "id": "2222222221121112",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-110",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699993460000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-110",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 200000,
+            "window": 1000000,
+            "pct": 20.0,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699991660000,
+          "last_activity": 1699993460000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699993460000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221121111",
+          "agent": {
+            "id": "2222222221121111",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-111",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699993400000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-111",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 209000,
+            "window": 1000000,
+            "pct": 20.9,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699991600000,
+          "last_activity": 1699993400000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699993400000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221112222",
+          "agent": {
+            "id": "2222222221112222",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-112",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699993340000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-112",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 218000,
+            "window": 1000000,
+            "pct": 21.8,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699991540000,
+          "last_activity": 1699993340000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699993340000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221112221",
+          "agent": {
+            "id": "2222222221112221",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-113",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699993280000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-113",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 227000,
+            "window": 1000000,
+            "pct": 22.7,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699991480000,
+          "last_activity": 1699993280000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699993280000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221112212",
+          "agent": {
+            "id": "2222222221112212",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-114",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699993220000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-114",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 236000,
+            "window": 1000000,
+            "pct": 23.6,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699991420000,
+          "last_activity": 1699993220000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699993220000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221112211",
+          "agent": {
+            "id": "2222222221112211",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-115",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699993160000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-115",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 245000,
+            "window": 1000000,
+            "pct": 24.5,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699991360000,
+          "last_activity": 1699993160000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699993160000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221112122",
+          "agent": {
+            "id": "2222222221112122",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-116",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699993100000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-116",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 254000,
+            "window": 1000000,
+            "pct": 25.4,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699991300000,
+          "last_activity": 1699993100000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699993100000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221112121",
+          "agent": {
+            "id": "2222222221112121",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-117",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699993040000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-117",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 263000,
+            "window": 1000000,
+            "pct": 26.3,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699991240000,
+          "last_activity": 1699993040000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699993040000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221112112",
+          "agent": {
+            "id": "2222222221112112",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-118",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699992980000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-118",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 272000,
+            "window": 1000000,
+            "pct": 27.2,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699991180000,
+          "last_activity": 1699992980000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699992980000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221112111",
+          "agent": {
+            "id": "2222222221112111",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-119",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699992920000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-119",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 281000,
+            "window": 1000000,
+            "pct": 28.1,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699991120000,
+          "last_activity": 1699992920000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699992920000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        },
+        {
+          "session": "11111111-1111-4111-8111-222221111222",
+          "agent": {
+            "id": "2222222221111222",
+            "project": "aaaaaaaaaaaaaaaa",
+            "name": "agent-120",
+            "model": "claude-sonnet-5-6",
+            "status": "working",
+            "reason": "hook",
+            "since": 1699992860000
+          },
+          "state": "working",
+          "attention": null,
+          "unverified": false,
+          "name": "worker-120",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 20000,
+            "window": 1000000,
+            "pct": 2.0,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/web-shop",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699991060000,
+          "last_activity": 1699992860000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "user",
+            "at": 1699992860000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        }
+      ]
+    },
+    {
+      "key": "bbbbbbbbbbbbbbbb",
+      "kind": "project",
+      "name": "tide-api",
+      "dir": "~/w/tide-api",
+      "hidden": 0,
+      "sessions": [
+        {
+          "session": "11111111-1111-4111-8111-222211221222",
+          "agent": null,
+          "state": "attention",
+          "attention": "permission prompt",
+          "unverified": false,
+          "name": "main",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 200000,
+            "window": 1000000,
+            "pct": 20.0,
+            "compact_at": null,
+            "compaction": "none"
+          },
+          "cwd": "~/w/tide-api",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699998140000,
+          "last_activity": 1699999940000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "assistant",
+            "at": 1699999940000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        }
+      ]
+    },
+    {
+      "key": "cccccccccccccccc",
+      "kind": "project",
+      "name": "<img src=x onerror=x><b>bold</b>\u202elong long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long lo",
+      "dir": "~/w/hostile",
+      "hidden": 0,
+      "sessions": [
+        {
+          "session": "11111111-1111-4111-8111-222211221221",
+          "agent": {
+            "id": "2222222211221221",
+            "project": "cccccccccccccccc",
+            "name": "agent-201",
+            "model": "claude-sonnet-5-6",
+            "status": "waiting",
+            "reason": "hook",
+            "since": 1699999880000
+          },
+          "state": "waiting",
+          "attention": null,
+          "unverified": false,
+          "name": "main",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 209000,
+            "window": 1000000,
+            "pct": 20.9,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/hostile",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699998080000,
+          "last_activity": 1699999880000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "assistant",
+            "at": 1699999880000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        }
+      ]
+    },
+    {
+      "key": "dddddddddddddddd",
+      "kind": "project",
+      "name": "notes",
+      "dir": "~/w/notes",
+      "hidden": 0,
+      "sessions": [
+        {
+          "session": "11111111-1111-4111-8111-222211221212",
+          "agent": {
+            "id": "2222222211221212",
+            "project": "dddddddddddddddd",
+            "name": "agent-202",
+            "model": "claude-sonnet-5-6",
+            "status": "waiting",
+            "reason": "hook",
+            "since": 1699999820000
+          },
+          "state": "waiting",
+          "attention": null,
+          "unverified": false,
+          "name": "main",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 218000,
+            "window": 1000000,
+            "pct": 21.8,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/notes",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699998020000,
+          "last_activity": 1699999820000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "assistant",
+            "at": 1699999820000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        }
+      ]
+    },
+    {
+      "key": "eeeeeeeeeeeeeeee",
+      "kind": "project",
+      "name": "atlas",
+      "dir": "~/w/atlas",
+      "hidden": 0,
+      "sessions": [
+        {
+          "session": "11111111-1111-4111-8111-222211221211",
+          "agent": null,
+          "state": "attention",
+          "attention": "permission prompt",
+          "unverified": false,
+          "name": "main",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 227000,
+            "window": 1000000,
+            "pct": 22.7,
+            "compact_at": null,
+            "compaction": "none"
+          },
+          "cwd": "~/w/atlas",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997960000,
+          "last_activity": 1699999760000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "assistant",
+            "at": 1699999760000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        }
+      ]
+    },
+    {
+      "key": "ffffffffffffffff",
+      "kind": "project",
+      "name": "billing",
+      "dir": "~/w/billing",
+      "hidden": 0,
+      "sessions": [
+        {
+          "session": "11111111-1111-4111-8111-222211221122",
+          "agent": {
+            "id": "2222222211221122",
+            "project": "ffffffffffffffff",
+            "name": "agent-204",
+            "model": "claude-sonnet-5-6",
+            "status": "waiting",
+            "reason": "hook",
+            "since": 1699999700000
+          },
+          "state": "waiting",
+          "attention": null,
+          "unverified": false,
+          "name": "main",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 236000,
+            "window": 1000000,
+            "pct": 23.6,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/billing",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997900000,
+          "last_activity": 1699999700000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "assistant",
+            "at": 1699999700000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        }
+      ]
+    },
+    {
+      "key": "gggggggggggggggg",
+      "kind": "project",
+      "name": "relay",
+      "dir": "~/w/relay",
+      "hidden": 0,
+      "sessions": [
+        {
+          "session": "11111111-1111-4111-8111-222211221121",
+          "agent": {
+            "id": "2222222211221121",
+            "project": "gggggggggggggggg",
+            "name": "agent-205",
+            "model": "claude-sonnet-5-6",
+            "status": "waiting",
+            "reason": "hook",
+            "since": 1699999640000
+          },
+          "state": "waiting",
+          "attention": null,
+          "unverified": false,
+          "name": "main",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 245000,
+            "window": 1000000,
+            "pct": 24.5,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/relay",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997840000,
+          "last_activity": 1699999640000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "assistant",
+            "at": 1699999640000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        }
+      ]
+    },
+    {
+      "key": "hhhhhhhhhhhhhhhh",
+      "kind": "project",
+      "name": "harbor",
+      "dir": "~/w/harbor",
+      "hidden": 0,
+      "sessions": [
+        {
+          "session": "11111111-1111-4111-8111-222211221112",
+          "agent": null,
+          "state": "attention",
+          "attention": "permission prompt",
+          "unverified": false,
+          "name": "main",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 254000,
+            "window": 1000000,
+            "pct": 25.4,
+            "compact_at": null,
+            "compaction": "none"
+          },
+          "cwd": "~/w/harbor",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997780000,
+          "last_activity": 1699999580000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "assistant",
+            "at": 1699999580000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        }
+      ]
+    },
+    {
+      "key": "iiiiiiiiiiiiiiii",
+      "kind": "project",
+      "name": "ledger",
+      "dir": "~/w/ledger",
+      "hidden": 0,
+      "sessions": [
+        {
+          "session": "11111111-1111-4111-8111-222211221111",
+          "agent": {
+            "id": "2222222211221111",
+            "project": "iiiiiiiiiiiiiiii",
+            "name": "agent-207",
+            "model": "claude-sonnet-5-6",
+            "status": "waiting",
+            "reason": "hook",
+            "since": 1699999520000
+          },
+          "state": "waiting",
+          "attention": null,
+          "unverified": false,
+          "name": "main",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 263000,
+            "window": 1000000,
+            "pct": 26.3,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/ledger",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997720000,
+          "last_activity": 1699999520000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "assistant",
+            "at": 1699999520000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        }
+      ]
+    },
+    {
+      "key": "jjjjjjjjjjjjjjjj",
+      "kind": "project",
+      "name": "meadow",
+      "dir": "~/w/meadow",
+      "hidden": 0,
+      "sessions": [
+        {
+          "session": "11111111-1111-4111-8111-222211212222",
+          "agent": {
+            "id": "2222222211212222",
+            "project": "jjjjjjjjjjjjjjjj",
+            "name": "agent-208",
+            "model": "claude-sonnet-5-6",
+            "status": "waiting",
+            "reason": "hook",
+            "since": 1699999460000
+          },
+          "state": "waiting",
+          "attention": null,
+          "unverified": false,
+          "name": "main",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 272000,
+            "window": 1000000,
+            "pct": 27.2,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/meadow",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997660000,
+          "last_activity": 1699999460000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "assistant",
+            "at": 1699999460000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        }
+      ]
+    },
+    {
+      "key": "kkkkkkkkkkkkkkkk",
+      "kind": "project",
+      "name": "orbit",
+      "dir": "~/w/orbit",
+      "hidden": 0,
+      "sessions": [
+        {
+          "session": "11111111-1111-4111-8111-222211212221",
+          "agent": null,
+          "state": "attention",
+          "attention": "permission prompt",
+          "unverified": false,
+          "name": "main",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 281000,
+            "window": 1000000,
+            "pct": 28.1,
+            "compact_at": null,
+            "compaction": "none"
+          },
+          "cwd": "~/w/orbit",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997600000,
+          "last_activity": 1699999400000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "assistant",
+            "at": 1699999400000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        }
+      ]
+    },
+    {
+      "key": "llllllllllllllll",
+      "kind": "project",
+      "name": "quartz",
+      "dir": "~/w/quartz",
+      "hidden": 0,
+      "sessions": [
+        {
+          "session": "11111111-1111-4111-8111-222211212212",
+          "agent": {
+            "id": "2222222211212212",
+            "project": "llllllllllllllll",
+            "name": "agent-210",
+            "model": "claude-sonnet-5-6",
+            "status": "waiting",
+            "reason": "hook",
+            "since": 1699999340000
+          },
+          "state": "waiting",
+          "attention": null,
+          "unverified": false,
+          "name": "main",
+          "title": null,
+          "model": {
+            "id": "claude-sonnet-5-6",
+            "label": "Sonnet 5.6"
+          },
+          "context": {
+            "tokens": 20000,
+            "window": 1000000,
+            "pct": 2.0,
+            "compact_at": 320000,
+            "compaction": "on"
+          },
+          "cwd": "~/w/quartz",
+          "worktree": null,
+          "branch": "master",
+          "version": "2.1.332",
+          "started_at": 1699997540000,
+          "last_activity": 1699999340000,
+          "last_prompt": null,
+          "last_turn": {
+            "by": "assistant",
+            "at": 1699999340000
+          },
+          "bridge_url": null,
+          "report": null,
+          "subagents": [],
+          "subagents_more": 0
+        }
+      ]
+    }
+  ],
+  "hidden": 0,
+  "skipped": 0,
+  "more": 0,
+  "sessions_readable": true,
+  "transcripts_readable": true
+}

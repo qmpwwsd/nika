@@ -20,6 +20,11 @@ function setAttribute(element, name, value) {
   if (name !== 'class' && name !== 'text' && !NAMES.has(name) && !PREFIXED.test(name)) {
     throw new TypeError(`attribute: ${name}`);
   }
+  // An ARIA state is a word: "false" says something that a missing attribute does not.
+  if (name.startsWith('aria-') && typeof value === 'boolean') {
+    element.setAttribute(name, String(value));
+    return;
+  }
   if (absent) return;
   if (BOOLEAN.has(name) && value !== true) throw new TypeError(`attribute: ${name}`);
   if (name === 'href' && !(typeof value === 'string' && HREF.test(value))) throw new TypeError('href');
@@ -38,7 +43,7 @@ function nodes(children) {
 
 /**
  * An HTML element. `attrs` takes `class`, `text`, `on<event>` functions, `aria-*`, `data-*` and a fixed list of names;
- * any other name throws. false, null and undefined leave an attribute out.
+ * any other name throws. false, null and undefined leave an attribute out, but `aria-*` writes false as "false".
  */
 export function h(tag, attrs, ...children) {
   const element = document.createElement(tag);

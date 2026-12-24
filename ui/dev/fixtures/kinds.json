@@ -1,0 +1,12 @@
+{
+  "kinds": [
+    { "name": "coder", "label": "Coder", "icon": "terminal", "role": "builder", "builtin": true },
+    { "name": "reviewer", "label": "Reviewer", "icon": "eye", "role": "reasoner", "builtin": true },
+    { "name": "tester", "label": "Tester", "icon": "check", "role": "builder", "builtin": true },
+    { "name": "designer", "label": "Designer", "icon": "layers", "role": "reasoner", "builtin": true },
+    { "name": "scout", "label": "Scout", "icon": "search", "role": "scout", "builtin": true },
+    { "name": "writer", "label": "Writer", "icon": "pencil", "role": "builder", "builtin": true },
+    { "name": "agent", "label": "Agent", "icon": "bot", "role": "builder", "builtin": true }
+  ],
+  "warnings": []
+}

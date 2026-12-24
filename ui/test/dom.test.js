@@ -80,12 +80,20 @@ test('(−) a boolean attribute takes no other value', () => {
   }
 });
 
-test('(+) other attributes: false is left out and true is empty, so ARIA states take strings', () => {
+test('(+) an aria state is written as the word true or false', () => {
   const e = h('div', { 'aria-selected': 'false', 'aria-busy': false, 'aria-hidden': true, tabindex: 0 });
   assert.equal(e.getAttribute('aria-selected'), 'false');
-  assert.equal(e.hasAttribute('aria-busy'), false);
-  assert.equal(e.getAttribute('aria-hidden'), '');
+  assert.equal(e.getAttribute('aria-busy'), 'false');
+  assert.equal(e.getAttribute('aria-hidden'), 'true');
   assert.equal(e.getAttribute('tabindex'), '0');
+});
+
+test('(−) null and undefined leave an aria state out; other names keep false out and true empty', () => {
+  const e = h('div', { 'aria-busy': null, 'aria-hidden': undefined, 'data-on': true, 'data-off': false });
+  assert.equal(e.hasAttribute('aria-busy'), false);
+  assert.equal(e.hasAttribute('aria-hidden'), false);
+  assert.equal(e.getAttribute('data-on'), '');
+  assert.equal(e.hasAttribute('data-off'), false);
 });
 
 const LINK = 'https://claude.ai/code/session_';
