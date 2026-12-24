@@ -3,6 +3,7 @@ import { counts } from '../../entities/session/index.js';
 import { h, icon } from '../../shared/index.js';
 import { createHostBox } from './host.js';
 import { createNav } from './nav.js';
+import { nameTip } from './parts.js';
 import { createProjects } from './projects.js';
 import { addButton, createSlot } from './tools.js';
 
@@ -70,7 +71,8 @@ export function createSidebar({ store, bridge, prefs, say, win }) {
   const pageWidth = () => prefs.of(store.get().settings?.ui).pageWidth;
   const otherWidth = () => (pageWidth() === 'full' ? 'compact' : 'full');
   const width = createSlot({ say, onPress: () => prefs.choose('pageWidth', otherWidth()) });
-  const el = frameOf({ rail, width, nav, projects, add: addButton({ bridge, say }), host });
+  const add = addButton({ bridge, say });
+  const el = frameOf({ rail, width, nav, projects, add, host });
 
   function draw() {
     const state = store.get();
@@ -81,10 +83,12 @@ export function createSidebar({ store, bridge, prefs, say, win }) {
       label: isRail ? 'Expand sidebar' : 'Collapse sidebar',
       icon: 'panel',
       why: narrow.matches ? TOO_NARROW : null,
+      rail: isRail,
     });
-    width.draw(widthView(pageWidth(), Boolean(state.settings)));
-    nav.draw({ page: state.route.page, needsYou: total?.needsYou ?? 0 });
-    projects.draw(rowsOf(state, total));
+    width.draw({ ...widthView(pageWidth(), Boolean(state.settings)), rail: isRail });
+    nameTip(add, 'Add a project', isRail);
+    nav.draw({ page: state.route.page, needsYou: total?.needsYou ?? 0, rail: isRail });
+    projects.draw({ rows: rowsOf(state, total), rail: isRail });
     host.draw({ state: state.link.state, version: state.shell?.version ?? null });
   }
 

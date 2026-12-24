@@ -13,7 +13,14 @@ export const inBase = (selector) => rulesOf('base.css').some((rule) => rule.sele
 
 /** The declarations of every rule of components.css whose selector list holds `selector`, merged. */
 export function styleOf(selector) {
-  const found = rules.filter((rule) => rule.selector.split(/\s*,\s*/).includes(selector));
+  return merged(rules, selector);
+}
+
+/** The same for the sheet `file` of styles/. */
+export const styleOfSheet = (file, selector) => merged(rulesOf(file), selector);
+
+function merged(list, selector) {
+  const found = list.filter((rule) => rule.selector.split(/\s*,\s*/).includes(selector));
   assert.ok(found.length > 0, `no rule for ${selector}`);
   return Object.fromEntries(found.flatMap((rule) => rule.decls));
 }

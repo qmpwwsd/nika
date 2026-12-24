@@ -3,8 +3,11 @@
 // The paths from the root exist only when the page is served.
 import {
   applyTheme,
+  attachTooltips,
   button,
   chip,
+  createMenu,
+  createPopover,
   field,
   h,
   ICONS,
@@ -111,6 +114,49 @@ function dialogs() {
   return section('Dialog', row(open));
 }
 
+/** A menu, a menu with a disabled item, a popover and two tooltips, one of them long. */
+function floating() {
+  const items = [
+    { id: 'open', label: 'Open', icon: 'folder' },
+    { id: 'rename', label: 'A very long name of an action that does not fit on one line of this menu' },
+    { id: 'end', label: 'End session', icon: 'x', danger: true },
+  ];
+  const off = { id: 'resume', label: 'Resume', disabled: true, why: 'The session still runs in its pane' };
+  const menu = (label, list) => {
+    const opener = button({ label });
+    createMenu({ doc: document, win: window, button: opener, label, items: list, onPick: () => {} });
+    return opener;
+  };
+  const more = button({ label: 'Popover' });
+  createPopover({
+    doc: document,
+    win: window,
+    button: more,
+    label: 'Popover',
+    render: ({ close }) => [h('p', null, 'Not modal.'), button({ label: 'Done', onClick: () => close() })],
+  });
+  const settings = button({ label: 'Settings', icon: 'settings', iconOnly: true });
+  settings.setAttribute('data-tip', 'Settings');
+  const long = button({ label: 'Long tooltip' });
+  long.setAttribute('data-tip', `Says more than the name. ${'long'.repeat(70)}`);
+  return row(menu('Menu', items), menu('Menu with a disabled item', [off, ...items]), more, settings, long);
+}
+
+function floatingSection() {
+  const open = button({ label: 'Open dialog with menus', onClick: () => show() });
+  function show() {
+    let shown = null;
+    shown = openDialog({
+      doc: document,
+      title: 'Menus in a dialog',
+      body: floating(),
+      actions: [button({ label: 'Close', onClick: () => shown.close() })],
+      opener: open,
+    });
+  }
+  return section('Menus, popovers and tooltips', floating(), row(open));
+}
+
 function icons() {
   const cells = Object.keys(ICONS).map((name) => h('span', { class: 'cell' }, icon(name, { size: 24 }), name));
   const sizes = [14, 16, 20, 24].map((size) => h('span', { class: 'cell' }, icon('bot', { size }), size));
@@ -183,7 +229,10 @@ document
     fields(),
     chips(),
     dialogs(),
+    floatingSection(),
     states(),
     icons(),
     tokens(),
   );
+
+attachTooltips({ doc: document, win: window });

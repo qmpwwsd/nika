@@ -106,6 +106,14 @@
   left: 0;
 }
 
+/* In the rail the tooltip with the name shows right under the button, so the reason goes under that. */
+.side-rail .btn:hover .why,
+.side-rail .btn:focus-visible .why,
+.side-rail .side-section-head .btn:hover .why,
+.side-rail .side-section-head .btn:focus-visible .why {
+  top: calc(100% + 2.5rem);
+}
+
 .side-scroll {
   position: relative;
   flex: 1;

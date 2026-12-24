@@ -1,6 +1,14 @@
 // Starts the page: its state, its routes and what it reads from the host. Whatever comes from the shell or the host
 // is checked for its shape first; anything else changes nothing.
-import { createClock, createRouter, createStore, createTheme, HostError, parseRoute } from '../shared/index.js';
+import {
+  attachTooltips,
+  createClock,
+  createRouter,
+  createStore,
+  createTheme,
+  HostError,
+  parseRoute,
+} from '../shared/index.js';
 import { createFrame } from './frame.js';
 
 const LINK_STATES = ['connecting', 'online', 'offline', 'mismatch'];
@@ -176,6 +184,7 @@ export async function boot({ bridge, doc, win, storage = null, fake = null }) {
   const feed = createFeed({ bridge, store, router });
   const ctx = { store, bridge, router, clock, theme, saveSettings: feed.saveSettings };
   const frame = createFrame({ doc, win, ctx, retry: feed.readSnapshot, fake });
+  const untip = attachTooltips({ doc, win });
   router.subscribe((route) => store.set({ route }));
   store.subscribe((state, prev) => {
     if (state.settings !== prev.settings) theme.set(state.settings?.ui?.theme);
@@ -185,6 +194,7 @@ export async function boot({ bridge, doc, win, storage = null, fake = null }) {
   const stop = () => {
     feed.stop();
     frame.stop();
+    untip();
     router.stop();
     clock.stop();
     theme.stop();

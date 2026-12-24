@@ -22,7 +22,50 @@ export function fakeWindow(hash = '') {
     }
     return queries.get(media);
   };
+  const timers = new Map();
+  let now = 0;
+  let made = 0;
+  const watchers = new Set();
   const win = {
+    innerWidth: 1024,
+    innerHeight: 768,
+    setTimeout(fn, ms = 0) {
+      made += 1;
+      timers.set(made, { fn, at: now + ms });
+      return made;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+    /** Lets `ms` pass and runs the timers that are due. */
+    advance(ms) {
+      now += ms;
+      for (const [id, timer] of [...timers]) {
+        if (timer.at <= now && timers.delete(id)) timer.fn();
+      }
+    },
+    timers: () => timers.size,
+    MutationObserver: class {
+      constructor(fn) {
+        this.fn = fn;
+      }
+
+      observe() {
+        watchers.add(this);
+      }
+
+      disconnect() {
+        watchers.delete(this);
+      }
+    },
+    /** Tells the observers that the page changed. */
+    mutate() {
+      for (const one of [...watchers]) one.fn([]);
+    },
+    watching: () => watchers.size,
+    emit(type) {
+      for (const fn of listeners.get(type) ?? []) fn({ type });
+    },
     matchMedia: query,
     /** The window starts or stops matching `media`. */
     media(media, matches) {

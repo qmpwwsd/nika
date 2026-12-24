@@ -228,7 +228,10 @@ export class El {
     this.listeners[type].push(fn);
   }
 
-  /** Calls the listeners for `event.type` here and, when `event.bubbles`, on every ancestor until one stops it. */
+  /**
+   * Calls the listeners for `event.type`: the document's capture listeners, then here and, when `event.bubbles`, on
+   * every ancestor and the document, until one stops it.
+   */
   dispatchEvent(event) {
     Object.defineProperty(event, 'target', { value: this, configurable: true });
     let stopped = false;
@@ -237,12 +240,19 @@ export class El {
     };
     event.stopPropagation ??= () => {
       stopped = true;
+      event.stopped = true;
     };
+    const doc = this.isConnected ? globalThis.document : null;
+    const call = (list) => {
+      for (const fn of [...list]) fn(event);
+      return !(stopped || event.cancelBubble);
+    };
+    if (doc?.listening && !call(doc.listening(event.type, true))) return !event.defaultPrevented;
     for (let n = this; n; n = event.bubbles ? n.parent : null) {
       Object.defineProperty(event, 'currentTarget', { value: n, configurable: true });
-      for (const fn of n.listeners[event.type] ?? []) fn(event);
-      if (stopped || event.cancelBubble) break;
+      if (!call(n.listeners[event.type] ?? [])) return !event.defaultPrevented;
     }
+    if (event.bubbles && doc?.listening) call(doc.listening(event.type, false));
     return !event.defaultPrevented;
   }
 
@@ -269,8 +279,12 @@ export class El {
 
   focus(opts) {
     if (this.disabled || !this.isConnected) return;
+    const before = focus.el;
     focus.el = this;
     this.focusOpts = opts ?? null;
+    if (before === this) return;
+    if (before?.isConnected) before.dispatchEvent({ type: 'focusout', bubbles: true, relatedTarget: this });
+    this.dispatchEvent({ type: 'focusin', bubbles: true, relatedTarget: before });
   }
 
   /** As in a browser, only a connected dialog opens, and only a closed one. */
@@ -325,7 +339,20 @@ export function installDom(extra = {}) {
   const body = new El('body');
   documentElement.append(body);
   globalThis.Node = El;
+  const heard = [];
   globalThis.document = {
+    addEventListener(type, fn, capture = false) {
+      heard.push({ type, fn, capture });
+    },
+    removeEventListener(type, fn, capture = false) {
+      const at = heard.findIndex((one) => one.type === type && one.fn === fn && one.capture === capture);
+      if (at >= 0) heard.splice(at, 1);
+    },
+    listening(type, capture) {
+      return heard.filter((one) => one.type === type && one.capture === capture).map((one) => one.fn);
+    },
+    /** How many listeners of `type`, or of any, are on the document. */
+    count: (type) => heard.filter((one) => !type || one.type === type).length,
     documentElement,
     body,
     createElement: (tag) => new El(tag),

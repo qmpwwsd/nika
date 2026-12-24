@@ -552,6 +552,50 @@ test('(+) in the rail every link keeps its name', async () => {
   }
 });
 
+/** The controls of the sidebar that a tooltip can name, as `[name, tip, title]`. */
+const tipped = () =>
+  [...nav(), ...rows(), ...part('.side').querySelectorAll('button')].map((el) => [
+    el.getAttribute('aria-label'),
+    el.getAttribute('data-tip'),
+    el.getAttribute('title'),
+  ]);
+
+test('(+) in the rail each link and icon button shows its name as a tooltip', async () => {
+  const { host } = await start();
+  tool('Collapse sidebar').click();
+  assert.equal(inRail(), true);
+  const all = tipped();
+  assert.equal(all.length, 8 + 3 + 3);
+  for (const [name, tip, title] of all) assert.deepEqual([tip, title], [name, null]);
+  // A redraw and a busy button keep it.
+  host.push({ ev: 'agents', data: snapshotOf(groupOf('atlas')) });
+  assert.equal(rows()[0].getAttribute('data-tip'), rows()[0].getAttribute('aria-label'));
+  tool('Add a project').click();
+  assert.equal(tool('Add a project').getAttribute('data-tip'), 'Add a project');
+});
+
+test('(+) a window that turns narrow gets the tooltips, and a wide one drops them', async () => {
+  const { win } = await start();
+  win.media(NARROW, true);
+  for (const [name, tip] of tipped()) assert.equal(tip, name);
+  win.media(NARROW, false);
+  for (const [, tip] of tipped()) assert.equal(tip, null);
+});
+
+test('(−) the full sidebar shows no tooltip, and the host line keeps its words', async () => {
+  await start();
+  for (const [, tip] of tipped()) assert.equal(tip, null);
+  tool('Collapse sidebar').click();
+  assert.equal(part('.side-host-words').textContent.startsWith('Host running'), true);
+});
+
+test('(+) in the rail a reason sits under the tooltip, not behind it', () => {
+  const found = sheet('widgets/sidebar/sidebar.css').filter(
+    (rule) => rule.selector.includes('.side-rail .btn:hover .why') && rule.selector.includes(':focus-visible'),
+  );
+  assert.deepEqual(found.map((rule) => Object.fromEntries(rule.decls).top), ['calc(100% + 2.5rem)']);
+});
+
 test('(+) Add a project opens the folder picker and is busy until it settles', async () => {
   let release;
   const command = (name, real) =>

@@ -1,7 +1,7 @@
 // The links to the pages. A link's name is the same in the full view and in the rail.
 import { badge } from '../../entities/session/index.js';
 import { h, icon, routeHref } from '../../shared/index.js';
-import { needs, onChange } from './parts.js';
+import { nameTip, needs, onChange } from './parts.js';
 
 // The pages are a layer above: ui/test keeps these titles and icons equal to theirs.
 const LINKS = [
@@ -25,7 +25,7 @@ function createBadge(link) {
   };
 }
 
-/** `{ el, draw({ page, needsYou }) }`. */
+/** `{ el, draw({ page, needsYou, rail }) }`. */
 export function createNav() {
   const links = LINKS.map(([page, title, name]) =>
     h(
@@ -37,12 +37,13 @@ export function createNav() {
   );
   const agents = links[LINKS.findIndex(([page]) => page === 'agents')];
   const drawBadge = createBadge(agents);
-  const draw = onChange(({ page, needsYou }) => {
+  const draw = onChange(({ page, needsYou, rail }) => {
+    agents.setAttribute('aria-label', needsYou > 0 ? `Agents, ${needs(needsYou)}` : 'Agents');
     for (const [i, link] of links.entries()) {
       if (LINKS[i][0] === page) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
+      nameTip(link, link.getAttribute('aria-label'), rail);
     }
-    agents.setAttribute('aria-label', needsYou > 0 ? `Agents, ${needs(needsYou)}` : 'Agents');
     drawBadge(badge(needsYou));
   });
   return { el: h('nav', { 'aria-label': 'Pages' }, links), draw };
