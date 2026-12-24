@@ -2,12 +2,37 @@
 //! the package a dependency line names and the feature lists. The workspace has no TOML crate, so
 //! this reads only the forms the rules need.
 
+/// A line without its comment. A `#` inside a string is text; in a `"` string a backslash takes
+/// the next character.
+fn uncommented(line: &str) -> &str {
+    let mut quote = None;
+    let mut escaped = false;
+    for (at, c) in line.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' && q == '"' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '#' => return &line[..at],
+            _ => {}
+        }
+    }
+    line
+}
+
 /// Every line of a manifest with its number and the name of its table, comments cut off. A
 /// header's name is trimmed: `[ features ]` is the table `features`.
 pub(crate) fn lines(text: &str) -> impl Iterator<Item = (usize, &str, &str)> {
-    let code = text.lines().map(|line| line.split('#').next());
+    let code = text.lines().map(uncommented);
     (1..).zip(code).scan("", |table, (n, line)| {
-        let line = line.unwrap_or_default().trim();
+        let line = line.trim();
         if let Some(header) = line.strip_prefix('[') {
             *table = header.trim_end_matches(']').trim();
         }
@@ -125,6 +150,24 @@ fn pos_lines_keep_their_table_and_lose_their_comments() {
             (6, "b.c", "v = 2"),
         ]
     );
+}
+
+#[test]
+fn neg_a_hash_inside_a_string_is_no_comment() {
+    let cases = [
+        "k = \"a#b\"",
+        "k = 'a#b'",
+        "k = \"a\\\"#b\"",
+        "[target.'cfg(feature = \"#\")'.dependencies]",
+    ];
+    for case in cases {
+        let text = format!("{case} # c\n");
+        let got: Vec<_> = lines(&text).map(|(_, _, code)| code).collect();
+        assert_eq!(got, [case]);
+    }
+    // A backslash ends nothing in a literal string.
+    let got: Vec<_> = lines("k = 'a\\' # c\n").map(|(_, _, code)| code).collect();
+    assert_eq!(got, ["k = 'a\\'"]);
 }
 
 #[test]

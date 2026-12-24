@@ -37,23 +37,32 @@ pub(crate) fn cell_width(c: char) -> usize {
     c.width().map_or(1, |cells| cells.min(2))
 }
 
-/// The cells that U+FE0F adds to `before`: `vt100` widens a cell when the string width of its
-/// characters is over one, as for an emoji that needs the selector to show as one.
-fn widened(before: char) -> usize {
-    let pair: String = [before, '\u{fe0f}'].iter().collect();
-    pair.width().min(2).saturating_sub(cell_width(before))
-}
+/// The bytes from which a cell of `vt100` takes no further mark.
+const FULL_CELL: usize = 18;
 
-/// The terminal cells of a text.
+/// The terminal cells of a text. As `vt100` does, U+FE0F measures the character before it with
+/// all its zero-width marks, and widens it when that is over one cell, as for an emoji that
+/// needs the selector to show as one.
 pub(crate) fn width(text: &str) -> usize {
-    let mut before = None;
+    // The last character that has cells, its marks, and the cells of the two.
+    let mut cluster = String::new();
+    let mut taken = 0;
     let mut cells = 0;
     for c in text.chars() {
-        cells += cell_width(c);
-        if c == '\u{fe0f}' {
-            cells += before.map_or(0, widened);
+        let own = cell_width(c);
+        if own > 0 {
+            cluster.clear();
+            cluster.push(c);
+            taken = own;
+            cells += own;
+        } else if !cluster.is_empty() && cluster.len() < FULL_CELL {
+            cluster.push(c);
+            if c == '\u{fe0f}' {
+                let now = cluster.width().min(2);
+                cells += now.saturating_sub(taken);
+                taken = taken.max(now);
+            }
         }
-        before = Some(c);
     }
     cells
 }

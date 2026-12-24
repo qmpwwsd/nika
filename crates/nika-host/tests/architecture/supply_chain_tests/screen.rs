@@ -122,6 +122,56 @@ fn neg_std_for_the_screen_parser_is_a_violation() {
     assert_eq!(rules_hit(&v), ["vt100-no-std"]);
 }
 
+/// Forms that the tables of dependencies do not show: dotted and inline keys, a header that holds
+/// a `#` in a string, and an escaped quote before one.
+#[test]
+fn neg_the_screen_parser_outside_a_known_line_is_a_violation() {
+    const HASH: &str = "[target.'cfg(feature = \"#\")'.dependencies";
+    let std = "{ workspace = true, features = [\"std\"] }";
+    let mut cases: Vec<(&str, String)> = Vec::new();
+    for value in [std, "\"=0.18.1\""] {
+        for text in [
+            format!("dependencies.vt100 = {value}\n"),
+            format!("dependencies = {{ vt100 = {value} }}\n"),
+            format!("[target.'cfg(unix)']\ndependencies.vt100 = {value}\n"),
+            format!("{HASH}]\nvt100 = {value}\n"),
+        ] {
+            cases.push(("crates/x0/Cargo.toml", text));
+        }
+        let root = format!("[workspace]\ndependencies.vt100 = {value}\n");
+        cases.push(("Cargo.toml", root));
+    }
+    for text in [
+        format!("{HASH}.vt100]\nworkspace = true\n"),
+        "[dependencies]\nterm = { git = \"a\\\"#\", package = \"vt100\" }\n".to_owned(),
+        // A string of three quotes holds quotes and may run over lines.
+        "[dependencies]\nterm = { git = \"\"\"a\"b#c\"\"\", package = \"vt100\" }\n".to_owned(),
+        "[dependencies]\nterm = { git = \"\"\"\n# \"\"\", package = \"vt100\" }\n".to_owned(),
+        "[dependencies]\nterm = { git = '''a'b#c''', package = \"vt100\" }\n".to_owned(),
+        "[dependencies]\nterm = { git = '''\n# ''', package = \"vt100\" }\n".to_owned(),
+    ] {
+        cases.push(("crates/x0/Cargo.toml", text));
+    }
+    let missed: Vec<String> = cases
+        .iter()
+        .filter(|(file, text)| rules_hit(&check_one(file, text).unwrap()) != ["vt100-no-std"])
+        .map(|(file, text)| format!("{file}: {text:?}"))
+        .collect();
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+#[test]
+fn pos_a_comment_another_name_and_a_hash_in_a_header_pass() {
+    for form in [
+        "# vt100 with std\n[dependencies] # vte\nvt100.workspace = true # not vte\n",
+        "[dependencies]\nvt100-x = \"1\"\nvte_x = \"1\"\n",
+        "[target.'cfg(feature = \"#\")'.dependencies]\nvt100.workspace = true\n",
+    ] {
+        let v = check(&[form]).unwrap();
+        assert!(v.is_empty(), "{form}: {v:#?}");
+    }
+}
+
 #[test]
 fn neg_a_root_rename_of_the_screen_parser_is_a_violation() {
     let root = "[workspace.dependencies]\n\

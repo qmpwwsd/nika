@@ -191,107 +191,40 @@ const ROOT_FORM: &str = "vt100={version==0.18.1,default-features=false}";
 /// The only forms a crate may take `vt100` in, without white space and quotes.
 const MEMBER_FORMS: [&str; 2] = ["vt100={workspace=true}", "vt100.workspace=true"];
 
-/// One dependency as a manifest declares it: a line with all that its braces hold, or the whole of
-/// a `[dependencies.<name>]` table.
-struct Declaration<'a> {
-    line: usize,
-    table: &'a str,
-    /// Its lines, one below the other.
-    code: String,
+/// Whether a line holds `vt100`, or the parser it brings, as a word.
+fn names_screen_parser(code: &str) -> bool {
+    code.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+        .any(|word| matches!(word, "vt100" | "vte"))
 }
 
-/// A line without its comment, and how many braces and brackets it opens and closes. A `#`, a brace
-/// or a bracket inside a string is text.
-fn outside_strings(line: &str) -> (&str, usize, usize) {
-    let mut quote = None;
-    let (mut opened, mut closed) = (0, 0);
-    for (at, c) in line.char_indices() {
-        if let Some(q) = quote {
-            quote = (c != q).then_some(q);
-            continue;
-        }
-        match c {
-            '"' | '\'' => quote = Some(c),
-            '#' => return (&line[..at], opened, closed),
-            '{' | '[' => opened += 1,
-            '}' | ']' => closed += 1,
-            _ => {}
-        }
-    }
-    (line, opened, closed)
-}
-
-/// Every dependency declaration of a manifest.
-fn declarations(text: &str) -> Vec<Declaration<'_>> {
-    let mut out: Vec<Declaration<'_>> = Vec::new();
-    // How many braces and brackets the last declaration has left open.
-    let mut open = 0_usize;
-    for ((line, table, _), raw) in lines(text).zip(text.lines()) {
-        let (code, opened, closed) = outside_strings(raw.trim());
-        let code = code.trim_end();
-        let found = dependency_table(table);
-        let goes_on = open > 0 || found.is_some_and(|(_, named)| named.is_some());
-        match out
-            .last_mut()
-            .filter(|d| goes_on && (open > 0 || d.table == table))
-        {
-            Some(last) => {
-                last.code.push('\n');
-                last.code.push_str(code);
-            }
-            None => match found {
-                Some(_) if !code.is_empty() => out.push(Declaration {
-                    line,
-                    table,
-                    code: code.to_owned(),
-                }),
-                _ => continue,
-            },
-        }
-        open = (open + opened).saturating_sub(closed);
-    }
-    out
-}
-
-/// `vt100`, or the parser it brings.
-fn is_screen_parser(name: &str) -> bool {
-    matches!(name, "vt100" | "vte")
-}
-
-/// Whether a declaration holds `vt100` or `vte` as a word anywhere: as its key, its header, its
-/// package, or on a line that was read as part of it. A false report is possible; a form that is
-/// not known fails closed.
-fn names_screen_parser(d: &Declaration<'_>) -> bool {
-    d.code
-        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
-        .any(is_screen_parser)
-}
-
-/// Every declaration that names the screen parser and is not one of the known forms, and every
-/// feature that names it. With `std`, `vte` keeps an OSC that never ends in memory without a
-/// limit, so what is not known fails.
+/// Every line that names the screen parser and is not one of the known declarations: [`ROOT_FORM`]
+/// in the root's workspace dependencies, [`MEMBER_FORMS`] in a crate's dependency table. With
+/// `std`, `vte` keeps an OSC that never ends in memory without a limit, so what is not known
+/// fails, wherever it stands. No list of a manifest holds the name as plain data today, so there
+/// is no exception.
 fn std_in_screen_parser(file: &Path, text: &str) -> Vec<Violation> {
     let root = file == Path::new("Cargo.toml");
-    let known = |code: &str| {
+    let known = |table: &str, code: &str| {
         let bare: String = code
             .chars()
             .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
             .collect();
         if root {
-            bare == ROOT_FORM
+            table == "workspace.dependencies" && bare == ROOT_FORM
         } else {
-            MEMBER_FORMS.contains(&bare.as_str())
+            matches!(dependency_table(table), Some((_, None)))
+                && MEMBER_FORMS.contains(&bare.as_str())
         }
     };
-    let declared = declarations(text)
-        .into_iter()
-        .filter(|d| names_screen_parser(d) && !known(&d.code))
-        .map(|d| violation(file, d.line, "vt100-no-std", &d.code));
-    let turned_on = entries(text)
-        .into_iter()
-        .filter(|e| e.table == "features" && is_screen_parser(feature_package(e.value)))
-        .map(|e| violation(file, e.line, "vt100-no-std", e.value));
-    declared.chain(turned_on).collect()
+    // `lines` cuts comments line by line and can take a `#` of a string of three quotes for one,
+    // so in a manifest with such a string the lines are tested with their comments.
+    let long = text.contains("\"\"\"") || text.contains("'''");
+    lines(text)
+        .zip(text.lines())
+        .map(|((line, table, code), raw)| (line, table, if long { raw.trim() } else { code }))
+        .filter(|&(_, table, code)| names_screen_parser(code) && !known(table, code))
+        .map(|(line, _, code)| violation(file, line, "vt100-no-std", code))
+        .collect()
 }
 
 /// The manifest is `nika-cli`'s, the only crate that may carry `fake-claude` as an optional

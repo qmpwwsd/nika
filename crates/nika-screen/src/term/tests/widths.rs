@@ -50,6 +50,12 @@ fn pos_a_variation_selector_widens_the_width_as_the_terminals_cell() {
         "\u{26a0}\u{fe0f}\u{fe0f}",
         "e\u{301}\u{fe0f}",
         "\u{26a0}\u{301}\u{fe0f}",
+        // Another zero-width mark between the character and the selector.
+        "\u{2018}\u{fe01}\u{fe0f}",
+        // A cell takes a mark while it holds under 18 bytes: the selector is kept after 5
+        // accents and dropped after 6.
+        "\u{2018}\u{fe01}\u{301}\u{301}\u{301}\u{301}\u{301}\u{fe0f}",
+        "\u{2018}\u{fe01}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{fe0f}",
     ];
     let differ: Vec<String> = texts
         .iter()
@@ -60,6 +66,7 @@ fn pos_a_variation_selector_widens_the_width_as_the_terminals_cell() {
         .collect();
     assert!(differ.is_empty(), "{differ:?}");
     assert_eq!(width("\u{26a0}\u{fe0f}"), 2);
+    assert_eq!(width("\u{2018}\u{fe01}\u{fe0f}"), 2);
 }
 
 #[test]

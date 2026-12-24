@@ -149,6 +149,13 @@ fn run(entry: &Entry, filtered: bool) {
             Step::Resize(cols, rows) => term.resize(Size::new(*cols, *rows).unwrap()),
         }
     }
+    // `screen` builds its rows from `Term::size`, so the size that `vt100` has is asked here.
+    let size = (term.size().rows(), term.size().cols());
+    let (rows, cols) = term.parser.screen().size();
+    assert_eq!((rows.get(), cols.get()), size, "{}", entry.name);
+    for profile in [Profile::Attach, Profile::App] {
+        assert!(!term.repaint(profile, true).is_empty(), "{}", entry.name);
+    }
     let shown = term.screen();
     assert_eq!(
         shown.rows.len(),

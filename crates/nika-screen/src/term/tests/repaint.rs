@@ -138,6 +138,29 @@ fn pos_a_repaint_restores_paste_mode_cursor_and_alternate_screen() {
     assert!(!viewer.bracketed_paste());
 }
 
+/// The screen does not show the input modes, so they are compared as `vt100` writes them.
+#[test]
+fn pos_an_attach_repaint_switches_the_input_modes_on() {
+    let source = model(80, 24, b"\x1b[?1h\x1b=\x1b[3 q\x1b[?1002h\x1b[?1005hhi");
+    let state = |term: &Term| term.parser.screen().state_formatted();
+    let expected = state(&source);
+    // With a mode that is off in the model, both sides would agree on nothing.
+    for on in [
+        "\x1b[?1h",
+        "\x1b=",
+        "\x1b[3 q",
+        "\x1b[?1002h",
+        "\x1b[?1005h",
+    ] {
+        assert!(expected.contains(on), "{on:?} not in {expected:?}");
+    }
+    let sent = source.repaint(Profile::Attach, false);
+    let mut used = read(80, 24, b"\x1b[?1003h\x1b[?1006h\x1b[5 qold");
+    used.feed(&sent);
+    assert_eq!(state(&read(80, 24, &sent)), expected);
+    assert_eq!(state(&used), expected);
+}
+
 #[test]
 fn neg_an_app_repaint_has_no_mouse_mode() {
     let source = model(80, 24, b"\x1b[?1003h\x1b[?1006hhi");
