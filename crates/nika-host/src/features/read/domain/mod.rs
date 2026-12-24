@@ -12,6 +12,7 @@ use nika_kernel::view::{HistoryPage, ImageType, PageRequest};
 
 use crate::features::index::{ReportFile, TranscriptRef};
 use crate::features::read::domain::ledger::{Entry, UsageKey};
+use crate::features::read::domain::summary::AgentUse;
 
 /// The most bytes read of a report (0.x).
 pub(crate) const REPORT_MAX: usize = 262_144;
@@ -85,6 +86,13 @@ pub(crate) struct Scanned {
     pub(crate) read: u64,
     /// Nothing is left but a line that may still grow.
     pub(crate) done: bool,
+}
+
+/// What nika's own records say of the agents it started.
+pub(crate) trait UsageRecords: Send + Sync {
+    /// Each of them. [`AgentUse::model`] is a full model id as a ledger has it, or `None`; an
+    /// alias is resolved by whoever keeps the records.
+    fn agents(&self) -> Vec<AgentUse>;
 }
 
 /// Reads the usage numbers of transcripts.

@@ -75,7 +75,7 @@ fn neg_a_failed_save_is_tried_again_without_a_change() {
 }
 
 #[test]
-fn neg_a_ledger_that_cannot_be_loaded_leaves_its_group_out() {
+fn neg_a_ledger_that_cannot_be_loaded_shows_its_group_empty() {
     let rig = rig();
     rig.session(S1, demo_project::DIR);
     rig.file(key(S1), 0, &[1]);
@@ -86,7 +86,9 @@ fn neg_a_ledger_that_cannot_be_loaded_leaves_its_group_out() {
     assert!(!done.complete);
     assert_eq!(rig.opened(), []);
     assert_eq!(rig.ledgers.saves(), 0);
-    assert_eq!(rig.service.state().groups.len(), 0);
+    let groups = rig.service.state().groups;
+    assert_eq!(groups.len(), 3, "each listed group keeps its row");
+    assert!(groups.iter().all(|(_, _, ledger)| ledger.files.is_empty()));
 
     rig.ledgers.fail_loads(false);
     assert!(rig.refresh().complete);

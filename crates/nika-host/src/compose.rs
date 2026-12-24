@@ -286,6 +286,7 @@ fn features(
         projects: Arc::clone(&projects),
         settings: Arc::clone(&settings),
         clock: Arc::clone(clock),
+        log: Arc::clone(log),
     });
     Ok(Features {
         projects,

@@ -25,10 +25,6 @@ pub(crate) struct OsLedgers {
 }
 
 impl OsLedgers {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 5 of E3.3 builds it for the service")
-    )]
     pub(crate) fn new(paths: &Paths, owner: Owner) -> Self {
         Self {
             state: paths.state.clone(),

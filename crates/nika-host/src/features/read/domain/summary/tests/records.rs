@@ -83,7 +83,7 @@ fn pos_a_record_alone_makes_the_row_of_its_own_group_model_and_kind() {
         assert_eq!((made.cost_est, made.cost_complete), (None, true));
     }
     let by_model = sum(&groups, std::slice::from_ref(&without), UsageGroup::Model);
-    assert_eq!(keys(&by_model), ["none"]);
+    assert_eq!(keys(&by_model), ["_none"]);
     assert_eq!(by_model.by[0].label, "No model recorded");
     let by_kind = sum(&groups, &[without], UsageGroup::Kind);
     assert_eq!(by_kind.by[0].label, "No kind recorded");

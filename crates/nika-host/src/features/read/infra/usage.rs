@@ -17,11 +17,6 @@ pub(crate) struct ClaudeUsage {
 }
 
 impl ClaudeUsage {
-    // Only the tests over a synthetic Claude folder build it, and they need the feature.
-    #[cfg_attr(
-        not(all(test, feature = "test-fakes")),
-        expect(dead_code, reason = "Task 5 of E3.3 builds it for the service")
-    )]
     pub(crate) fn new(owner: Owner) -> Self {
         Self { owner }
     }

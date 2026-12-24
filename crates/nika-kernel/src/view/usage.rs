@@ -63,7 +63,8 @@ pub struct UsageBucket {
 /// The usage of one group, model or kind, or of the rest.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageRow {
-    /// The group's key, the model id or the kind; `none` without one, `other` for the rest.
+    /// The group's key, the model id or the kind; `_none` without one, `_other` for the rest.
+    /// No kind can be one of these two: its name starts with a letter or a digit.
     pub key: String,
     /// Its name for the user.
     pub label: String,

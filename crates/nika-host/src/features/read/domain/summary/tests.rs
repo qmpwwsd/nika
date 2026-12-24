@@ -8,6 +8,7 @@ use super::*;
 use crate::features::read::domain::ledger::{FileUsage, HOUR_MS, Ledger, Tokens, UsageKey};
 use crate::features::read::domain::prices::Price;
 
+mod edges;
 mod records;
 mod shipped;
 
@@ -198,10 +199,11 @@ fn pos_rows_by_project_model_and_kind() {
     assert_eq!(row(&by_model, "claude-m-1").input, 40);
 
     let by_kind = sum(&groups, &agents, UsageGroup::Kind);
-    assert_eq!(keys(&by_kind), ["coder", "none"]);
+    // Equal tokens: the order of the keys.
+    assert_eq!(keys(&by_kind), ["_none", "coder"]);
     assert_eq!(row(&by_kind, "coder").label, "coder");
-    assert_eq!(row(&by_kind, "none").label, "No kind recorded");
-    assert_eq!(row(&by_kind, "none").input, 30);
+    assert_eq!(row(&by_kind, "_none").label, "No kind recorded");
+    assert_eq!(row(&by_kind, "_none").input, 30);
 }
 
 #[test]
@@ -222,7 +224,7 @@ fn pos_sessions_count_once_with_their_subagents() {
     assert_eq!(row(&summed, "coder").sessions, 1);
     // The subagent of A takes the kind of A.
     assert_eq!(row(&summed, "coder").input, 3);
-    assert_eq!(row(&summed, "none").sessions, 1);
+    assert_eq!(row(&summed, "_none").sessions, 1);
 }
 
 #[test]
@@ -326,7 +328,7 @@ fn pos_the_rest_is_one_row() {
     let other = &summed.by[100];
     assert_eq!(
         (other.key.as_str(), other.label.as_str()),
-        ("other", "Other")
+        ("_other", "Other")
     );
     assert_eq!(other.input, 1 + 2 + 3 + 4 + 5);
     assert_eq!(other.sessions, 1);
@@ -345,7 +347,7 @@ fn neg_the_rest_without_any_price_has_no_cost() {
 
     // Equal tokens: the order of the keys.
     assert_eq!(summed.by[0].key, "claude-m000");
-    assert_eq!(summed.by[100].key, "other");
+    assert_eq!(summed.by[100].key, "_other");
     assert_eq!(summed.by[100].cost_est, None);
     assert!(!summed.by[100].cost_complete);
 }

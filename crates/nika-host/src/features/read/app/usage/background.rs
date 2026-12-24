@@ -31,10 +31,6 @@ impl<S: Deref<Target = UsageService>> Drop for Turn<S> {
 impl UsageService {
     /// Starts a refresh on the thread `nika-host-usage`, which ends with the process, when none
     /// runs and the last one began [`REFRESH_EVERY`] ago or more. True when it started one.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 5 of E3.3 starts the refreshes")
-    )]
     pub(crate) fn refresh_soon(self: &Arc<Self>) -> bool {
         let Some(turn) = Turn::claim(Arc::clone(self)) else {
             return false;

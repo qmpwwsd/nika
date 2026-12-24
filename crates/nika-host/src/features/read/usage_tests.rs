@@ -31,6 +31,7 @@ mod kept;
 mod logged;
 mod models;
 mod moved;
+mod summary;
 mod thread;
 
 const S1: &str = "11111111-1111-4111-8111-111111111111";

@@ -11,6 +11,22 @@ use crate::features::read::domain::ledger::{Next, UsageKey};
 /// The transcripts of one group.
 pub(super) type Listed = BTreeMap<UsageKey, UsageFile>;
 
+/// Leaves each transcript in one of `lists` only: one listed in two, because it moved during the
+/// listing, stays where its time is the newer, of equal times in the later list.
+pub(super) fn one_group_each(lists: &mut [Listed]) {
+    let mut best: BTreeMap<UsageKey, (u64, usize)> = BTreeMap::new();
+    for (place, list) in lists.iter().enumerate() {
+        for (key, file) in list {
+            let here = (file.mtime_ms, place);
+            let kept = best.entry(key.clone()).or_insert(here);
+            *kept = here.max(*kept);
+        }
+    }
+    for (place, list) in lists.iter_mut().enumerate() {
+        list.retain(|key, _| best.get(key).is_some_and(|&(_, at)| at == place));
+    }
+}
+
 impl UsageService {
     /// The transcripts of each of `groups`, in their order. One listed twice is in there once.
     pub(super) fn list(&self, groups: &[Group]) -> Vec<Listed> {
@@ -44,6 +60,8 @@ impl UsageService {
             let ledger = Arc::make_mut(&mut group.ledger);
             ledger.files.retain(|key, _| !elsewhere(key));
             group.changed = true;
+            // Before the ledger without them is in memory; the end of the refresh decides anew.
+            locked(&self.held).complete = false;
             self.publish(group);
         }
     }

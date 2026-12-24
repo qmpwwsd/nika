@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
-use nika_kernel::ids::{ImageRef, SubagentId};
+use nika_kernel::ids::{ImageRef, SessionId, SubagentId};
 use nika_kernel::view::{GroupKey, HistoryPage, PageRequest};
 
 use crate::features::index::{ReportFile, TranscriptRef};
@@ -210,6 +210,8 @@ pub(crate) struct FakeUsage {
     failing: Mutex<BTreeSet<UsageKey>>,
     stalled: Mutex<BTreeSet<UsageKey>>,
     on_scan: Mutex<Option<ScanHook>>,
+    /// A transcript that a second session's listing names too, with this time.
+    twins: Mutex<Vec<(UsageKey, SessionId, u64)>>,
 }
 
 impl FakeUsage {
@@ -252,6 +254,12 @@ impl FakeUsage {
         }
     }
 
+    /// A listing of the session `with` names `key` too, changed at `mtime_ms`.
+    #[cfg(test)]
+    pub(crate) fn twin(&self, key: UsageKey, with: SessionId, mtime_ms: u64) {
+        locked(&self.twins).push((key, with, mtime_ms));
+    }
+
     /// Runs `hook` inside every scan.
     pub(crate) fn on_scan(&self, hook: ScanHook) {
         *locked(&self.on_scan) = Some(hook);
@@ -270,16 +278,21 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl UsageFiles for FakeUsage {
     fn list(&self, of: &[TranscriptRef]) -> Vec<UsageFile> {
         let files = locked(&self.files);
-        files
-            .iter()
-            .filter(|(key, _)| of.iter().any(|at| at.session == key.session))
-            .map(|(key, file)| UsageFile {
-                key: key.clone(),
-                path: PathBuf::from(key.to_string()),
-                size: file.size,
-                mtime_ms: file.mtime_ms,
-            })
-            .collect()
+        let listed = |session: &SessionId| of.iter().any(|at| at.session == *session);
+        let one = |key: &UsageKey, size, mtime_ms| UsageFile {
+            key: key.clone(),
+            path: PathBuf::from(key.to_string()),
+            size,
+            mtime_ms,
+        };
+        let own = files.iter().filter(|(key, _)| listed(&key.session));
+        let mut found: Vec<_> = own.map(|(k, f)| one(k, f.size, f.mtime_ms)).collect();
+        for (key, with, mtime_ms) in locked(&self.twins).iter() {
+            if let Some(file) = files.get(key).filter(|_| listed(with)) {
+                found.push(one(key, file.size, *mtime_ms));
+            }
+        }
+        found
     }
 
     fn scan(

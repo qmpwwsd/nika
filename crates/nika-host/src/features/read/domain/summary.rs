@@ -15,18 +15,17 @@ use crate::features::read::domain::prices::{Price, price};
 
 /// The most rows besides the one of the rest.
 const ROWS_MAX: usize = 100;
-const OTHER: (&str, &str) = ("other", "Other");
-const NONE: &str = "none";
+/// The key and label of the row of the rest, and the key of the row without a model or a kind.
+/// Each key starts with `_`: a kind's name starts with a letter or a digit, so none can be it.
+const OTHER: (&str, &str) = ("_other", "Other");
+const NONE: &str = "_none";
 
 /// One agent nika started, as its own records have it.
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 5 of E3.3 builds it from nika's records")
-)]
 pub(crate) struct AgentUse {
     pub(crate) session: SessionId,
     pub(crate) group: GroupKey,
+    /// A full model id as a ledger has it, or `None`; never an alias.
     pub(crate) model: Option<ModelId>,
     pub(crate) kind: Option<KindName>,
     /// When it started, Unix milliseconds.
@@ -37,10 +36,6 @@ pub(crate) struct AgentUse {
 
 /// The buckets and rows of a period.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 5 of E3.3 answers usage.summary from it")
-)]
 pub(crate) struct Summed {
     pub(crate) buckets: Vec<UsageBucket>,
     pub(crate) by: Vec<UsageRow>,
@@ -312,10 +307,6 @@ fn ranked(rows: BTreeMap<String, Tally>) -> Vec<UsageRow> {
 /// The buckets of `period` up to `now_ms` and the rows `by` of them, from the ledger of each
 /// group and from nika's records of its agents. A cost is at the list prices `prices`: an
 /// estimate and a lower bound.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 5 of E3.3 answers usage.summary from it")
-)]
 pub(crate) fn summarize(
     groups: &[(GroupKey, String, Arc<Ledger>)],
     agents: &[AgentUse],

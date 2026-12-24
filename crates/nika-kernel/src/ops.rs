@@ -80,6 +80,8 @@ pub enum OpName {
     GroupRemove,
     /// Show a removed folder again.
     GroupUnhide,
+    /// Read the token totals and cost estimates of a period.
+    UsageSummary,
 }
 
 impl OpName {
@@ -126,6 +128,7 @@ impl OpName {
             "session.unhide" => Some(Self::SessionUnhide),
             "group.remove" => Some(Self::GroupRemove),
             "group.unhide" => Some(Self::GroupUnhide),
+            "usage.summary" => Some(Self::UsageSummary),
             _ => None,
         }
     }
@@ -172,6 +175,7 @@ impl OpName {
             Self::SessionUnhide => "session.unhide",
             Self::GroupRemove => "group.remove",
             Self::GroupUnhide => "group.unhide",
+            Self::UsageSummary => "usage.summary",
         }
     }
 }
@@ -180,7 +184,8 @@ impl OpName {
 mod tests {
     use super::*;
 
-    const ALL: [(OpName, &str); 38] = [
+    const ALL: [(OpName, &str); 39] = [
+        (OpName::UsageSummary, "usage.summary"),
         (OpName::Hello, "hello"),
         (OpName::Ping, "ping"),
         (OpName::Status, "status"),
@@ -263,6 +268,8 @@ mod tests {
             "skill.info",
             "Item.set",
             "group.hide",
+            "usage",
+            "usage.get",
         ] {
             assert_eq!(OpName::parse(w), None, "{w}");
         }

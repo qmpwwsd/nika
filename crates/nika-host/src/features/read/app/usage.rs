@@ -4,6 +4,7 @@
 //! is held while a transcript is read or a file is written. A log line names only the kind of a
 //! failure.
 
+mod answer;
 mod background;
 mod listing;
 
@@ -16,13 +17,17 @@ use nika_kernel::view::GroupKey;
 
 use crate::features::index::Index;
 use crate::features::projects::Projects;
-use crate::features::read::app::usage::background::{Starter, Turn};
+use crate::features::read::app::usage::background::Starter;
+#[cfg(test)]
+use crate::features::read::app::usage::background::Turn;
 use crate::features::read::domain::ledger::{
     FileUsage, HOUR_MS, Ledger, LedgerFiles, ModelLimit, Next, UsageKey, not_ahead,
 };
-use crate::features::read::domain::{Scanned, UsageFile, UsageFiles};
+use crate::features::read::domain::{Scanned, UsageFile, UsageFiles, UsageRecords};
 use crate::shared::clock::Clock;
 use crate::shared::log::{HostLog, LogEvent};
+#[cfg(test)]
+pub(crate) use answer::UsageState;
 
 /// The most transcripts one refresh opens.
 pub(crate) const FILES_MAX: u32 = 2_000;
@@ -44,22 +49,6 @@ pub(crate) struct Refreshed {
     pub(crate) bytes: u64,
     /// No transcript was left for a later refresh. It speaks of the transcripts that nika's
     /// index and subagent listing name; one they do not name is not counted as left.
-    pub(crate) complete: bool,
-}
-
-/// What is known of the usage now.
-#[derive(Debug, Clone, Default)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 5 of E3.3 answers usage.summary from it")
-)]
-pub(crate) struct UsageState {
-    /// The ledger of each listed project, and of General, with the group's name.
-    pub(crate) groups: Vec<(GroupKey, String, Arc<Ledger>)>,
-    /// When the last refresh ended, Unix milliseconds.
-    pub(crate) as_of: Option<u64>,
-    /// [`Refreshed::complete`] of that refresh: of the transcripts that nika's index and
-    /// subagent listing name.
     pub(crate) complete: bool,
 }
 
@@ -109,6 +98,8 @@ pub(crate) struct UsageService {
     files: Arc<dyn UsageFiles>,
     ledgers: Arc<dyn LedgerFiles>,
     clock: Arc<dyn Clock>,
+    /// nika's records of its agents; `None` until [`with_records`](Self::with_records).
+    records: Option<Arc<dyn UsageRecords>>,
     log: OnceLock<Arc<HostLog>>,
     /// Another way to start the thread, for a test.
     starter: OnceLock<Starter>,
@@ -118,10 +109,8 @@ pub(crate) struct UsageService {
 }
 
 impl UsageService {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 5 of E3.3 builds it for usage.summary")
-    )]
+    /// Starts no thread and reads no file: the first [`summary`](Self::summary) starts the
+    /// first refresh.
     pub(crate) fn new(
         index: Arc<Index>,
         projects: Arc<Projects>,
@@ -135,6 +124,7 @@ impl UsageService {
             files,
             ledgers,
             clock,
+            records: None,
             log: OnceLock::new(),
             starter: OnceLock::new(),
             running: AtomicBool::new(false),
@@ -144,44 +134,19 @@ impl UsageService {
     }
 
     /// Writes the kind of each failure to `log`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 5 of E3.3 gives it the host's log")
-    )]
     pub(crate) fn warning_to(&self, log: Arc<HostLog>) {
         // The first log stays.
         let _ = self.log.set(log);
     }
 
     /// Refreshes on the calling thread. While another refresh runs it does nothing.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 5 of E3.3 starts the refreshes")
-    )]
+    #[cfg(test)]
     pub(crate) fn refresh(&self) -> Refreshed {
         let Some(_turn) = Turn::claim(self) else {
             return Refreshed::default();
         };
         *locked(&self.began) = Some(self.clock.now());
         self.run()
-    }
-
-    /// The ledgers as they are in memory.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 5 of E3.3 answers usage.summary from it")
-    )]
-    pub(crate) fn state(&self) -> UsageState {
-        let held = locked(&self.held);
-        let groups = held.groups.iter().filter_map(|(key, name)| {
-            let ledger = held.ledgers.get(key)?;
-            Some((key.clone(), name.clone(), Arc::clone(ledger)))
-        });
-        UsageState {
-            groups: groups.collect(),
-            as_of: held.as_of,
-            complete: held.complete,
-        }
     }
 
     /// One refresh; the caller holds the turn.
@@ -195,7 +160,8 @@ impl UsageService {
             logged: BTreeSet::new(),
         };
         let mut groups = self.open(&mut round);
-        let listed = self.list(&groups);
+        let mut listed = self.list(&groups);
+        listing::one_group_each(&mut listed);
         self.drop_moved(&mut groups, &listed);
         let planned = self.plan(&mut groups, listed, round.now_ms);
         self.read(&mut groups, planned, &mut round);
@@ -280,9 +246,14 @@ impl UsageService {
 
     /// Scans one transcript into the ledger of its group. A scan that fails changes nothing.
     fn read_one(&self, group: &mut Group, file: &UsageFile, round: &mut Round) {
+        // Whether what was counted of it before is thrown away.
+        let mut again = false;
         let mut entry = match group.ledger.next(&file.key, file.size, file.mtime_ms) {
             Next::Skip => return,
-            Next::Again => FileUsage::default(),
+            Next::Again => {
+                again = true;
+                FileUsage::default()
+            }
             Next::From(_) => (group.ledger.files.get(&file.key).cloned()).unwrap_or_default(),
         };
         let budget = BYTES_MAX.saturating_sub(round.done.bytes);
@@ -300,7 +271,12 @@ impl UsageService {
             let seen = (file.size, file.mtime_ms);
             locked(&self.held).waiting.insert(at, seen);
         }
+        // Read only in part, the ledger lacks what it had until this refresh or a later one ends.
+        let lacks = again && !scanned.done;
         add(&mut entry, file, scanned, round.now_ms / HOUR_MS);
+        if lacks {
+            locked(&self.held).complete = false;
+        }
         if group.ledger.files.get(&file.key) != Some(&entry) {
             let ledger = Arc::make_mut(&mut group.ledger);
             ledger.files.insert(file.key.clone(), entry);

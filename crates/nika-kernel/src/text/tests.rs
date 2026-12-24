@@ -1,5 +1,8 @@
 use super::*;
 
+/// The limits these tests cut at; each caller of `clean` and `clean_block` names its own.
+const CLEAN_MAX: usize = 500;
+const CLEAN_BLOCK_MAX: usize = 32_768;
 const ESC: char = '\u{1b}';
 const BEL: char = '\u{7}';
 
