@@ -121,9 +121,10 @@ impl Sessions {
         let ending = ending.clone();
         let id = id.clone();
         Box::new(move |code| {
+            // Dropped on every way out, a panic too. The viewers hold the terminal themselves and
+            // still get its last output.
+            let _forget = DropTerminal(&sessions, &id);
             sessions.end(&ending, &id, AgentEvent::Exited { code }, code);
-            // The viewers hold the terminal themselves and still get its last output.
-            sessions.drop_terminal(&id);
         })
     }
 
@@ -158,6 +159,15 @@ impl Sessions {
             id: id.clone(),
             code,
         });
+    }
+}
+
+/// Takes the terminal of an agent out of the table when it is dropped.
+struct DropTerminal<'a>(&'a Sessions, &'a AgentId);
+
+impl Drop for DropTerminal<'_> {
+    fn drop(&mut self) {
+        self.0.drop_terminal(self.1);
     }
 }
 

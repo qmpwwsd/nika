@@ -214,7 +214,7 @@ impl Terminal {
     }
 
     /// The threads of this terminal that still run.
-    #[cfg(all(test, unix, feature = "test-fakes"))]
+    #[cfg(all(test, feature = "test-fakes"))]
     pub(crate) fn threads_left(&self) -> usize {
         Arc::strong_count(&self.shared) - 1
     }

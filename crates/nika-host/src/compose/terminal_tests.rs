@@ -212,7 +212,6 @@ fn pos_viewers_end_with_the_agent() {
 }
 
 #[test]
-#[cfg(unix)]
 fn neg_a_program_that_ends_while_a_write_waits_is_ended_at_once() {
     let mut agents = Agents::start();
     let started = Instant::now();
@@ -223,6 +222,8 @@ fn neg_a_program_that_ends_while_a_write_waits_is_ended_at_once() {
     let typed = line.repeat(200 * 1024 / line.len());
     terminal.type_raw(&typed).unwrap();
     thread::sleep(Duration::from_millis(500));
+    // ConPTY may take input that nobody reads, so only Unix can say that a write waits.
+    #[cfg(unix)]
     assert!(terminal.unwritten() > 0, "no write waits");
 
     let program_end = started + Duration::from_secs(3);

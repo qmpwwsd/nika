@@ -3,13 +3,13 @@
 #[cfg(unix)]
 use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::features::sessions::domain::terminal::{
-    TermInput, TermIoError, TermResize, TerminalSink,
+    TermInput, TermIoError, TermResize, TermSize, TerminalSink,
 };
-use crate::features::sessions::infra::pty::{resize_error, write_error};
+use crate::features::sessions::infra::pty::{DRAIN_MAX, Progress, resize_error, write_error};
 
 /// What a sink was told.
 #[derive(Default)]
@@ -19,6 +19,8 @@ pub(super) struct Told {
     pub(super) connects: u32,
     pub(super) fed: Vec<u8>,
     pub(super) ends: u32,
+    /// What a new size got at the end: `Closed` once the program's terminal is dropped.
+    pub(super) resize_at_end: Option<Result<(), TermIoError>>,
 }
 
 /// A terminal that keeps what it is told, the program's input included: an input that is dropped
@@ -57,7 +59,10 @@ impl TerminalSink for Sink {
     }
 
     fn end(&self) {
-        self.told().ends += 1;
+        let mut told = self.told();
+        let resized = told.resize.as_mut().map(|r| r.resize(TermSize::DEFAULT));
+        told.resize_at_end = resized;
+        told.ends += 1;
     }
 }
 
@@ -112,6 +117,55 @@ fn pos_the_terminal_is_connected_once_fed_and_ended_after_the_program() {
     let told = sink.told();
     assert_eq!(told.connects, 1);
     assert_eq!(count(&told.fed, "hello"), 1);
+    assert_eq!(told.resize_at_end, Some(Err(TermIoError::Closed)));
+}
+
+#[test]
+#[cfg(unix)]
+fn neg_an_exit_callback_that_panics_still_ends_the_terminal() {
+    let dir = TempDir::new().unwrap();
+    let sink = Arc::new(Sink::default());
+    let terminal = Arc::clone(&sink) as Arc<dyn TerminalSink>;
+    let on_exit = Box::new(|_| panic!("the exit callback"));
+
+    spawner()
+        .spawn(&sh("exit 0", dir.path(), &[]), id(), terminal, on_exit)
+        .unwrap();
+
+    assert!(wait_told(&sink, |told| told.ends == 1));
+    // The program's terminal was dropped first.
+    assert_eq!(sink.told().resize_at_end, Some(Err(TermIoError::Closed)));
+}
+
+/// How long `wait` takes on a reader that lives on and is, or is not, `feeding`; `None` when it
+/// does not return.
+fn timed(feeding: bool, wait: fn(&Progress)) -> Option<Duration> {
+    let (reader, read) = mpsc::sync_channel(1);
+    let progress = Progress {
+        read,
+        feeding: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(feeding)),
+    };
+    let (done, returned) = mpsc::channel();
+    thread::spawn(move || {
+        let started = Instant::now();
+        wait(&progress);
+        let _ = done.send(started.elapsed());
+    });
+    let took = returned.recv_timeout(LONG).ok();
+    drop(reader);
+    took
+}
+
+#[test]
+fn neg_a_reader_that_holds_bytes_is_not_quiet_until_the_longest_wait() {
+    let took = timed(true, Progress::quiet).expect("it returns");
+    assert!(took >= DRAIN_MAX, "{took:?}");
+}
+
+#[test]
+fn neg_a_reader_that_does_not_end_is_waited_for_no_longer_than_the_longest_wait() {
+    let took = timed(false, Progress::finished).expect("it returns");
+    assert!(took >= DRAIN_MAX, "{took:?}");
 }
 
 #[test]
@@ -149,8 +203,6 @@ fn pos_what_is_written_to_the_input_reaches_the_program() {
 #[test]
 #[cfg(unix)]
 fn pos_a_new_size_reaches_the_program() {
-    use crate::features::sessions::domain::terminal::TermSize;
-
     let dir = TempDir::new().unwrap();
     let sink = Arc::new(Sink::default());
     let exit = run_on(&sink, "read line; stty size; exit 0", &dir);
@@ -169,8 +221,6 @@ fn pos_a_new_size_reaches_the_program() {
 #[test]
 #[cfg(unix)]
 fn neg_a_size_after_the_program_has_ended_is_refused_as_closed() {
-    use crate::features::sessions::domain::terminal::TermSize;
-
     let dir = TempDir::new().unwrap();
     let sink = Arc::new(Sink::default());
     let exit = run_on(&sink, "exit 0", &dir);
@@ -207,7 +257,7 @@ fn neg_only_a_write_that_would_wait_is_full() {
 
 #[test]
 #[cfg(unix)]
-fn pos_a_process_that_keeps_the_terminal_does_not_keep_its_end_away() {
+fn pos_a_program_whose_child_keeps_the_terminal_is_ended_within_seconds() {
     let dir = TempDir::new().unwrap();
     let sink = Arc::new(Sink::default());
     let started = Instant::now();
@@ -221,7 +271,7 @@ fn pos_a_process_that_keeps_the_terminal_does_not_keep_its_end_away() {
 
 #[test]
 #[cfg(unix)]
-fn neg_a_reader_busy_in_feed_is_not_taken_for_quiet() {
+fn pos_the_output_behind_a_slow_feed_is_fed_before_the_end() {
     let dir = TempDir::new().unwrap();
     let sink = Arc::new(Sink {
         slow_first: Duration::from_millis(300),

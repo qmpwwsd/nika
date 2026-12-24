@@ -5,6 +5,9 @@
 //! the program, tells whoever started it, lets the last output through and ends the terminal. The
 //! program's input stays open for as long as the program runs: the end of an input would be an
 //! end of the conversation to the program.
+//!
+//! A process that keeps the terminal can hold the reader thread, and a waiting writer thread, after
+//! the terminal's end.
 
 use std::fmt;
 use std::io::{self, ErrorKind, Read, Write};
@@ -194,23 +197,29 @@ impl Progress {
     }
 }
 
+/// Ends the terminal when it is dropped, which a panic does too.
+struct EndOnDrop<'a>(&'a dyn TerminalSink);
+
+impl Drop for EndOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.end();
+    }
+}
+
 /// The waiter: waits for the program, tells `on_exit` at once, and then ends the terminal with
-/// all the output.
-fn wait_out(
-    mut child: PtyChild,
-    on_exit: OnExit,
-    progress: &Progress,
-    terminal: &dyn TerminalSink,
-) {
+/// all the output. A panic on the way ends the terminal too.
+fn wait_out(child: PtyChild, on_exit: OnExit, progress: &Progress, terminal: &dyn TerminalSink) {
+    // Declared before the child, so dropped after it, also when this unwinds.
+    let _end = EndOnDrop(terminal);
+    let mut child = child;
     // A wait that fails does not say how the program ended: told as no code.
     let code = child.wait().unwrap_or(None);
     on_exit(code);
-    // macOS loses what is unread when the terminal is dropped.
+    // Lets the reader take what is left before the terminal is dropped, which may lose it.
     progress.quiet();
     // The reader ends with the terminal, which ends with the child, and so does a write that waits.
     drop(child);
     progress.finished();
-    terminal.end();
 }
 
 /// Ends a program that nobody will wait for, and removes it: killed, then waited for, so that it
