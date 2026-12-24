@@ -13,6 +13,10 @@
 //! Locks: `screen`, `typed` and `program` of a terminal, and the table of [`Terminals`]. No thread
 //! holds two of them at once, and none is held while the model, a [`TermInput`] or a
 //! [`TermResize`] is called.
+//!
+//! The viewers ([`super::viewers`]) add no lock: their queues are in `screen` and their claims in
+//! `program`. The parser never waits for a viewer: a full queue is emptied. It gives way only for
+//! the one call that makes a viewer's repaint, never for a queue.
 
 use std::fmt;
 use std::io;
@@ -25,11 +29,12 @@ use nika_kernel::ids::AgentId;
 use self::state::{Shared, locked};
 pub(crate) use self::table::Terminals;
 use crate::features::sessions::domain::terminal::{
-    ScreenFacts, ScreenModel, TermInput, TermIoError, TermResize, TermSize, TerminalSink,
+    ScreenFacts, ScreenModel, TermInput, TermIoError, TermResize, TerminalSink,
 };
 
 mod state;
 mod table;
+mod views;
 mod work;
 
 /// How long the screen waits.
@@ -138,8 +143,8 @@ impl Terminal {
     }
 
     /// The screen's facts once the output has come to rest and no frame is open, or after the
-    /// longest wait for that. They are never of a size older than the last
-    /// [`set_size`](Self::set_size).
+    /// longest wait for that. They are never of a size older than a `set_size` that returned
+    /// before this call, nor than a claim that did.
     ///
     /// It may call the model on the caller's thread. Cost: a model that hangs in that call keeps
     /// the caller for ever, one thread for one agent whose model hangs, and no limit ends it.
@@ -171,10 +176,6 @@ impl Terminal {
     ///
     /// [`TermIoError::Closed`] after the end; [`TermIoError::Full`] when the program does not
     /// read.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T7 viewers type through it")
-    )]
     pub(crate) fn type_raw(&self, bytes: &[u8]) -> Result<(), TermIoError> {
         // Whoever looks finds a hang; typing goes on without a screen.
         self.shared.look(&mut self.shared.screen());
@@ -199,19 +200,12 @@ impl Terminal {
         }
     }
 
-    /// Gives the program and the model `size`, when it differs from the size they have. A size the
-    /// program's port refused is tried again here.
-    #[cfg_attr(not(test), expect(dead_code, reason = "E4.2 T7 claims set it"))]
-    pub(crate) fn set_size(&self, size: TermSize) {
-        let changed = {
-            let mut program = locked(&self.shared.program);
-            std::mem::replace(&mut program.wanted, size) != size
-        };
-        if changed {
-            self.shared.screen().resize_due = true;
-            self.shared.screen_changed.notify_all();
-        }
-        self.shared.apply_size();
+    /// Gives the program and the model `size`, when it differs from the size they have, with no
+    /// claim behind it. A size the program's port refused is tried again here.
+    #[cfg(test)]
+    pub(crate) fn set_size(&self, size: crate::features::sessions::domain::terminal::TermSize) {
+        let before = std::mem::replace(&mut locked(&self.shared.program).wanted, size);
+        self.sized(before, size);
     }
 }
 
@@ -251,4 +245,4 @@ impl TerminalSink for Terminal {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

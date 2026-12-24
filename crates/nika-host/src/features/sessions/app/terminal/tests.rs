@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 use super::state::{Model, Shared};
 use super::*;
 use crate::features::sessions::app::Sessions;
-use crate::features::sessions::domain::terminal::Output;
 use crate::features::sessions::domain::terminal::fake::{
     FakeInput, FakeResize, FakeScreen, PortRecord, read,
 };
+use crate::features::sessions::domain::terminal::{Output, TermSize};
 use crate::shared::caller::Caller;
 
 mod claims;
@@ -20,26 +20,30 @@ mod guards;
 mod ports;
 
 /// The longest any condition is waited for.
-const WAIT: Duration = Duration::from_secs(5);
+pub(in crate::features::sessions::app) const WAIT: Duration = Duration::from_secs(5);
 
 fn id(byte: u8) -> AgentId {
     AgentId::from_bytes([byte; 8])
 }
 
-fn start(screen: FakeScreen, waits: Waits) -> Arc<Terminal> {
+pub(in crate::features::sessions::app) fn start(screen: FakeScreen, waits: Waits) -> Arc<Terminal> {
     Terminal::start(&id(0x11), Box::new(screen), waits).unwrap()
 }
 
 /// A hang limit of 50 ms.
-fn short_hang() -> Waits {
+pub(in crate::features::sessions::app) fn short_hang() -> Waits {
     Waits {
         hang: Duration::from_millis(50),
         ..Waits::default()
     }
 }
 
+pub(in crate::features::sessions::app) fn record_of_ports() -> Arc<Mutex<PortRecord>> {
+    Arc::default()
+}
+
 /// Looks until `condition` holds, for [`WAIT`] at most.
-fn until(what: &str, condition: impl Fn() -> bool) {
+pub(in crate::features::sessions::app) fn until(what: &str, condition: impl Fn() -> bool) {
     let deadline = Instant::now() + WAIT;
     while !condition() {
         assert!(Instant::now() < deadline, "not within 5 s: {what}");
@@ -48,7 +52,9 @@ fn until(what: &str, condition: impl Fn() -> bool) {
 }
 
 /// Runs `call` on a thread of its own, so that a call that never returns fails the test.
-fn in_time<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
+pub(in crate::features::sessions::app) fn in_time<T: Send + 'static>(
+    call: impl FnOnce() -> T + Send + 'static,
+) -> T {
     let (done, answer) = mpsc::channel();
     thread::spawn(move || done.send(call()));
     answer.recv_timeout(WAIT).expect("the call returns")
@@ -59,7 +65,7 @@ fn fresh(terminal: &Arc<Terminal>) -> Result<ScreenFacts, Unavailable> {
     in_time(move || terminal.fresh_facts())
 }
 
-fn feed(terminal: &Arc<Terminal>, bytes: Vec<u8>) {
+pub(in crate::features::sessions::app) fn feed(terminal: &Arc<Terminal>, bytes: Vec<u8>) {
     let terminal = Arc::clone(terminal);
     in_time(move || terminal.feed(&bytes));
 }

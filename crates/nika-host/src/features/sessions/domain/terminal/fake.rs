@@ -54,6 +54,8 @@ pub(crate) struct FakeScreen {
     panic_on: Option<&'static [u8]>,
     block_on: Option<(&'static [u8], Receiver<()>)>,
     on_feed: Option<Hook>,
+    on_repaint: Option<Mutex<Box<dyn FnMut() + Send>>>,
+    app_suffix: &'static [u8],
     in_frame: bool,
     needs_you: bool,
 }
@@ -79,6 +81,18 @@ impl FakeScreen {
     /// Runs `hook` inside every call of `feed`.
     pub(crate) fn on_feed(mut self, hook: impl FnMut(&[u8]) + Send + 'static) -> Self {
         self.on_feed = Some(Box::new(hook));
+        self
+    }
+
+    /// Runs `hook` inside every call of `repaint`.
+    pub(crate) fn on_repaint(mut self, hook: impl FnMut() + Send + 'static) -> Self {
+        self.on_repaint = Some(Mutex::new(Box::new(hook)));
+        self
+    }
+
+    /// Puts `suffix` behind the output for app views.
+    pub(crate) fn app_suffix(mut self, suffix: &'static [u8]) -> Self {
+        self.app_suffix = suffix;
         self
     }
 }
@@ -112,7 +126,7 @@ impl ScreenModel for FakeScreen {
         }
         Output {
             attach: bytes.to_vec(),
-            app: bytes.to_vec(),
+            app: [bytes, self.app_suffix].concat(),
         }
     }
 
@@ -130,6 +144,9 @@ impl ScreenModel for FakeScreen {
     }
 
     fn repaint(&self, _: View) -> Vec<u8> {
+        if let Some(hook) = self.on_repaint.as_ref() {
+            (read(hook))();
+        }
         read(&self.record).fed.clone()
     }
 

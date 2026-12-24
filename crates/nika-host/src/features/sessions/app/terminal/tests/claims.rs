@@ -2,10 +2,6 @@
 
 use super::*;
 
-fn record_of_ports() -> Arc<Mutex<PortRecord>> {
-    Arc::default()
-}
-
 fn connect(terminal: &Arc<Terminal>, record: &Arc<Mutex<PortRecord>>, resize: FakeResize) {
     let terminal = Arc::clone(terminal);
     let input = FakeInput::new(record);

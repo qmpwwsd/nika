@@ -56,7 +56,6 @@ impl TermSize {
 
 /// Which viewer the output is for: the two filter profiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(dead_code, reason = "E4.2 T7 makes repaints")]
 pub(crate) enum View {
     /// A terminal of the user's, through the CLI.
     Attach,
@@ -98,7 +97,6 @@ pub(crate) trait ScreenModel: Send {
     /// What the screen says now.
     fn facts(&self) -> ScreenFacts;
     /// The bytes that draw the screen anew for `view`.
-    #[expect(dead_code, reason = "E4.2 T7 repaints viewers")]
     fn repaint(&self, view: View) -> Vec<u8>;
     /// Whether the program is in the middle of drawing a frame.
     fn in_frame(&self) -> bool;

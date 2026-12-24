@@ -10,10 +10,6 @@ fn never_hangs() -> Waits {
     }
 }
 
-fn record_of_ports() -> Arc<Mutex<PortRecord>> {
-    Arc::default()
-}
-
 #[test]
 fn pos_a_model_that_comes_back_late_with_nobody_looking_is_kept() {
     let (release, gate) = mpsc::channel::<()>();

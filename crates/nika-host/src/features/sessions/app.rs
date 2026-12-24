@@ -28,6 +28,7 @@ use crate::shared::pipeline::{RequestCtx, Stage, StageResult, refusal};
 
 mod start;
 mod terminal;
+mod viewers;
 
 pub(crate) use start::{StartLog, StartPorts};
 

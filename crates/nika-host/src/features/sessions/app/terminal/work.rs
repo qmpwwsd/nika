@@ -28,7 +28,7 @@ pub(super) fn discard<T>(spare: T) {
 /// Takes the model out, calls it with no lock held and puts it back. `None` when it is not at
 /// home or panicked. A model that stayed longer than the hang limit comes home all the same,
 /// unless someone who looked in the meantime ended the screen.
-fn lend<'a, R>(
+pub(super) fn lend<'a, R>(
     shared: &'a Shared,
     mut screen: MutexGuard<'a, Screen>,
     call: impl FnOnce(&mut dyn ScreenModel) -> R,
@@ -106,17 +106,24 @@ fn read_facts<'a>(
     (screen, facts)
 }
 
-/// Gives the model the wanted size, which its facts do not show until they are read again.
-fn resize_model<'a>(
+/// Gives the model the wanted size when it has another. Its facts do not show the new one until
+/// they are read again, and every viewer repaints.
+pub(super) fn resize_model<'a>(
     shared: &'a Shared,
     mut screen: MutexGuard<'a, Screen>,
 ) -> MutexGuard<'a, Screen> {
     screen.resize_due = false;
+    let has = screen.model_size;
     let (mut screen, resized) = lend(shared, screen, |model| {
         let size = locked(&shared.program).wanted;
-        model.resize(size);
+        (has != Some(size)).then(|| {
+            model.resize(size);
+            size
+        })
     });
-    if resized.is_some() {
+    if let Some(Some(size)) = resized {
+        screen.model_size = Some(size);
+        screen.views.repaint_all();
         screen.stale_since.get_or_insert_with(Instant::now);
     }
     screen
@@ -216,12 +223,13 @@ fn feed_model<'a>(
     let take = screen.queue.len().min(CHUNK);
     let chunk: Vec<u8> = screen.queue.drain(..take).collect();
     shared.screen_changed.notify_all();
-    let (mut screen, in_frame) = lend(shared, screen, |model| {
-        // The viewers take the output from E4.2 T7 on.
-        drop(model.feed(&chunk));
-        model.in_frame()
+    let (mut screen, fed) = lend(shared, screen, |model| {
+        let output = model.feed(&chunk);
+        (output, model.in_frame())
     });
-    if let Some(in_frame) = in_frame {
+    if let Some((output, in_frame)) = fed {
+        // In the hold that has the model back: a repaint cannot come between.
+        screen.views.give(&output);
         screen.in_frame = in_frame;
         screen.stale_since.get_or_insert_with(Instant::now);
     }

@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::views::{Claims, Views};
 use super::{Waits, work};
 use crate::features::sessions::domain::terminal::{
     ScreenFacts, ScreenModel, TermInput, TermIoError, TermResize, TermSize,
@@ -26,8 +27,12 @@ pub(super) struct Screen {
     pub(super) queue: VecDeque<u8>,
     /// The terminal has ended.
     pub(super) ended: bool,
-    /// The model has not been told the current size.
+    /// The model may not have the wanted size.
     pub(super) resize_due: bool,
+    /// The size the model was given last.
+    pub(super) model_size: Option<TermSize>,
+    /// The viewers' queues.
+    pub(super) views: Views,
     /// Readings that have waited long enough and want the model next.
     pub(super) readers: u32,
     /// When the last byte came.
@@ -54,6 +59,7 @@ impl Screen {
     pub(super) fn lose(&mut self) {
         self.model = Model::Gone;
         self.queue = VecDeque::new();
+        self.views.empty();
     }
 }
 
@@ -71,6 +77,8 @@ pub(super) struct Typed {
 /// The size the terminal shall have, and the port that gives it to the program.
 pub(super) struct Program {
     pub(super) wanted: TermSize,
+    /// Who has claimed which size.
+    pub(super) claims: Claims,
     /// What the port was given last.
     applied: Option<TermSize>,
     /// `None` before `connect` and while one thread is in a call of it.
@@ -115,6 +123,8 @@ impl Shared {
             queue: VecDeque::new(),
             ended: false,
             resize_due: true,
+            model_size: None,
+            views: Views::default(),
             readers: 0,
             fed_at: now,
             in_frame: false,
@@ -134,6 +144,7 @@ impl Shared {
             typed_changed: Condvar::new(),
             program: Mutex::new(Program {
                 wanted: TermSize::DEFAULT,
+                claims: Claims::default(),
                 applied: None,
                 port: None,
                 ended: false,
