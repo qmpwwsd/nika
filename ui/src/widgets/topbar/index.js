@@ -45,14 +45,14 @@ function createPill(kind, onGone) {
   return { slot, draw };
 }
 
-/** The button of the command palette, with the key of the platform of `win` beside it. */
-function searchButton(onSearch, win) {
-  const mac = /^Mac/.test(win?.navigator?.platform ?? '');
+/** The button of the command palette, with `hint` (`{ text, aria }`, or null) of its shortcut beside it. */
+function searchButton(onSearch, hint) {
   const el = button({ label: SEARCH, icon: 'search', onClick: () => onSearch() });
   el.className = `${el.className} topbar-search`;
-  el.setAttribute('aria-keyshortcuts', mac ? 'Meta+K' : 'Control+K');
-  const hint = h('span', { class: 'topbar-hint', 'aria-hidden': 'true' }, mac ? '⌘K' : 'Ctrl K');
-  el.querySelector('.btn-face').append(hint);
+  if (hint) {
+    el.setAttribute('aria-keyshortcuts', hint.aria);
+    el.querySelector('.btn-face').append(h('span', { class: 'topbar-hint', 'aria-hidden': 'true' }, hint.text));
+  }
   return el;
 }
 
@@ -60,10 +60,10 @@ function searchButton(onSearch, win) {
  * The header over `store`: `{ el, stop() }`. The search button is there only with `onSearch`, and `bell` is an element
  * of the caller's. `onGone` is called when the pill that had focus goes away. Its links are addresses, so no router.
  */
-export function createTopbar({ store, win = null, onSearch = null, bell = null, onGone = () => {} }) {
+export function createTopbar({ store, onSearch = null, searchHint = null, bell = null, onGone = () => {} }) {
   const needs = createPill('needs', onGone);
   const working = createPill('working', onGone);
-  const search = onSearch && searchButton(onSearch, win);
+  const search = onSearch && searchButton(onSearch, searchHint);
   const el = h('header', null, search, h('div', { class: 'topbar-pills' }, needs.slot, working.slot), bell);
   let drawn;
   function draw() {

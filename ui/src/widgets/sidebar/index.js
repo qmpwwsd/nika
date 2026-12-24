@@ -1,6 +1,6 @@
 // The sidebar: the pages, the projects with their counts, the host line and the two view toggles.
 import { counts } from '../../entities/session/index.js';
-import { h, icon } from '../../shared/index.js';
+import { button, h, icon } from '../../shared/index.js';
 import { createHostBox } from './host.js';
 import { createNav } from './nav.js';
 import { nameTip } from './parts.js';
@@ -15,6 +15,16 @@ const NARROW = '(max-width: 56.25rem)';
 const TOO_NARROW = 'The window is too narrow for the full sidebar.';
 const LATER = 'Comes with a host update';
 const NOT_LOADED = 'The settings are not loaded yet.';
+const SHORTCUTS = 'Keyboard shortcuts';
+
+/** The button at the foot that opens the shortcuts window. */
+function shortcutsButton(onPress) {
+  // The button goes along: a click does not focus it in every webview, and the focus goes back to it.
+  const onClick = (event) => onPress(event.currentTarget);
+  const el = button({ label: SHORTCUTS, icon: 'keyboard', iconOnly: true, kind: 'quiet', onClick });
+  el.className = `${el.className} side-shortcuts`;
+  return el;
+}
 
 /** The button of `ui.pageWidth`; before the settings are read, and on a host that lacks the key, nothing is saved. */
 function widthView(pageWidth, loaded) {
@@ -38,7 +48,7 @@ function rowsOf({ snapshot, route }, total) {
 }
 
 /** The nodes of the sidebar. */
-function frameOf({ rail, width, nav, projects, add, host }) {
+function frameOf({ rail, width, nav, projects, add, host, keys }) {
   const names = h('span', { class: 'side-name' }, h('strong', { text: 'nika' }), h('span', { text: 'Local' }));
   const logo = h('span', { class: 'side-logo' }, icon('logo', { size: 24 }));
   const tools = h('div', { class: 'side-tools' }, rail.el, width.el);
@@ -49,15 +59,17 @@ function frameOf({ rail, width, nav, projects, add, host }) {
     h('div', { class: 'side-head' }, logo, names, tools),
     h('div', { class: 'side-scroll' }, nav.el, section, projects.body),
     host.el,
+    keys,
   );
 }
 
 /**
  * The sidebar over `store`: `el`, `toggle()` between full and rail, and `stop()`. `prefs` holds the user's choices
  * that are not saved yet (see createPrefs; whoever made it stops it); `say(text)` speaks to the page's live region. It
- * follows the route through the store, and `router` is not needed: its links are addresses.
+ * follows the route through the store, and `router` is not needed: its links are addresses. `onShortcuts` opens the
+ * window of the shortcuts; without it there is no button for it.
  */
-export function createSidebar({ store, bridge, prefs, say, win }) {
+export function createSidebar({ store, bridge, prefs, say, win, onShortcuts = null }) {
   const narrow = win.matchMedia(NARROW);
   const nav = createNav();
   const projects = createProjects();
@@ -72,7 +84,8 @@ export function createSidebar({ store, bridge, prefs, say, win }) {
   const otherWidth = () => (pageWidth() === 'full' ? 'compact' : 'full');
   const width = createSlot({ say, onPress: () => prefs.choose('pageWidth', otherWidth()) });
   const add = addButton({ bridge, say });
-  const el = frameOf({ rail, width, nav, projects, add, host });
+  const keys = onShortcuts && shortcutsButton(onShortcuts);
+  const el = frameOf({ rail, width, nav, projects, add, host, keys });
 
   function draw() {
     const state = store.get();
@@ -87,6 +100,7 @@ export function createSidebar({ store, bridge, prefs, say, win }) {
     });
     width.draw({ ...widthView(pageWidth(), Boolean(state.settings)), rail: isRail });
     nameTip(add, 'Add a project', isRail);
+    if (keys) nameTip(keys, SHORTCUTS, isRail);
     nav.draw({ page: state.route.page, needsYou: total?.needsYou ?? 0, rail: isRail });
     projects.draw({ rows: rowsOf(state, total), rail: isRail });
     host.draw({ state: state.link.state, version: state.shell?.version ?? null });

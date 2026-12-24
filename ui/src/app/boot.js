@@ -171,9 +171,10 @@ function createFeed({ bridge, store, router }) {
 
 /**
  * The page over `bridge`, drawn into `doc`. It resolves once it listens to the shell: the host may answer later or
- * never. `storage` is the browser's store, or null; the theme's copy is kept in it.
+ * never. `storage` is the browser's store, or null; the theme's copy is kept in it. `actions` are what the shortcuts
+ * run beside the frame's own.
  */
-export async function boot({ bridge, doc, win, storage = null, fake = null }) {
+export async function boot({ bridge, doc, win, storage = null, fake = null, actions = {} }) {
   const theme = createTheme({ doc, storage, bridge });
   // Before anything is drawn, so the page starts in the theme it had.
   theme.start();
@@ -182,7 +183,7 @@ export async function boot({ bridge, doc, win, storage = null, fake = null }) {
   const store = createStore(initialState(router.current()));
   const feed = createFeed({ bridge, store, router });
   const ctx = { store, bridge, router, clock, theme, saveSettings: feed.saveSettings };
-  const frame = createFrame({ doc, win, ctx, retry: feed.readSnapshot, fake });
+  const frame = createFrame({ doc, win, ctx, retry: feed.readSnapshot, fake, actions });
   const untip = attachTooltips({ doc, win });
   router.subscribe((route) => store.set({ route }));
   store.subscribe((state, prev) => {

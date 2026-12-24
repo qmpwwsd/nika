@@ -181,31 +181,30 @@ function alone(options = {}) {
 }
 
 test('(−) no search button and no hint without a handler', () => {
-  const bar = alone({ win: { navigator: { platform: 'MacIntel' } } });
+  const bar = alone({ searchHint: { text: '⌘K', aria: 'Meta+K' } });
   assert.equal(bar.el.querySelector('button'), null);
   assert.ok(!bar.el.textContent.includes('K'));
   assert.equal(bar.el.className, 'topbar');
 });
 
-test('(+) the hint follows the platform', () => {
-  for (const [platform, keys, hint] of [
-    ['MacIntel', 'Meta+K', '⌘K'],
-    ['Win32', 'Control+K', 'Ctrl K'],
-    ['Linux x86_64', 'Control+K', 'Ctrl K'],
-  ]) {
-    let pressed = 0;
-    const bar = alone({ win: { navigator: { platform } }, onSearch: () => pressed++ });
-    const search = bar.el.querySelector('button');
-    assert.equal(search.getAttribute('aria-keyshortcuts'), keys, platform);
-    assert.equal(search.querySelector('.topbar-hint').textContent, hint, platform);
-    assert.equal(search.querySelector('.topbar-hint').getAttribute('aria-hidden'), 'true');
-    assert.equal(search.accName, 'Search or run a command', platform);
-    assert.equal(search.querySelector('path').getAttribute('d'), ICONS.search);
-    assert.equal(bar.el.className, 'topbar topbar-on');
-    search.click();
-    assert.equal(pressed, 1);
-    bar.el.remove();
-  }
+test('(+) the search button shows the hint it is given', () => {
+  let pressed = 0;
+  const bar = alone({ searchHint: { text: 'Ctrl K', aria: 'Control+K' }, onSearch: () => pressed++ });
+  const search = bar.el.querySelector('button');
+  assert.equal(search.getAttribute('aria-keyshortcuts'), 'Control+K');
+  assert.equal(search.querySelector('.topbar-hint').textContent, 'Ctrl K');
+  assert.equal(search.querySelector('.topbar-hint').getAttribute('aria-hidden'), 'true');
+  assert.equal(search.accName, 'Search or run a command');
+  assert.equal(search.querySelector('path').getAttribute('d'), ICONS.search);
+  assert.equal(bar.el.className, 'topbar topbar-on');
+  search.click();
+  assert.equal(pressed, 1);
+});
+
+test('(−) without a hint the search button names no key', () => {
+  const search = alone({ onSearch: () => {} }).el.querySelector('button');
+  assert.equal(search.getAttribute('aria-keyshortcuts'), null);
+  assert.equal(search.querySelector('.topbar-hint'), null);
 });
 
 test('(+) the bell stands last; stop ends the redraws', () => {

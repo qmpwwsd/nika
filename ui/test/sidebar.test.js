@@ -571,7 +571,7 @@ test('(+) in the rail each link and icon button shows its name as a tooltip', as
   tool('Collapse sidebar').click();
   assert.equal(inRail(), true);
   const all = tipped();
-  assert.equal(all.length, 8 + 3 + 3);
+  assert.equal(all.length, 8 + 3 + 4);
   for (const [name, tip, title] of all) assert.deepEqual([tip, title], [name, null]);
   // A redraw and a busy button keep it.
   host.push({ ev: 'agents', data: snapshotOf(groupOf('atlas')) });

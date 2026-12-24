@@ -1,6 +1,7 @@
 // The fixed parts of the page around the current route: skip link, top bar, sidebar, main and the live region. It also
 // draws the page state: the pages do not know whether the host is there.
 import { frameState, snapshotState } from '../entities/host/index.js';
+import { createShortcuts, hint, isMac, openShortcuts } from '../features/shortcuts/index.js';
 import { page as activity } from '../pages/activity/index.js';
 import { page as agents } from '../pages/agents/index.js';
 import { page as dashboard } from '../pages/dashboard/index.js';
@@ -9,7 +10,7 @@ import { page as projects } from '../pages/projects/index.js';
 import { page as reports } from '../pages/reports/index.js';
 import { page as settings } from '../pages/settings/index.js';
 import { page as workflows } from '../pages/workflows/index.js';
-import { h, setChildren } from '../shared/index.js';
+import { h, routeHref, setChildren } from '../shared/index.js';
 import { banner, pageState, stateText } from '../widgets/page-state/index.js';
 import { addProject, attempt, createPrefs, createSidebar } from '../widgets/sidebar/index.js';
 import { createTopbar } from '../widgets/topbar/index.js';
@@ -104,18 +105,45 @@ function createDrawer({ doc, main, say, ctx, retry }) {
   };
 }
 
+/** What the shortcuts run; `toggle` shows or hides the sidebar, `speak` says a refusal. */
+function actionsOf({ doc, win, ctx, speak, toggle }) {
+  const { router, bridge, store } = ctx;
+  const go = (page) => () => router.go(routeHref(page));
+  const tell = (action) => () => attempt(speak, () => bridge.window(action));
+  return {
+    dashboard: go('dashboard'),
+    settings: go('settings'),
+    // The router has no way back of its own.
+    back: () => win.history.back(),
+    sidebar: toggle,
+    'zoom-in': tell('zoom-in'),
+    'zoom-out': tell('zoom-out'),
+    'zoom-reset': tell('zoom-reset'),
+    close: tell('close'),
+    // A key press names no opener: the focus goes back to what had it.
+    shortcuts: (opener = doc.activeElement) => openShortcuts({ doc, store, router, opener }),
+  };
+}
+
 /**
  * The top bar and the sidebar, with the one place for the choices the host has not saved yet: the sidebar shows them
- * and `main` takes its width from them.
+ * and `main` takes its width from them. The keys run the same actions; `more` are further ones.
  */
-function createChrome({ ctx, win, main, say }) {
+function createChrome({ doc, ctx, win, main, say, more }) {
   const { store } = ctx;
   const speak = (text) => {
     say.textContent = text;
   };
   const prefs = createPrefs({ save: ctx.saveSettings, say: speak });
-  const sidebar = createSidebar({ ...ctx, win, prefs, say: speak });
-  const topbar = createTopbar({ store, win, onGone: () => main.querySelector('h1')?.focus() });
+  const actions = { ...actionsOf({ doc, win, ctx, speak, toggle: () => sidebar.toggle() }), ...more };
+  const sidebar = createSidebar({ ...ctx, win, prefs, say: speak, onShortcuts: actions.shortcuts });
+  const topbar = createTopbar({
+    store,
+    onSearch: typeof actions.palette === 'function' ? actions.palette : null,
+    searchHint: hint('palette', { mac: isMac(win.navigator) }),
+    onGone: () => main.querySelector('h1')?.focus(),
+  });
+  const unkey = createShortcuts({ doc, win, store, actions });
   const widen = () => {
     main.className = prefs.of(store.get().settings?.ui).pageWidth === 'full' ? 'full' : 'compact';
   };
@@ -123,6 +151,7 @@ function createChrome({ ctx, win, main, say }) {
   prefs.subscribe(widen);
   const off = store.subscribe(widen);
   const stop = () => {
+    unkey();
     off();
     topbar.stop();
     sidebar.stop();
@@ -133,9 +162,9 @@ function createChrome({ ctx, win, main, say }) {
 
 /**
  * Draws the frame into `#app` and follows the router and the store. `retry` reads the snapshot again. `fake` adds a
- * ribbon that says the data is made up.
+ * ribbon that says the data is made up. `actions` are what the shortcuts run beside the frame's own.
  */
-export function createFrame({ doc, win, ctx, retry, fake = null }) {
+export function createFrame({ doc, win, ctx, retry, fake = null, actions = {} }) {
   const { router, store } = ctx;
   const main = h('main', { id: 'main', tabindex: '-1' });
   // A button, not a link: the address is the page's route.
@@ -144,7 +173,7 @@ export function createFrame({ doc, win, ctx, retry, fake = null }) {
   const ribbon = fake && h('div', { class: 'ribbon' }, h('span', { text: fake.label }), fake.controls);
   const suffix = fake ? ` (${fake.label.toLowerCase()})` : '';
   const draw = createDrawer({ doc, main, say, ctx, retry });
-  const chrome = createChrome({ ctx, win, main, say });
+  const chrome = createChrome({ doc, ctx, win, main, say, more: actions });
 
   /** Draws `route` and names it in the title; returns the new heading. */
   function show(route) {
