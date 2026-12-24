@@ -167,13 +167,16 @@ pub(super) struct Host {
 impl Host {
     /// A host whose connections read as `clients`, one each, in the order they are made.
     fn start(clients: Vec<PeerFacts>) -> Self {
-        Self::start_over(ClaudeFixture::new(), TempDir::new().unwrap(), clients)
+        let temp = TempDir::new().unwrap();
+        Self::start_over(ClaudeFixture::new(), temp, clients, |_| {})
     }
 
+    /// `set` changes the config a case needs otherwise, last of all.
     pub(super) fn start_over(
         claude: ClaudeFixture,
         temp: TempDir,
         clients: Vec<PeerFacts>,
+        set: impl FnOnce(&mut HostConfig),
     ) -> Self {
         let demo = demo(&temp);
         let project = project_key_for(&demo).unwrap();
@@ -182,6 +185,7 @@ impl Host {
         config.app_exe = Some(own_exe_realpath().unwrap());
         config.claude_dir = Some(claude.root().to_path_buf());
         config.seed_projects = vec![(project.clone(), demo)];
+        set(&mut config);
         let endpoint = config.endpoint.clone();
         let sessions = Arc::new(Sessions::new());
         let peers = Arc::new(FakePeerIdentity::sequence(clients));
@@ -420,7 +424,7 @@ fn neg_the_host_writes_nothing_into_claudes_folder() {
     let root = claude.root().to_path_buf();
     let before = listing(&root);
 
-    let host = Host::start_over(claude, temp, vec![app_facts()]);
+    let host = Host::start_over(claude, temp, vec![app_facts()], |_| {});
     let mut app = host.app();
     let data = app.call(OpName::SnapshotGet, json!({})).unwrap();
     assert!(row(&data, S1).is_some(), "the folder was not read");

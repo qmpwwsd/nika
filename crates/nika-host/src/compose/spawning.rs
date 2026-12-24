@@ -49,7 +49,7 @@ impl Spawning<'_> {
     pub(super) fn spawner(&self) -> AgentSpawner {
         // A program whose path cannot be read has no trusted path to `nika`: every spawn is then
         // refused as unavailable, and the rest of the host serves as usual.
-        let own_exe = own_exe_realpath().unwrap_or_default();
+        let own_exe = own_exe_of(self.config);
         let claude = claude_of(&own_exe);
         let start = self.start_ports();
         let world = SpawnPorts {
@@ -91,6 +91,19 @@ impl Spawning<'_> {
         };
         bin
     }
+}
+
+/// The program the host takes for its own: the one a test gives, else the running one.
+#[cfg(feature = "test-fakes")]
+fn own_exe_of(config: &HostConfig) -> PathBuf {
+    let given = config.own_exe.clone();
+    given.unwrap_or_else(|| own_exe_realpath().unwrap_or_default())
+}
+
+/// The program the host takes for its own: the running one.
+#[cfg(not(feature = "test-fakes"))]
+fn own_exe_of(_config: &HostConfig) -> PathBuf {
+    own_exe_realpath().unwrap_or_default()
 }
 
 /// The `claude` the host runs: the fake one beside the host's program.

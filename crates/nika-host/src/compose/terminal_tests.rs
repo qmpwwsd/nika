@@ -4,19 +4,26 @@
 //! cases of a program of the test itself use a start road of their own, in `road`.
 
 mod needs_you;
+mod own_exe;
 mod road;
 
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use nika_kernel::error::ErrorCode;
 use nika_kernel::ids::AgentId;
 use nika_kernel::ops::OpName;
+use nika_platform::channel::Endpoint;
+use nika_platform::paths::real_path;
 use nika_platform::testing::TempDir;
+use nika_platform::trust::{Untrusted, trusted_chain};
+use nika_platform::user::current_owner;
 use nika_screen::Term;
 use nika_screen::screen::Size;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::index_tests::{Host, Wire, app_facts};
 use crate::features::sessions::{
@@ -27,49 +34,118 @@ use crate::features::sessions::{
 /// The longest a test waits for something that must happen.
 const WAIT: Duration = Duration::from_secs(5);
 
+/// The file name of a program.
+fn program_name(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// The `fake-claude` cargo built.
+fn built_fake_claude() -> PathBuf {
+    let own = std::env::current_exe().unwrap();
+    // Cargo puts a binary some folders above a test program.
+    own.ancestors()
+        .skip(2)
+        .map(|folder| folder.join(program_name("fake-claude")))
+        .find(|built| built.is_file())
+        .expect("build it first: cargo build -p nika-cli --features test-fakes --bin fake-claude")
+}
+
+/// Puts `program` at `here`. On Unix it is a hard link where one can be made, so no file is
+/// written that a program is then run from. On Windows it is a copy: a link keeps the access
+/// rights of the original.
+fn place(program: &Path, here: &Path) {
+    let _ = fs::remove_file(here);
+    if cfg!(windows) || fs::hard_link(program, here).is_err() {
+        fs::copy(program, here).unwrap();
+    }
+}
+
 /// Puts the built `fake-claude` beside this test program, where the host looks for it.
 fn fake_claude_beside() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let own = std::env::current_exe().unwrap();
-        let beside = own.parent().unwrap();
-        let name = format!("fake-claude{}", std::env::consts::EXE_SUFFIX);
-        // Cargo puts a binary some folders above a test program.
-        let built = beside
-            .ancestors()
-            .skip(1)
-            .map(|folder| folder.join(&name))
-            .find(|built| built.is_file())
-            .expect(
-                "build it first: cargo build -p nika-cli --features test-fakes --bin fake-claude",
-            );
-        // A hard link, so no file is written that a program is then run from.
-        let here = beside.join(&name);
-        let _ = fs::remove_file(&here);
-        if fs::hard_link(&built, &here).is_err() {
-            fs::copy(&built, &here).unwrap();
-        }
+        let here = own.parent().unwrap().join(program_name("fake-claude"));
+        place(&built_fake_claude(), &here);
     });
+}
+
+/// A folder `folder` with a program for the host to take for its own, and `fake-claude` beside
+/// it. Gives the real path of the host's program, checked to pass the folder-chain check (S12),
+/// so that a refusal names the folder.
+fn programs_in(folder: &Path) -> PathBuf {
+    fs::create_dir_all(folder).unwrap();
+    let built = built_fake_claude();
+    place(&built, &folder.join(program_name("fake-claude")));
+    let own = folder.join(program_name("nika"));
+    place(&built, &own);
+    let own = real_path(&own).unwrap();
+    trusted_chain(&own, &current_owner().unwrap()).expect("the placed program is trusted");
+    own
+}
+
+/// The folder a test's host is made in: the first of the system temp folder and the folder of
+/// this test program whose chain of folders the current user alone controls (S12), because what
+/// an agent is handed must pass that check and it refuses a world-writable `/tmp`. When neither
+/// does, the test fails and names each candidate and the folder that was refused.
+fn trusted_parent() -> PathBuf {
+    let owner = current_owner().unwrap();
+    let own = std::env::current_exe().unwrap();
+    let mut refused = Vec::new();
+    for candidate in [std::env::temp_dir(), own.parent().unwrap().to_path_buf()] {
+        match trusted_chain(&candidate, &owner) {
+            Ok(()) => return candidate,
+            Err(Untrusted::Folder(folder)) => refused.push(format!(
+                "{} (refused at {})",
+                candidate.display(),
+                folder.display()
+            )),
+        }
+    }
+    panic!(
+        "no folder to make the test's host in is trusted: {}",
+        refused.join("; ")
+    );
 }
 
 /// A running host whose agents are ended when the test leaves, also when an assertion fails.
 struct Agents {
     host: Option<Host>,
     app: Option<Wire>,
+    /// Holds the socket: the trusted folder may lie too deep for one.
+    socket: TempDir,
 }
 
 impl Agents {
     fn start() -> Self {
+        // On Windows the target folder of a CI machine is on a drive where every signed-in user
+        // may delete, which the check rightly refuses: the host gets programs of its own.
+        Self::start_with(|temp| cfg!(windows).then(|| programs_in(&temp.join("b"))))
+    }
+
+    /// A host that takes for its own the program `own_exe` gives for the host's temp folder, or
+    /// the running one.
+    fn start_with(own_exe: impl FnOnce(&Path) -> Option<PathBuf>) -> Self {
         fake_claude_beside();
+        let temp = TempDir::new_in(&trusted_parent()).unwrap();
+        let own_exe = own_exe(temp.path());
+        let socket = TempDir::new().unwrap();
         let host = Host::start_over(
             nika_claude::testing::ClaudeFixture::new(),
-            TempDir::new().unwrap(),
+            temp,
             vec![app_facts()],
+            |config| {
+                if cfg!(unix) {
+                    config.endpoint = Endpoint::Unix(socket.path().join("host.sock"));
+                }
+                config.own_exe = own_exe;
+            },
         );
         let app = host.app();
         Self {
             host: Some(host),
             app: Some(app),
+            socket,
         }
     }
 
@@ -77,19 +153,19 @@ impl Agents {
         self.host.as_ref().unwrap()
     }
 
+    /// What the host answers to the start of an agent with `brief`.
+    fn ask_spawn(&mut self, brief: &str) -> Result<Value, ErrorCode> {
+        let project = self.host().project.clone();
+        self.app.as_mut().unwrap().call(
+            OpName::AgentSpawn,
+            json!({"project": project, "name": "worker", "model": "claude-haiku-5-5",
+                   "brief": brief}),
+        )
+    }
+
     /// Starts an agent with `brief` and gives its id and terminal.
     fn spawn(&mut self, brief: &str) -> (AgentId, Arc<Terminal>) {
-        let project = self.host().project.clone();
-        let data = self
-            .app
-            .as_mut()
-            .unwrap()
-            .call(
-                OpName::AgentSpawn,
-                json!({"project": project, "name": "worker", "model": "claude-haiku-5-5",
-                       "brief": brief}),
-            )
-            .unwrap();
+        let data = self.ask_spawn(brief).unwrap();
         let id = AgentId::parse(data["id"].as_str().unwrap()).unwrap();
         let terminal = self.host().sessions.terminal(&id).expect("a terminal");
         (id, terminal)
@@ -207,7 +283,12 @@ fn pos_viewers_end_with_the_agent() {
     let log = fs::read_to_string(agents.host().temp.path().join("s/logs/host.log")).unwrap();
     assert!(log.contains("agent_started"), "{log}");
     let demo = agents.host().temp.path().to_string_lossy().into_owned();
-    for hidden in ["canary-line", "accept edits", "you typed", demo.as_str()] {
+    let socket = agents.socket.path().to_string_lossy().into_owned();
+    let paths = [demo.as_str(), socket.as_str()];
+    for hidden in ["canary-line", "accept edits", "you typed"]
+        .into_iter()
+        .chain(paths)
+    {
         assert!(!log.contains(hidden), "the log holds {hidden:?}");
     }
 }

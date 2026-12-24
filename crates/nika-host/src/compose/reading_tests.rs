@@ -169,7 +169,7 @@ fn folders() -> (ClaudeFixture, TempDir) {
 /// the app.
 fn running(clients: Vec<PeerFacts>) -> (Host, Wire) {
     let (claude, temp) = folders();
-    let host = Host::start_over(claude, temp, clients);
+    let host = Host::start_over(claude, temp, clients, |_| {});
     let app = host.app();
     // After the hello: the host has made its state folder private by then.
     let reports: PathBuf = temp_config(&host.temp)

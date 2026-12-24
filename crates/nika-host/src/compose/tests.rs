@@ -44,6 +44,8 @@ pub(super) fn temp_config(temp: &TempDir) -> HostConfig {
         claude_dir: Some(temp.path().join("claude")),
         #[cfg(feature = "test-fakes")]
         seed_projects: Vec::new(),
+        #[cfg(feature = "test-fakes")]
+        own_exe: None,
     }
 }
 
