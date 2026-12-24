@@ -127,8 +127,12 @@ test('(−) after a refusal an edit that went back to the saved value is gone', 
 test('(−) without settings there is no bar and nothing is sent', async () => {
   const { app, saves } = await start();
   theme(app);
+  // The button is kept in hand, so it can still be pressed once the bar is gone.
+  const button = save();
   app.store.set({ settings: null });
   assert.equal(bar(), null);
+  button.click();
+  await settle();
   assert.deepEqual(saves, []);
 });
 
@@ -182,6 +186,59 @@ test('(−) a refused field opens its page', async () => {
   await settle();
   assert.equal(saves.length, 2);
   assert.deepEqual(app.draft.changed(), []);
+});
+
+const REFUSED_MAX = { code: 'invalid', detail: { field: 'limits.maxAgents', why: 'must be an integer from 1 to 8' } };
+
+/** Saves 0 as the limit, sets `after` while the save is out, then lets the host refuse the 0. */
+async function refusedAfter(after) {
+  const { answer, waiting } = held();
+  const found = await start({ answer });
+  found.app.draft.set('limits.maxAgents', 0);
+  save().click();
+  found.app.draft.set('limits.maxAgents', after);
+  waiting[0].reject(REFUSED_MAX);
+  await settle();
+  return found;
+}
+
+test('(−) a refusal does not mark a value that was changed while the save was out', async () => {
+  const { app, saves } = await refusedAfter(4);
+  assert.deepEqual(app.draft.problems(), []);
+  assert.equal(part('.set-problem'), null);
+  assert.equal(alert().textContent, 'Could not save (invalid).');
+  save().click();
+  assert.deepEqual(saves[1], { limits: { maxAgents: 4 } });
+});
+
+test('(−) a refusal after the value went back leaves nothing unsaved and nothing blocked', async () => {
+  const { app, saves } = await refusedAfter(5);
+  assert.deepEqual(app.draft.changed(), []);
+  assert.equal(alert().textContent, 'Could not save (invalid).');
+  assert.equal(bar().hidden, false);
+  theme(app);
+  save().click();
+  assert.deepEqual(saves[1], { ui: { theme: 'dark' } });
+});
+
+test('(−) a save that is out holds back the next one, also after leaving and coming back', async () => {
+  const { answer, waiting } = held();
+  const { app, win, saves } = await start({ answer });
+  theme(app);
+  save().click();
+  win.open('#/reports');
+  pressable('Discard and leave').click();
+  win.open('#/settings');
+  app.draft.set('limits.maxAgents', 3);
+  assert.match(save().textContent, /Saving…/);
+  save().click();
+  assert.equal(saves.length, 1);
+  waiting[0].resolve();
+  await settle();
+  assert.equal(off(save()), false);
+  assert.equal(app.draft.get('limits.maxAgents'), 3);
+  save().click();
+  assert.deepEqual(saves[1], { limits: { maxAgents: 3 } });
 });
 
 const REFUSALS = [

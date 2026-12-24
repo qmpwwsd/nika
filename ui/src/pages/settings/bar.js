@@ -94,9 +94,9 @@ function reasonOf(save) {
 }
 
 /** Shows what differs and what was said; returns whether there is anything to save. */
-function paint(view, { draft, sections, busy, outcome }) {
+function paint(view, { draft, sections, outcome }) {
   const paths = draft.changed();
-  const open = busy || paths.length > 0;
+  const open = draft.saving() || paths.length > 0;
   view.el.hidden = !(open || outcome.saved() || outcome.failed());
   view.words.hidden = !open;
   view.actions.hidden = !open;
@@ -107,10 +107,20 @@ function paint(view, { draft, sections, busy, outcome }) {
   return open;
 }
 
-/** Puts the words of `error` on the row it names, or in the bar. */
-function refuse(error, { draft, sections, hasRow, reveal, outcome }) {
+/** The value `patch` holds for `path`, or undefined when it holds none. */
+function sentOf(patch, path) {
+  const [first, second] = path.split('.');
+  return second === undefined ? patch[first] : patch[first]?.[second];
+}
+
+/**
+ * Puts the words of `error` on the row it names, or in the bar. A row is marked only while it still holds the value of
+ * `patch`, which is what the host judged.
+ */
+function refuse(error, patch, { draft, sections, hasRow, reveal, outcome }) {
   const found = fieldOf(error);
-  if (found && pageOf(found.field, sections) && draft.known(found.field) && hasRow(found.field)) {
+  const judged = found && Object.is(draft.get(found.field), sentOf(patch, found.field));
+  if (judged && pageOf(found.field, sections) && draft.known(found.field) && hasRow(found.field)) {
     draft.setProblem(found.field, found.words);
     reveal(found.field);
     return;
@@ -141,7 +151,6 @@ const errorOf = (task) =>
  * says whether one is drawn, and `focusHome()` takes the focus the bar held when its buttons go.
  */
 export function createSaveBar({ draft, store, save, say, win, sections, reveal, hasRow, focusHome }) {
-  let busy = false;
   let stopped = false;
   const view = viewOf({ onSave: () => press(), onDiscard: () => dismiss() });
   const outcome = createOutcome({ view, draft, say, win, redraw: () => draw() });
@@ -150,25 +159,23 @@ export function createSaveBar({ draft, store, save, say, win, sections, reveal, 
   function draw() {
     if (stopped) return;
     const held = view.el.contains(document.activeElement);
-    const open = paint(view, { draft, sections, busy, outcome });
-    setReason(busy ? SAVING : store.get().link.state === 'online' ? null : OFFLINE);
+    const open = paint(view, { draft, sections, outcome });
+    setReason(draft.saving() ? SAVING : store.get().link.state === 'online' ? null : OFFLINE);
     if (held && !open) focusHome();
   }
 
   async function press() {
-    const patch = busy ? null : patchToSend({ draft, store, reveal });
+    const patch = draft.saving() ? null : patchToSend({ draft, store, reveal });
     if (!patch) return;
-    busy = true;
     outcome.endSaved();
     outcome.fail(null);
     say('');
+    // The subscribers hear of it, so the bar draws itself as busy.
     const release = draft.hold();
-    draw();
     const error = await errorOf(() => save(patch));
-    busy = false;
     release();
     if (stopped) return;
-    if (error) refuse(error, { draft, sections, hasRow, reveal, outcome });
+    if (error) refuse(error, patch, { draft, sections, hasRow, reveal, outcome });
     else outcome.succeed();
     draw();
   }
@@ -180,7 +187,7 @@ export function createSaveBar({ draft, store, save, say, win, sections, reveal, 
   }
 
   const unsubscribe = draft.subscribe(() => {
-    if (!busy) outcome.edited();
+    if (!draft.saving()) outcome.edited();
     draw();
   });
   const off = store.subscribe((state, prev) => {

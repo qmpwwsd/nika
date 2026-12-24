@@ -168,6 +168,18 @@ test('(−) after a refused save no edit is left that equals the document', () =
   assert.deepEqual(draft.changed(), []);
 });
 
+test('(+) the draft says a save is out, and its subscribers hear when it starts and ends', () => {
+  const draft = createDraft({ limits: { maxAgents: 5 } });
+  const heard = [];
+  draft.subscribe(() => heard.push(draft.saving()));
+  assert.equal(draft.saving(), false);
+  const done = draft.hold();
+  assert.equal(draft.saving(), true);
+  done();
+  assert.equal(draft.saving(), false);
+  assert.deepEqual(heard, [true, false]);
+});
+
 test('(+) a subscriber may stop while it is told, and the others still hear', () => {
   const draft = createDraft(settings());
   const seen = [];

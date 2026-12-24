@@ -15,6 +15,7 @@ import {
   settle,
   start,
   tab,
+  testSections,
 } from './settings-app.js';
 
 let restore;
@@ -336,7 +337,67 @@ test('(+) a banner that changes is replaced alone on every page', async () => {
 
 test('(−) leaving Settings stops the page: the draft moves nothing', async () => {
   const { app, win } = await start();
+  // The bar is kept in hand: it is off the page either way, but a running one would still show itself.
+  const left = part('.set-bar');
   win.open('#/reports');
   app.draft.set('ui.theme', 'dark');
-  assert.equal(part('.set-bar'), null);
+  assert.equal(left.hidden, true);
+  assert.equal(left.querySelector('.set-bar-count').textContent, '0 unsaved changes');
+});
+
+/** Wraps `source.subscribe` so that each later subscription counts how often it was stopped. */
+function counted(source) {
+  const stops = [];
+  const subscribe = source.subscribe;
+  source.subscribe = (fn) => {
+    const stop = subscribe(fn);
+    const at = stops.push(0) - 1;
+    return () => {
+      stops[at] += 1;
+      stop();
+    };
+  };
+  return stops;
+}
+
+test('(+) leaving Settings stops the bar and every row once', async () => {
+  const rows = [];
+  const sections = testSections.map((section) => ({
+    ...section,
+    render(ctx) {
+      const made = section.render(ctx);
+      return {
+        ...made,
+        rows: made.rows.map((row) => {
+          const at = rows.push(0) - 1;
+          return {
+            ...row,
+            stop() {
+              rows[at] += 1;
+              row.stop();
+            },
+          };
+        }),
+      };
+    },
+  }));
+  const { app, win } = await start({ hash: '#/reports', sections });
+  // The page is opened after this, so these are its own: the bar, the marks, the notes and the rows.
+  const draft = counted(app.draft);
+  const store = counted(app.store);
+  win.open('#/settings');
+  assert.ok(draft.length >= 2 && store.length >= 2 && rows.length > 0);
+  win.open('#/reports');
+  assert.deepEqual(
+    rows,
+    rows.map(() => 1),
+  );
+  assert.deepEqual(
+    draft,
+    draft.map(() => 1),
+  );
+  assert.deepEqual(
+    store,
+    store.map(() => 1),
+  );
 });

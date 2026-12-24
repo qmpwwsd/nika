@@ -62,7 +62,7 @@ export function createDraft(settings = null) {
   const edits = new Map();
   const problems = new Map();
   const subscribers = new Set();
-  // While a save is out, a value equal to the saved one stays: the answer may change the document.
+  // A save is out, for the whole window. A value equal to the saved one stays then: the answer may change the document.
   let holding = false;
   const tell = () => notify(subscribers);
   const has = (path) => known(saved, path);
@@ -83,19 +83,23 @@ export function createDraft(settings = null) {
     if (edits.has(path) && !problems.has(path) && !differs(saved, edits, path)) edits.delete(path);
   }
 
-  /** Until the returned function is called, `set` keeps every value; then the equal ones go. */
+  /**
+   * Says that a save is out: until the returned function is called, `set` keeps every value; then the equal ones go.
+   * The subscribers hear of both.
+   */
   function hold() {
     holding = true;
+    tell();
     return () => {
       holding = false;
-      const before = all();
       for (const path of [...edits.keys()]) settle(path);
-      if (all() !== before) tell();
+      tell();
     };
   }
 
   return {
     hold,
+    saving: () => holding,
     get(path) {
       if (saved === null) return undefined;
       return edits.has(path) ? edits.get(path) : has(path) ? read(saved, path) : undefined;
