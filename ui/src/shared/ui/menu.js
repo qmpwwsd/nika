@@ -42,12 +42,12 @@ function rowFor(key, rows, at) {
   return after.find((row) => nameOf(row).startsWith(key.toLocaleLowerCase())) ?? null;
 }
 
-function onKey(event, el, close) {
+function onKey({ doc, event, el, close }) {
   // Tab leaves: the browser goes on from the button.
   if (event.key === 'Tab') return close();
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   const rows = [...el.querySelectorAll('.menu-item')];
-  const at = rows.indexOf(document.activeElement);
+  const at = rows.indexOf(doc.activeElement);
   const next = rows.length > 0 && rowFor(event.key, rows, at);
   if (!next) return;
   event.preventDefault();
@@ -71,12 +71,15 @@ export function createMenu({ doc, win, button, items, label, onPick }) {
         close();
         onPick(id);
       };
-      setChildren(el, items.map((item) => rowOf(item, pick)));
+      setChildren(
+        el,
+        items.map((item) => rowOf(item, pick)),
+      );
     },
     start(el) {
       const rows = [...el.querySelectorAll('.menu-item')];
       (rows.find((row) => row.getAttribute('aria-disabled') === null) ?? rows[0] ?? el).focus();
     },
-    onKey,
+    onKey: (event, el, close) => onKey({ doc, event, el, close }),
   });
 }

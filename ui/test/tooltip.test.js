@@ -7,7 +7,7 @@ import { boot } from '../src/app/boot.js';
 import { attachTooltips, createBridge, h, openDialog } from '../src/shared/index.js';
 import { focus, installDom } from './fake-dom.js';
 import { fakeWindow } from './fake-window.js';
-import { styleOfSheet } from './sheet-rules.js';
+import { px, styleOf, styleOfSheet } from './sheet-rules.js';
 
 let restore;
 let win;
@@ -124,6 +124,33 @@ test('(−) a hostile or long text is text and wraps', () => {
   const style = styleOfSheet('overlay.css', '.tooltip-text');
   assert.equal(style['overflow-wrap'], 'anywhere');
   assert.ok(style['max-width']);
+});
+
+test('(+) an element that asks for the side gets its tooltip there, the others below', () => {
+  const railed = h('button', { 'data-tip': 'Agents', 'data-tip-side': 'right' }, 'a');
+  railed.rect = { x: 12, y: 100, width: 40, height: 36 };
+  document.body.append(railed);
+  const { append } = document.body;
+  document.body.append = function sized(node) {
+    node.rect = { x: 0, y: 0, width: 80, height: 30 };
+    append.call(this, node);
+  };
+  railed.focus();
+  const { props } = tip().style;
+  assert.deepEqual([props.left, props.top], ['52px', '103px']);
+  assert.equal(tip().className, 'layer tooltip tooltip-side');
+  named.focus();
+  assert.equal(tip().className, 'layer tooltip');
+  document.body.append = append;
+});
+
+test('(−) a side tooltip of one line is no taller than a rail button, so it never reaches the reason under it', () => {
+  const [sides, text] = ['.tooltip-side', '.tooltip-text'].map((selector) => styleOfSheet('overlay.css', selector));
+  assert.equal(sides.padding, '0 6px');
+  assert.equal(text.padding, 'var(--sp-1) var(--sp-2)');
+  const line = Number.parseFloat(text['font-size']) * 16 * Number(styleOfSheet('base.css', 'body')['line-height']);
+  const tall = line + 2 * 4 + 2 * Number.parseFloat(text.border);
+  assert.ok(tall <= px(styleOf('.btn-icon .btn-face')['min-height']), `${tall}px`);
 });
 
 test('(−) no element without a text gets one', () => {

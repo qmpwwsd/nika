@@ -15,10 +15,15 @@ export function onChange(fn) {
 
 export const needs = (n) => `${n} need${n === 1 ? 's' : ''} you`;
 
-/** In the rail the words of `el` are not seen, so its name is its tooltip. */
+/** In the rail the words of `el` are not seen, so its name is its tooltip, at the side. */
 export function nameTip(el, name, rail) {
-  if (rail) el.setAttribute('data-tip', name);
-  else el.removeAttribute('data-tip');
+  if (rail) {
+    el.setAttribute('data-tip', name);
+    el.setAttribute('data-tip-side', 'right');
+  } else {
+    el.removeAttribute('data-tip');
+    el.removeAttribute('data-tip-side');
+  }
 }
 
 /** What "Add a project" does, here and in the page state: the shell's folder picker. */

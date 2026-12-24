@@ -202,6 +202,37 @@ test('(+) Tab closes the menu from the button, so the browser moves on from ther
   assert.equal(event.defaultPrevented, false);
 });
 
+/** A key sent to the key listeners of `doc` itself, which needs no global document. */
+function keyOf(doc, name, target) {
+  const event = { type: 'keydown', key: name, target, defaultPrevented: false };
+  event.preventDefault = () => {
+    event.defaultPrevented = true;
+  };
+  for (const listener of doc.listening('keydown', true)) listener(event);
+  return event;
+}
+
+test('(+) a layer reads the focus of its own doc, with no global document', () => {
+  const doc = document;
+  // Building the box needs the global one; the keys must not.
+  const without = (fn) => {
+    globalThis.document = undefined;
+    try {
+      return fn();
+    } finally {
+      globalThis.document = doc;
+    }
+  };
+  const one = menu();
+  one.open();
+  assert.equal(without(() => keyOf(doc, 'ArrowDown', focus.el)).defaultPrevented, true);
+  one.close();
+  const two = popover({ render: () => h('button', null, 'Only') });
+  two.open();
+  without(() => keyOf(doc, 'Tab', focus.el));
+  assert.equal(two.isOpen(), false);
+});
+
 test('(−) a button that is off opens nothing', () => {
   opener.setAttribute('aria-disabled', 'true');
   const one = menu();

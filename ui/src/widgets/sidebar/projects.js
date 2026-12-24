@@ -26,6 +26,7 @@ function row({ key, name: given, status, live, needsYou, current }, rail) {
       // Never both, or two boxes would show.
       title: rail ? null : label,
       'data-tip': rail ? label : null,
+      'data-tip-side': rail ? 'right' : null,
       'aria-label': label,
       'aria-current': current ? 'true' : null,
     },
@@ -44,7 +45,11 @@ function listOf(rows, rail) {
   }
   if (rows === 'unreadable') return h('p', { class: 'side-none', text: 'The projects could not be read.' });
   if (rows.length === 0) return h('p', { class: 'side-none', text: 'No projects yet.' });
-  return h('ul', { class: 'side-projects' }, rows.map((one) => row(one, rail)));
+  return h(
+    'ul',
+    { class: 'side-projects' },
+    rows.map((one) => row(one, rail)),
+  );
 }
 
 /**

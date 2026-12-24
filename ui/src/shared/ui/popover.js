@@ -14,11 +14,12 @@ function stackOf(doc) {
 }
 
 /** Places `box` beside `anchor` by CSSOM, which the CSP allows. */
-export function position({ win, box, anchor, gap }) {
+export function position({ win, box, anchor, gap, side }) {
   const space = { left: 0, top: 0, right: win.innerWidth, bottom: win.innerHeight };
   // Before it is measured, so that the height is that of the wrapped box.
   box.style.setProperty('max-width', `${space.right - 16}px`);
-  const spot = place({ button: anchor.getBoundingClientRect(), box: box.getBoundingClientRect(), space, gap });
+  const [button, size] = [anchor.getBoundingClientRect(), box.getBoundingClientRect()];
+  const spot = place({ button, box: size, space, gap, side });
   if (!spot) return;
   box.style.setProperty('left', `${spot.x}px`);
   box.style.setProperty('top', `${spot.y}px`);
@@ -127,8 +128,8 @@ export function createLayer({ doc, win, button, role, cls, label, fill, start, o
 }
 
 /** Tab past an end of the popover leaves it, from its button. */
-function leave(event, el, close) {
-  const { activeElement } = document;
+function leave({ doc, event, el, close }) {
+  const { activeElement } = doc;
   if (event.key !== 'Tab' || !el.contains(activeElement)) return;
   const controls = tabbable(el);
   if (controls.length > 0 && activeElement !== (event.shiftKey ? controls[0] : controls.at(-1))) return;
@@ -151,6 +152,6 @@ export function createPopover({ doc, win, button, render, label }) {
     cls: 'popover',
     fill: (el, close) => setChildren(el, render({ close })),
     start: (el) => (tabbable(el)[0] ?? el).focus(),
-    onKey: leave,
+    onKey: (event, el, close) => leave({ doc, event, el, close }),
   });
 }

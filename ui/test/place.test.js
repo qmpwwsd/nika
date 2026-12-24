@@ -39,6 +39,33 @@ test('(−) the margin is exact: 8 fits, 7 does not', () => {
   assert.equal(put(at(100, 130, 457, 487), { width: 200, height: 100 }).up, true);
 });
 
+const beside = (button, parts = {}) =>
+  place({ button, box: { width: 200, height: 30 }, space, gap: 0, side: 'right', ...parts });
+
+test('(+) a side box goes to the right, vertically centred on the button', () => {
+  const spot = beside(at(12, 52, 100, 136));
+  assert.deepEqual(spot, { x: 52, y: 103, maxWidth: 740, maxHeight: 584, up: false });
+  assert.equal(beside(at(12, 52), { gap: 6 }).x, 58);
+});
+
+test('(+) a side box goes left when the right has no room', () => {
+  const spot = beside(at(740, 780));
+  assert.deepEqual([spot.x, spot.maxWidth], [540, 732]);
+});
+
+test('(+) a side box is shifted inside at the top and at the bottom edge', () => {
+  assert.equal(beside(at(12, 52, 0, 10)).y, 8);
+  assert.equal(beside(at(12, 52, 590, 600)).y, 562);
+});
+
+test('(−) with room on neither side it takes the larger one and is narrowed', () => {
+  const narrow = { left: 0, right: 200, top: 0, bottom: 600 };
+  const right = beside(at(60, 100), { space: narrow });
+  assert.deepEqual([right.x, right.maxWidth], [100, 92]);
+  const left = beside(at(100, 140), { space: narrow });
+  assert.deepEqual([left.x, left.maxWidth], [8, 92]);
+});
+
 test('(−) nothing measurable places nothing', () => {
   assert.equal(put(at(10, 40), { width: 0, height: 0 }), null);
   assert.equal(put(at(10, 40), { width: 200, height: Number.NaN }), null);

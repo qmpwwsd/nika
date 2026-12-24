@@ -86,6 +86,11 @@
   padding: 6px 0;
 }
 
+/* At the side the gap is on the left and the right, and the box is only as tall as its words. */
+.tooltip-side {
+  padding: 0 6px;
+}
+
 .tooltip-text {
   display: block;
   max-width: 20rem;

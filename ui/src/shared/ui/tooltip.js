@@ -42,12 +42,14 @@ function createTip({ doc, win }) {
     tips += 1;
     const id = `nika-tip-${tips}`;
     // The box around the words is the gap to the element, so the pointer can cross it.
-    state.box = h('div', { class: 'layer tooltip', id, role: 'tooltip' }, h('span', { class: 'tooltip-text', text }));
+    const side = el.getAttribute('data-tip-side') === 'right' ? 'right' : null;
+    const cls = side ? 'layer tooltip tooltip-side' : 'layer tooltip';
+    state.box = h('div', { class: cls, id, role: 'tooltip' }, h('span', { class: 'tooltip-text', text }));
     state.anchor = el;
     layerHost(doc, el).append(state.box);
     const name = el.getAttribute('aria-label') ?? el.textContent.trim();
     if (text !== name) undescribe = describe(el, id);
-    position({ win, box: state.box, anchor: el, gap: 0 });
+    position({ win, box: state.box, anchor: el, gap: 0, side });
   }
 
   function wait(el) {

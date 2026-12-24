@@ -595,11 +595,22 @@ test('(−) the full sidebar shows no tooltip, and the host line keeps its words
   assert.equal(part('.side-host-words').textContent.startsWith('Host running'), true);
 });
 
-test('(+) in the rail a reason sits under the tooltip, not behind it', () => {
-  const found = sheet('widgets/sidebar/sidebar.css').filter(
-    (rule) => rule.selector.includes('.side-rail .btn:hover .why') && rule.selector.includes(':focus-visible'),
+test('(+) the rail asks for its tooltips at the side, and the full sidebar does not', async () => {
+  const { win } = await start();
+  const sides = () =>
+    [...nav(), ...rows(), ...part('.side').querySelectorAll('button')].map((el) => el.getAttribute('data-tip-side'));
+  win.media(NARROW, true);
+  assert.deepEqual([...new Set(sides())], ['right']);
+  win.media(NARROW, false);
+  assert.deepEqual([...new Set(sides())], [null]);
+});
+
+test('(−) a reason in the rail sits right below its button, where no side tooltip is', () => {
+  const rules = sheet('widgets/sidebar/sidebar.css').filter(
+    (rule) => rule.selector.includes('.side-rail') && rule.selector.includes('.why'),
   );
-  assert.deepEqual(found.map((rule) => Object.fromEntries(rule.decls).top), ['calc(100% + 2.5rem)']);
+  const tops = rules.map((rule) => Object.fromEntries(rule.decls).top);
+  assert.deepEqual(tops, ['100%']);
 });
 
 test('(+) Add a project opens the folder picker and is busy until it settles', async () => {
