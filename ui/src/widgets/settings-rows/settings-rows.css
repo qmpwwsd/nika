@@ -1,0 +1,53 @@
+/* A row of Settings: words on the left, the control on the right, and under the words on a narrow window. */
+
+.set-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid transparent;
+  border-radius: var(--r-control);
+}
+
+.set-bad {
+  border-color: var(--status-failed);
+}
+
+.set-words {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.set-title {
+  font-weight: 550;
+}
+
+.set-hint {
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+}
+
+.set-problem {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--status-failed);
+  font-size: 0.8125rem;
+}
+
+.set-control {
+  flex: none;
+  max-width: 100%;
+}
+
+@media (max-width: 45rem) {
+  .set-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

@@ -14,6 +14,8 @@ import {
   icon,
   openDialog,
   segmented,
+  select,
+  stepper,
   tablist,
   toggle,
 } from '/shared/index.js';
@@ -50,10 +52,10 @@ function switches() {
   return section(
     'Switches',
     row(
-      toggle({ label: 'On', on: true }),
-      toggle({ label: 'Off', on: false }),
-      toggle({ label: 'On, disabled', on: true, disabled: true }),
-      toggle({ label: 'Off, disabled', on: false, disabled: true, why: 'Set by the project' }),
+      toggle({ label: 'On', on: true }).el,
+      toggle({ label: 'Off', on: false }).el,
+      toggle({ label: 'On, disabled', on: true, disabled: true }).el,
+      toggle({ label: 'Off, disabled', on: false, disabled: true, why: 'Set by the project' }).el,
     ),
   );
 }
@@ -72,8 +74,8 @@ function choices() {
   return section(
     'Segments and tabs',
     row(
-      segmented({ label: 'View', options, value: 'list' }),
-      segmented({ label: 'Disabled view', options, value: 'map', disabled: true }),
+      segmented({ label: 'View', options, value: 'list' }).el,
+      segmented({ label: 'Disabled view', options, value: 'map', disabled: true }).el,
     ),
     row(tablist({ label: 'Pages', tabs, current: 'a' }).el),
     row(tablist({ label: 'Side pages', tabs, current: 'b', vertical: true }).el),
@@ -86,6 +88,20 @@ function fields() {
     row(
       field({ label: 'Name', hint: 'Lowercase letters and digits', value: 'nika', maxLength: 48 }).el,
       field({ label: 'Folder', error: 'This folder is already a project' }).el,
+    ),
+  );
+}
+
+function selects() {
+  const options = [
+    { value: 'a', label: 'First', group: 'Latest' },
+    { value: 'b', label: 'Second', group: 'Older' },
+  ];
+  return section(
+    'Select and stepper',
+    row(
+      select({ label: 'Model', options, value: 'a' }).el,
+      stepper({ label: 'Compact at', value: 80, min: 50, max: 95, step: 5, unit: ' %' }).el,
     ),
   );
 }
@@ -222,11 +238,12 @@ document
   .getElementById('sheet')
   .append(
     h('h1', null, 'Controls'),
-    themeSwitch,
+    themeSwitch.el,
     buttons(),
     switches(),
     choices(),
     fields(),
+    selects(),
     chips(),
     dialogs(),
     floatingSection(),

@@ -339,6 +339,70 @@
   font-size: 0.8125rem;
 }
 
+.select-wrap,
+.stepper {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.select {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: var(--h-input);
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-control);
+  background: var(--surface-input);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.spin {
+  box-sizing: border-box;
+  min-width: 5rem;
+  min-height: var(--h-input);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-control);
+  background: var(--surface-input);
+  text-align: center;
+}
+
+.step {
+  box-sizing: border-box;
+  min-width: 32px;
+  min-height: 32px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-control);
+  background: var(--surface-raised);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.step:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.step:not(:disabled):hover {
+  background: var(--surface-hover);
+}
+
+.step:not(:disabled):active {
+  background: var(--surface-active);
+}
+
+.select[aria-disabled="true"],
+.spin[aria-disabled="true"],
+.field-input[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.45;
+}
+
 .chip {
   display: inline-flex;
   align-items: center;

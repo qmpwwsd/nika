@@ -107,3 +107,142 @@ test('(−) a subscriber that throws does not stop the others, and a stopped one
   assert.equal(calls, 1);
   assert.equal(stopped, 0);
 });
+
+/** A router on `#/settings` with a guard that answers `answer`, and what it and the subscribers were told. */
+function guarded(answer, hash = '#/settings') {
+  const win = fakeWindow(hash);
+  const router = createRouter({ win });
+  const asked = [];
+  const seen = [];
+  router.subscribe((next) => seen.push(next.page));
+  const stop = router.guard((next, prev) => {
+    asked.push([next.page, next.id, prev.page]);
+    return answer;
+  });
+  return { win, router, asked, seen, stop };
+}
+
+test('(−) a guard that says no keeps the route, whatever asked for it', () => {
+  const { win, router, asked, seen } = guarded(false);
+  const ways = [() => router.go('#/agents'), () => router.replace('#/settings/terminal'), () => win.open('#/reports')];
+  ways.push(
+    () => win.open('#/nope'),
+    () => router.go('https://example.test/'),
+  );
+  for (const way of ways) {
+    way();
+    assert.deepEqual(router.current(), route('settings'));
+    assert.equal(win.location.hash, '#/settings');
+  }
+  assert.equal(asked.length, ways.length);
+  assert.deepEqual(seen, []);
+  assert.deepEqual(win.replaced, []);
+  // Only a typed address or a link had already changed the address.
+  assert.deepEqual(win.pushed, ['#/settings', '#/settings']);
+});
+
+test('(+) a guard that says yes lets the route change, and is asked once for each', () => {
+  const { win, router, asked, seen } = guarded(true);
+  router.go('#/agents');
+  win.open('#/reports');
+  router.replace('#/settings/terminal');
+  assert.deepEqual(asked, [
+    ['agents', null, 'settings'],
+    ['reports', null, 'agents'],
+    ['settings', 'terminal', 'reports'],
+  ]);
+  assert.deepEqual(seen, ['agents', 'reports', 'settings']);
+  assert.deepEqual(win.pushed, []);
+});
+
+test('(−) the same page and id is not asked about', () => {
+  const { win, router, asked } = guarded(false);
+  router.go('#/settings');
+  router.replace('#/settings');
+  win.open('#/settings');
+  assert.deepEqual(asked, []);
+});
+
+test('(+) go asks once when the hashchange comes later', () => {
+  const win = fakeWindow('#/settings');
+  const events = [];
+  let hash = '#/settings';
+  win.location = {
+    get hash() {
+      return hash;
+    },
+    set hash(next) {
+      hash = next;
+      events.push(() => win.emit('hashchange'));
+    },
+  };
+  const router = createRouter({ win });
+  let asked = 0;
+  router.guard(() => {
+    asked++;
+    return true;
+  });
+  router.go('#/agents');
+  router.go('#/reports');
+  for (const event of events) event();
+  assert.equal(asked, 2);
+  assert.deepEqual(router.current(), route('reports'));
+});
+
+test('(−) an allowed go does not let a later address through unasked', () => {
+  const { win, router, asked } = guarded(true);
+  router.go('#/agents');
+  win.open('#/reports');
+  win.open('#/agents');
+  assert.equal(asked.length, 3);
+});
+
+test('(+) one guard at a time, and an old stop does not take the new one away', () => {
+  const { router, asked, stop } = guarded(false);
+  const later = [];
+  router.guard(() => {
+    later.push(1);
+    return false;
+  });
+  stop();
+  router.go('#/agents');
+  assert.deepEqual([asked.length, later.length], [0, 1]);
+  assert.deepEqual(router.current(), route('settings'));
+});
+
+test('(+) a stopped guard is not asked, and neither is one of a stopped router', () => {
+  const { router, asked, stop } = guarded(false);
+  stop();
+  router.go('#/agents');
+  assert.deepEqual(router.current(), route('agents'));
+  assert.deepEqual(asked, []);
+  const other = guarded(false);
+  other.router.stop();
+  other.router.go('#/agents');
+  other.win.open('#/reports');
+  assert.deepEqual(other.asked, []);
+});
+
+test('(−) a guard that throws lets the user through, and a pushState that throws keeps the route', () => {
+  const reported = [];
+  const before = globalThis.reportError;
+  globalThis.reportError = (error) => reported.push(error.message);
+  try {
+    const win = fakeWindow('#/settings');
+    const router = createRouter({ win });
+    router.guard(() => {
+      throw new Error('broken');
+    });
+    router.go('#/agents');
+    assert.deepEqual(router.current(), route('agents'));
+    router.guard(() => false);
+    win.history.pushState = () => {
+      throw new Error('too often');
+    };
+    win.open('#/reports');
+    assert.deepEqual(router.current(), route('agents'));
+    assert.deepEqual(reported, ['broken', 'too often']);
+  } finally {
+    globalThis.reportError = before;
+  }
+});

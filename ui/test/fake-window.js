@@ -73,6 +73,7 @@ export function fakeWindow(hash = '') {
       for (const fn of listeners.get('change') ?? []) fn({ matches, media });
     },
     replaced: [],
+    pushed: [],
     scrolled: [],
     location: {
       get hash() {
@@ -85,6 +86,11 @@ export function fakeWindow(hash = '') {
     history: {
       replaceState(_state, _title, url) {
         win.replaced.push(url);
+        current = url;
+      },
+      // Like replaceState, it tells nobody.
+      pushState(_state, _title, url) {
+        win.pushed.push(url);
         current = url;
       },
     },

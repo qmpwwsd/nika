@@ -1,8 +1,9 @@
 // An on/off switch: its state is a knob with an icon and the word On or Off.
 import { h, setChildren } from '../dom.js';
 import { icon } from '../icon.js';
-import { disable, isOff, needLabel } from './button.js';
+import { isOff, needLabel, offable } from './button.js';
 
+/** `{ el, target, set(on), setOff(why) }`; `set` shows a state without telling `onChange`. */
 export function toggle({ label, on, onChange = null, disabled = false, why = null }) {
   needLabel(label);
   let checked = on === true;
@@ -31,6 +32,10 @@ export function toggle({ label, on, onChange = null, disabled = false, why = nul
     onChange?.(checked);
   });
   show();
-  if (disabled) disable(el, { label, why });
-  return el;
+  const setOff = offable(el, { label, disabled, why });
+  const set = (value) => {
+    checked = value === true;
+    show();
+  };
+  return { el, target: el, set, setOff };
 }

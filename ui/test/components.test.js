@@ -61,7 +61,7 @@ test('(+) a disabled control says why in text', () => {
   let calls = 0;
   const made = [
     button({ label: 'Start', disabled: true, why: 'No project', onClick: () => calls++ }),
-    toggle({ label: 'Auto', on: false, disabled: true, why: 'No project', onChange: () => calls++ }),
+    toggle({ label: 'Auto', on: false, disabled: true, why: 'No project', onChange: () => calls++ }).el,
   ];
   for (const el of made) {
     mount(el);
@@ -96,7 +96,7 @@ const knob = (el) => iconIn(el, 'switch-knob');
 
 test('(+) a switch says On or Off in words', () => {
   const seen = [];
-  const el = toggle({ label: 'Auto', on: false, onChange: (on) => seen.push(on) });
+  const { el } = toggle({ label: 'Auto', on: false, onChange: (on) => seen.push(on) });
   assert.equal(el.tag, 'button');
   assert.equal(el.getAttribute('role'), 'switch');
   assert.equal(el.getAttribute('aria-checked'), 'false');
@@ -107,13 +107,13 @@ test('(+) a switch says On or Off in words', () => {
   assert.equal(word(el), 'On');
   el.click();
   assert.deepEqual(seen, [true, false]);
-  assert.equal(word(toggle({ label: 'Auto', on: true })), 'On');
+  assert.equal(word(toggle({ label: 'Auto', on: true }).el), 'On');
 });
 
 test('(−) a disabled switch does not change', () => {
   let calls = 0;
   for (const why of [null, 'Locked']) {
-    const el = toggle({ label: 'Auto', on: true, disabled: true, why, onChange: () => calls++ });
+    const { el } = toggle({ label: 'Auto', on: true, disabled: true, why, onChange: () => calls++ });
     el.dispatchEvent({ type: 'click', bubbles: true });
     assert.equal(el.getAttribute('aria-checked'), 'true');
     assert.equal(word(el), 'On');
@@ -122,7 +122,7 @@ test('(−) a disabled switch does not change', () => {
 });
 
 test('(+) the switch knob shows check when on and x when off', () => {
-  const el = toggle({ label: 'Auto', on: false });
+  const { el } = toggle({ label: 'Auto', on: false });
   assert.equal(pathOf(knob(el)), ICONS.x);
   assert.equal(knob(el).getAttribute('class'), 'icon icon-14');
   el.click();

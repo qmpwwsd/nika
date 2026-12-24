@@ -31,7 +31,9 @@ const callable = () => Object.entries({ ...OPS.kernel, ...OPS.host_wire }).filte
 test('(+) every op of ops.json answers from its fixture', async () => {
   const fake = host();
   for (const [op, entry] of callable()) {
-    if (entry.fixture) assert.deepEqual(await call(fake, op), fixture(entry.fixture), op);
+    // `settings.set` needs a patch; an empty one changes nothing.
+    const args = op === 'settings.set' ? { patch: {} } : {};
+    if (entry.fixture) assert.deepEqual(await call(fake, op, args), fixture(entry.fixture), op);
   }
   assert.deepEqual(await call(fake, 'ping'), {});
   assert.deepEqual(await call(fake, 'subscribe', { topics: ['agents'] }), { topics: ['agents'] });
@@ -167,7 +169,7 @@ test('(+) the times of the fixtures move with the clock', async () => {
 
 test('(+) the keys the host lacks are merged into the settings only with awaits', async () => {
   for (const op of ['settings.get', 'settings.set']) {
-    const { settings } = await call(host({ awaits: true }), op);
+    const { settings } = await call(host({ awaits: true }), op, { patch: {} });
     assert.deepEqual(settings.ui, {
       ...fixture('settings.json').settings.ui,
       pageWidth: 'compact',
@@ -198,11 +200,65 @@ test('(+) settings.set lays its patch one level deep over the settings and remem
 
 test('(−) a settings.set without a patch, or while offline, remembers nothing', async () => {
   const fake = host();
-  await call(fake, 'settings.set');
+  // As the host: no patch, or one that is no object, is refused with no detail.
+  for (const args of [{}, { patch: null }, { patch: 'rail' }, { patch: [] }]) {
+    await assert.rejects(call(fake, 'settings.set', args), { code: 'invalid' }, JSON.stringify(args));
+  }
   const down = host({ scenario: 'offline' });
-  await assert.rejects(call(down, 'settings.set', { patch: { ui: { sidebar: 'rail' } } }));
+  await assert.rejects(call(down, 'settings.set', { patch: { ui: { sidebar: 'rail' } } }), { code: 'unavailable' });
   down.scenario('busy');
   for (const one of [fake, down]) assert.equal((await call(one, 'settings.get')).settings.ui.sidebar, 'full');
+});
+
+/** Refused with `detail`, and the settings stay as they were, the good keys of the patch too. */
+async function refused(fake, patch, detail) {
+  const before = await call(fake, 'settings.get');
+  await assert.rejects(call(fake, 'settings.set', { patch }), { code: 'invalid', detail }, JSON.stringify(patch));
+  assert.deepEqual(await call(fake, 'settings.get'), before);
+}
+
+test('(−) limits.maxAgents outside 1 to 8 is refused in the words of the host', async () => {
+  const detail = { field: 'limits.maxAgents', why: 'must be an integer from 1 to 8' };
+  const fake = host();
+  for (const maxAgents of [0, 9, 1.5, -1, '3', null]) {
+    await refused(fake, { ui: { sidebar: 'rail' }, limits: { maxAgents } }, detail);
+  }
+  for (const maxAgents of [1, 8]) {
+    const { settings } = await call(fake, 'settings.set', { patch: { limits: { maxAgents } } });
+    assert.equal(settings.limits.maxAgents, maxAgents);
+  }
+});
+
+test('(−) a patch with an unknown group or key is refused', async () => {
+  const top = { field: 'patch', why: 'unknown or read-only key' };
+  const fake = host();
+  for (const patch of [{ nope: 1 }, { defaults: {} }, JSON.parse('{"__proto__": {"a": 1}}')]) {
+    await refused(fake, { ui: { sidebar: 'rail' }, ...patch }, top);
+  }
+  await refused(fake, JSON.parse('{"__proto__": {"a": 1}}'), top);
+  await refused(fake, { ui: { nope: 1 } }, { field: 'ui', why: 'unknown key' });
+  await refused(fake, { limits: { constructor: 1 } }, { field: 'limits', why: 'unknown key' });
+  await refused(fake, { ui: 'rail' }, { field: 'ui', why: 'must be an object' });
+});
+
+test('(−) the keys the host lacks are unknown without awaits', async () => {
+  const fake = host();
+  await refused(fake, { ui: { density: 'compact' } }, { field: 'ui', why: 'unknown key' });
+  await refused(fake, { host: { afterRestart: 'ask' } }, { field: 'patch', why: 'unknown or read-only key' });
+  const patch = { host: { afterRestart: 'resume' } };
+  const { settings } = await call(host({ awaits: true }), 'settings.set', { patch });
+  assert.equal(settings.host.afterRestart, 'resume');
+});
+
+test('(+) a test can have the next save refused, once', async () => {
+  const fake = host();
+  const error = { code: 'io', reason: 'disk' };
+  fake.refuseNextSave(error);
+  await call(fake, 'settings.get');
+  const patch = { ui: { sidebar: 'rail' } };
+  await assert.rejects(call(fake, 'settings.set', { patch }), error);
+  assert.equal((await call(fake, 'settings.get')).settings.ui.sidebar, 'full');
+  assert.equal((await call(fake, 'settings.set', { patch })).settings.ui.sidebar, 'rail');
 });
 
 // The shapes of nika-kernel (view.rs, proto.rs, ids.rs) and of the host's answers, as serde writes them.

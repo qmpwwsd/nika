@@ -1,10 +1,11 @@
 // A one-line text field with its label, hint and error.
 import { h, setChildren } from '../dom.js';
 import { icon } from '../icon.js';
-import { needLabel } from './button.js';
+import { describe, needLabel, offable } from './button.js';
 
 let fields = 0;
 
+/** `{ el, target, set(value), setOff(why), setError(words), value() }`; `target` is the input. */
 export function field({ label, hint = null, value = '', onInput = null, maxLength = null, error = null }) {
   needLabel(label);
   fields += 1;
@@ -14,25 +15,32 @@ export function field({ label, hint = null, value = '', onInput = null, maxLengt
   const hintLine = hint ? h('span', { class: 'field-hint', id: `${id}-hint` }, hint) : null;
   const errorLine = h('span', { class: 'field-error', id: `${id}-error` });
   const el = h('div', { class: 'field' }, h('label', { class: 'field-label', for: id }, label), input, hintLine);
+  if (hintLine) describe(input, `${id}-hint`, true);
 
   /** An error is a border, an icon, words and a description; null takes all four away. */
   function setError(text) {
-    const described = [hintLine && `${id}-hint`];
     if (text) {
       setChildren(errorLine, icon('alert'), h('span', null, text));
       el.append(errorLine);
       input.setAttribute('aria-invalid', 'true');
-      described.push(`${id}-error`);
     } else {
       errorLine.remove();
       input.removeAttribute('aria-invalid');
     }
-    const ids = described.filter(Boolean).join(' ');
-    if (ids) input.setAttribute('aria-describedby', ids);
-    else input.removeAttribute('aria-describedby');
+    describe(input, `${id}-error`, Boolean(text));
   }
 
-  input.addEventListener('input', () => onInput?.(input.value));
+  input.addEventListener('input', () => {
+    if (input.getAttribute('aria-disabled') !== 'true') onInput?.(input.value);
+  });
   setError(error);
-  return { el, setError, value: () => input.value };
+  // A read-only input stays in the tab order, and its reason with it.
+  const changed = (off) => (off ? input.setAttribute('readonly', '') : input.removeAttribute('readonly'));
+  const setOff = offable(input, { label, host: el, changed });
+  /** The same text is not written again, so the caret stays where it is. */
+  const set = (next) => {
+    const text = String(next ?? '');
+    if (input.value !== text) input.value = text;
+  };
+  return { el, target: input, set, setOff, setError, value: () => input.value };
 }

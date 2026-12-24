@@ -65,7 +65,7 @@ test('(+) focus goes to the first control, skipping what takes no focus', () => 
   const unchosen = h('button', { tabindex: -1 }, 'a');
   const dead = button({ label: 'dead', disabled: true });
   const gone = h('div', { hidden: true }, h('input', null));
-  const flip = toggle({ label: 'Keep', on: true });
+  const flip = toggle({ label: 'Keep', on: true }).el;
   const made = open({ body: [unchosen, dead, gone, flip], actions: [button({ label: 'Ok' })] });
   assert.equal(focus.el, flip);
   made.close();
