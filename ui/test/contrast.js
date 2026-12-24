@@ -43,7 +43,8 @@ export function parseSheet(css) {
       buffer = '';
       if (rule || prelude === '') throw new Error(`unreadable block: ${prelude}`);
       if (NESTING.test(prelude)) at.push(prelude);
-      else if (prelude.startsWith('@')) throw new Error(`unknown at-rule: ${prelude}`);
+      // `@font-face` holds declarations only, so it is read as a rule; a block inside it throws like one inside a rule.
+      else if (prelude.startsWith('@') && prelude !== '@font-face') throw new Error(`unknown at-rule: ${prelude}`);
       else rule = { at: [...at], selector: prelude, decls: [] };
     } else if (token === '}') {
       if (rule) {

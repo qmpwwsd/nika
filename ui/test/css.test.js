@@ -158,7 +158,7 @@ test('(+) index.css imports every other sheet, by a relative path', () => {
     [...imported].sort(),
     SHEETS.map(({ file }) => file).filter((file) => file !== 'styles/index.css'),
   );
-  assert.equal(imported[0], 'styles/tokens.css');
+  assert.deepEqual(imported.slice(0, 2), ['styles/fonts.css', 'styles/tokens.css']);
 });
 
 test('(+) every var() of every sheet is defined', () => {
@@ -280,10 +280,15 @@ test('(+) a @keyframes block is read, its steps as rules under it', () => {
   assert.equal(coloursIn(rulesOf('@keyframes a { to { color: red; } }')).length, 1);
 });
 
+test('(+) @font-face is read as declarations, with no block inside', () => {
+  assert.deepEqual(parseSheet('@font-face { x: y; }').rules, [{ at: [], selector: '@font-face', decls: [['x', 'y']] }]);
+  assert.throws(() => parseSheet('@font-face { a { x: y; } }'), /unreadable block/);
+});
+
 test('(−) every other at-rule is refused', () => {
-  for (const css of ['@supports (x: y) { a { x: y; } }', '@font-face { x: y; }', '@keyframesx a { to { x: y; } }']) {
-    assert.throws(() => parseSheet(css), /unknown at-rule/, css);
-  }
+  const others = ['@supports (x: y) { a { x: y; } }', '@keyframesx a { to { x: y; } }'];
+  others.push('@font-facex { x: y; }', '@font-face x { x: y; }', '@font-feature-values x { x: y; }');
+  for (const css of others) assert.throws(() => parseSheet(css), /unknown at-rule/, css);
 });
 
 test('(−) comment marks inside strings hide no rule', () => {

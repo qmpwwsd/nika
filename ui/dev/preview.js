@@ -20,6 +20,7 @@ const TYPES = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
 };
 
 /** `[<address under prefix>, <file>]` of each file under `dir`; a symlink is neither a file nor a folder here. */
