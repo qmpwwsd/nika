@@ -187,6 +187,7 @@ pub(crate) mod builders {
                 since: NOW,
             },
             session: id(session),
+            needs_you: false,
         }
     }
 }

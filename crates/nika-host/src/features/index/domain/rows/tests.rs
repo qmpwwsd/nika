@@ -228,10 +228,10 @@ fn all_names() -> Facts {
 #[test]
 fn pos_names_come_in_the_fixed_order() {
     let mut facts = all_names();
-    assert_eq!(only(&facts).wire.name, "rep");
-    facts.reports.clear();
     assert_eq!(only(&facts).wire.name, "demo");
     facts.owned.clear();
+    assert_eq!(only(&facts).wire.name, "rep");
+    facts.reports.clear();
     assert_eq!(only(&facts).wire.name, "mine");
     facts.live[0].name_by_user = false;
     facts.live[0].name = Some("auto".to_owned());
@@ -561,7 +561,7 @@ fn pos_a_background_child_and_its_host_are_one_row() {
     assert_eq!(row.wire.session, id(S2));
     assert_eq!(row.host_id, Some(id(S1)));
     assert!(row.wire.agent.is_some() && row.live);
-    assert_eq!(row.wire.name, "rep");
+    assert_eq!(row.wire.name, "demo");
     assert_eq!(row.wire.report.as_ref().unwrap().rc, Some(0));
     assert_eq!(row.wire.context.as_ref().unwrap().tokens, 100);
     assert_eq!(row.wire.cwd.as_deref(), Some("/w/demo/sub"));

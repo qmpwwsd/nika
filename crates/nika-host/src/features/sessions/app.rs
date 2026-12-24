@@ -15,7 +15,7 @@ use nika_kernel::proc::ProcStart;
 use nika_kernel::proto::{AgentRow, AgentStatus, ClientKind, HelloArgs};
 use serde_json::from_value;
 
-use crate::features::sessions::domain::agent::{AgentRecord, OwnedSession};
+use crate::features::sessions::domain::agent::AgentRecord;
 use crate::features::sessions::domain::caps;
 use crate::features::sessions::domain::identity::{
     AcceptedView, AgentLookup, AgentRoot, IdentityError, PeerFacts, PeerIdentity, resolve_caller,
@@ -26,6 +26,7 @@ use crate::shared::caller::{AgentRole, Caller};
 use crate::shared::limiter::{CallerKey, RateLimiter};
 use crate::shared::pipeline::{RequestCtx, Stage, StageResult, refusal};
 
+mod owned;
 mod start;
 mod terminal;
 mod viewers;
@@ -238,18 +239,6 @@ impl Sessions {
                 .collect(),
             Caller::Hook { .. } | Caller::OutsideAgent => Vec::new(),
         }
-    }
-
-    /// Every agent the host started with the Claude session it was started in, ended and failed
-    /// ones included.
-    pub(crate) fn owned(&self) -> Vec<OwnedSession> {
-        self.slots()
-            .iter()
-            .map(|slot| OwnedSession {
-                row: slot.record.row(),
-                session: slot.record.session.clone(),
-            })
-            .collect()
     }
 
     /// Whether the agent `id` still runs: it is Working or Waiting. An agent the table does not

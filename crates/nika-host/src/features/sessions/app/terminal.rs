@@ -168,10 +168,6 @@ impl Terminal {
     }
 
     /// The last facts read, without waiting; `None` when the screen is unavailable.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T11 asks which agents need you")
-    )]
     pub(crate) fn last_facts(&self) -> Option<ScreenFacts> {
         let mut screen = self.shared.screen();
         (!self.shared.look(&mut screen)).then_some(screen.facts)
