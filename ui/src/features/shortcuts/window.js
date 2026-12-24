@@ -17,22 +17,26 @@ function rowsOf(actions) {
   return groups;
 }
 
-/** The keys of `entries`: one `kbd` per key; "or" between two ways, a comma between two actions. */
-function keysOf(entries, mac) {
+/**
+ * The keys of `entries`: one `kbd` per key; "or" between two ways, a comma between two actions. Without `single` the
+ * one-key combos are left out.
+ */
+function keysOf(entries, { mac, single }) {
   const combo = (keys) =>
     h(
       'span',
       { class: 'shortcuts-combo' },
       keys.map((key) => h('kbd', null, keyName(key))),
     );
-  const ways = (one) => one.keys[platformOf(mac)].flatMap((keys, i) => [i > 0 && ' or ', combo(keys)]);
+  const shown = (one) => one.keys[platformOf(mac)].filter((keys) => single || keys.length > 1);
+  const ways = (one) => shown(one).flatMap((keys, i) => [i > 0 && ' or ', combo(keys)]);
   return entries.flatMap((one, i) => [i > 0 && ', ', ways(one)]);
 }
 
-function tableOf(group, rows, mac) {
+function tableOf(group, rows, shows) {
   const head = ['Action', 'Keys'].map((title) => h('th', { scope: 'col' }, title));
   const body = [...rows].map(([label, entries]) =>
-    h('tr', null, h('td', null, label), h('td', null, keysOf(entries, mac))),
+    h('tr', null, h('td', null, label), h('td', null, keysOf(entries, shows))),
   );
   return h(
     'table',
@@ -53,7 +57,7 @@ export function openShortcuts({ doc, store, router, opener }) {
   const { actions, mac } = runningOn(doc);
   const on = store.get().settings?.ui?.singleKeyShortcuts !== false;
   const body = [
-    [...rowsOf(actions)].map(([group, rows]) => tableOf(group, rows, mac)),
+    [...rowsOf(actions)].map(([group, rows]) => tableOf(group, rows, { mac, single: on })),
     h('p', null, `Single-key shortcuts are ${on ? 'on' : 'off'}.`),
   ];
   let dialog = null;
@@ -62,11 +66,11 @@ export function openShortcuts({ doc, store, router, opener }) {
     dialog.close();
     router.go(routeHref('settings', 'general'));
   };
-  const buttons = [
-    button({ label: 'Change in Settings', onClick: change }),
-    button({ label: 'Close', onClick: () => dialog.close() }),
-  ];
+  const close = button({ label: 'Close', onClick: () => dialog.close() });
+  const buttons = [button({ label: 'Change in Settings', onClick: change }), close];
   dialog = openDialog({ doc, title: 'Keyboard shortcuts', body, actions: buttons, opener });
+  // The dialog starts on its first control, and Enter there would leave the page.
+  close.focus();
   opened.set(doc, dialog);
   return dialog;
 }

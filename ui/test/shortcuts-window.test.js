@@ -305,3 +305,36 @@ test('(−) after stop nothing listens', async () => {
   press(alone.plain, '1', META);
   assert.equal(document.count(), before);
 });
+
+test('(−) with single-key shortcuts off the window leaves "?" out', async () => {
+  const { app } = await start();
+  app.store.set({ settings: { ...app.store.get().settings, ui: { singleKeyShortcuts: false } } });
+  footer().click();
+  assert.deepEqual(Object.fromEntries(listed().flatMap(([, list]) => list))['Keyboard shortcuts'], ['⌘', '/']);
+  const cell = parts('tbody').at(-1).firstElementChild.children[1];
+  assert.equal(cell.textContent, '⌘/');
+});
+
+test('(+) the first focus in the window is on Close', async () => {
+  await start();
+  footer().click();
+  const texts = part('.dialog-actions').children.map((el) => el.textContent);
+  assert.deepEqual(texts, ['Change in Settings', 'Close']);
+  assert.equal(document.activeElement, button('Close'));
+});
+
+test('(+) after "?" the focus goes back to what had it', async () => {
+  await start();
+  const link = part('.side').querySelectorAll('a').at(-1);
+  link.focus();
+  hit('?', SHIFT);
+  button('Close').click();
+  assert.equal(document.activeElement, link);
+});
+
+test('(−) after stop the window has no row', () => {
+  const { stop, store } = wired({ actions: { dashboard: () => {} } });
+  stop();
+  openShortcuts({ doc: document, store, router: null, opener: null });
+  assert.equal(parts('table').length, 0);
+});

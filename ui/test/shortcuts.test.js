@@ -112,7 +112,7 @@ test('(+) the list holds the table', () => {
     'Help: Keyboard shortcuts',
   ]);
   const close = SHORTCUTS.find(({ action }) => action === 'close');
-  assert.deepEqual([close.keys.mac.native, close.keys.mac], [true, close.keys.mac]);
+  assert.equal(close.keys.mac.native, true);
   assert.deepEqual([...close.keys.mac], [['Meta', 'W']]);
 });
 
@@ -290,4 +290,53 @@ test('(+) the search button takes its hint from the list', () => {
 
 test('(−) a press without a key name matches nothing', () => {
   for (const key of [undefined, null, 229]) assert.equal(match(keyEvent(key, META)), null);
+});
+
+const at = (code) => ({ code });
+
+test('(+) on a non-Latin keyboard the physical key counts', () => {
+  for (const mac of [true, false]) {
+    const mod = mac ? META : CTRL;
+    for (const [key, code, action] of [
+      ['л', 'KeyK', 'palette'],
+      ['Л', 'KeyK', 'palette'],
+      ['б', 'Comma', 'settings'],
+      ['ё', 'Backslash', 'sidebar'],
+    ]) {
+      assert.equal(match(keyEvent(key, mod, at(code)), { mac }), action, `${key} ${code} mac ${mac}`);
+    }
+  }
+  assert.equal(match(keyEvent('х', META, at('BracketLeft'))), 'back');
+  assert.equal(match(keyEvent('ц', CTRL, at('KeyW')), { mac: false }), 'close');
+});
+
+test('(−) the physical key counts for nothing else', () => {
+  for (const [name, event] of [
+    ['no modifier', keyEvent('ц', at('KeyW'))],
+    ['another code', keyEvent('л', CTRL, at('KeyJ'))],
+    ['no code', keyEvent('л', CTRL)],
+    ['Shift with a letter', keyEvent('Л', CTRL, SHIFT, at('KeyK'))],
+    // As Ctrl Shift with "," or "\" on a Latin keyboard, which runs nothing.
+    ['Shift on the comma key', keyEvent('Б', CTRL, SHIFT, at('Comma'))],
+    ['Shift on the backslash key', keyEvent('Ё', CTRL, SHIFT, at('Backslash'))],
+    ['ASCII, the code of another shortcut', keyEvent('a', CTRL, at('KeyK'))],
+    // Digits and "/" never go by code.
+    ['digit code', keyEvent('л', CTRL, at('Digit1'))],
+    ['slash code', keyEvent('л', CTRL, at('Slash'))],
+    ['more than one character', keyEvent('лл', CTRL, at('KeyK'))],
+  ]) {
+    assert.equal(match(event, { mac: false }), null, name);
+  }
+  // The character decides, not where its key is.
+  assert.equal(match(keyEvent(',', CTRL, at('KeyW')), { mac: false }), 'settings');
+});
+
+test('(+) each shortcut of the table that works in a text field', () => {
+  for (const [platform, rows] of Object.entries(KEYS)) {
+    for (const [action, key, ...mods] of rows) {
+      const wanted = action === 'back' || key === '?' ? null : action;
+      const found = match(keyEvent(key, ...mods), { mac: platform === 'mac', inText: true });
+      assert.equal(found, wanted, `${platform} ${action} ${key}`);
+    }
+  }
 });
