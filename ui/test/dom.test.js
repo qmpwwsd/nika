@@ -250,6 +250,33 @@ test('(+) the fake DOM leaves hidden children out of a name', () => {
   assert.equal(button.accName, 'Savegone');
 });
 
+test('(+) the fake DOM opens, cancels and closes a dialog as a browser does', async () => {
+  const dialog = h('dialog', null);
+  assert.throws(() => dialog.showModal(), /InvalidStateError/);
+  document.body.append(dialog);
+  const seen = [];
+  const note = (event) => seen.push(event.type);
+  dialog.addEventListener('cancel', note);
+  dialog.addEventListener('close', note);
+  dialog.close();
+  dialog.showModal();
+  assert.throws(() => dialog.showModal(), /InvalidStateError/);
+  dialog.pressEscape();
+  assert.equal(dialog.open, false);
+  assert.deepEqual(seen, ['cancel'], 'the close event is not synchronous');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(seen, ['cancel', 'close']);
+  dialog.addEventListener('cancel', (event) => event.preventDefault());
+  dialog.removeEventListener('close', note);
+  dialog.showModal();
+  dialog.pressEscape();
+  assert.equal(dialog.open, true);
+  dialog.close();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(seen, ['cancel', 'close', 'cancel']);
+  dialog.remove();
+});
+
 test('(+) the fake DOM knows tab order, connection, events, rects and namespaces', () => {
   assert.equal(h('button', null).tabIndex, 0);
   assert.equal(h('a', { href: '#/x' }).tabIndex, 0);

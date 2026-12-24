@@ -273,13 +273,27 @@ export class El {
     this.focusOpts = opts ?? null;
   }
 
+  /** As in a browser, only a connected dialog opens, and only a closed one. */
   showModal() {
+    if (!this.isConnected || this.open) throw new Error('InvalidStateError');
     this.open = true;
+    this.modal = true;
   }
 
+  /** Closes an open dialog; its close event comes later, as a task does. */
   close() {
+    if (!this.open) return;
     this.open = false;
-    this.fire('close');
+    setImmediate(() => this.fire('close'));
+  }
+
+  /** Esc on a modal dialog: a cancel event, and a close unless a listener prevents it. */
+  pressEscape() {
+    if (this.open && !this.fire('cancel').defaultPrevented) this.close();
+  }
+
+  removeEventListener(type, fn) {
+    this.listeners[type] = (this.listeners[type] ?? []).filter((other) => other !== fn);
   }
 
   /** Text as a screen reader builds a name from it: hidden and aria-hidden parts are left out. */

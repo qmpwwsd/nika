@@ -86,8 +86,12 @@ test('(+) no file of ui/src has a DOM sink', () => assert.deepEqual(faultsOf('ui
 test('(+) the fake and its preview have no DOM sink and no markup fault', () => {
   assert.ok(listed('ui/dev', '.js').includes('ui/dev/fake-host.js'));
   assert.deepEqual(faultsOf('ui/dev', '.js', sinks), []);
-  assert.deepEqual(listed('ui/dev', '.html'), ['ui/dev/index.html']);
+  assert.deepEqual(listed('ui/dev', '.html'), ['ui/dev/index.html', 'ui/dev/sheet.html']);
   assert.deepEqual(faultsOf('ui/dev', '.html', markupFaults), []);
+});
+
+test('(−) no file of ui/src names the control sheet of ui/dev', () => {
+  assert.deepEqual(filesNaming('ui/src', /sheet\.(?:html|js)|dev\/sheet/), []);
 });
 
 const SINK_LINES = [
