@@ -274,7 +274,7 @@ fn around_misfits(dialog: &[String], base: &Tasks) -> Named {
 }
 
 /// Screens with a block or a rule row that must not be cut: `footer_end` stays at the last row.
-pub(super) fn task_misfits(dialog: &[String], cols: usize) -> Named {
+pub(crate) fn task_misfits(dialog: &[String], cols: usize) -> Named {
     let base = Tasks {
         cols,
         ..Tasks::default()

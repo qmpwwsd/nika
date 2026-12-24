@@ -12,26 +12,22 @@ use nika_kernel::text::clean;
 
 use crate::text::{js_space, one_line, trimmed};
 
-#[cfg(test)]
-pub(crate) use dialog_ends::ends_dialog;
+pub(crate) use dialog_ends::ModelDialog;
 pub(crate) use dialog_ends::{
     AskFooter, ask_footer, ask_footer_rows, is_plan_footer, is_rule_row, model_dialog_at,
     nudge_footer_at,
 };
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "Tasks 7 and 8 of E4.1 read dialogs with these"
-    )
-)]
-pub(crate) use dialog_ends::{ModelDialog, is_dialog_end};
+#[cfg(test)]
+pub(crate) use dialog_ends::{ends_dialog, is_dialog_end};
 pub(crate) use tasks::task_block_above;
 
 /// A permission prompt sits within this many of the last non-blank rows.
 pub(crate) const PROMPT_ROWS: usize = 15;
 /// The footer of the auto-mode nudge and of the "Switch model?" question.
 pub(crate) const CONFIRM_FOOTER: &str = "Enter to confirm \u{b7} Esc to cancel";
+/// Both spellings of that footer: the trust dialog of Claude 2.1.357 writes it in lower case.
+pub(crate) const CONFIRM_FOOTERS: [&str; 2] =
+    [CONFIRM_FOOTER, "enter to confirm \u{b7} esc to cancel"];
 /// A digit answers a prompt without Enter, so Claude's options are numbered 1 to 9.
 const MAX_OPTIONS: usize = 9;
 
@@ -186,10 +182,10 @@ pub(crate) fn prompt_parts(window: &[String]) -> Option<PromptParts> {
     })
 }
 
-/// Whether a dialog row, read trimmed, is `CONFIRM_FOOTER`.
+/// Whether a dialog row, read trimmed, is one of `CONFIRM_FOOTERS`.
 fn is_confirm(row: &str) -> bool {
-    trimmed(row) == CONFIRM_FOOTER
+    CONFIRM_FOOTERS.contains(&trimmed(row).as_str())
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

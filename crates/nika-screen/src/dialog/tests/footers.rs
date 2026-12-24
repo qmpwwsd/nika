@@ -1,17 +1,17 @@
 //! Port map row G11: the question footer of Claude Code 2.1.328 and its wrapped rows.
-//! A step with a preview is unreadable here (Task 8 reads it); its strip and footer are read.
+//! A step with a preview is read by `preview.rs`; here its strip and footer are read.
 
 use super::fixtures::{
     Ask, COLS, UPDOWN, ask, at, footer_text, read_at, reason, reason_at, step_at, strings,
     with_agents,
 };
 use super::others::{Preview, preview_footer, pv_52, pv_80, wrap_at};
-use crate::dialog::{Dialog, DialogKind, Focus, Reason, Strip, dialog, opt_shape, strip};
+use crate::dialog::{Dialog, DialogKind, Focus, Reason, Strip, dialog, strip};
 use crate::prompt::permission_prompt;
 use crate::screen::Row;
 use crate::text::width;
 
-const PREVIEW_UNREAD: Option<Dialog> = Some(Dialog::Unreadable {
+const HINT_WHILE_OPEN: Option<Dialog> = Some(Dialog::Unreadable {
     kind: Some(DialogKind::Ask),
     reason: Reason::Layout,
 });
@@ -29,7 +29,7 @@ fn strip_at(rows: Vec<Row>, cols: u16) -> Option<Strip> {
 }
 
 fn shown(rows: Vec<Row>, cols: u16) -> bool {
-    opt_shape(&at(rows, cols))
+    dialog(&at(rows, cols)).is_some()
 }
 
 fn full_footer() -> &'static str {
@@ -53,7 +53,10 @@ fn pos_a_preview_step_is_on_screen_and_its_strip_reads() {
         let rows = pv.rows();
         assert!(shown(rows.clone(), cols), "{name}");
         assert_eq!(permission_prompt(&at(rows.clone(), cols)), None, "{name}");
-        assert_eq!(read_at(rows.clone(), cols), PREVIEW_UNREAD, "{name}");
+        assert!(
+            matches!(read_at(rows.clone(), cols), Some(Dialog::Ready(_))),
+            "{name}"
+        );
         let s = strip_at(rows, cols).expect("no strip");
         let headers: Vec<&str> = s.tabs.iter().map(|t| t.header.as_str()).collect();
         assert_eq!(
@@ -94,7 +97,8 @@ fn pos_an_open_notes_footer_that_wraps_is_still_a_question() {
             ..pv_80()
         };
         let rows = pv.rows();
-        assert_eq!(read_at(rows.clone(), 80), PREVIEW_UNREAD, "named {named}");
+        // The hint under an open notes field is no state Claude draws: a question, unreadable.
+        assert_eq!(read_at(rows.clone(), 80), HINT_WHILE_OPEN, "named {named}");
         assert!(shown(rows.clone(), 80));
         let s = strip_at(rows.clone(), 80).expect("no strip");
         assert_eq!((s.current, s.editing, s.input), (1, true, false));
@@ -140,7 +144,7 @@ fn neg_a_gap_an_indent_or_no_blank_row_above_the_footer_is_no_dialog_end() {
         (
             "touching",
             Preview {
-                gap5: false,
+                gap5: Vec::new(),
                 ..pv_80()
             },
         ),

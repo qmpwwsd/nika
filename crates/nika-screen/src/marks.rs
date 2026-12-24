@@ -3,7 +3,7 @@
 //! The port of `surveyShown`, `followUpShown` and `pillShown` of `src/mode.js` of 0.x.
 
 use crate::screen::{Color, Row, Screen, Wide};
-use crate::text::js_space;
+use crate::text::{js_space, plain};
 
 /// The questions of the survey that end in other words.
 const QUESTIONS: [&str; 4] = [
@@ -19,11 +19,13 @@ const PILL_FG: Color = Color::Index(231);
 /// The background colour of the scroll pill.
 const PILL_BG: Color = Color::Index(237);
 
-/// Whether a row is a feedback survey question or its options row. Any row counts: the survey's
-/// place on the screen was never captured.
+/// Whether a row is a feedback survey question or its options row, a no-break space read as a
+/// space as `survey` reads it. Any row counts: the survey's place on the screen was never
+/// captured.
 #[must_use]
 pub fn survey_shown(screen: &Screen) -> bool {
     screen.rows.iter().map(Row::text).any(|row| {
+        let row = plain(&row);
         let row = row.trim_start_matches(js_space);
         survey_question(row) || survey_options(row)
     })
@@ -33,7 +35,7 @@ pub fn survey_shown(screen: &Screen) -> bool {
 #[must_use]
 pub fn follow_up_shown(screen: &Screen) -> bool {
     screen.rows.iter().any(|row| {
-        let text = row.text();
+        let text = plain(&row.text());
         text.strip_prefix(FOLLOW_UP).is_some_and(ends_word)
     })
 }
@@ -126,3 +128,5 @@ fn starts_word(text: &str, at: usize) -> bool {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::corpus_screens;

@@ -8,7 +8,7 @@ use super::question::{description, first_word_width, label, label_of, typed};
 use super::strip::used;
 use super::{Button, Choice, NUMBER_MAX, Reason, TextRow};
 use crate::footer::is_rule_row;
-use crate::text::{js_space, trimmed};
+use crate::text::{js_space, one_line, trimmed};
 
 /// A numbered row and the indented rows under it.
 pub(super) struct Item<'a> {
@@ -38,7 +38,8 @@ pub(super) fn option_row(row: &str) -> Option<(bool, u64, &str)> {
         .strip_prefix(' ')?;
     let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let (number, rest) = rest.split_at_checked(digits)?;
-    let body = rest.strip_prefix(". ")?;
+    // `(.*)$` of 0.x does not cross a line separator.
+    let body = rest.strip_prefix(". ").filter(|body| one_line(body))?;
     (!number.is_empty()).then_some((focus, number.parse().unwrap_or(u64::MAX), body))
 }
 
@@ -47,7 +48,7 @@ pub(super) fn checkbox(body: &str) -> Option<(&str, bool)> {
     let rest = body.strip_prefix('[')?;
     let checked = rest.starts_with('\u{2714}');
     let rest = rest.strip_prefix([' ', '\u{2714}'])?.strip_prefix("] ")?;
-    (!rest.is_empty()).then_some((rest, checked))
+    (!rest.is_empty() && one_line(rest)).then_some((rest, checked))
 }
 
 /// The rows from the first option down to the footer.

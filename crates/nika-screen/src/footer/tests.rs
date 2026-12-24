@@ -12,7 +12,8 @@ mod builders {
 mod dialog_ends;
 mod dialogs;
 mod hover;
-mod misfits;
+/// The dialog tests read these screens too.
+pub(crate) mod misfits;
 mod subagents;
 mod task_list;
 mod task_list_sums;

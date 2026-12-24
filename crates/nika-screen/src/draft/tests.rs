@@ -16,6 +16,24 @@ mod tasks;
 mod unreadable;
 mod wrapped;
 
+/// One screen of each kind of box, for the hostile corpus.
+pub(crate) fn corpus_screens() -> Vec<crate::screen::Screen> {
+    let bash = support::Claude {
+        bash: true,
+        ..support::Claude::default()
+    };
+    let insert = support::Claude {
+        insert: true,
+        ..support::ghost_box("run the tests in acme-api")
+    };
+    vec![
+        support::Claude::default().screen(),
+        insert.screen(),
+        bash.drawn().padded(),
+        hint::corpus_screen(),
+    ]
+}
+
 use support::{Claude, PROMPT, boxed, ghost_box, open, rule, txt};
 
 use super::{Draft, DraftText, Unreadable, draft, squashed, survey_box};
@@ -116,6 +134,41 @@ fn neg_no_box_under_the_nudge() {
     alone.cursor.row = 1;
     alone.cursor.col = 2;
     assert!(draft(&alone).is_some(), "the box without the nudge");
+}
+
+#[test]
+fn neg_no_box_under_a_dialog_when_the_mode_line_holds_a_no_break_space() {
+    let nudge = nudge::nudge();
+    let dialogs = [
+        ("nudge", nudge),
+        ("model with rule", switch_model(&nudge::rule())),
+        ("model without rule", switch_model("text")),
+    ];
+    for (name, rows) in dialogs {
+        let glyph = rows.iter().rposition(|row| row == "\u{276f}");
+        let glyph = glyph.expect("a box row");
+        for (from, to) in [
+            ("-- INSERT --", "-- INSERT\u{a0}--"),
+            ("auto mode on", "auto\u{a0}mode on"),
+        ] {
+            let mut rows = rows.clone();
+            let last = rows.len() - 1;
+            rows[last] = rows[last].replace(from, to);
+            assert!(rows[last].contains(to), "{name} {from}");
+            let mut screen = screen_of(&rows);
+            screen.cursor.row = u16::try_from(glyph).expect("few rows");
+            screen.cursor.col = 2;
+            assert_eq!(draft(&screen), None, "{name} {to:?}");
+            assert_eq!(survey_box(&screen), None, "{name} {to:?}");
+            assert_eq!(squashed(&screen), None, "{name} {to:?}");
+            let mut alone = screen_of(&rows[glyph - 1..]);
+            alone.cursor.row = 1;
+            alone.cursor.col = 2;
+            assert!(draft(&alone).is_some(), "{name} {to:?} box alone");
+            assert!(survey_box(&alone).is_some(), "{name} {to:?} box alone");
+            assert!(squashed(&alone).is_some(), "{name} {to:?} box alone");
+        }
+    }
 }
 
 #[test]

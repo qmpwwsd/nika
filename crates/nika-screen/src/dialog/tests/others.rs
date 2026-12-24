@@ -1,149 +1,10 @@
-//! The other shapes: review, plan, "Exit plan mode?", the auto-mode nudge and a step with a
-//! preview, as `test/dialog.test.js` builds them.
+//! The other shapes: "Exit plan mode?", the auto-mode nudge and a step with a preview, as
+//! `test/dialog.test.js` builds them.
 
-use super::fixtures::{
-    COLS, Mark, SUBMIT, Strip, dim, fg, plain_style, ptr, rule, strings, texts_rows,
-};
+use super::fixtures::{COLS, Mark, Strip, dim, plain_style, ptr, rule, strings, texts_rows};
 use crate::fixture::{row, spans};
 use crate::screen::{Row, Style};
 use crate::text::width;
-
-const PLAN_TEXT: &str = "Tell Claude what to change";
-
-/// The review step.
-pub(super) struct Review {
-    pub cols: u16,
-    pub tabs: Vec<String>,
-    pub answered: Vec<usize>,
-    pub focus: usize,
-    pub bracket: bool,
-    pub mark: Mark,
-    pub current: usize,
-    pub pairs: Vec<(String, String)>,
-    pub heading: bool,
-}
-
-impl Default for Review {
-    fn default() -> Self {
-        Self {
-            cols: COLS,
-            tabs: strings(&["Project", "Tools"]),
-            answered: vec![0, 1],
-            focus: 1,
-            bracket: false,
-            mark: Mark::Bg,
-            current: SUBMIT,
-            pairs: vec![
-                (
-                    "Which project should I open?".to_owned(),
-                    "web-shop".to_owned(),
-                ),
-                (
-                    "Which checks should I run?".to_owned(),
-                    "lint, my custom check".to_owned(),
-                ),
-            ],
-            heading: true,
-        }
-    }
-}
-
-impl Review {
-    pub(super) fn rows(&self) -> Vec<Row> {
-        let mut rows = texts_rows(&["\u{23fa} Reviewing.", ""]);
-        rows.push(rule(self.cols));
-        rows.push(
-            Strip {
-                tabs: self.tabs.clone(),
-                current: vec![self.current],
-                answered: self.answered.clone(),
-                submit: true,
-                mark: self.mark,
-                bracket: self.bracket,
-            }
-            .row(),
-        );
-        rows.push(row(""));
-        if self.heading {
-            rows.push(row("Review your answers"));
-        }
-        rows.push(row(""));
-        for (q, a) in &self.pairs {
-            rows.push(row(&format!(" \u{25cf} {q}")));
-            rows.push(spans(&[(&format!("   \u{2192} {a}"), fg(114))]));
-        }
-        rows.push(row(""));
-        rows.push(spans(&[("Ready to submit your answers?", dim())]));
-        rows.push(row(""));
-        rows.push(row(&format!("{} 1. Submit answers", ptr(self.focus == 1))));
-        rows.push(row(&format!("{} 2. Cancel", ptr(self.focus == 2))));
-        rows
-    }
-}
-
-/// The plan approval.
-#[derive(Clone)]
-pub(super) struct Plan {
-    pub cols: u16,
-    pub above: Vec<Row>,
-    pub labels: Vec<String>,
-    pub intro: bool,
-    pub d1: bool,
-}
-
-impl Default for Plan {
-    fn default() -> Self {
-        Self {
-            cols: COLS,
-            above: texts_rows(&["\u{23fa} Here is my plan.", ""]),
-            labels: strings(&["Yes, and use auto mode", "Yes, manually approve edits"]),
-            intro: true,
-            d1: true,
-        }
-    }
-}
-
-impl Plan {
-    pub(super) fn rows(&self) -> Vec<Row> {
-        let w = usize::from(self.cols - 4);
-        let mut rows = self.above.clone();
-        rows.push(spans(&[(
-            &"\u{2594}".repeat(usize::from(self.cols - 20)),
-            fg(153),
-        )]));
-        rows.push(row(""));
-        rows.push(spans(&[(&format!("  {}", "\u{2500}".repeat(w)), fg(73))]));
-        rows.push(row("   Ready to code?"));
-        rows.push(row(""));
-        if self.intro {
-            rows.push(row("   Here is Claude's plan:"));
-        }
-        let dashed = spans(&[(&format!("  {}", "\u{254c}".repeat(w)), fg(239))]);
-        if self.d1 {
-            rows.push(dashed.clone());
-        }
-        rows.extend(texts_rows(&[
-            "   - Reply with the single word done.",
-            "   - Stop.",
-        ]));
-        rows.push(dashed);
-        rows.extend((0..6).map(|_| row("")));
-        rows.push(spans(&[(&format!("  {}", "\u{2500}".repeat(w)), fg(73))]));
-        rows.push(row(
-            "   Claude has written up a plan and is ready to execute. Would you like to proceed?",
-        ));
-        rows.push(row(""));
-        for (j, l) in self.labels.iter().enumerate() {
-            let lead = if j == 0 { "   \u{276f} " } else { "     " };
-            rows.push(row(&format!("{lead}{}. {l}", j + 1)));
-        }
-        rows.push(row(&format!("     {}. {PLAN_TEXT}", self.labels.len() + 1)));
-        rows.push(row("        shift+tab to approve with this feedback"));
-        rows.push(row(""));
-        rows.push(row("   ctrl+g to edit in Vim \u{b7} <plans>/demo-api.md"));
-        rows
-    }
-}
 
 /// "Exit plan mode?".
 pub(super) fn exit_rows(focus: usize) -> Vec<Row> {
@@ -190,6 +51,10 @@ pub(super) fn nudge_rows(boxed: usize) -> Vec<Row> {
 
 /// A question step with a preview (`previewParts`).
 #[derive(Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent switches of one synthetic screen, as `previewParts` has them"
+)]
 pub(super) struct Preview {
     pub cols: u16,
     pub x: usize,
@@ -205,8 +70,25 @@ pub(super) struct Preview {
     pub footer: Option<Vec<String>>,
     pub named: bool,
     pub question: Vec<Row>,
-    pub gap5: bool,
+    pub labels: Vec<String>,
+    /// The options that carry the answered tick.
+    pub ticks: Vec<usize>,
+    /// The option with the pointer.
+    pub focus: usize,
+    /// The pointer is on `Chat about this` too.
+    pub chat: bool,
+    pub fallback: bool,
+    /// The note: `None` shows the hint, empty shows the placeholder.
+    pub note: Option<String>,
+    /// The rows between the Notes rows and the rule.
+    pub gap4: Vec<String>,
+    /// The rows between `Chat about this` and the footer.
+    pub gap5: Vec<String>,
 }
+
+/// Claude's line for a preview it cannot show.
+pub(super) const FALLBACK: &str =
+    "(can't show the full preview \u{b7} compare the labels and descriptions instead)";
 
 impl Default for Preview {
     fn default() -> Self {
@@ -225,7 +107,14 @@ impl Default for Preview {
             footer: None,
             named: true,
             question: super::fixtures::question_rows(&["Pick a shape"]),
-            gap5: true,
+            labels: strings(&["Oval", "Box", "Star"]),
+            ticks: Vec::new(),
+            focus: 1,
+            chat: false,
+            fallback: false,
+            note: None,
+            gap4: strings(&[""]),
+            gap5: strings(&[""]),
         }
     }
 }
@@ -260,42 +149,64 @@ pub(super) fn wrap_at(text: &str, cols: u16) -> Vec<String> {
 }
 
 impl Preview {
+    /// The width of the box: the fallback line is one row, so its box is as wide as that needs.
+    pub(super) fn box_width(&self) -> usize {
+        if self.fallback && self.w == 44 {
+            width(FALLBACK) + 4
+        } else {
+            self.w
+        }
+    }
+
     fn boxed(&self) -> Vec<String> {
         let dash = |n| "\u{2500}".repeat(n);
-        let mut out = vec![format!("\u{250c}{}\u{2510}", dash(self.w - 2))];
-        for t in &self.rows {
+        let w = self.box_width();
+        let mut out = vec![format!("\u{250c}{}\u{2510}", dash(w - 2))];
+        let fallback = [FALLBACK.to_owned()];
+        let shown = if self.fallback {
+            &fallback[..]
+        } else {
+            &self.rows
+        };
+        for t in shown {
             out.push(format!(
                 "\u{2502} {t}{} \u{2502}",
-                " ".repeat(self.w - 4 - width(t))
+                " ".repeat(w - 4 - width(t))
             ));
         }
-        if self.hidden > 0 {
+        if self.hidden > 0 && !self.fallback {
             let head = format!("\u{251c}{} \u{2702} {}", dash(3), dash(3));
-            let word = format!("{} lines hidden", self.hidden);
+            let lines = if self.hidden == 1 { "line" } else { "lines" };
+            let word = format!("{} {lines} hidden", self.hidden);
             if self.divider == 2 {
                 let first: Vec<&str> = word.split(' ').take(2).collect();
                 out.push(format!("{head} {}", first.join(" ")));
                 out.push("hidden \u{2524}".to_owned());
             } else {
                 let used = width(&format!("{head} {word} "));
-                let fill = dash((self.w - 1).saturating_sub(used).max(1));
+                let fill = dash((w - 1).saturating_sub(used).max(1));
                 out.push(format!("{head} {word} {fill}\u{2524}"));
             }
         }
-        out.push(format!("\u{2514}{}\u{2518}", dash(self.w - 2)));
+        out.push(format!("\u{2514}{}\u{2518}", dash(w - 2)));
         out
     }
 
     /// The options with the preview box beside them.
     fn beside(&self) -> Vec<Row> {
-        let labels = ["Oval", "Box", "Star"];
         let boxed = self.boxed();
         let mut body = Vec::new();
-        for i in 0..labels.len().max(boxed.len()) {
+        for i in 0..self.labels.len().max(boxed.len()) {
             let right = boxed.get(i).cloned().unwrap_or_default();
-            body.push(match labels.get(i) {
+            body.push(match self.labels.get(i) {
                 Some(label) => {
-                    let left = format!("{} {}. {label}", ptr(i == 0), i + 1);
+                    let tick = if self.ticks.contains(&(i + 1)) {
+                        " \u{2714}"
+                    } else {
+                        ""
+                    };
+                    let pointer = ptr(self.focus == i + 1);
+                    let left = format!("{pointer} {}. {label}{tick}", i + 1);
                     let gap = " ".repeat(self.x.saturating_sub(width(&left)));
                     spans(&[
                         (&left, plain_style()),
@@ -312,10 +223,15 @@ impl Preview {
 
     pub(super) fn rows(&self) -> Vec<Row> {
         let body = self.beside();
+        let note = match self.note.as_deref() {
+            None => "press n to add notes",
+            Some("") => "Add notes on this design\u{2026}",
+            Some(text) => text,
+        };
         let notes = self
             .note_rows
             .clone()
-            .unwrap_or_else(|| strings(&["Notes: press n to add notes"]));
+            .unwrap_or_else(|| vec![format!("Notes: {note}")]);
         let mut rows = texts_rows(&["\u{23fa} I have a question first.", ""]);
         rows.push(rule(self.cols));
         rows.push(
@@ -338,12 +254,10 @@ impl Preview {
             let indent = if j == 0 { self.x } else { self.x + 7 };
             rows.push(row(&format!("{}{t}", " ".repeat(indent))));
         }
-        rows.push(row(""));
+        rows.extend(self.gap4.iter().map(|t| row(t)));
         rows.push(rule(self.cols));
-        rows.push(row("  Chat about this"));
-        if self.gap5 {
-            rows.push(row(""));
-        }
+        rows.push(row(&format!("{} Chat about this", ptr(self.chat))));
+        rows.extend(self.gap5.iter().map(|t| row(t)));
         let footer = self
             .footer
             .clone()

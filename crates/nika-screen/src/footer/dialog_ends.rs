@@ -14,10 +14,6 @@ const STATUS_ROWS: usize = 3;
 const RULE: char = '\u{2500}';
 
 /// The "Switch model?" question.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 7 of E4.1 reads the question")
-)]
 pub(crate) struct ModelDialog {
     /// The row of its footer.
     pub(crate) foot: usize,

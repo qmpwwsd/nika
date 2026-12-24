@@ -48,13 +48,14 @@ pub(super) fn take(bad: &mut BTreeSet<Reason>, text: &str, max: usize, ellipsis:
 }
 
 /// The question's rows: its text, their indexes and the first option row.
-struct Head {
-    text: String,
-    rows: Vec<usize>,
-    next: usize,
+pub(super) struct Head {
+    pub(super) text: String,
+    pub(super) rows: Vec<usize>,
+    pub(super) next: usize,
 }
 
-fn head(region: &Region<'_>, bad: &mut BTreeSet<Reason>) -> Option<Head> {
+/// The rows from the strip down to the first option row.
+pub(super) fn head(region: &Region<'_>, bad: &mut BTreeSet<Reason>) -> Option<Head> {
     let (mut texts, mut rows) = (Vec::new(), Vec::new());
     let mut at = region.strip + 1;
     while at < region.stop {
@@ -142,7 +143,7 @@ pub(super) fn read(region: &Region<'_>, bad: &mut BTreeSet<Reason>) -> Option<Re
     })
 }
 
-fn check_labels(options: &[Choice], bad: &mut BTreeSet<Reason>) {
+pub(super) fn check_labels(options: &[Choice], bad: &mut BTreeSet<Reason>) {
     let mut seen = BTreeSet::new();
     let unfit = options.iter().any(|choice| {
         !seen.insert(choice.label.as_str()) || PLACEHOLDERS.contains(&choice.label.as_str())

@@ -1,7 +1,7 @@
 //! Port map row G8: the Submit mark on the wrong step.
 
 use super::fixtures::{Ask, Mark, SUBMIT, ask};
-use super::others::Review;
+use super::review_fixture::Review;
 use super::unreadable::assert_reason;
 use crate::dialog::Reason;
 

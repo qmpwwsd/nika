@@ -8,6 +8,8 @@ mod ghost;
 mod hint;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::corpus_screens;
 mod types;
 mod wrap;
 
@@ -16,9 +18,9 @@ pub use types::{BoxMode, Draft, DraftText, InputBox, Squashed, Unreadable};
 
 use nika_kernel::text::clean;
 
-use crate::footer::{is_rule_row, last_non_blank, task_block_above};
+use crate::footer::{is_rule_row, numbered_tail, task_block_above};
 use crate::marks::{follow_up_shown, survey_shown};
-use crate::mode::{Footer, mode_line};
+use crate::mode::{Footer, footer_of};
 use crate::prompt::permission_prompt;
 use crate::screen::Screen;
 use crate::text::{js_space, plain, sig16};
@@ -34,6 +36,18 @@ const QUEUED: &str = "Press up to edit queued messages";
 struct Found {
     draft: Draft,
     squashed: Option<Squashed>,
+}
+
+/// The rows of the screen with the no-break spaces of the last non-blank row made plain, as
+/// `boxInput` of 0.x. The two dialogs above the box are found from a mode line in that row, so
+/// every gate must read it this way.
+fn input_texts(screen: &Screen) -> Vec<String> {
+    let mut texts = screen.texts();
+    let last = numbered_tail(&texts, 1).pop().map(|(at, _)| at);
+    if let Some(row) = last.and_then(|at| texts.get_mut(at)) {
+        *row = plain(row);
+    }
+    texts
 }
 
 fn survey(screen: &Screen) -> bool {
@@ -129,7 +143,7 @@ fn frame(screen: &Screen, texts: &[String]) -> Option<Frame> {
     }
     let mut shown = screen.rows.get(top + 1..bottom)?.iter().map(ghost::chars);
     let (mode, first, start) = ghost::first_row(shown.next()?)?;
-    let footer = mode_line(&plain(last_non_blank(texts, 1).first()?));
+    let footer = footer_of(texts);
     let known =
         matches!(footer, Footer::Mode(_)) || (mode, footer) == (BoxMode::Bash, Footer::Shell);
     if !known || permission_prompt(screen).is_some() {
@@ -177,7 +191,7 @@ fn text_width(screen: &Screen, texts: &[String], bottom: usize) -> usize {
 }
 
 fn read_box(screen: &Screen) -> Option<Found> {
-    let texts = screen.texts();
+    let texts = input_texts(screen);
     let frame = frame(screen, &texts)?;
     let width = text_width(screen, &texts, frame.place.bottom);
     let (mode, place) = (frame.mode, frame.place);
