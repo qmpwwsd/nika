@@ -19,6 +19,8 @@ pub(crate) fn build<R: Runtime>(app: &AppHandle<R>, fake: bool) -> tauri::Result
         .background_color(Color(0x0B, 0x0C, 0x0F, 0xFF))
         .on_navigation(nav::own_page)
         .on_new_window(|_, _| NewWindowResponse::Deny)
+        // The page has nothing to download; without this Windows would use its own default.
+        .on_download(|_, _| false)
         .disable_drag_drop_handler()
         .devtools(false)
         // The fake window keeps nothing on disk.

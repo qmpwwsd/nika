@@ -58,8 +58,11 @@ fn open(url: &str) -> io::Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
-    // Waited for on its own thread, so it does not stay as a dead process.
-    std::thread::spawn(move || child.wait());
+    // Waited for on its own thread, so it does not stay as a dead process. When no thread can be
+    // made the link is open all the same: the child is then neither killed nor waited for, and it
+    // stays as a dead process entry until this program ends.
+    let waiter = std::thread::Builder::new().spawn(move || child.wait());
+    drop(waiter);
     Ok(())
 }
 
@@ -68,7 +71,8 @@ fn open(url: &str) -> io::Result<()> {
 #[cfg(windows)]
 fn open(url: &str) -> io::Result<()> {
     let address = url.to_owned();
-    std::thread::spawn(move || shell_execute(&address))
+    std::thread::Builder::new()
+        .spawn(move || shell_execute(&address))?
         .join()
         .unwrap_or_else(|_| Err(io::Error::other("the link could not be opened")))
 }

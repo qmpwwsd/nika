@@ -116,6 +116,24 @@ jobs:
       - name: The app ships only the page
         working-directory: .
         run: cargo test -p nika-app --test release --locked
+      # lib.rs refuses the fake host in a build without debug assertions. `check` in the release profile is the
+      # cheapest form that proves it: only build scripts and macros are built, and a profile that turns the assertions on
+      # fails the step.
+      - name: A release build refuses test-fakes
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: .
+        run: |
+          if out=$(cargo check -p nika-app --release --features test-fakes --locked 2>&1); then
+            echo "$out"
+            echo "a release build took test-fakes"
+            exit 1
+          fi
+          echo "$out"
+          if ! grep -qF 'test-fakes is for debug builds only' <<<"$out"; then
+            echo "it failed for another reason"
+            exit 1
+          fi
       # Owner R-43: the lock names HTTP crates that Tauri lists for phones only. No target that ships may build one.
       - name: No HTTP or TLS crate in a shipped build
         if: runner.os == 'macOS'
