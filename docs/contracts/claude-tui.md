@@ -311,7 +311,7 @@ Bottom of the pane while Claude asks (labels here are examples):
 - Pressing the digit alone answers the prompt; no Enter is needed. Esc cancels (the "No" path).
 - Labels can contain the user's folder paths: show them in the app only, never log them.
 - Other dialogs (the folder-trust question at startup) use `❯` with unnumbered options and
-  `Enter to confirm · Esc to cancel`. They are not permission prompts: no buttons; the user answers with the arrow
+  `Enter to confirm · Esc to cancel`; the trust dialog writes it in lower case on 2.1.357 (§17). They are not permission prompts: no buttons; the user answers with the arrow
   keys and Enter.
 
 ## 3. Commands, skills and plugins
@@ -502,6 +502,7 @@ same menu. Removed and hidden commands are left out.
   bypassPermissions; the exact phrase is checked in 0.4.
 - Whether transcripts record the permission mode (V12): moved to the 0.4 plan.
 - Whether don't-ask is part of the Shift+Tab cycle: nika never switches to or from it.
+- "Allow external CLAUDE.md file imports?": no capture (§17); the trust dialog was captured on 2.1.357.
 
 ## 8. Registry status
 
@@ -1623,15 +1624,17 @@ PTR 1. Yes, switch to model-alpha   option 1 (the digit at column 4; PTR at colu
 Enter to confirm DOT Esc to cancel  the footer, THE LAST ROW OF THE SCREEN
 ```
 
-- **Recognised** (`modelDialogAt` in `src/mode.js`): the footer `Enter to confirm DOT Esc to cancel` is found by one of two anchors, the first one unchanged. (1) The nudge's, for shape A: the mode
+- **Recognised** (`modelDialogAt` in `src/mode.js`; 1.0 also takes the lower-case footer, below): the footer `Enter to confirm DOT Esc to cancel` is found by one of two anchors, the first one unchanged. (1) The nudge's, for shape A: the mode
   line as the last row, up to three status rows, the input box between two rules, then the footer. (2) For shape B (R8B, only when (1) finds none): the footer is the **last non-blank row** of the
   screen, so ANY row under it (a box, a mode line, a rule row, a subagent list, text) is no match. Then, within 24 non-blank rows above the footer, a row that reads exactly `Switch model?`
   (the nearest one wins). That makes it a dialog on screen: `footerEnd` ends the screen at the footer, so every reader that needs a plain input box (mode, draft, prompt, Send, the commands, the
   mode switch) fails closed, whether or not the dialog can be read. A message that only quotes the title, or only the footer, is no dialog (both are needed, with the box right under the footer, or
   with the footer as the screen's last row). The nudge itself keeps anchor (1) alone (`nudgeFooterAt`): a nudge title with the footer as the last row is no nudge.
+- **Footer spellings (1.0).** For this dialog and the nudge, exactly two are accepted: `Enter to confirm DOT Esc to cancel` and `enter to confirm DOT esc to cancel`; no other case is folded. 0.x
+  accepts the first only. A "Switch model?" with the lower-case footer was never captured: 1.0 finds it and reads it as `unreadable` (`layout`), never as ready. The nudge is `unreadable` in both.
 - **Not recognised, and then fail-open (shape A).** A screen that misses the anchor reads as an idle input box: the mode line reads, the draft box reads, and Send's `Enter` goes out, which would confirm "Yes".
-  This holds for a title more than 24 non-blank rows above the footer, four or more status rows between the box and the mode line (the nudge's own limit, `STATUS_ROWS`), and a title or footer
-  worded differently. The 24-row span is wider than the dialog needs at 24 columns with a long model name (more than 12 rows there); the other two are not covered. Tests pin these limits (`test/dialog.test.js`).
+  This holds for a title more than 24 non-blank rows above the footer, four or more status rows between the box and the mode line (the nudge's own limit, `STATUS_ROWS`), a row between the dialog's
+  footer and the input box (a notice or a task row, for the nudge too; no capture shows one), and a title or footer worded differently (the footer: other than the two spellings above). The 24-row span is wider than the dialog needs at 24 columns with a long model name (more than 12 rows there); the other two are not covered. Tests pin these limits (`test/dialog.test.js`).
   **Shape B** that misses its anchor (a row under the footer, a title or footer worded differently) is no idle box: no input box and no mode line are drawn, so the screen reads `unknown` with no
   draft, and Send's `Enter`, Send's own typing and the commands are refused by the generic checks (`screen-unclear`, `mode-unknown`, `not-idle`), with no card and without the `prompt-open` code.
 - **Read** (`readSwitch` in `src/dialog.js`), exactly or not at all. The title reads once on the whole screen. The previous non-blank row above it is a plain rule (two or more U+2500, or two or more U+2594 as
@@ -1653,7 +1656,8 @@ Enter to confirm DOT Esc to cancel  the footer, THE LAST ROW OF THE SCREEN
   "Yes, switch to <model>", digit `2` is "No, go back". The digit road needs the pointer on one of the two options (a screen with no pointer is `dialog-focus`, nothing sent). An answer is proven
   by the dialog being gone; a screen that shows the dialog unreadable afterwards is not gone (409 `dialog-unread`). On shape B, Escape returns Claude to its model picker (seen in LC-R811): a boxless
   screen with no mode line that nika does not read as a dialog. The route reads it as "no dialog on screen" and answers 200 after its one key (a test pins this, with a made-up menu screen); nika sends nothing more.
-- **Not seen:** what the screen shows after `2`, a title or footer worded differently in another Claude version, an option label that wraps and pushes the title out of the 24-row span, the
+- **Not seen:** what the screen shows after `2`, this dialog with the lower-case footer, a title worded differently in another Claude version or a footer other than the two spellings above, a row
+  between the footer and the input box, an option label that wraps and pushes the title out of the 24-row span, the
   dialog in vim mode, and the `/model <name>` screen on Claude Code 2.1.337 (shape A or shape B: not captured; nika's reader accepts both anchors, so either reads, but which one Claude draws
   there is not known).
 
@@ -1738,3 +1742,38 @@ Checked 2026-11-17, Claude Code 2.1.326, tmux 3.8, macOS, a 120 x 40 pane, throw
 - nika reads nothing on this screen: the footer is no mode line, `promptFromRows`, `dialogCapture`, `readDraft` and `surveyOf` are null, so
   the page shows no form and plain-input routes answer 409 `screen-unclear`. Since 0.5 (F18) `nika spawn` passes its reports dir in
   `permissions.additionalDirectories` (`agentSettings`, `src/spawn.js`), so its agents never see this question.
+
+## 17. Dialogs before the first hook (nika 1.0, `confirm_shown`)
+
+Claude can stop before its first hook runs, to ask whether to trust the folder or to allow external CLAUDE.md imports.
+
+The trust dialog is captured (Claude 2.1.357, 2026-12-24, live check LC-1), at 100 columns, colours left out, with a synthetic folder:
+
+```
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ Trust this folder?
+
+ /work/demo
+
+ Files here can run code without asking. Learn more
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel
+```
+
+At 30 columns the folder is wrapped with ` │ ` before each part, and the footer takes two rows: ` enter to confirm · esc to` and
+` cancel`. A typed letter changes nothing on the screen.
+
+The dialog for external CLAUDE.md imports did not appear in two starts of 2.1.357 in a trusted folder whose `CLAUDE.md` imports a file
+outside it: its form stays unknown.
+
+- `confirm_shown` (`crates/nika-screen/src/confirm.rs`) is true only when all of these hold: the last non-blank row, trimmed, is
+  `Enter to confirm · Esc to cancel` or `enter to confirm · esc to cancel`, whole and in one of those two spellings; or the last two rows,
+  trimmed and joined with one space, are one of them (a footer wrapped once, with no blank row between). One of the 12 non-blank rows
+  above the footer starts, after spaces, with `❯ ` (a no-break space after `❯` is accepted too); and the permission prompt, dialog and
+  draft readers all find nothing. No title is matched.
+- It says "needs you" and nothing else: nika never answers such a dialog.
+- A start dialog with numbered options may be read by another reader instead; `confirm_shown` is then false and the pane needs the user
+  all the same.

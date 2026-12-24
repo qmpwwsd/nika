@@ -203,6 +203,11 @@ dependencies = [
 [[package]]
 name = "nika-screen"
 version = "1.0.0-dev.1"
+dependencies = [
+ "nika-kernel",
+ "serde_json",
+ "sha2",
+]
 
 [[package]]
 name = "nix"
