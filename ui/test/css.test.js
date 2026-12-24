@@ -52,17 +52,24 @@ const NAMED = `
   whitesmoke yellow yellowgreen
   accentcolor accentcolortext activetext buttonborder buttonface buttontext canvas canvastext field fieldtext graytext
   highlight highlighttext linktext mark marktext selecteditem selecteditemtext visitedtext
+  activeborder activecaption appworkspace background buttonhighlight buttonshadow captiontext inactiveborder
+  inactivecaption inactivecaptiontext infobackground infotext menu menutext scrollbar threeddarkshadow threedface
+  threedhighlight threedlightshadow threedshadow window windowframe windowtext
 `;
 const COLOUR = [
   /#[0-9a-f]{3,8}\b/i,
   /\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark|device-cmyk|contrast-color)\(/i,
   new RegExp(`(?<![\\w-])(?:${NAMED.trim().split(/\s+/).join('|')})(?![\\w-])`, 'i'),
+  // Every -webkit- word but the two layout ones: WebKit's colour keywords are no list to rely on. A function passes.
+  /(?<![\w-])-webkit-(?!(?:box|inline-box|fill-available)(?![\w-]))[a-z-]+(?![\w(-])/i,
+  // An escape can spell any of the names above.
+  /\\/,
 ];
 
 /** Each declaration that holds a colour of its own. A string or an address is no colour. */
 function coloursIn(rules) {
   return declarations(rules).flatMap((found) => {
-    const bare = found.value.replace(/"[^"]*"|'[^']*'|url\([^)]*\)/g, '');
+    const bare = found.value.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|url\([^)]*\)/g, '');
     return COLOUR.some((re) => re.test(bare)) ? [where(found)] : [];
   });
 }
@@ -109,6 +116,30 @@ function hidden(rules) {
     const webkit = /::-webkit-scrollbar/.test(selector) && /^(none|0[a-z]*)$/.test(value);
     return bar || webkit ? [where(found)] : [];
   });
+}
+
+/** The pairs of every rule, in every sheet, whose selector list holds `selector`, in order. */
+const declsOf = (rules, selector) =>
+  rules.filter((rule) => selectors(rule.selector).includes(selector)).flatMap((rule) => rule.decls);
+
+const RING = '2px solid var(--focus)';
+const BAR = 'var(--border-control) transparent';
+
+/** Each focus ring or scrollbar colour that is not the page's. */
+function recoloured(rules) {
+  return declarations(rules).flatMap((found) => {
+    const { selector, name, value } = found;
+    const ring = selector.includes(':focus-visible') && /^outline(-color)?$/.test(name) && value !== RING;
+    return ring || (name === 'scrollbar-color' && value !== BAR) ? [where(found)] : [];
+  });
+}
+
+/** Each name of `tokens.css` that another sheet of `rules` defines again. */
+function redefined(rules) {
+  const all = declarations(rules);
+  const tokens = new Set(all.filter(({ file }) => file === 'styles/tokens.css').map(({ name }) => name));
+  const others = all.filter(({ file }) => file !== 'styles/tokens.css');
+  return others.filter(({ name }) => name.startsWith('--') && tokens.has(name)).map(where);
 }
 
 const REDUCED = '@media (prefers-reduced-motion: reduce)';
@@ -193,13 +224,12 @@ test('(−) no :has(), no px in a container or media width, no font size on html
 
 test('(+) focus and scrollbars are never hidden', () => {
   assert.deepEqual(hidden(RULES), []);
-  const ring = RULES.find((rule) => rule.selector === ':focus-visible');
-  assert.deepEqual(ring.decls, [
-    ['outline', '2px solid var(--focus)'],
+  assert.deepEqual(declsOf(RULES, ':focus-visible'), [
+    ['outline', RING],
     ['outline-offset', '2px'],
   ]);
-  const bars = RULES.find((rule) => rule.selector === 'html');
-  assert.deepEqual(bars.decls, [['scrollbar-color', 'var(--border-control) transparent']]);
+  assert.deepEqual(declsOf(RULES, 'html'), [['scrollbar-color', BAR]]);
+  assert.deepEqual(recoloured(RULES), []);
 });
 
 test('(−) a focus ring or a scrollbar taken away is found', () => {
@@ -220,12 +250,57 @@ test('(−) a focus ring or a scrollbar taken away is found', () => {
 });
 
 test('(+) the text sizes and the hidden text of the base sheet', () => {
-  const base = (selector) => Object.fromEntries(RULES.find((rule) => rule.selector === selector).decls);
+  // As the cascade reads them: a later rule of the same selector wins.
+  const base = (selector) => Object.fromEntries(declsOf(RULES, selector));
   const body = base('body');
   const text = [body['font-size'], body['line-height'], body['font-family']];
   assert.deepEqual(text, ['0.875rem', '1.45', 'var(--font-ui)']);
   assert.deepEqual(base('h1'), { 'font-size': '1.625rem', 'font-weight': '650' });
   assert.deepEqual(base('h2'), { 'font-size': '1.0625rem', 'font-weight': '650' });
   // The frame's live region and the plan's helper class are one rule.
-  assert.equal(base('.sr-only, .visually-hidden').position, 'absolute');
+  assert.equal(base('.sr-only').position, 'absolute');
+  assert.equal(base('.visually-hidden').position, 'absolute');
+});
+
+test('(−) a deprecated system colour, a -webkit- keyword and an escape are refused', () => {
+  const bad = ['Window', 'WindowText', 'Menu', 'ButtonHighlight', 'ThreeDFace', 'InfoBackground', 'ActiveCaption'];
+  bad.push('-webkit-link', '-webkit-activelink', '1px solid -webkit-focus-ring-color', 'wh\\69te', '\\23 fff');
+  for (const value of bad) assert.equal(coloursIn(rulesOf(`p { color: ${value}; }`)).length, 1, value);
+  const fine = ['"a\\b"', '"\\"white"', '-webkit-box', '-webkit-fill-available', 'var(--r-menu)'];
+  fine.push('-webkit-image-set("./a.png" 1x)');
+  for (const value of fine) assert.deepEqual(coloursIn(rulesOf(`p { x: ${value}; }`)), [], value);
+});
+
+test('(−) comment marks inside strings hide no rule', () => {
+  const css = 'a::before { content: "/*"; } b { color: red; outline: none; } c::after { content: "*/"; }';
+  assert.deepEqual(rulesOf(css).map((rule) => rule.selector), ['a::before', 'b', 'c::after']);
+  assert.equal(coloursIn(rulesOf(css)).length, 1);
+  assert.equal(hidden(rulesOf(css)).length, 1);
+  assert.equal(rulesOf("/* it's */ a { x: '*/'; } /* \"b\" */").length, 1);
+  assert.throws(() => parseSheet('a { x: y; } /* open'), /unreadable/);
+  assert.throws(() => parseSheet('a { x: "open; }'), /unreadable/);
+});
+
+test('(−) no sheet but tokens.css defines a token', () => {
+  const own = RULES.filter(({ file }) => file === 'styles/tokens.css');
+  const again = rulesOf(':root { --text: var(--surface-0); } a { --mine: 1px; }');
+  assert.deepEqual(redefined([...own, ...again]), ['sample.css: :root { --text: var(--surface-0) }']);
+  assert.deepEqual(redefined(RULES), []);
+});
+
+test('(−) a later rule that changes the ring, the scrollbar or a text size is found', () => {
+  const ring = rulesOf('button:focus-visible { outline: 2px solid transparent; }');
+  const colour = rulesOf('a:focus-visible { outline-color: transparent; }');
+  const bars = rulesOf('html { scrollbar-color: transparent transparent; }');
+  for (const bad of [ring, colour, bars]) assert.equal(recoloured([...RULES, ...bad]).length, 1);
+  for (const [selector, css] of [
+    [':focus-visible', ':focus-visible { outline: 2px solid transparent; }'],
+    ['html', 'a, html { scrollbar-color: transparent transparent; }'],
+    ['body', 'body { font-size: 0.5rem; }'],
+    ['h1', 'h1 { font-weight: 100; }'],
+  ]) {
+    const all = declsOf([...RULES, ...rulesOf(css)], selector);
+    assert.deepEqual(all.at(-1), rulesOf(css)[0].decls[0], selector);
+  }
+  assert.deepEqual(recoloured(RULES), []);
 });

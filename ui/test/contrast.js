@@ -1,8 +1,11 @@
 // Reads the page's sheets and computes the contrast of two colours. Whatever a reader does not know throws, so no rule
 // and no colour drops out of a test unseen.
 
-const COMMENT = /\/\*[\s\S]*?\*\//g;
-const TOKENS = /"[^"\n]*"|'[^'\n]*'|[{};]|[^{};"']+/g;
+const STRING = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/.source;
+// Strings and comments are read in one pass, so a comment mark inside a string opens none.
+const STRING_OR_COMMENT = new RegExp(`(${STRING})|/\\*[\\s\\S]*?\\*/`, 'g');
+const STRINGS = new RegExp(STRING, 'g');
+const TOKENS = new RegExp(`${STRING}|[{};]|[^{};"']+`, 'g');
 const NESTING = /^@(?:media|container)\s/;
 const IMPORT = /^@import\s+(["'])([^"'\n]+)\1$/;
 const DECLARATION = /^(--[a-z0-9-]+|-?[a-z][a-z-]*)\s*:\s*([\s\S]+)$/;
@@ -15,9 +18,10 @@ const squeezed = (text) => text.trim().replace(/\s+/g, ' ');
  * `[name, value]` pairs.
  */
 export function parseSheet(css) {
-  const text = css.replace(COMMENT, ' ');
+  const text = css.replace(STRING_OR_COMMENT, (_, string) => string ?? ' ');
   const tokens = text.match(TOKENS) ?? [];
-  if (text.includes('/*') || tokens.join('') !== text) throw new Error('unreadable sheet');
+  const open = text.replace(STRINGS, '').includes('/*');
+  if (open || tokens.join('') !== text) throw new Error('unreadable sheet');
   const imports = [];
   const rules = [];
   const at = [];
