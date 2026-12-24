@@ -164,6 +164,12 @@ impl Paths {
         self.state.join("hidden.json")
     }
 
+    /// `<state>/usage`, the token totals of each group.
+    #[must_use]
+    pub fn usage_dir(&self) -> PathBuf {
+        self.state.join("usage")
+    }
+
     /// `<state>/migration`, the copies kept of a config before it was rewritten.
     #[must_use]
     pub fn migration_dir(&self) -> PathBuf {
@@ -793,6 +799,7 @@ mod tests {
         );
         assert_eq!(p.migration_dir(), state.join("migration"));
         assert_eq!(p.hidden_file(), state.join("hidden.json"));
+        assert_eq!(p.usage_dir(), state.join("usage"));
     }
 
     #[test]

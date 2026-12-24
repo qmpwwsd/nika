@@ -1,5 +1,7 @@
 //! The read service: it finds what a request names in the index and reads it.
 
+pub(crate) mod usage;
+
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};

@@ -13,7 +13,7 @@ use crate::features::index::domain::facts::Seen;
 use crate::features::index::domain::folders::{GitEntry, GitRead};
 use crate::features::index::domain::rows::ACTIVE_WINDOW_MS;
 use crate::features::index::domain::sources::{
-    GeneralRecords, SessionSource, Sources, TranscriptRef,
+    Gaps, GeneralRecords, SessionSource, Sources, TranscriptRef, Walk,
 };
 use crate::shared::clock::FakeClock;
 
@@ -105,13 +105,20 @@ impl SessionSource for FakeSource {
         sources
     }
 
-    fn all(&self) -> Vec<(Seen, TranscriptRef)> {
+    fn all(&self) -> Walk {
         self.walks.fetch_add(1, Ordering::SeqCst);
-        let mut listed = self.readable();
+        let mut found = self.readable();
         if let Some(max) = *self.walk_max.lock().unwrap() {
-            listed.truncate(max);
+            found.truncate(max);
         }
-        listed
+        let unreadable = self.unreadable.lock().unwrap();
+        let refused = self.listed().into_iter();
+        let refused = refused.filter(|(seen, _)| unreadable.contains(&seen.session));
+        let gaps = Gaps {
+            unlisted: false,
+            refused: refused.map(|(seen, _)| seen.mtime_ms).max(),
+        };
+        Walk { found, gaps }
     }
 
     fn one(&self, file: &TranscriptRef) -> Option<Seen> {

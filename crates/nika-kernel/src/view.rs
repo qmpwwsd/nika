@@ -10,10 +10,12 @@ use crate::proto::AgentRow;
 mod extensions;
 mod hidden;
 mod history;
+mod usage;
 
 pub use extensions::*;
 pub use hidden::*;
 pub use history::*;
+pub use usage::*;
 
 /// The wire word of [`GroupKey::General`].
 const GENERAL: &str = "general";
