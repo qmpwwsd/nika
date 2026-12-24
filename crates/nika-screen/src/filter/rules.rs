@@ -4,9 +4,12 @@
 const PARAM_LIMIT: usize = 32;
 /// The final bytes kept without a prefix or an intermediate; `J` and `m` have rules of their own.
 const PLAIN: &[u8] = b"@ABCDEFGHIKLMPSTXZ`abdefrsu";
-/// The highest count of `CSI b` (repeat): one row of the widest terminal. A screen draws the
-/// character once per count, so a few bytes with large counts would keep it busy for seconds.
-const REPEAT_LIMIT: u16 = 400;
+/// The finals whose first parameter is a count of characters or lines.
+const COUNTED: &[u8] = b"@LMPSTXb";
+/// The highest count of those: one row of the widest terminal. A screen draws the character of
+/// `CSI b` (repeat) once per count, so a few bytes with large counts would keep it busy for
+/// seconds. The others stop at the size of the screen; they are capped by ruling P-1.
+const COUNT_LIMIT: u16 = 400;
 
 /// What of a CSI is kept.
 pub(super) enum Kept<'a> {
@@ -94,9 +97,9 @@ pub(super) fn csi(body: &[u8], last: u8) -> Option<Kept<'_>> {
         (_, b'J') if !params.contains(&b';') && number(params) <= 2 => keep(),
         (true, b'K') => keep(),
         (true, b'h' | b'l') => modes(params),
-        // `number` reads the first parameter, the only one that a repeat has.
-        (false, b'b') if number(params) > REPEAT_LIMIT => {
-            Some(Kept::Body(REPEAT_LIMIT.to_string().into_bytes()))
+        // `number` reads the first parameter, the only one that a count has.
+        (false, _) if COUNTED.contains(&last) && number(params) > COUNT_LIMIT => {
+            Some(Kept::Body(COUNT_LIMIT.to_string().into_bytes()))
         }
         (false, _) if PLAIN.contains(&last) => keep(),
         _ => None,

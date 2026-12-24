@@ -9,6 +9,9 @@ use std::num::NonZeroU16;
 use crate::screen::{Cell, Color, Cursor, Row, Screen, Size, Style, Wide};
 
 #[cfg(test)]
+mod corpus;
+mod repaint;
+#[cfg(test)]
 mod tests;
 
 /// The screen of one agent's terminal, built from the bytes the agent wrote.

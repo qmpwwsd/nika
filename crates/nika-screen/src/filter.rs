@@ -8,7 +8,9 @@
 
 mod rules;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+
+use std::fmt;
 
 use rules::Kept;
 
@@ -44,7 +46,6 @@ enum State {
 }
 
 /// Keeps what the keep-list names and drops everything else.
-#[derive(Debug)]
 pub struct Filter {
     profile: Profile,
     state: State,
@@ -54,6 +55,16 @@ pub struct Filter {
     overlong: bool,
     frame: bool,
     focus: bool,
+}
+
+/// The profile and the state only: the held bytes are the user's and are never printed.
+impl fmt::Debug for Filter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Filter")
+            .field("profile", &self.profile)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Filter {

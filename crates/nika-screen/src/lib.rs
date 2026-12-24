@@ -1,4 +1,5 @@
-//! Pure screen model: SGR whitelist, output filter and parsers of Claude's terminal screen.
+//! Pure screen model: it filters an agent's output, models its terminal and reads Claude's
+//! screen.
 #![forbid(unsafe_code)]
 
 pub mod confirm;

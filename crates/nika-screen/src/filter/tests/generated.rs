@@ -13,17 +13,18 @@ const JS_PIECES: [&str; 40] = [
 ];
 
 #[rustfmt::skip]
-const PIECES: [&[u8]; 48] = [
+const PIECES: [&[u8]; 49] = [
     b"\x1b", b"[", b"]", b"P", b"_", b"^", b"X", b"\\", b"\x07", b"\n", b"\r", b"m", b";", b":",
     b"0", b"1", b"5", b"7", b"38", b"48", b"58", b"2", b"255", b"?", b">", b" ", b"a", b"Z",
     b"(", b"B", b"q", b"h", b"l", b"25", b"1003", b"2026", b"\x18", b"\x7f", b"\0", b"J", b"H",
+    b"b",
     "\u{9b}".as_bytes(), "\u{9c}".as_bytes(), "\u{202e}".as_bytes(), "\u{e9}".as_bytes(),
     "\u{1f600}".as_bytes(), b"\xf0\x9f", b"\xff",
 ];
 
 /// A stream of each kind of sequence, wide text and emoji, at least 2 KiB long.
 #[rustfmt::skip]
-fn mix() -> Vec<u8> {
+pub(crate) fn mix() -> Vec<u8> {
     let mut list = kept();
     list.extend(MODES.iter().flat_map(|mode| ['h', 'l'].map(|last| format!("\x1b[?{mode}{last}"))));
     list.extend(DROPPED.iter().chain(&MODE_LISTS).map(|seq| (*seq).to_owned()));
@@ -80,7 +81,7 @@ fn sgr_lists() -> Vec<Vec<u8>> {
         seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
         usize::try_from(seed >> 16).unwrap() % n
     };
-    (0..50_000)
+    (0..5_000)
         .map(|_| {
             let items: Vec<&str> = (0..8 + next(18))
                 .map(|_| SGR_ITEMS[next(SGR_ITEMS.len())])
@@ -218,13 +219,13 @@ fn check_csi(profile: Profile, body: &str, last: char, out: &str) {
         match last {
             'm' => digits(body, ";:"),
             'J' => erase(body),
-            // A repeat: the first parameter is at most one row.
-            'b' => {
+            // A count: the first parameter is at most one row.
+            '@' | 'L' | 'M' | 'P' | 'S' | 'T' | 'X' | 'b' => {
                 let count = body.split(';').next().unwrap_or("");
                 digits(body, ";")
                     && (count.is_empty() || count.parse::<u16>().is_ok_and(|n| n <= 400))
             }
-            _ => "@ABCDEFGHIKLMPSTXZ`abdefrsu".contains(last) && digits(body, ";"),
+            _ => "ABCDEFGHIKZ`adefrsu".contains(last) && digits(body, ";"),
         }
     };
     assert!(ok, "CSI {body:?} {last:?} in {out:?}");

@@ -1,10 +1,12 @@
 //! The rules of the keep-list, one or more cases each. `hostile` ports the 0.x hostile cases,
 //! `generated` covers cuts, both profiles and generated streams.
 
+mod counts;
 mod generated;
 mod hostile;
 
 use super::{Filter, Profile};
+pub(crate) use generated::mix;
 
 const PROFILES: [Profile; 2] = [Profile::Attach, Profile::App];
 /// The modes that `Attach` keeps.
@@ -71,7 +73,7 @@ fn pos_kept_sequences_pass_unchanged() {
 
 /// Inputs that leave no byte.
 #[rustfmt::skip]
-const DROPPED: [&str; 45] = [
+pub(crate) const DROPPED: [&str; 45] = [
     "\x1b]52;c;aGk=\x07", "\x1b]52;c;?\x1b\\", "\x1b]1337;File=:AAAA\x07",
     "\x1b]8;;https://example.test\x07", "\x1b]0;t\x07", "\x1bPq#0\x1b\\", "\x1bP$qm\x1b\\",
     "\x1b_x\x1b\\", "\x1b^x\x1b\\", "\x1bXx\x1b\\", "\x1b[c", "\x1b[>c", "\x1b[=c", "\x1b[6n",
@@ -298,6 +300,16 @@ fn neg_an_unended_string_holds_no_memory_and_ends_at_the_next_escape() {
         assert!(filter.held.len() <= 128, "{start:?}");
         assert_eq!(filter.feed(b"\x1b[mok"), b"\x1b[mok", "{start:?}");
     }
+}
+
+#[test]
+fn neg_debug_of_a_filter_prints_no_held_byte() {
+    let mut filter = Filter::new(Profile::Attach);
+    filter.feed(b"\x1b[38;5;12");
+    assert_eq!(
+        format!("{filter:?}"),
+        "Filter { profile: Attach, state: Csi, .. }"
+    );
 }
 
 #[test]

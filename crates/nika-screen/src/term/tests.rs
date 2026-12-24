@@ -1,5 +1,8 @@
 //! The terminal model against the fixtures of the readers and against hand-written bytes.
 
+mod cuts;
+mod hostile;
+mod repaint;
 mod widths;
 
 use super::Term;
