@@ -7,11 +7,11 @@
 //! it is taken alone, to read or to add one entry, never around a lookup. A reader that panics
 //! leaves both as they were, and the poison is ignored.
 //!
-//! Over 400 lines: the one service, with the size budget that only its snapshot uses and the
-//! questions of the removed list, which join the same read.
+//! Over 400 lines: the one service, with the questions of the removed list, which join the same
+//! read.
 
 use std::cell::OnceCell;
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use nika_kernel::ids::{AgentId, ProjectKey, SessionId};
 use nika_kernel::text::{clean, home_tilde};
-use nika_kernel::view::{GroupKey, GroupKind, SessionRow, Snapshot};
+use nika_kernel::view::{GroupKey, Snapshot};
 
 use crate::features::index::domain::ReportFile;
 use crate::features::index::domain::facts::{Facts, Seen};
@@ -34,6 +34,10 @@ use crate::features::projects::Projects;
 use crate::features::sessions::Sessions;
 use crate::features::settings::SettingsService;
 use crate::shared::clock::Clock;
+
+mod budget;
+
+use budget::fit;
 
 /// How long a read of Claude's files is used again.
 pub(crate) const SOURCE_TTL: Duration = Duration::from_secs(3);
@@ -175,9 +179,8 @@ impl Index {
     }
 
     /// The list the app is shown, at most [`SNAPSHOT_MAX`] bytes: rows of sessions that do not
-    /// run go first, then subagents, then running rows that no agent owns. Only the running rows
-    /// of nika's own agents can keep it above that. What `removed` covers is left out and only
-    /// counted.
+    /// run go first, then subagents, then running rows that no agent owns, and last the running
+    /// rows of nika's own agents. What `removed` covers is left out and only counted.
     pub(crate) fn snapshot(&self, removed: &Removed) -> Snapshot {
         let taken = self.taken();
         let sources = &taken.sources;
@@ -565,91 +568,4 @@ fn row_of(
 fn key(row: &Row, places: &Places<'_>) -> GroupKey {
     let place = places.of(row.place_cwd.as_deref());
     key_of(row.project.as_ref(), row.general, &place, &places.listed)
-}
-
-/// Makes `snapshot` encode to at most [`SNAPSHOT_MAX`] bytes, taking in this order until it
-/// does: the rows of sessions not in `live`; the subagents of the rows left, each counted in its
-/// row's `subagents_more`; the rows no agent owns. Within each step the least recently active
-/// goes first. Each row left out counts in `more`. A live row that an agent owns always stays.
-fn fit(snapshot: &mut Snapshot, live: &BTreeSet<SessionId>) {
-    // Most snapshots fit, and the ticker asks once a second: one encoding, not one per step.
-    if size(snapshot) <= SNAPSHOT_MAX {
-        return;
-    }
-    drop_rows(snapshot, |row| !live.contains(&row.session));
-    empty_subagents(snapshot);
-    drop_rows(snapshot, |row| row.agent.is_none());
-}
-
-/// The bytes of `value` as the app gets it.
-fn size<T: serde::Serialize>(value: &T) -> usize {
-    serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
-}
-
-/// The order rows are taken in: the least recently active first.
-fn older(a: &SessionRow, b: &SessionRow) -> Ordering {
-    (a.last_activity, &b.session).cmp(&(b.last_activity, &a.session))
-}
-
-/// Empties the subagents of rows, the oldest first, while `snapshot` is too big.
-fn empty_subagents(snapshot: &mut Snapshot) {
-    loop {
-        let excess = size(snapshot).saturating_sub(SNAPSHOT_MAX);
-        let groups = snapshot.groups.iter_mut();
-        let mut rows: Vec<&mut SessionRow> = groups
-            .flat_map(|group| &mut group.sessions)
-            .filter(|row| !row.subagents.is_empty())
-            .collect();
-        if excess == 0 || rows.is_empty() {
-            return;
-        }
-        rows.sort_by(|a, b| older(a, b));
-        let mut freed = 0;
-        for row in rows {
-            if freed >= excess {
-                break;
-            }
-            // Less the brackets that stay.
-            freed += size(&row.subagents).saturating_sub(2);
-            let count = u32::try_from(row.subagents.len()).unwrap_or(u32::MAX);
-            row.subagents_more = row.subagents_more.saturating_add(count);
-            row.subagents.clear();
-        }
-    }
-}
-
-/// Leaves out rows that `may` go, the oldest first, while `snapshot` is too big, and then the
-/// groups that are no project and have no row left.
-fn drop_rows(snapshot: &mut Snapshot, may: impl Fn(&SessionRow) -> bool) {
-    loop {
-        let excess = size(snapshot).saturating_sub(SNAPSHOT_MAX);
-        if excess == 0 {
-            return;
-        }
-        let rows = snapshot.groups.iter().flat_map(|group| &group.sessions);
-        let mut candidates: Vec<_> = rows.filter(|row| may(row)).collect();
-        candidates.sort_by(|a, b| older(a, b));
-        let mut freed = 0;
-        let dropped: BTreeSet<SessionId> = candidates
-            .into_iter()
-            .take_while(|row| {
-                let needed = freed < excess;
-                // The row and its comma.
-                freed += size(row) + 1;
-                needed
-            })
-            .map(|row| row.session.clone())
-            .collect();
-        if dropped.is_empty() {
-            return;
-        }
-        for group in &mut snapshot.groups {
-            group.sessions.retain(|row| !dropped.contains(&row.session));
-        }
-        snapshot
-            .groups
-            .retain(|group| group.kind == GroupKind::Project || !group.sessions.is_empty());
-        let count = u32::try_from(dropped.len()).unwrap_or(u32::MAX);
-        snapshot.more = snapshot.more.saturating_add(count);
-    }
 }

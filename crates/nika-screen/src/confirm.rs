@@ -1,8 +1,8 @@
 //! Dialogs that Claude shows before its first hook: trust this folder, external imports.
 //!
 //! The trust dialog is captured (Claude 2.1.357, live check LC-1); the dialog for external
-//! imports did not appear there, so its form is unknown. No title is matched (decision D-36):
-//! the answer says only "needs you", and it never answers.
+//! imports was seen on 2.1.358, its blank rows not recorded. No title is matched (decision
+//! D-36): the answer says only "needs you", and it never answers.
 
 use crate::dialog::dialog;
 use crate::draft::draft;
@@ -13,16 +13,23 @@ use crate::text::{js_space, plain, trimmed};
 
 /// The non-blank rows above the footer that are searched for the pointer.
 const ABOVE: usize = 12;
+/// The footer of the dialog for external imports. The other readers of `CONFIRM_FOOTERS` do not
+/// take it.
+const IMPORTS_FOOTER: &str = "enter to confirm \u{b7} esc to disable";
+
+fn is_footer(row: &str) -> bool {
+    CONFIRM_FOOTERS.contains(&row) || row == IMPORTS_FOOTER
+}
 
 /// The rows above the footer, which is the last row, or the last two when wrapped once.
 fn above_footer<'a, 't>(rows: &'a [(usize, &'t str)]) -> Option<&'a [(usize, &'t str)]> {
     let (&(last_at, last), above) = rows.split_last()?;
-    if CONFIRM_FOOTERS.contains(&trimmed(last).as_str()) {
+    if is_footer(&trimmed(last)) {
         return Some(above);
     }
     let (&(at, first), above) = above.split_last()?;
     let joined = format!("{} {}", trimmed(first), trimmed(last));
-    (at + 1 == last_at && CONFIRM_FOOTERS.contains(&joined.as_str())).then_some(above)
+    (at + 1 == last_at && is_footer(&joined)).then_some(above)
 }
 
 /// Whether a dialog without a reader of its own waits for the user: the screen ends in Claude's
@@ -52,7 +59,8 @@ mod tests {
     use super::confirm_shown;
     use crate::dialog::{Dialog, dialog, switch_screens};
     use crate::fixture::nudge::nudge;
-    use crate::fixture::{BoxFixture, TRUST, TRUST_NARROW, row, screen, screen_of};
+    use crate::fixture::{BoxFixture, IMPORTS, TRUST, TRUST_NARROW, row, screen, screen_of};
+    use crate::footer::{model_dialog_at, nudge_footer_at};
     use crate::prompt::permission_prompt;
 
     const CAPITALS: &str = "Enter to confirm \u{b7} Esc to cancel";
@@ -143,6 +151,93 @@ mod tests {
             assert!(with(11, footer));
             assert!(!with(12, footer));
         }
+    }
+
+    /// The imports dialog with `footer` as its last row.
+    fn imports_with(footer: &str) -> Vec<&str> {
+        let mut rows = IMPORTS.to_vec();
+        rows[IMPORTS.len() - 1] = footer;
+        rows
+    }
+
+    #[test]
+    fn pos_the_imports_dialog_is_shown() {
+        assert!(shown(&IMPORTS));
+    }
+
+    #[test]
+    fn pos_the_imports_dialog_with_blank_rows_between_its_groups_is_shown() {
+        let mut rows = IMPORTS.to_vec();
+        for at in [11, 9, 7, 4, 2] {
+            rows.insert(at, "");
+        }
+        assert!(shown(&rows));
+    }
+
+    #[test]
+    fn pos_the_imports_footer_wrapped_once_in_a_narrow_pane_is_shown() {
+        assert!(narrow(&[
+            "──────────────────────────────",
+            "  Allow external CLAUDE.md",
+            "  file imports?",
+            "  \u{276f} No, disable external",
+            "    imports",
+            "    Yes, allow external",
+            "    imports",
+            "  enter to confirm \u{b7} esc to",
+            "  disable",
+        ]));
+    }
+
+    #[test]
+    fn neg_an_imports_footer_of_another_spelling_or_with_more_text_is_not_shown() {
+        for footer in [
+            "Enter to confirm \u{b7} Esc to disable",
+            "Enter to confirm \u{b7} esc to disable",
+            "enter to confirm \u{b7} Esc to disable",
+            "enter to confirm \u{b7} esc to disable now",
+            "press enter to confirm \u{b7} esc to disable",
+        ] {
+            assert!(!shown(&imports_with(footer)), "{footer}");
+        }
+    }
+
+    #[test]
+    fn neg_the_imports_dialog_without_a_pointer_or_with_text_below_is_not_shown() {
+        let mut unpointed = IMPORTS.to_vec();
+        unpointed[9] = "    No, disable external imports";
+        assert!(!shown(&unpointed));
+        assert!(!shown(&[&IMPORTS[..], &["more text"]].concat()));
+    }
+
+    #[test]
+    fn neg_the_nudge_and_switch_model_do_not_take_the_imports_footer() {
+        let swapped = |texts: &[String]| -> Vec<String> {
+            let footer = |row: &String| {
+                if row.trim() == CAPITALS {
+                    IMPORTS[IMPORTS.len() - 1].to_owned()
+                } else {
+                    row.clone()
+                }
+            };
+            texts.iter().map(footer).collect()
+        };
+        let texts = screen_of(&nudge()).texts();
+        assert!(nudge_footer_at(&texts).is_some());
+        assert!(nudge_footer_at(&swapped(&texts)).is_none());
+        let mut found = 0;
+        for rows in switch_screens() {
+            let texts = screen(120, rows, None).texts();
+            let ready =
+                |texts: &[String]| matches!(dialog(&screen_of(texts)), Some(Dialog::Ready(_)));
+            assert!(ready(&texts));
+            assert!(!ready(&swapped(&texts)));
+            if model_dialog_at(&texts).is_some() {
+                found += 1;
+                assert!(model_dialog_at(&swapped(&texts)).is_none());
+            }
+        }
+        assert!(found > 0);
     }
 
     #[test]

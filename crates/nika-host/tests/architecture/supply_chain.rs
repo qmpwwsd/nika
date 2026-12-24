@@ -1,7 +1,7 @@
 //! Supply-chain checks (S21): no HTTP or TLS client crate in the lock but those of [`LOCK_ONLY`],
 //! `fake-claude` only as a dev-dependency or as the optional dependency of `nika-cli` that only
 //! `test-fakes` turns on, and `test-fakes` neither a default feature nor turned on by a shipped
-//! dependency.
+//! dependency. Release builds unwind, and the screen parser is built without `std`.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -54,15 +54,19 @@ const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 /// One violation for every package of a `Cargo.lock` text that [`NETWORK_CRATES`] names and
 /// [`LOCK_ONLY`] does not excuse, and for every package name with an escape, which cargo may read
-/// as one of those names.
+/// as one of those names. Also one for every package but `vt100` that depends on `vte`: the
+/// manifests only rule how `vt100` takes it.
 pub(crate) fn check_lock(lock_text: &str) -> Vec<Violation> {
+    let file = Path::new("Cargo.lock");
     // A block that cannot be read could depend on anything, so then nothing is excused.
     let excused = packages(lock_text).map_or_else(Vec::new, |packages| excused(&packages));
     let reported = |name: &&str| NETWORK_CRATES.contains(name) && !excused.contains(name);
     let mut out = Vec::new();
+    let mut package = "";
     for (n, line) in lock_text.lines().enumerate() {
         let quoted = line.strip_prefix("name = \"");
         let name = quoted.and_then(|rest| rest.strip_suffix('"'));
+        package = name.unwrap_or(package);
         let escaped = line.starts_with("name = ") && line.contains('\\');
         let found = if escaped {
             Some(line)
@@ -70,8 +74,15 @@ pub(crate) fn check_lock(lock_text: &str) -> Vec<Violation> {
             name.filter(reported)
         };
         if let Some(found) = found {
-            let file = Path::new("Cargo.lock");
             out.push(violation(file, n + 1, "no-network-crate", found));
+        }
+        // An entry of a `dependencies` list: `"vte",` or `"vte 0.15.0",`.
+        let entry = line
+            .strip_prefix(" \"")
+            .and_then(|e| e.split(['"', ' ']).next());
+        if entry == Some("vte") && package != "vt100" {
+            let detail = format!("{package} depends on vte");
+            out.push(violation(file, n + 1, "vt100-no-std", &detail));
         }
     }
     out
@@ -198,6 +209,7 @@ pub(crate) fn check_manifests(root: &Path) -> Vec<Violation> {
     // Any crate may take a shared dependency of the workspace, with the features it turns on.
     let workspace = fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
     let mut out = fakes_in_dependencies(Path::new("Cargo.toml"), &entries(&workspace));
+    out.extend(std_in_screen_parser(Path::new("Cargo.toml"), &workspace));
     for path in manifests(root) {
         // A manifest that cannot be read has no lints table, which `rules` reports.
         let text = fs::read_to_string(&path).unwrap_or_default();
@@ -227,7 +239,133 @@ fn check_manifest(file: &Path, text: &str) -> Vec<Violation> {
     out.extend(fake_claude_features(file, optional, &entries));
     out.extend(fakes_in_dependencies(file, &entries));
     out.extend(fakes_in_default(file, &entries));
+    out.extend(std_in_screen_parser(file, text));
     out
+}
+
+/// The root manifest must make release builds unwind: a panic in a screen parser is caught and
+/// marks one agent only. Neither `.cargo/config.toml` nor a profile that inherits `release` may
+/// set `panic` again.
+pub(crate) fn check_profile(manifest: &str, cargo_config: &str) -> Vec<Violation> {
+    let root = Path::new("Cargo.toml");
+    let unwinds = lines(manifest).any(|(_, table, code)| {
+        table == "profile.release" && code.replace(' ', "") == "panic=\"unwind\""
+    });
+    let mut out = Vec::new();
+    if !unwinds {
+        let detail = "no `panic = \"unwind\"` in [profile.release]";
+        out.push(violation(root, 1, "release-unwind", detail));
+    }
+    let config = Path::new(".cargo/config.toml");
+    out.extend(
+        lines(cargo_config)
+            .filter(|&(_, _, code)| sets_panic(code))
+            .map(|(line, _, code)| violation(config, line, "release-unwind", code)),
+    );
+    let heirs = release_heirs(manifest);
+    out.extend(
+        lines(manifest)
+            .filter(|&(_, table, code)| {
+                let heir = profile_of(table).is_some_and(|p| p != "release" && heirs.contains(&p));
+                // A dotted key or an inline table outside a profile's own table fails closed.
+                (heir || matches!(table, "" | "profile")) && sets_panic(code)
+            })
+            .map(|(line, _, code)| violation(root, line, "release-unwind", code)),
+    );
+    out
+}
+
+/// A line with a `panic` key: plain, dotted or in an inline table.
+fn sets_panic(code: &str) -> bool {
+    code.split(['{', ',', '}'])
+        .filter_map(|pair| pair.split_once('='))
+        .any(|(key, _)| unquoted(key).rsplit('.').next().map(unquoted) == Some("panic"))
+}
+
+/// The profile that a table such as `profile.dist` belongs to.
+fn profile_of(table: &str) -> Option<&str> {
+    let mut parts = table.split('.').map(unquoted);
+    (parts.next() == Some("profile"))
+        .then(|| parts.next())
+        .flatten()
+}
+
+/// `release` and every profile that inherits it, directly or through another one.
+fn release_heirs(manifest: &str) -> Vec<&str> {
+    let inherits: Vec<(&str, &str)> = lines(manifest)
+        .filter_map(|(_, table, code)| {
+            let (key, value) = code.split_once('=')?;
+            (unquoted(key) == "inherits").then_some((profile_of(table)?, unquoted(value)))
+        })
+        .collect();
+    let mut heirs = vec!["release"];
+    let mut at = 0;
+    while let Some(&parent) = heirs.get(at) {
+        at += 1;
+        for &(name, from) in &inherits {
+            if from == parent && !heirs.contains(&name) {
+                heirs.push(name);
+            }
+        }
+    }
+    heirs
+}
+
+/// The only form the root may declare `vt100` in, without white space and quotes.
+const ROOT_FORM: &str = "vt100={version==0.18.1,default-features=false}";
+
+/// The only forms a crate may take `vt100` in, without white space and quotes.
+const MEMBER_FORMS: [&str; 2] = ["vt100={workspace=true}", "vt100.workspace=true"];
+
+/// Whether a line holds `vt100`, or the parser it brings, as a word.
+fn names_screen_parser(code: &str) -> bool {
+    code.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+        .any(|word| matches!(word, "vt100" | "vte"))
+}
+
+/// Every line that names the screen parser and is not one of the known declarations: [`ROOT_FORM`]
+/// in the root's workspace dependencies, [`MEMBER_FORMS`] in a crate's dependency table. With
+/// `std`, `vte` keeps an OSC that never ends in memory without a limit, so what is not known
+/// fails, wherever it stands. No list of a manifest holds the name as plain data today, so there
+/// is no exception.
+fn std_in_screen_parser(file: &Path, text: &str) -> Vec<Violation> {
+    let root = file == Path::new("Cargo.toml");
+    let known = |table: &str, code: &str| {
+        let bare: String = code
+            .chars()
+            .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
+            .collect();
+        if root {
+            table == "workspace.dependencies" && bare == ROOT_FORM
+        } else {
+            matches!(dependency_table(table), Some((_, None)))
+                && MEMBER_FORMS.contains(&bare.as_str())
+        }
+    };
+    // `lines` cuts comments line by line and can take a `#` of a string of three quotes for one,
+    // so in a manifest with such a string the lines are tested with their comments.
+    let long = text.contains("\"\"\"") || text.contains("'''");
+    let mut out: Vec<Violation> = lines(text)
+        .zip(text.lines())
+        .map(|((line, table, code), raw)| (line, table, if long { raw.trim() } else { code }))
+        .filter(|&(_, table, code)| names_screen_parser(code) && !known(table, code))
+        .map(|(line, _, code)| violation(file, line, "vt100-no-std", code))
+        .collect();
+    if out.is_empty() {
+        out.extend(hidden_name(file, text));
+    }
+    out
+}
+
+/// An escape of a character (`\u`, `\U`, `\x`) or a string of three quotes can write the screen
+/// parser's name in a way no line shows, so a manifest holds none of them.
+fn hidden_name(file: &Path, text: &str) -> Option<Violation> {
+    const HIDING: [&str; 5] = ["\\u", "\\U", "\\x", "\"\"\"", "'''"];
+    let (line, code) = text
+        .lines()
+        .enumerate()
+        .find(|(_, line)| HIDING.iter().any(|form| line.contains(form)))?;
+    Some(violation(file, line + 1, "vt100-no-std", code.trim()))
 }
 
 /// The manifest is `nika-cli`'s, the only crate that may carry `fake-claude` as an optional
@@ -278,9 +416,15 @@ fn fake_claude_features(
 /// A feature entry that is `fake-claude`, as `dep:fake-claude`, `fake-claude/<feature>` or
 /// `fake-claude?/<feature>`.
 fn names_fake_claude(value: &str) -> bool {
+    feature_package(value) == "fake-claude"
+}
+
+/// The package that a feature entry names: `dep:<name>`, `<name>/<feature>` or
+/// `<name>?/<feature>`.
+fn feature_package(value: &str) -> &str {
     let value = value.strip_prefix("dep:").unwrap_or(value);
     let package = value.split('/').next().unwrap_or_default();
-    package.strip_suffix('?').unwrap_or(package) == "fake-claude"
+    package.strip_suffix('?').unwrap_or(package)
 }
 
 /// `test-fakes` turned on by a dependency that is not a dev-dependency.

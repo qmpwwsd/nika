@@ -18,7 +18,8 @@ use crate::features::agents::domain::{
     AgentBinPaths, BinRefused, EnvRefused, SpawnRefused, SpawnRequest,
 };
 use crate::features::sessions::{
-    Caller, ClaudeRuntime, ExitObserver, RandomMinter, Sessions, SpawnError, Spawned, StartPorts,
+    Caller, ClaudeRuntime, ExitObserver, FakeScreens, RandomMinter, Sessions, SpawnError, Spawned,
+    StartPorts,
 };
 use crate::shared::clock::{Clock, FakeClock};
 
@@ -96,6 +97,7 @@ impl Rig {
         let starting = StartPorts {
             runtime: Arc::new(ClaudeRuntime),
             pty: Arc::clone(&pty) as _,
+            screens: Arc::new(FakeScreens),
             minter: Arc::new(RandomMinter),
             exit: Arc::new(Seen(Arc::default())),
             log: Arc::new(|_| {}),

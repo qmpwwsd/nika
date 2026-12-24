@@ -15,6 +15,11 @@
 //! leave out. A client with no slot is told `conflict` `limit`, and one for which there is not
 //! even a thread is closed unread.
 //!
+//! Every frame the server writes has a deadline ([`send_within`]), and a connection whose frame
+//! misses it is closed. An op may take its connection over after its OK answer
+//! ([`Takeover`](crate::shared::takeover::Takeover)); the connection then keeps its thread and
+//! its places until the take-over returns.
+//!
 //! Each client is read once, when it is accepted ([`Arrival`]), and counted then, before a frame
 //! of it is read: a connection from an agent's process tree counts against that agent whether or
 //! not it ever says `hello` (owner decision R-27). `hello` decides with the same facts.
@@ -25,13 +30,13 @@
 //! that time loses the connection, and only that client.
 
 use std::convert::Infallible;
-use std::io::{self, Read, Write};
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
-use nika_kernel::frame::{read_frame, write_frame};
+use nika_kernel::frame::read_frame;
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{Answer, PROTO_REASON};
 use nika_platform::channel::{Accepted, ChannelError, Conn, Listener};
@@ -41,11 +46,13 @@ use serde_json::{Value, from_slice, json};
 
 use crate::DEFAULT_CONN_IDLE;
 use crate::shared::caller::{AcceptedView, Caller, ChainResult, PeerFacts};
+use crate::shared::deadline::{Until, send_within};
 use crate::shared::events::{EventBus, Mailbox};
 use crate::shared::limiter::CallerKey;
 use crate::shared::optable::OpTable;
-use crate::shared::pipeline::{ConnInfo, Deferred, Pipeline, PipelineOutcome, RequestCtx, refusal};
+use crate::shared::pipeline::{ConnInfo, Pipeline, PipelineOutcome, RequestCtx, refusal};
 use crate::shared::slots::{Admission, Counted, CountedSlot, Slot, Slots};
+use crate::shared::takeover::{Left, Streams};
 
 /// How long the accept loop waits after a failure that is not about one client, so a fault that
 /// lasts (no descriptors left) does not make it spin.
@@ -54,9 +61,10 @@ const ACCEPT_RETRY: Duration = Duration::from_millis(50);
 /// How long a client that gets no slot has to send the frame that is answered.
 const REFUSAL_WAIT: Duration = Duration::from_secs(2);
 
-/// How long writing the answer of a held hook call may take in all, on either transport: the
-/// thread that writes it serves every held call. Also the limit of each frame of a connection
-/// that subscribed to events.
+/// How long writing one frame may take in all: an answer, a refusal or an event. Also the limit
+/// of the answer of a held hook call, on either transport, as the thread that writes it serves
+/// every held call. A taken over connection has a limit of its own
+/// ([`STREAM_WRITE_LIMIT`](crate::shared::takeover::STREAM_WRITE_LIMIT)).
 pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(2);
 
 /// What the connections of one host may take (S7).
@@ -66,10 +74,10 @@ pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(2);
 /// while a slot of the app's is free, and the app takes that slot all the same. So at most
 /// `max_threads + app_reserved` threads run, 34 with the standard limits, and one event writer
 /// more for each subscribed connection. `refusal_wait`
-/// (2 seconds) bounds the read of a refusal. A write of a connection that is not parked, that of
-/// a refusal included, has no limit of time: these limits bound the threads that write. So the
-/// count is back to `max_threads` once the refusal's read deadline and its write end, and no new
-/// refusal starts until there is room under `max_threads` again.
+/// (2 seconds) bounds the read of a refusal, and [`WRITE_LIMIT`] its write, as every other. So
+/// the count is back to `max_threads` once the refusal's read deadline and its write end, and no
+/// new refusal starts until there is room under `max_threads` again. A taken over connection
+/// keeps its thread for as long as it runs.
 ///
 /// `per_agent` counts a connection at its accept, by the agent's process tree it comes from,
 /// whether or not it ever sends a `hello`. Beyond it an agent holds at most one refusing thread,
@@ -86,7 +94,7 @@ pub(crate) struct ServerLimits {
     /// clients with an unread process tree may have between them.
     pub(crate) per_agent: u32,
     /// How long a connection may send nothing before it is closed, unless its `hello` made it
-    /// the app.
+    /// the app or it is taken over.
     pub(crate) idle_close: Duration,
     /// How long a client that gets no slot has to send the frame that is answered.
     pub(crate) refusal_wait: Duration,
@@ -169,6 +177,7 @@ pub(crate) struct Server {
     arrival: Arrival,
     refusals: RefusalSink,
     bus: Option<Arc<EventBus>>,
+    streams: Streams,
 }
 
 /// What a connection thread needs to serve its frames.
@@ -195,6 +204,7 @@ impl Server {
             arrival: Arc::new(|accepted| PeerFacts::unread(accepted.pid, accepted.at)),
             refusals: Arc::new(|_| {}),
             bus: None,
+            streams: Streams::default(),
         }
     }
 
@@ -355,13 +365,23 @@ impl Server {
         };
         let mut ctx = RequestCtx::new(info);
         ctx.mailbox = self.bus.as_ref().map(EventBus::mailbox);
+        ctx.streams = self.streams.clone();
         self.on_thread(move |open| {
-            let parked = connection(&mut conn, ctx, &serving);
+            // Declared here, so that a take-over that panics gives them back before `open` goes.
+            let held = (place, slot);
+            let parked = match connection(&mut conn, ctx, &serving) {
+                Some(Left::Taken(takeover, client)) => {
+                    takeover.run(&conn);
+                    drop(client);
+                    None
+                }
+                Some(Left::Parked(id, deferred)) => Some((id, deferred)),
+                None => None,
+            };
             // The places are given back before the client can see the end, but for a failed event
-            // write: it shuts the connection down first, so a client back at once may find its
-            // place still taken.
-            drop(place);
-            drop(slot);
+            // write or a take-over that closed: both shut the connection down first, so a client
+            // back at once may find its place still taken.
+            drop(held);
             // A parked answer is written by a thread that every held call shares, so a connection
             // with no limit on its writes is never handed to it: closed, it is answered to nobody.
             match parked {
@@ -374,11 +394,7 @@ impl Server {
                         };
                         // One limit for the whole frame. An answer it ends is lost with the
                         // connection.
-                        let mut limited = Until {
-                            conn: &mut conn,
-                            deadline: Instant::now() + WRITE_LIMIT,
-                        };
-                        send(&mut limited, &answer);
+                        send_within(&mut conn, WRITE_LIMIT, &answer);
                         drop(conn);
                         drop(open);
                     }));
@@ -421,8 +437,9 @@ impl Drop for Open {
 }
 
 /// Reads frames from `conn` and answers them until the connection ends, or until it has answered
-/// a `shutdown` that was allowed. A request whose handler answers later also ends the reading: its
-/// `id` and [`Deferred`] are returned, and the connection is not closed.
+/// a `shutdown` that was allowed. A request whose handler answers later also ends the reading, and
+/// so does a take-over once its OK answer is sent: what is [`Left`] is returned, and the
+/// connection is not closed.
 ///
 /// A frame error ends it, whatever the error: after a short or failed read the stream is in the
 /// middle of a frame and is not read on, and a frame over the limit is not answered. A read that
@@ -434,7 +451,7 @@ impl Drop for Open {
 /// A connection that an answer leaves subscribed gets its [`EventWriter`] after that answer, so
 /// the answer goes out before the first event. The writer is closed and joined before this
 /// returns, whichever way it does.
-fn connection(conn: &mut Conn, mut ctx: RequestCtx, serving: &Serving) -> Option<(u32, Deferred)> {
+fn connection(conn: &mut Conn, mut ctx: RequestCtx, serving: &Serving) -> Option<Left> {
     // Every connection may be closed for being quiet until a `hello` makes it the app's. One
     // whose timeout cannot be set is not served.
     if conn.set_read_timeout(Some(serving.idle_close)).is_err() {
@@ -448,7 +465,7 @@ fn connection(conn: &mut Conn, mut ctx: RequestCtx, serving: &Serving) -> Option
             PipelineOutcome::AnswerAndClose(answer) => (answer, false),
         };
         if let Some(deferred) = ctx.deferred.take() {
-            return Some((ctx.id, deferred));
+            return Some(Left::Parked(ctx.id, deferred));
         }
         if ctx.op == Some(OpName::Hello)
             && matches!(answer, Answer::Ok { .. })
@@ -460,11 +477,17 @@ fn connection(conn: &mut Conn, mut ctx: RequestCtx, serving: &Serving) -> Option
         if let Some(refused) = refusal_of(&ctx, &answer, !keep_open) {
             (serving.refusals)(refused);
         }
+        // A take-over goes with an OK answer only. Any other drops it here, so its place is free
+        // before the client reads that answer.
+        let takeover = ctx.takeover.take();
+        let takeover = takeover.filter(|_| keep_open && matches!(answer, Answer::Ok { .. }));
+        // The event writer may still hold an event it took before an `unsubscribe`. It is ended
+        // and joined before the OK answer, after which only the take-over's frames may come.
+        if takeover.is_some() {
+            drop(events.take());
+        }
         // An answer that ends the connection is sent first; one that cannot be sent ends it too.
-        let sent = match &events {
-            Some(writer) => writer.send(&answer),
-            None => send(conn, &answer),
-        };
+        let sent = answered(conn, events.as_ref(), &answer);
         // The host stops after its answer is written, and also when it could not be written: the
         // `shutdown` was allowed.
         if stops_the_host(ctx.op, &answer) {
@@ -473,6 +496,9 @@ fn connection(conn: &mut Conn, mut ctx: RequestCtx, serving: &Serving) -> Option
         }
         if !sent || !keep_open {
             break;
+        }
+        if let Some(takeover) = takeover {
+            return Some(Left::Taken(takeover, ctx.conn));
         }
         if events.is_none()
             && let Some(mailbox) = ctx.mailbox.as_ref().filter(|mailbox| mailbox.is_wanted())
@@ -485,6 +511,15 @@ fn connection(conn: &mut Conn, mut ctx: RequestCtx, serving: &Serving) -> Option
         }
     }
     None
+}
+
+/// Writes `answer`, between two events when the connection has an event writer; `false` when the
+/// connection is at its end.
+fn answered(conn: &mut Conn, events: Option<&EventWriter>, answer: &Answer) -> bool {
+    match events {
+        Some(writer) => writer.send(answer),
+        None => send_within(conn, WRITE_LIMIT, answer),
+    }
 }
 
 /// The thread `nika-host-events` that pushes a connection's events, and the lock under which that
@@ -541,11 +576,7 @@ impl Drop for EventWriter {
 /// is closed and the connection shut down, which also ends the read of the connection's thread.
 fn send_whole(out: &Mutex<Conn>, mailbox: &Mailbox, message: &impl Serialize) -> bool {
     let mut conn = out.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut limited = Until {
-        conn: &mut conn,
-        deadline: Instant::now() + WRITE_LIMIT,
-    };
-    let sent = send(&mut limited, message);
+    let sent = send_within(&mut conn, WRITE_LIMIT, message);
     if !sent {
         mailbox.close();
         // Already at its end when this fails.
@@ -605,49 +636,13 @@ fn counted_as(facts: &PeerFacts) -> Option<Counted> {
 
 /// Answers the first frame of a client that gets no slot with `err`. The client has
 /// `wait` in all to send it.
-fn refuse(conn: &mut Conn, err: ErrorBody, wait: Duration) {
+pub(super) fn refuse(conn: &mut Conn, err: ErrorBody, wait: Duration) {
     let deadline = Instant::now() + wait;
     let Ok(frame) = read_frame(&mut Until { conn, deadline }) else {
         return;
     };
     let id = request_id(&frame);
-    send(conn, &Answer::Err { id, err });
-}
-
-/// Reads or writes a connection that has until `deadline` in all, however slowly its bytes come
-/// or go: each call gets only the time that is left.
-struct Until<'a> {
-    conn: &'a mut Conn,
-    deadline: Instant,
-}
-
-impl Until<'_> {
-    /// The time that is left; `TimedOut` when there is none.
-    fn left(&self) -> io::Result<Duration> {
-        let left = self.deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        Ok(left)
-    }
-}
-
-impl Read for Until<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.conn.set_read_timeout(Some(self.left()?))?;
-        self.conn.read(buf)
-    }
-}
-
-impl Write for Until<'_> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.conn.set_write_timeout(Some(self.left()?))?;
-        self.conn.write(buf)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.conn.flush()
-    }
+    send_within(conn, WRITE_LIMIT, &Answer::Err { id, err });
 }
 
 /// The `id` of a request frame, or 0 when there is none to read.
@@ -668,11 +663,6 @@ fn too_many_connections(running: u32, max: u32) -> ErrorBody {
     }
 }
 
-/// Writes `message` as one frame; `false` when it could not be written.
-fn send(conn: &mut impl Write, message: &impl Serialize) -> bool {
-    serde_json::to_vec(message).is_ok_and(|body| write_frame(conn, &body).is_ok())
-}
-
 /// Whether the host has to stop once `answer` to the request `op` is sent: it is the answer that
 /// allows a `shutdown`.
 fn stops_the_host(op: Option<OpName>, answer: &Answer) -> bool {
@@ -681,9 +671,11 @@ fn stops_the_host(op: Option<OpName>, answer: &Answer) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
     use std::sync::mpsc::{self, RecvTimeoutError};
 
     use nika_kernel::error::ErrorCode;
+    use nika_kernel::frame::write_frame;
     use nika_kernel::ids::AgentId;
     use nika_kernel::proto::{Request, Topic};
     use nika_platform::channel::Endpoint;

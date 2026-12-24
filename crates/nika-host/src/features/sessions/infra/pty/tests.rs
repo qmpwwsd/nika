@@ -3,12 +3,10 @@
 //! job that is filed before `spawn` returns is checked there by CI's clippy only.
 
 use std::ffi::OsString;
-#[cfg(unix)]
 use std::io;
 #[cfg(unix)]
 use std::path::Path;
 use std::path::PathBuf;
-#[cfg(unix)]
 use std::sync::Arc;
 #[cfg(unix)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,6 +27,10 @@ use super::Starter;
 use crate::features::sessions::domain::runtime::LaunchPlan;
 use crate::features::sessions::domain::start::{PtySpawn, SpawnError, Spawned};
 use crate::features::sessions::infra::peer::OsPeerIdentity;
+
+mod terminal;
+
+use self::terminal::Sink;
 
 /// More than any program of these tests runs for.
 const LONG: Duration = Duration::from_secs(30);
@@ -85,6 +87,7 @@ fn run(plan: &LaunchPlan) -> Ran {
     let spawned = spawner().spawn(
         plan,
         id(),
+        Arc::new(Sink::default()),
         Box::new(move |code| {
             let _ = tx.send((code, thread::current().id()));
         }),
@@ -224,6 +227,7 @@ fn spawn_with_no_thread(nth: usize) -> (Ran, u32) {
         let spawned = PortablePtySpawn::with_starter(&OsPeerIdentity::default(), starter).spawn(
             &plan,
             id(),
+            Arc::new(Sink::default()),
             Box::new(move |code| {
                 let _ = tx.send((code, thread::current().id()));
             }),

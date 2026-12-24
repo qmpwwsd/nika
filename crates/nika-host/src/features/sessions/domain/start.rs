@@ -2,10 +2,13 @@
 //! secrets the host mints, the terminal the program runs in, and what the start hands back. The
 //! domain owns its errors, which hold no text of the OS.
 
+use std::sync::Arc;
+
 use nika_kernel::ids::{AgentId, AgentToken, HookToken, SessionId};
 use nika_kernel::proc::ProcStart;
 
 use crate::features::sessions::domain::runtime::{LaunchPlan, LaunchSpecError};
+use crate::features::sessions::domain::terminal::TerminalSink;
 
 /// The variable that holds the agent's token, which the CLI inside the agent sends in `hello`.
 pub(crate) const AGENT_TOKEN_ENV: &str = "NIKA_AGENT_TOKEN";
@@ -53,15 +56,21 @@ pub(crate) type OnExit = Box<dyn FnOnce(Option<i32>) + Send>;
 
 /// Starts a program in a terminal the host owns.
 pub(crate) trait PtySpawn: Send + Sync {
-    /// Runs `plan` in a terminal of 40 rows and 120 columns, reads and drops what it prints, and
-    /// calls `on_exit` once, from a thread of its own, when it has ended. `id` names the agent for
-    /// the OS's own bookkeeping (a Windows job). `on_exit` never runs when this fails.
+    /// Runs `plan` in a terminal of 40 rows and 120 columns, connects `terminal` to its input and
+    /// size, gives `terminal` everything it prints, and calls `on_exit` once, from a thread of its
+    /// own, when it has ended; `terminal` is ended after the last of the output. `id` names the
+    /// agent for the OS's own bookkeeping (a Windows job). When this fails, `on_exit` never runs.
     ///
     /// # Errors
     ///
     /// [`SpawnError`] when the program cannot be started.
-    fn spawn(&self, plan: &LaunchPlan, id: AgentId, on_exit: OnExit)
-    -> Result<Spawned, SpawnError>;
+    fn spawn(
+        &self,
+        plan: &LaunchPlan,
+        id: AgentId,
+        terminal: Arc<dyn TerminalSink>,
+        on_exit: OnExit,
+    ) -> Result<Spawned, SpawnError>;
 }
 
 /// An agent that was started.

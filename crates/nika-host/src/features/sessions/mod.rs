@@ -10,7 +10,10 @@ mod infra;
 #[cfg(test)]
 pub(crate) use crate::shared::caller::AgentRole;
 pub(crate) use crate::shared::caller::Caller;
+pub(crate) use app::{CHUNK_MAX, ClaimError, EndReason, Next, VIEWERS_MAX, Viewer, WatchError};
 pub(crate) use app::{Caps, Identity, Rate, Sessions, StartLog, StartPorts};
+#[cfg(all(test, feature = "test-fakes"))]
+pub(crate) use app::{Terminal, Waits};
 #[cfg(test)]
 pub(crate) use domain::agent::AgentRecord;
 pub(crate) use domain::agent::OwnedSession;
@@ -27,9 +30,21 @@ pub(crate) use domain::start::{OnExit, PtySpawn, SpawnError, Spawned};
 pub(crate) use domain::start::{StartError, Started};
 #[cfg(test)]
 pub(crate) use domain::status::{AgentEvent, AgentState};
+#[cfg(test)]
+pub(crate) use domain::terminal::TerminalSink;
+#[cfg(test)]
+pub(crate) use domain::terminal::fake::FakeScreens;
+#[cfg(all(test, feature = "test-fakes"))]
+pub(crate) use domain::terminal::fake::{FakeScreen, ScreenRecord};
+#[cfg(all(test, feature = "test-fakes"))]
+pub(crate) use domain::terminal::{Output, ScreenFacts, ScreenModel, Screens};
+pub(crate) use domain::terminal::{TermSize, View};
 pub(crate) use infra::claude::ClaudeRuntime;
 #[cfg(test)]
 pub(crate) use infra::fake::FakePeerIdentity;
 pub(crate) use infra::minter::RandomMinter;
 pub(crate) use infra::peer::OsPeerIdentity;
 pub(crate) use infra::pty::PortablePtySpawn;
+pub(crate) use infra::screen::VtScreens;
+#[cfg(all(test, feature = "test-fakes"))]
+pub(crate) use infra::screen_contract::holds as screen_contract;

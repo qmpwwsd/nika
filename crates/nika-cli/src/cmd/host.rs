@@ -58,6 +58,8 @@ fn host(timing: Timing, check: SiblingExeCheck) -> Result<RunOutcome, HostError>
         claude_dir: None,
         #[cfg(feature = "test-fakes")]
         seed_projects: timing.projects,
+        #[cfg(feature = "test-fakes")]
+        own_exe: None,
     };
     run_host(config, Box::new(check))
 }

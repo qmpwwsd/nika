@@ -66,6 +66,10 @@ pub struct HostConfig {
     /// a build for tests has this.
     #[cfg(feature = "test-fakes")]
     pub seed_projects: Vec<(ProjectKey, PathBuf)>,
+    /// The program the host takes for its own when it starts an agent, so that a test can give one
+    /// in a folder of its own; `None` is the running program. Only a build for tests has this.
+    #[cfg(feature = "test-fakes")]
+    pub own_exe: Option<PathBuf>,
 }
 
 /// How the hooks of an agent reach the host.

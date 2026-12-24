@@ -1,6 +1,7 @@
 //! The tests of the supply-chain rules on the manifests, the real ones and synthetic ones. Those
 //! of the lock are in `lock_tests.rs`.
 
+use std::fs;
 use std::io;
 use std::path::Path;
 
@@ -9,6 +10,13 @@ use nika_platform::testing::TempDir;
 use crate::rules::Violation;
 use crate::supply_chain::{check_manifests, manifests};
 use crate::{rules_hit, spot, spots, workspace_root, write};
+
+mod screen;
+
+/// The text of `rel` below the real workspace root, empty when it cannot be read.
+fn read(rel: &str) -> String {
+    fs::read_to_string(workspace_root().join(rel)).unwrap_or_default()
+}
 
 /// The violations of a synthetic workspace with one crate per manifest: `x0`, `x1`, …
 fn check(texts: &[&str]) -> io::Result<Vec<Violation>> {

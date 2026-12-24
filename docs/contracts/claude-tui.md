@@ -502,7 +502,7 @@ same menu. Removed and hidden commands are left out.
   bypassPermissions; the exact phrase is checked in 0.4.
 - Whether transcripts record the permission mode (V12): moved to the 0.4 plan.
 - Whether don't-ask is part of the Shift+Tab cycle: nika never switches to or from it.
-- "Allow external CLAUDE.md file imports?": no capture (§17); the trust dialog was captured on 2.1.357.
+- "Allow external CLAUDE.md file imports?": seen on 2.1.358, its blank rows not recorded (§17); the trust dialog was captured on 2.1.357.
 
 ## 8. Registry status
 
@@ -1767,11 +1767,30 @@ At 30 columns the folder is wrapped with ` │ ` before each part, and the foote
 ` cancel`. A typed letter changes nothing on the screen.
 
 The dialog for external CLAUDE.md imports did not appear in two starts of 2.1.357 in a trusted folder whose `CLAUDE.md` imports a file
-outside it: its form stays unknown.
+outside it. It was seen on 2.1.358 (2026-12-24, 120 columns), with a rule row (U+2500) above the title; its blank rows were not
+recorded. The layout, with synthetic paths:
+
+```
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Allow external CLAUDE.md file imports?
+  This project's CLAUDE.md or .claude/rules imports files outside the current working directory. Never allow this for
+  third-party repositories.
+  External imports:
+    /work/shared/rules/one.md
+    /work/shared/rules/two.md
+  Important: Only use Claude Code with files you trust. Accessing untrusted files may pose security risks
+  https://code.claude.com/docs/en/security
+  ❯ No, disable external imports
+    Yes, allow external imports
+  enter to confirm · esc to disable
+```
+
+Only the user answers this dialog; nika never does.
 
 - `confirm_shown` (`crates/nika-screen/src/confirm.rs`) is true only when all of these hold: the last non-blank row, trimmed, is
-  `Enter to confirm · Esc to cancel` or `enter to confirm · esc to cancel`, whole and in one of those two spellings; or the last two rows,
-  trimmed and joined with one space, are one of them (a footer wrapped once, with no blank row between). One of the 12 non-blank rows
+  `Enter to confirm · Esc to cancel`, `enter to confirm · esc to cancel` or `enter to confirm · esc to disable`, whole and in one of
+  those three spellings; or the last two rows, trimmed and joined with one space, are one of them (a footer wrapped once, with no blank
+  row between). One of the 12 non-blank rows
   above the footer starts, after spaces, with `❯ ` (a no-break space after `❯` is accepted too); and the permission prompt, dialog and
   draft readers all find nothing. No title is matched.
 - It says "needs you" and nothing else: nika never answers such a dialog.

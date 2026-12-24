@@ -74,7 +74,7 @@ pub(super) fn agent_facts() -> PeerFacts {
 
 /// A connection that reads its own frames, as the answers and the events share the stream.
 pub(super) struct Wire {
-    conn: Conn,
+    pub(super) conn: Conn,
     id: u32,
     /// The events read while an answer was awaited.
     events: VecDeque<Event>,
@@ -111,7 +111,7 @@ impl Wire {
 
     /// The next frame, `None` when none comes `within` that time.
     fn frame(&mut self, within: Duration) -> Option<Value> {
-        self.conn.set_read_timeout(Some(within)).unwrap();
+        let _ = self.conn.set_read_timeout(Some(within)); // macOS refuses it after a close
         let bytes = read_frame(&mut self.conn).ok()?;
         Some(from_slice(&bytes).unwrap())
     }
@@ -159,7 +159,7 @@ pub(super) struct Host {
     pub(super) temp: TempDir,
     pub(super) claude: ClaudeFixture,
     pub(super) endpoint: Endpoint,
-    sessions: Arc<Sessions>,
+    pub(super) sessions: Arc<Sessions>,
     pub(super) project: ProjectKey,
     running: thread::JoinHandle<Result<RunOutcome, HostError>>,
 }
@@ -167,13 +167,16 @@ pub(super) struct Host {
 impl Host {
     /// A host whose connections read as `clients`, one each, in the order they are made.
     fn start(clients: Vec<PeerFacts>) -> Self {
-        Self::start_over(ClaudeFixture::new(), TempDir::new().unwrap(), clients)
+        let temp = TempDir::new().unwrap();
+        Self::start_over(ClaudeFixture::new(), temp, clients, |_| {})
     }
 
+    /// `set` changes the config a case needs otherwise, last of all.
     pub(super) fn start_over(
         claude: ClaudeFixture,
         temp: TempDir,
         clients: Vec<PeerFacts>,
+        set: impl FnOnce(&mut HostConfig),
     ) -> Self {
         let demo = demo(&temp);
         let project = project_key_for(&demo).unwrap();
@@ -182,6 +185,7 @@ impl Host {
         config.app_exe = Some(own_exe_realpath().unwrap());
         config.claude_dir = Some(claude.root().to_path_buf());
         config.seed_projects = vec![(project.clone(), demo)];
+        set(&mut config);
         let endpoint = config.endpoint.clone();
         let sessions = Arc::new(Sessions::new());
         let peers = Arc::new(FakePeerIdentity::sequence(clients));
@@ -420,7 +424,7 @@ fn neg_the_host_writes_nothing_into_claudes_folder() {
     let root = claude.root().to_path_buf();
     let before = listing(&root);
 
-    let host = Host::start_over(claude, temp, vec![app_facts()]);
+    let host = Host::start_over(claude, temp, vec![app_facts()], |_| {});
     let mut app = host.app();
     let data = app.call(OpName::SnapshotGet, json!({})).unwrap();
     assert!(row(&data, S1).is_some(), "the folder was not read");

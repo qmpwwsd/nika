@@ -87,6 +87,10 @@ pub enum ConflictReason {
     Changed,
     /// A project file was refused; the answer's `detail` gives `why`.
     FileRefused,
+    /// The agent has ended, or it has no terminal.
+    Ended,
+    /// No app view of the agent is open.
+    NoView,
 }
 
 impl ConflictReason {
@@ -114,6 +118,8 @@ impl ConflictReason {
             Self::SkillMissing => "skill-missing",
             Self::Changed => "changed",
             Self::FileRefused => "file-refused",
+            Self::Ended => "ended",
+            Self::NoView => "no-view",
         }
     }
 }
@@ -148,7 +154,9 @@ mod tests {
         (ErrorCode::Internal, "internal"),
     ];
 
-    const REASONS: [(ConflictReason, &str); 20] = [
+    const REASONS: [(ConflictReason, &str); 22] = [
+        (ConflictReason::Ended, "ended"),
+        (ConflictReason::NoView, "no-view"),
         (ConflictReason::ConfigFull, "config-full"),
         (ConflictReason::Limit, "limit"),
         (ConflictReason::Depth, "depth"),

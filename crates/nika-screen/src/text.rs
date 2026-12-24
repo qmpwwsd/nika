@@ -1,12 +1,13 @@
 //! Text helpers the screen readers share: no-break spaces, cell widths, sigs and the bypass word.
 //!
-//! The rules are those of `mentionsBypass` in `src/mode.js` and `cellWidth` in `src/draft.js` of
-//! 0.x. `std` has no NFKC, so `folded` lists by hand the characters that fold to a letter of
-//! `bypass` (decision D-32).
+//! The bypass rules are those of `mentionsBypass` in `src/mode.js` of 0.x. `std` has no NFKC, so
+//! `folded` lists by hand the characters that fold to a letter of `bypass` (decision D-32). Cell
+//! widths are those of `unicode-width`, which `vt100` uses too.
 
 use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
+use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 /// `text` with each no-break space (U+00A0) turned into a space.
 pub(crate) fn plain(text: &str) -> String {
@@ -29,35 +30,41 @@ pub(crate) fn one_line(text: &str) -> bool {
     !text.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
 }
 
-/// The terminal cells of one character: 0 for combining and zero-width marks, 2 for CJK and
-/// emoji, else 1.
+/// The terminal cells of one character, counted as the terminal model (`vt100`) counts them: 0
+/// for combining and zero-width marks, 2 for CJK and emoji, else 1. A control character, which
+/// the model never puts in a cell, counts as 1.
 pub(crate) fn cell_width(c: char) -> usize {
-    match c {
-        '\u{300}'..='\u{36f}'
-        | '\u{200b}'..='\u{200d}'
-        | '\u{20d0}'..='\u{20ff}'
-        | '\u{fe00}'..='\u{fe0f}'
-        | '\u{feff}' => 0,
-        '\u{1100}'..='\u{115f}'
-        | '\u{2329}'
-        | '\u{232a}'
-        | '\u{2e80}'..='\u{303e}'
-        | '\u{3040}'..='\u{a4cf}'
-        | '\u{ac00}'..='\u{d7a3}'
-        | '\u{f900}'..='\u{faff}'
-        | '\u{fe30}'..='\u{fe6f}'
-        | '\u{ff00}'..='\u{ff60}'
-        | '\u{ffe0}'..='\u{ffe6}'
-        | '\u{1f300}'..='\u{1f64f}'
-        | '\u{1f900}'..='\u{1f9ff}'
-        | '\u{20000}'..='\u{3fffd}' => 2,
-        _ => 1,
-    }
+    c.width().map_or(1, |cells| cells.min(2))
 }
 
-/// The terminal cells of a text.
+/// The bytes from which a cell of `vt100` takes no further mark.
+const FULL_CELL: usize = 18;
+
+/// The terminal cells of a text. As `vt100` does, U+FE0F measures the character before it with
+/// all its zero-width marks, and widens it when that is over one cell, as for an emoji that
+/// needs the selector to show as one.
 pub(crate) fn width(text: &str) -> usize {
-    text.chars().map(cell_width).sum()
+    // The last character that has cells, its marks, and the cells of the two.
+    let mut cluster = String::new();
+    let mut taken = 0;
+    let mut cells = 0;
+    for c in text.chars() {
+        let own = cell_width(c);
+        if own > 0 {
+            cluster.clear();
+            cluster.push(c);
+            taken = own;
+            cells += own;
+        } else if !cluster.is_empty() && cluster.len() < FULL_CELL {
+            cluster.push(c);
+            if c == '\u{fe0f}' {
+                let now = cluster.width().min(2);
+                cells += now.saturating_sub(taken);
+                taken = taken.max(now);
+            }
+        }
+    }
+    cells
 }
 
 /// The first 16 hex digits of the sha256 of `bytes`.
@@ -170,7 +177,8 @@ mod tests {
             ('\u{2ff}', 1),
             ('\u{300}', 0),
             ('\u{303f}', 1),
-            ('\u{3040}', 2),
+            // Unassigned: one cell, as the terminal model shows it (ruled 2026-12-24).
+            ('\u{3040}', 1),
         ] {
             assert_eq!(cell_width(c), w, "{:x}", u32::from(c));
         }

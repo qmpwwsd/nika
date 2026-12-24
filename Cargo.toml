@@ -10,6 +10,10 @@ rust-version = "1.100"
 license = "MIT"
 publish = false
 
+[profile.release]
+# A panic in a screen parser is caught and marks one agent only (S14).
+panic = "unwind"
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_docs = "deny"
@@ -43,6 +47,7 @@ nika-claude = { path = "crates/nika-claude" }
 nika-host = { path = "crates/nika-host" }
 nika-kernel = { path = "crates/nika-kernel" }
 nika-platform = { path = "crates/nika-platform" }
+nika-screen = { path = "crates/nika-screen" }
 portable-pty = "=0.9.0"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
@@ -56,6 +61,8 @@ tauri = { version = "=2.12.5", default-features = false, features = [
     "x11",
 ] }
 tauri-build = "=2.7.4"
+unicode-width = { version = "=0.2.3", default-features = false }
+vt100 = { version = "=0.18.1", default-features = false }
 windows = { version = "=0.101.0", default-features = false, features = [
     "std",
     "Win32_Foundation",
