@@ -301,11 +301,13 @@ pub(super) fn write(shared: &Shared) {
         guarded(|| written = port.write(&chunk));
         let mut typed = shared.typed();
         match written {
-            // A program that does not read loses these bytes; what comes next is tried again.
-            Ok(()) | Err(TermIoError::Full) => {
+            Ok(()) => {
                 let done = chunk.len().min(typed.queue.len());
                 drop(typed.queue.drain(..done));
             }
+            // A program that does not read loses all that waits, so that no half of it arrives
+            // later; what comes next is tried again.
+            Err(TermIoError::Full) => typed.queue = std::collections::VecDeque::new(),
             Err(TermIoError::Closed) => {
                 typed.ended = true;
                 typed.queue = std::collections::VecDeque::new();

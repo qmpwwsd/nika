@@ -159,7 +159,7 @@ pub(super) struct Host {
     pub(super) temp: TempDir,
     pub(super) claude: ClaudeFixture,
     pub(super) endpoint: Endpoint,
-    sessions: Arc<Sessions>,
+    pub(super) sessions: Arc<Sessions>,
     pub(super) project: ProjectKey,
     running: thread::JoinHandle<Result<RunOutcome, HostError>>,
 }

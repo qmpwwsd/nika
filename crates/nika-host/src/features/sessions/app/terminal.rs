@@ -114,10 +114,6 @@ impl Terminal {
     /// # Errors
     ///
     /// A thread cannot be started; a thread that did start ends again.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T8 the start road opens one per agent")
-    )]
     pub(crate) fn start(
         id: &AgentId,
         model: Box<dyn ScreenModel>,
@@ -174,7 +170,7 @@ impl Terminal {
     /// The last facts read, without waiting; `None` when the screen is unavailable.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "E4.2 T8 and T11 ask which agents need you")
+        expect(dead_code, reason = "E4.2 T11 asks which agents need you")
     )]
     pub(crate) fn last_facts(&self) -> Option<ScreenFacts> {
         let mut screen = self.shared.screen();
@@ -209,6 +205,18 @@ impl Terminal {
             let waited = self.shared.typed_changed.wait_timeout(typed, left);
             typed = waited.unwrap_or_else(PoisonError::into_inner).0;
         }
+    }
+
+    /// The typed bytes that are not written yet.
+    #[cfg(all(test, unix, feature = "test-fakes"))]
+    pub(crate) fn unwritten(&self) -> usize {
+        self.shared.typed().queue.len()
+    }
+
+    /// The threads of this terminal that still run.
+    #[cfg(all(test, unix, feature = "test-fakes"))]
+    pub(crate) fn threads_left(&self) -> usize {
+        Arc::strong_count(&self.shared) - 1
     }
 
     /// Gives the program and the model `size`, when it differs from the size they have, with no

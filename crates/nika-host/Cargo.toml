@@ -16,6 +16,7 @@ test-fakes = ["nika-claude/test-fakes", "nika-platform/test-fakes"]
 nika-claude.workspace = true
 nika-kernel.workspace = true
 nika-platform.workspace = true
+nika-screen.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

@@ -110,6 +110,34 @@ fn neg_input_that_nobody_reads_is_refused() {
 }
 
 #[test]
+fn neg_a_full_write_drops_all_that_waits_and_not_one_chunk() {
+    let terminal = start(FakeScreen::default(), Waits::default());
+    let record = ports();
+    let (release, gate) = mpsc::channel::<()>();
+    let input = FakeInput::new(&record)
+        .refusing(TermIoError::Full)
+        .on_write(move |_| {
+            let _ = gate.recv();
+        });
+    connect(&terminal, input, FakeResize::new(&record));
+    assert_eq!(terminal.type_raw(&vec![b'a'; 40_000]), Ok(()));
+    until("the first chunk is being written", || {
+        !read(&record).written.is_empty()
+    });
+    let first = read(&record).written.len();
+
+    drop(release);
+    until("nothing waits", || terminal.shared.typed().queue.is_empty());
+    assert_eq!(terminal.type_raw(b"next"), Ok(()));
+    until("what came after is written", || {
+        read(&record).written.ends_with(b"next")
+    });
+
+    assert_eq!(read(&record).written.len(), first + 4);
+    end(&terminal);
+}
+
+#[test]
 fn pos_both_threads_end_with_the_terminal() {
     let screen = FakeScreen::default();
     let seen = screen.record();

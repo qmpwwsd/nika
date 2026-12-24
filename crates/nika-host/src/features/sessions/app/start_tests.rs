@@ -22,6 +22,8 @@ use crate::features::sessions::domain::start::{
     StartError, Started,
 };
 use crate::features::sessions::domain::status::StatusReason;
+use crate::features::sessions::domain::terminal::TerminalSink;
+use crate::features::sessions::domain::terminal::fake::FakeScreens;
 use crate::shared::clock::{Clock, FakeClock};
 
 const PROJECT: &str = "2222222222222222";
@@ -105,7 +107,13 @@ impl FakePty {
 }
 
 impl PtySpawn for FakePty {
-    fn spawn(&self, plan: &LaunchPlan, _: AgentId, on_exit: OnExit) -> Result<Spawned, SpawnError> {
+    fn spawn(
+        &self,
+        plan: &LaunchPlan,
+        _: AgentId,
+        _: Arc<dyn TerminalSink>,
+        on_exit: OnExit,
+    ) -> Result<Spawned, SpawnError> {
         self.plans.lock().unwrap().push(plan.clone());
         if let Some(table) = self.table.lock().unwrap().as_ref() {
             let rows = table
@@ -249,6 +257,7 @@ impl Rig {
         let ports = StartPorts {
             runtime: Arc::new(Echo),
             pty: Arc::clone(&pty) as Arc<dyn PtySpawn>,
+            screens: Arc::new(FakeScreens),
             minter: Arc::new(minter),
             exit: Arc::new(Observer {
                 events: Arc::clone(&events),

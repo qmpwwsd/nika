@@ -219,12 +219,27 @@ fn std_in_screen_parser(file: &Path, text: &str) -> Vec<Violation> {
     // `lines` cuts comments line by line and can take a `#` of a string of three quotes for one,
     // so in a manifest with such a string the lines are tested with their comments.
     let long = text.contains("\"\"\"") || text.contains("'''");
-    lines(text)
+    let mut out: Vec<Violation> = lines(text)
         .zip(text.lines())
         .map(|((line, table, code), raw)| (line, table, if long { raw.trim() } else { code }))
         .filter(|&(_, table, code)| names_screen_parser(code) && !known(table, code))
         .map(|(line, _, code)| violation(file, line, "vt100-no-std", code))
-        .collect()
+        .collect();
+    if out.is_empty() {
+        out.extend(hidden_name(file, text));
+    }
+    out
+}
+
+/// An escape of a character (`\u`, `\U`, `\x`) or a string of three quotes can write the screen
+/// parser's name in a way no line shows, so a manifest holds none of them.
+fn hidden_name(file: &Path, text: &str) -> Option<Violation> {
+    const HIDING: [&str; 5] = ["\\u", "\\U", "\\x", "\"\"\"", "'''"];
+    let (line, code) = text
+        .lines()
+        .enumerate()
+        .find(|(_, line)| HIDING.iter().any(|form| line.contains(form)))?;
+    Some(violation(file, line + 1, "vt100-no-std", code.trim()))
 }
 
 /// The manifest is `nika-cli`'s, the only crate that may carry `fake-claude` as an optional

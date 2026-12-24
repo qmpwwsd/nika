@@ -381,4 +381,8 @@ mod reading_tests;
 mod seed_tests;
 
 #[cfg(test)]
+#[cfg(feature = "test-fakes")]
+mod terminal_tests;
+
+#[cfg(test)]
 mod tests;

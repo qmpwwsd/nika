@@ -29,26 +29,18 @@ impl TermSize {
     /// A size of `cols` by `rows`; `None` outside 40 to 400 by 10 to 200.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "E4.2 T8 and T10 make sizes from claims")
+        expect(dead_code, reason = "E4.2 T10 makes sizes from claims")
     )]
     pub(crate) fn new(cols: u16, rows: u16) -> Option<Self> {
         (COLS.contains(&cols) && ROWS.contains(&rows)).then_some(Self { cols, rows })
     }
 
     /// The columns.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T8 gives the size to the model")
-    )]
     pub(crate) const fn cols(self) -> u16 {
         self.cols
     }
 
     /// The rows.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T8 gives the size to the model")
-    )]
     pub(crate) const fn rows(self) -> u16 {
         self.rows
     }
@@ -106,10 +98,8 @@ pub(crate) trait ScreenModel: Send {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TermIoError {
     /// The terminal or the program has ended.
-    #[cfg_attr(not(test), expect(dead_code, reason = "E4.2 T8 adapters give it"))]
     Closed,
-    /// The program does not read its input.
-    #[cfg_attr(not(test), expect(dead_code, reason = "E4.2 T8 adapters give it"))]
+    /// The program does not read its input, or the system refused the size.
     Full,
 }
 
@@ -125,11 +115,13 @@ pub(crate) trait TermResize: Send {
     fn resize(&mut self, size: TermSize) -> Result<(), TermIoError>;
 }
 
+/// Makes the screen of a new terminal.
+pub(crate) trait Screens: Send + Sync {
+    /// A new screen of the default size.
+    fn open(&self) -> Box<dyn ScreenModel>;
+}
+
 /// What the PTY adapter sees of a terminal.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "E4.2 T8 the PTY adapter uses it")
-)]
 pub(crate) trait TerminalSink: Send + Sync {
     /// The program has started: its input and size.
     fn connect(&self, input: Box<dyn TermInput>, resize: Box<dyn TermResize>);

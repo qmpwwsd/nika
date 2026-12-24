@@ -173,6 +173,29 @@ fn pos_a_comment_another_name_and_a_hash_in_a_header_pass() {
 }
 
 #[test]
+fn neg_a_manifest_with_a_string_that_can_hide_a_name_is_a_violation() {
+    for hidden in [
+        "[package]\ndescription = \"\\u0076t100\"\n",
+        "[package]\ndescription = \"\\U00000076t100\"\n",
+        "[package]\ndescription = \"\\x76t100\"\n",
+        "[package]\ndescription = \"\"\"a\"\"\"\n",
+        "[package]\ndescription = '''a'''\n",
+    ] {
+        for file in ["Cargo.toml", "crates/x0/Cargo.toml"] {
+            let v = check_one(file, hidden).unwrap();
+            assert_eq!(rules_hit(&v), ["vt100-no-std"], "{file}: {hidden:?}");
+        }
+    }
+}
+
+#[test]
+fn pos_a_manifest_with_plain_strings_passes() {
+    let text = "[package]\ndescription = \"a \\\"quoted\\\" word\\n\"\nname = 'x'\n";
+    let v = check_one("crates/x0/Cargo.toml", text).unwrap();
+    assert!(v.is_empty(), "{v:#?}");
+}
+
+#[test]
 fn neg_a_root_rename_of_the_screen_parser_is_a_violation() {
     let root = "[workspace.dependencies]\n\
                 term = { package = \"vt100\", version = \"=0.18.1\", default-features = false }\n";

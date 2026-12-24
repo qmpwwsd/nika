@@ -13,7 +13,9 @@ use crate::features::agents::domain::fake::{
     FixedBin, FixedClaude, FixedEnv, FixedHooks, FixedProjects, RecordingPty,
 };
 use crate::features::agents::domain::{AgentBinPaths, ClaudeLocator, ProjectDirectory};
-use crate::features::sessions::{ClaudeRuntime, ExitObserver, RandomMinter, Sessions, StartPorts};
+use crate::features::sessions::{
+    ClaudeRuntime, ExitObserver, FakeScreens, RandomMinter, Sessions, StartPorts,
+};
 use crate::shared::clock::{Clock, FakeClock};
 
 /// The key of the one project [`working_spawner`] knows.
@@ -41,6 +43,7 @@ pub(crate) fn spawner_over(
     let start = StartPorts {
         runtime: Arc::new(ClaudeRuntime),
         pty,
+        screens: Arc::new(FakeScreens),
         minter: Arc::new(RandomMinter),
         exit: Arc::new(NoObserver),
         log: Arc::new(|_| {}),

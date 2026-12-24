@@ -31,6 +31,10 @@ mod terminal;
 mod viewers;
 
 pub(crate) use start::{StartLog, StartPorts};
+#[cfg(all(test, feature = "test-fakes"))]
+pub(crate) use terminal::Terminal;
+#[cfg(all(test, feature = "test-fakes"))]
+pub(crate) use viewers::{EndReason, Next, Viewer};
 
 /// The agents the host started, kept after they end so `status` can still list them.
 ///

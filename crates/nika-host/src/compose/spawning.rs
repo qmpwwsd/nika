@@ -1,3 +1,5 @@
+//! The pieces a spawner of the running host is made of, and the ports of its start road.
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -19,7 +21,7 @@ use crate::features::agents::{
 };
 use crate::features::projects::Projects;
 use crate::features::sessions::{
-    ClaudeRuntime, OsPeerIdentity, PortablePtySpawn, RandomMinter, Sessions, StartPorts,
+    ClaudeRuntime, OsPeerIdentity, PortablePtySpawn, RandomMinter, Sessions, StartPorts, VtScreens,
 };
 use crate::shared::clock::Clock;
 use crate::shared::limiter::RateLimiter;
@@ -70,6 +72,7 @@ impl Spawning<'_> {
         StartPorts {
             runtime: Arc::new(ClaudeRuntime),
             pty: Arc::new(PortablePtySpawn::new(self.peers)),
+            screens: Arc::new(VtScreens),
             minter: Arc::new(RandomMinter),
             exit: exit_observer(self.hooks.exit(), self.limiter, peer_exit(self.peers)),
             log: lifecycle_log(Arc::clone(self.log), self.events.clone()),

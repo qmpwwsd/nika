@@ -183,6 +183,7 @@ dependencies = [
  "nika-claude",
  "nika-kernel",
  "nika-platform",
+ "nika-screen",
  "serde",
  "serde_json",
 ]

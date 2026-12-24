@@ -5,7 +5,9 @@
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::{Output, ScreenFacts, ScreenModel, TermInput, TermIoError, TermResize, TermSize, View};
+use super::{
+    Output, ScreenFacts, ScreenModel, Screens, TermInput, TermIoError, TermResize, TermSize, View,
+};
 
 /// What a fake screen was told.
 #[derive(Debug, Default)]
@@ -46,8 +48,8 @@ fn holds(bytes: &[u8], pattern: &[u8]) -> bool {
 /// What a test runs inside a call of a fake.
 type Hook = Box<dyn FnMut(&[u8]) + Send>;
 
-/// A screen that keeps what it is fed. `<` opens a frame and `>` closes it; a `?` makes it need
-/// the user.
+/// A screen that keeps what it is fed. `<` or `ESC [ ? 2026 h` opens a frame and `>` or
+/// `ESC [ ? 2026 l` closes it; a `?` makes it need the user.
 #[derive(Default)]
 pub(crate) struct FakeScreen {
     record: Arc<Mutex<ScreenRecord>>,
@@ -131,6 +133,12 @@ impl ScreenModel for FakeScreen {
                 _ => {}
             }
         }
+        if holds(bytes, b"\x1b[?2026h") {
+            self.in_frame = true;
+        }
+        if holds(bytes, b"\x1b[?2026l") {
+            self.in_frame = false;
+        }
         Output {
             attach: bytes.to_vec(),
             app: [bytes, self.app_suffix].concat(),
@@ -168,6 +176,15 @@ impl ScreenModel for FakeScreen {
 impl Drop for FakeScreen {
     fn drop(&mut self) {
         read(&self.record).dropped = true;
+    }
+}
+
+/// Makes a plain [`FakeScreen`] for each new terminal.
+pub(crate) struct FakeScreens;
+
+impl Screens for FakeScreens {
+    fn open(&self) -> Box<dyn ScreenModel> {
+        Box::new(FakeScreen::default())
     }
 }
 

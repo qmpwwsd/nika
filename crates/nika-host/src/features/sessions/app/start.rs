@@ -10,12 +10,17 @@ use std::sync::Arc;
 use nika_kernel::ids::{AgentId, AgentName, ProjectKey};
 
 use crate::features::sessions::app::Sessions;
+use crate::features::sessions::app::terminal::{Terminal, Waits};
 use crate::features::sessions::domain::agent::AgentRecord;
-use crate::features::sessions::domain::runtime::{AgentRuntime, ExitObserver, LaunchSpecBuilder};
+use crate::features::sessions::domain::runtime::{
+    AgentRuntime, ExitObserver, LaunchPlan, LaunchSpecBuilder,
+};
 use crate::features::sessions::domain::start::{
-    AGENT_TOKEN_ENV, HOOK_TOKEN_ENV, Minter, OnExit, PtySpawn, Spawned, StartError, Started,
+    AGENT_TOKEN_ENV, HOOK_TOKEN_ENV, Minter, OnExit, PtySpawn, SpawnError, Spawned, StartError,
+    Started,
 };
 use crate::features::sessions::domain::status::{AgentEvent, AgentState};
+use crate::features::sessions::domain::terminal::{Screens, TerminalSink};
 use crate::shared::caller::AgentRole;
 use crate::shared::clock::Clock;
 use crate::shared::log::LogEvent;
@@ -30,6 +35,8 @@ pub(crate) struct StartPorts {
     pub(crate) runtime: Arc<dyn AgentRuntime>,
     /// Where the program runs.
     pub(crate) pty: Arc<dyn PtySpawn>,
+    /// What makes the screen of each agent's terminal.
+    pub(crate) screens: Arc<dyn Screens>,
     /// Where the ids and secrets come from.
     pub(crate) minter: Arc<dyn Minter>,
     /// Told when an agent's process is gone or could not be started.
@@ -94,13 +101,8 @@ impl Sessions {
             model: spec.model,
         });
         let ending = Ending::of(ports);
-        let on_exit: OnExit = {
-            let sessions = Arc::clone(self);
-            let ending = ending.clone();
-            let id = id.clone();
-            Box::new(move |code| sessions.end(&ending, &id, AgentEvent::Exited { code }, code))
-        };
-        if let Ok(Spawned { pid, start }) = ports.pty.spawn(&plan, id.clone(), on_exit) {
+        let on_exit = self.exit_road(&ending, &id);
+        if let Ok(Spawned { pid, start }) = self.spawn_in_terminal(ports, &plan, &id, on_exit) {
             // A program that ended before its start was read is no root: it has no start to be
             // told from another process that has its pid.
             if let Some(start) = start {
@@ -111,6 +113,39 @@ impl Sessions {
             self.end(&ending, &id, AgentEvent::SpawnFailed, None);
             Err(StartError::Spawn)
         }
+    }
+
+    /// What runs when the program of the agent `id` has ended.
+    fn exit_road(self: &Arc<Self>, ending: &Ending, id: &AgentId) -> OnExit {
+        let sessions = Arc::clone(self);
+        let ending = ending.clone();
+        let id = id.clone();
+        Box::new(move |code| {
+            sessions.end(&ending, &id, AgentEvent::Exited { code }, code);
+            // The viewers hold the terminal themselves and still get its last output.
+            sessions.drop_terminal(&id);
+        })
+    }
+
+    /// Files a new terminal for the agent `id` and runs `plan` in it. A program that cannot be
+    /// started, or a terminal that cannot be made, leaves none.
+    fn spawn_in_terminal(
+        &self,
+        ports: &StartPorts,
+        plan: &LaunchPlan,
+        id: &AgentId,
+        on_exit: OnExit,
+    ) -> Result<Spawned, SpawnError> {
+        let terminal = Terminal::start(id, ports.screens.open(), Waits::default());
+        let terminal = terminal.map_err(|_| SpawnError)?;
+        self.add_terminal(id.clone(), Arc::clone(&terminal));
+        let sink = Arc::clone(&terminal) as Arc<dyn TerminalSink>;
+        let spawned = ports.pty.spawn(plan, id.clone(), sink, on_exit);
+        if spawned.is_err() {
+            terminal.end();
+            self.drop_terminal(id);
+        }
+        spawned
     }
 
     /// The end of the agent `id`: the event is applied (an exit, or the failed start), the tokens

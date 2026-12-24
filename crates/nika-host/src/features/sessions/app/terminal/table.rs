@@ -24,12 +24,12 @@ impl fmt::Debug for Terminals {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "E4.2 T8 the start road and the views use them")
-)]
 impl Sessions {
     /// The terminal of the agent `id`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "E4.2 T10 streams a viewer of it")
+    )]
     pub(crate) fn terminal(&self, id: &AgentId) -> Option<Arc<Terminal>> {
         locked(&self.terminals.by_id).get(id).cloned()
     }
