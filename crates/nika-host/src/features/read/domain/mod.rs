@@ -1,6 +1,8 @@
 //! What the read ops take from Claude's files: the port to them and its refusals.
 
 pub(crate) mod ledger;
+pub(crate) mod prices;
+pub(crate) mod summary;
 
 use std::fmt;
 use std::path::PathBuf;
