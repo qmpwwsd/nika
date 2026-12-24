@@ -13,8 +13,18 @@ const TABS = [
   { id: 'needs', label: 'Needs you', holds: (item) => item.kind === 'needs-you' },
 ];
 
+/** A key for each item: its id and how often that id came before it, so that two rows with one id stay two. */
+function keysOf(items) {
+  const seen = new Map();
+  return items.map(({ id }) => {
+    const nth = seen.get(id) ?? 0;
+    seen.set(id, nth + 1);
+    return JSON.stringify([id, nth]);
+  });
+}
+
 /** The row of the item `id`: built once, `update` writes what it shows. */
-function createRow(id, onPick) {
+function createRow(key, id, onPick) {
   const name = h('span', { class: 'bell-name' });
   const project = h('span', { class: 'bell-project' });
   const text = h('span', { class: 'bell-text' });
@@ -40,7 +50,7 @@ function createRow(id, onPick) {
     time.textContent = when(item.at);
     unread.hidden = read;
   }
-  return { id, li, el, update };
+  return { key, li, el, update };
 }
 
 /** The list of the rows. `show` keeps the rows that stay, moves what moved and keeps the focus in the list. */
@@ -52,9 +62,10 @@ function createList({ doc, onPick, fallback }) {
 
   function show(items, details) {
     const held = rows.findIndex((row) => row.el === doc.activeElement);
-    const known = new Map(rows.map((row) => [row.id, row]));
-    const next = items.map((item) => {
-      const row = known.get(item.id) ?? createRow(item.id, onPick);
+    const known = new Map(rows.map((row) => [row.key, row]));
+    const keys = keysOf(items);
+    const next = items.map((item, i) => {
+      const row = known.get(keys[i]) ?? createRow(keys[i], item.id, onPick);
       row.update(item, { read: details.read.has(item.id), when: details.when });
       return row;
     });

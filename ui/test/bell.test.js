@@ -375,6 +375,32 @@ test('(+) the first snapshot changes the open popover in place', async () => {
   assert.equal(part('.bell-empty'), null);
 });
 
+test('(−) two rows with one id stay two rows through a redraw, and one press reads both', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { push, app } = await start();
+  const twins = (first, second) => group(row(1, { name: first }), row(2, { session: ID(1), name: second }));
+  const both = (names, when) => {
+    assert.deepEqual(titles(), names, when);
+    assert.equal(tab('All').querySelector('.tab-mark').textContent, String(rows().length), when);
+  };
+  push(twins('first', 'second'));
+  bell().click();
+  both(['first', 'second'], 'at open');
+  t.mock.timers.tick(30_000);
+  both(['first', 'second'], 'after the clock tick');
+  push(twins('third', 'fourth'));
+  both(['third', 'fourth'], 'after new data');
+  rows()[1].click();
+  assert.equal(app.store.get().read.size, 1);
+  assert.equal(bell().getAttribute('aria-label'), 'Notifications');
+  bell().click();
+  both(['third', 'fourth'], 'opened again');
+  assert.deepEqual(
+    rows().map((el) => el.querySelector('.bell-unread').hidden),
+    [true, true],
+  );
+});
+
 test('(−) an empty snapshot, also one that arrives while open, still says all caught up', async () => {
   const { push } = await start({ scenario: 'loading' });
   bell().click();

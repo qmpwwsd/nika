@@ -80,6 +80,13 @@ test('(+) outside text loses its control characters and stays whole', () => {
   assert.equal(item.text, 'Ask');
 });
 
+test('(+) a line break or a tab in an attention text becomes a space', () => {
+  const textOf = (attention) => itemsOf(row(1, { attention }))[0].text;
+  assert.equal(textOf('allow the edit?\nsrc/a.js\tsrc/b.js\rdone'), 'Allow the edit? src/a.js src/b.js done');
+  assert.equal(textOf('one\r\ntwo'), 'One two');
+  assert.equal(textOf('\n\t\r'), 'Needs your answer');
+});
+
 test('(+) a mark replaces the set of read items', () => {
   const { store, inbox, told } = start();
   const before = store.get().read;

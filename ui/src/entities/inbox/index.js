@@ -14,7 +14,9 @@ function sentence(words) {
 }
 
 function itemOf(group, row) {
-  const attention = lineOf(row.attention);
+  // A space for each break, before the control characters go: the words on both sides stay apart.
+  const words = typeof row.attention === 'string' ? row.attention.replace(/[\n\r\t]+/g, ' ') : null;
+  const attention = lineOf(words);
   return {
     id: `needs:${row.session}`,
     kind: NEEDS,
