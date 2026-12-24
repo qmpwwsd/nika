@@ -37,6 +37,34 @@ fn neg_a_label_is_wide_when_an_emoji_below_it_would_not_have_fitted_through_a_te
 }
 
 #[test]
+fn neg_a_label_is_wide_when_a_selector_widens_the_emoji_below_it() {
+    // At 70 columns the label row uses 65 cells; each U+1F5A5 U+FE0F takes 2 cells.
+    let label = "x".repeat(60);
+    let shown = Ask {
+        cols: 70,
+        options: vec![
+            opt(
+                &label,
+                &["\u{1f5a5}\u{fe0f}\u{1f5a5}\u{fe0f} opens the project."],
+            ),
+            opt("web-shop", &["y"]),
+        ],
+        ..ask()
+    };
+    let read = dialog(&through_term(&at(shown.rows(), 70)));
+    assert!(
+        matches!(
+            read,
+            Some(Dialog::Unreadable {
+                reason: Reason::Wide,
+                ..
+            })
+        ),
+        "{read:?}"
+    );
+}
+
+#[test]
 fn pos_a_long_label_with_a_two_row_description_reads_as_one_option() {
     let label = "web-shop storefront with the long checkout and payments service";
     let long = vec![

@@ -35,12 +35,31 @@ fn neg_a_control_is_never_put_in_a_cell_and_counts_as_one() {
     }
 }
 
-/// U+FE0F widens the cell in the terminal, but each of the two characters alone does not: a
-/// known difference, since no table of clusters is built.
+/// U+FE0F after a character widens the terminal's cell where the pair is two cells wide.
 #[test]
-fn pos_a_variation_selector_widens_only_the_terminals_cell() {
-    let warning = "\u{26a0}\u{fe0f}";
-    assert_eq!((width(warning), shown_width(warning)), (1, 2));
+fn pos_a_variation_selector_widens_the_width_as_the_terminals_cell() {
+    let texts = [
+        "\u{1f5a5}\u{fe0f}",
+        "\u{1f5d1}\u{fe0f}",
+        "\u{1f3f7}\u{fe0f}",
+        "\u{26a0}\u{fe0f}",
+        "1\u{fe0f}",
+        "\u{fe0f}",
+        "\u{fe0f}x",
+        "\u{2705}\u{fe0f}",
+        "\u{26a0}\u{fe0f}\u{fe0f}",
+        "e\u{301}\u{fe0f}",
+        "\u{26a0}\u{301}\u{fe0f}",
+    ];
+    let differ: Vec<String> = texts
+        .iter()
+        .filter_map(|text| {
+            let (ours, shown) = (width(text), shown_width(text));
+            (ours != shown).then(|| format!("{text:?}: {ours} and {shown}"))
+        })
+        .collect();
+    assert!(differ.is_empty(), "{differ:?}");
+    assert_eq!(width("\u{26a0}\u{fe0f}"), 2);
 }
 
 #[test]

@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
-use unicode_width::UnicodeWidthChar as _;
+use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 /// `text` with each no-break space (U+00A0) turned into a space.
 pub(crate) fn plain(text: &str) -> String {
@@ -37,9 +37,25 @@ pub(crate) fn cell_width(c: char) -> usize {
     c.width().map_or(1, |cells| cells.min(2))
 }
 
+/// The cells that U+FE0F adds to `before`: `vt100` widens a cell when the string width of its
+/// characters is over one, as for an emoji that needs the selector to show as one.
+fn widened(before: char) -> usize {
+    let pair: String = [before, '\u{fe0f}'].iter().collect();
+    pair.width().min(2).saturating_sub(cell_width(before))
+}
+
 /// The terminal cells of a text.
 pub(crate) fn width(text: &str) -> usize {
-    text.chars().map(cell_width).sum()
+    let mut before = None;
+    let mut cells = 0;
+    for c in text.chars() {
+        cells += cell_width(c);
+        if c == '\u{fe0f}' {
+            cells += before.map_or(0, widened);
+        }
+        before = Some(c);
+    }
+    cells
 }
 
 /// The first 16 hex digits of the sha256 of `bytes`.

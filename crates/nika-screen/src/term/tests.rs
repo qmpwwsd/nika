@@ -127,8 +127,10 @@ fn named_screens() -> Vec<(&'static str, Screen)> {
 
 #[test]
 fn pos_the_adapter_and_the_fixture_builder_give_the_same_screen() {
+    let mut agreed = 0;
     for (name, fixture) in named_screens() {
         agree(name, &fixture);
+        agreed += 1;
     }
     // A question, a preview step, a plan, "Switch model?" and the survey are in these.
     let corpora = [
@@ -141,8 +143,11 @@ fn pos_the_adapter_and_the_fixture_builder_give_the_same_screen() {
     for (name, screens) in corpora {
         for (at, fixture) in screens.iter().enumerate() {
             agree(&format!("{name} {at}"), fixture);
+            agreed += 1;
         }
     }
+    // A corpus function that lost its screens would pass with nothing to compare.
+    assert!(agreed >= 31, "{agreed} screens");
 }
 
 #[test]
@@ -191,7 +196,7 @@ fn pos_the_cursor_after_a_full_row_stands_past_the_last_column() {
 
 #[test]
 fn pos_a_resize_keeps_the_new_size() {
-    let mut term = read(120, 40, "\x1b[40;110H\u{65e5}".as_bytes());
+    let mut term = read(120, 40, "\x1b[40;1Hkept\x1b[40;110H\u{65e5}".as_bytes());
     for (cols, rows) in [(120, 40), (80, 24), (200, 60)] {
         let size = Size::new(cols, rows).unwrap();
         term.resize(size);
@@ -204,7 +209,16 @@ fn pos_a_resize_keeps_the_new_size() {
                 .iter()
                 .all(|r| r.cells().len() == usize::from(cols))
         );
+        // A shrink drops rows above the cursor's, so what stays is in the cursor's row.
+        let kept = shown.rows.iter().any(|r| {
+            let start = r.cells()[..4].iter().map(|c| c.text.as_str());
+            start.collect::<String>() == "kept"
+        });
+        assert!(kept, "{cols} x {rows}");
     }
+    // The terminal itself has the new size, not only the screen that is read from it.
+    term.feed(b"\x1b[50;190Hx");
+    assert_eq!(term.screen().rows[49].cells()[189].text, "x");
 }
 
 #[test]
