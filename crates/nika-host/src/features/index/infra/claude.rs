@@ -8,6 +8,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -25,7 +26,7 @@ use nika_platform::user::Owner;
 use crate::features::index::domain::ReportFile;
 use crate::features::index::domain::facts::{Live, Reported, Seen, SeenContext, SeenFacts, Sub};
 use crate::features::index::domain::rows::ACTIVE_WINDOW_MS;
-use crate::features::index::domain::sources::{SessionSource, Sources, TranscriptRef};
+use crate::features::index::domain::sources::{Gaps, SessionSource, Sources, TranscriptRef, Walk};
 
 /// The most transcripts one read takes the facts of.
 pub(crate) const TRANSCRIPTS_MAX: usize = 4096;
@@ -75,18 +76,30 @@ impl ClaudeSource {
         }
     }
 
-    /// The facts of `files`, leaving out one that cannot be read. `listed` is how many
-    /// transcripts are on disk, which sizes the cache.
-    fn facts_of(&self, files: &[&TranscriptFile], listed: usize) -> Vec<(Seen, TranscriptRef)> {
+    /// The facts of `files`, leaving out one that cannot be read, and the newest time of those
+    /// left out, as [`Gaps::refused`] has it. `listed` is how many transcripts are on disk,
+    /// which sizes the cache.
+    fn facts_of(
+        &self,
+        files: &[&TranscriptFile],
+        listed: usize,
+    ) -> (Vec<(Seen, TranscriptRef)>, Option<u64>) {
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         cache.keep_for(listed);
-        files
+        let mut refused = None;
+        let found = files
             .iter()
             .filter_map(|file| {
-                let facts = cache.facts(file, &self.owner).ok()?;
+                let Ok(facts) = cache.facts(file, &self.owner) else {
+                    // 0 is a time the OS did not say.
+                    let at = Some(file.mtime_ms).filter(|&at| at > 0);
+                    refused = refused.max(Some(at.unwrap_or(u64::MAX)));
+                    return None;
+                };
                 Some((seen_of(file, &facts), ref_of(file)))
             })
-            .collect()
+            .collect();
+        (found, refused)
     }
 
     fn subagents(
@@ -194,6 +207,7 @@ impl SessionSource for ClaudeSource {
         wanted.truncate(self.max);
         let seen: Vec<Seen> = self
             .facts_of(&wanted, index.files.len())
+            .0
             .into_iter()
             .map(|(seen, _)| seen)
             .collect();
@@ -218,11 +232,19 @@ impl SessionSource for ClaudeSource {
         }
     }
 
-    fn all(&self) -> Vec<(Seen, TranscriptRef)> {
+    fn all(&self) -> Walk {
         let index = index_transcripts(&self.dir);
         let mut files = newest_first(&index.files);
         files.truncate(self.max);
-        self.facts_of(&files, index.files.len())
+        let (found, refused) = self.facts_of(&files, index.files.len());
+        // A Claude folder without transcripts is whole.
+        let none = fs::symlink_metadata(self.dir.projects())
+            .is_err_and(|error| error.kind() == ErrorKind::NotFound);
+        let gaps = Gaps {
+            unlisted: !index.readable && !none,
+            refused,
+        };
+        Walk { found, gaps }
     }
 
     fn one(&self, file: &TranscriptRef) -> Option<Seen> {

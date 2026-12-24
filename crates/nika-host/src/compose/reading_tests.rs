@@ -25,9 +25,11 @@ use super::*;
 use crate::features::sessions::PeerFacts;
 
 mod bounds;
+mod usage;
 
 /// The ops of this part.
-const OPS: [OpName; 17] = [
+const OPS: [OpName; 18] = [
+    OpName::UsageSummary,
     OpName::CommandsList,
     OpName::HistoryPage,
     OpName::SubagentPage,
@@ -202,6 +204,7 @@ fn reading_over(temp: &TempDir, claude: Option<PathBuf>) -> Option<Reading> {
         projects,
         settings,
         clock,
+        log,
     })
 }
 

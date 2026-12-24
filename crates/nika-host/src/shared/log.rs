@@ -104,6 +104,8 @@ pub(crate) enum LogEvent {
     AgentsTickFailed,
     /// `hidden.json`, or a part of it, is ignored: `why` is constant text.
     HiddenIgnored { why: &'static str },
+    /// A usage refresh could not do a part of its work: `why` is the kind, constant text.
+    UsageFailed { why: &'static str },
 }
 
 impl LogEvent {
@@ -208,6 +210,7 @@ impl fmt::Display for LogEvent {
             Self::ConfigWarnings { count } => write!(f, "config_warnings count={count}"),
             Self::AgentsTickFailed => f.write_str("agents_tick_failed"),
             Self::HiddenIgnored { why } => write!(f, "hidden_ignored why={}", Word(why)),
+            Self::UsageFailed { why } => write!(f, "usage_failed why={}", Word(why)),
         }
     }
 }
@@ -440,6 +443,10 @@ mod tests {
                 LogEvent::HiddenIgnored { why: "shape" },
                 "hidden_ignored why=shape",
             ),
+            (
+                LogEvent::UsageFailed { why: "scan" },
+                "usage_failed why=scan",
+            ),
         ]
     }
 
@@ -618,6 +625,9 @@ mod tests {
         }
     }
 
+    /// Takes a field that is constant text.
+    fn constant(_: &'static str) {}
+
     /// S22: an event holds only ids, numbers, enums and constant text. The match is exhaustive and
     /// names every field with its type, so a field that could carry text made at run time (a
     /// `String`, a borrowed `str`, a JSON value, a path) does not compile here.
@@ -628,9 +638,9 @@ mod tests {
                 LogEvent::Started { version, pid } => {
                     let _: (&'static str, u32) = (version, pid);
                 }
-                LogEvent::Rebound { what } | LogEvent::HiddenIgnored { why: what } => {
-                    let _: &'static str = what;
-                }
+                LogEvent::Rebound { what }
+                | LogEvent::HiddenIgnored { why: what }
+                | LogEvent::UsageFailed { why: what } => constant(what),
                 LogEvent::ConnRefused { reason, suppressed } => {
                     let _: (&'static str, u64) = (reason, suppressed);
                 }
@@ -719,6 +729,7 @@ mod tests {
                 dropped: vec![text],
             },
             LogEvent::HiddenIgnored { why: text },
+            LogEvent::UsageFailed { why: text },
         ]
     }
 
