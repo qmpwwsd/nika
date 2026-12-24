@@ -311,7 +311,7 @@ Bottom of the pane while Claude asks (labels here are examples):
 - Pressing the digit alone answers the prompt; no Enter is needed. Esc cancels (the "No" path).
 - Labels can contain the user's folder paths: show them in the app only, never log them.
 - Other dialogs (the folder-trust question at startup) use `❯` with unnumbered options and
-  `Enter to confirm · Esc to cancel`. They are not permission prompts: no buttons; the user answers with the arrow
+  `Enter to confirm · Esc to cancel`, in lower case since 2.1.357 (§17). They are not permission prompts: no buttons; the user answers with the arrow
   keys and Enter.
 
 ## 3. Commands, skills and plugins
@@ -502,7 +502,7 @@ same menu. Removed and hidden commands are left out.
   bypassPermissions; the exact phrase is checked in 0.4.
 - Whether transcripts record the permission mode (V12): moved to the 0.4 plan.
 - Whether don't-ask is part of the Shift+Tab cycle: nika never switches to or from it.
-- The trust dialog and "Allow external CLAUDE.md file imports?": no capture of either (§17, live check LC-1).
+- "Allow external CLAUDE.md file imports?": no capture (§17); the trust dialog was captured on 2.1.357.
 
 ## 8. Registry status
 
@@ -1742,12 +1742,35 @@ Checked 2026-11-17, Claude Code 2.1.326, tmux 3.8, macOS, a 120 x 40 pane, throw
 
 ## 17. Dialogs before the first hook (nika 1.0, `confirm_shown`)
 
-Claude can stop before its first hook runs, to ask whether to trust the folder or to allow external CLAUDE.md imports. No capture of those
-two dialogs exists yet: **the rows below come from the documented form and wait for the live check LC-1.**
+Claude can stop before its first hook runs, to ask whether to trust the folder or to allow external CLAUDE.md imports.
+
+The trust dialog is captured (Claude 2.1.357, 2026-12-24, live check LC-1), at 100 columns, colours left out, with a synthetic folder:
+
+```
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ Trust this folder?
+
+ /work/demo
+
+ Files here can run code without asking. Learn more
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel
+```
+
+At 30 columns the folder is wrapped with ` │ ` before each part, and the footer takes two rows: ` enter to confirm · esc to` and
+` cancel`. A typed letter changes nothing on the screen.
+
+The dialog for external CLAUDE.md imports did not appear in two starts of 2.1.357 in a trusted folder whose `CLAUDE.md` imports a file
+outside it: its form stays unknown.
 
 - `confirm_shown` (`crates/nika-screen/src/confirm.rs`) is true only when all of these hold: the last non-blank row, trimmed, is
-  `Enter to confirm · Esc to cancel`; one of the 12 non-blank rows above it starts, after spaces, with `❯ `; and the permission prompt,
-  dialog and draft readers all find nothing. No title is matched.
+  `Enter to confirm · Esc to cancel` or `enter to confirm · esc to cancel`, whole and in one of those two spellings; or the last two rows,
+  trimmed and joined with one space, are one of them (a footer wrapped once, with no blank row between). One of the 12 non-blank rows
+  above the footer starts, after spaces, with `❯ ` (a no-break space after `❯` is accepted too); and the permission prompt, dialog and
+  draft readers all find nothing. No title is matched.
 - It says "needs you" and nothing else: nika never answers such a dialog.
 - A start dialog with numbered options may be read by another reader instead; `confirm_shown` is then false and the pane needs the user
   all the same.

@@ -7,13 +7,37 @@ pub(crate) mod tasks;
 use crate::screen::{Cell, Color, Cursor, Row, Screen, Style, Wide};
 use crate::text::{cell_width, width};
 
-/// The trust dialog in its documented form; no capture of it exists yet (live check LC-1).
-pub(crate) const TRUST: [&str; 5] = [
-    "Do you trust the files in this folder?",
+/// The trust dialog of Claude 2.1.357 at 100 columns, with a synthetic folder.
+pub(crate) const TRUST: [&str; 11] = [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────",
+    " Trust this folder?",
     "",
-    "\u{276f} Yes, I trust this folder",
-    "  No, exit",
-    "Enter to confirm \u{b7} Esc to cancel",
+    " /work/demo",
+    "",
+    " Files here can run code without asking. Learn more",
+    "",
+    " \u{276f} No, exit",
+    "   Yes, I trust this folder",
+    "",
+    " enter to confirm \u{b7} esc to cancel",
+];
+
+/// The same dialog at 30 columns: the folder and the footer are wrapped.
+pub(crate) const TRUST_NARROW: [&str; 14] = [
+    "──────────────────────────────",
+    " Trust this folder?",
+    "",
+    "  \u{2502} /work/demo/a-rather-long",
+    "  \u{2502} -folder-name",
+    "",
+    " Files here can run code",
+    " without asking. Learn more",
+    "",
+    " \u{276f} No, exit",
+    "   Yes, I trust this folder",
+    "",
+    " enter to confirm \u{b7} esc to",
+    " cancel",
 ];
 
 /// Appends the cells of `text`: a wide character takes two, a mark of no width joins the cell

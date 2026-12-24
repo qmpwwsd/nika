@@ -3,6 +3,7 @@
 
 mod fixtures;
 mod generate;
+mod oversized;
 mod readers;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -25,14 +26,16 @@ const SIZES: [(u16, u16, usize); 5] = [
 #[test]
 fn neg_no_reader_panics_on_generated_screens() {
     let mut generator = Generator::new(SEED);
+    let mut unchanged = Seen::default();
     let mut seen = Seen::default();
     let mut left: Vec<usize> = SIZES.iter().map(|size| size.2).collect();
     let mut number = 0;
-    // Each fixture as it is, so that every reader finds something whatever the generator draws.
+    // Each fixture as it is, counted apart: these must not hide a blind generator.
     for (at, fixture) in generator.fixtures.iter().enumerate() {
-        let read = catch_unwind(AssertUnwindSafe(|| read_all(fixture, &mut seen)));
+        let read = catch_unwind(AssertUnwindSafe(|| read_all(fixture, &mut unchanged)));
         assert!(read.is_ok(), "a reader failed on fixture {at}");
     }
+    unchanged.assert_not_blind();
     // The sizes in turn, until each has had its count.
     while left.iter().any(|&n| n > 0) {
         for (&(cols, rows, _), left) in SIZES.iter().zip(&mut left) {

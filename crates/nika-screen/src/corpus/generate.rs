@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::fixtures;
+use super::{fixtures, oversized};
 use crate::fixture::row;
 use crate::screen::{Cell, Cursor, Row, Screen, Wide};
 
@@ -33,7 +33,8 @@ pub(super) struct Generator {
 
 impl Generator {
     pub(super) fn new(seed: u64) -> Self {
-        let fixtures = fixtures::screens();
+        let mut fixtures = fixtures::screens();
+        fixtures.extend(oversized::screens());
         let pool = fixtures.iter().flat_map(|s| s.rows.clone()).collect();
         Self {
             state: seed,
