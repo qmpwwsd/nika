@@ -16,8 +16,9 @@ function stackOf(doc) {
 /** Places `box` beside `anchor` by CSSOM, which the CSP allows. */
 export function position({ win, box, anchor, gap, side }) {
   const space = { left: 0, top: 0, right: win.innerWidth, bottom: win.innerHeight };
-  // Before it is measured, so that the height is that of the wrapped box.
+  // Before it is measured, so that the height is that of the wrapped box; the limits of an earlier place go too.
   box.style.setProperty('max-width', `${space.right - 16}px`);
+  box.style.removeProperty('max-height');
   const [button, size] = [anchor.getBoundingClientRect(), box.getBoundingClientRect()];
   const spot = place({ button, box: size, space, gap, side });
   if (!spot) return;
@@ -86,9 +87,9 @@ function listen({ doc, win, button, entry, close, onKey, leaves }) {
 /**
  * What a menu and a popover share. `role` is that of the box, `cls` its class, `fill(el, close)` puts its content in,
  * `start(el)` gives the first focus, `onKey(event, el, close)` takes the keys other than Esc and `leaves` closes it
- * when the focus leaves it.
+ * when the focus leaves it. `onClose()` hears of every close of an open box.
  */
-export function createLayer({ doc, win, button, role, cls, label, fill, start, onKey, leaves }) {
+export function createLayer({ doc, win, button, role, cls, label, fill, start, onKey, leaves, onClose }) {
   let el = null;
   let unlisten = null;
   // Cleared by `close`, also by one that `fill` calls.
@@ -128,7 +129,13 @@ export function createLayer({ doc, win, button, role, cls, label, fill, start, o
     el = null;
     button.setAttribute('aria-expanded', 'false');
     button.removeAttribute('aria-controls');
+    onClose?.();
     if (focus) returnFocus({ doc, opener: button });
+  }
+
+  /** Places the open box again, for content whose size changed. */
+  function replace() {
+    if (el) position({ win, box: el, anchor: button });
   }
 
   const toggle = () => (el ? close() : open());
@@ -137,6 +144,7 @@ export function createLayer({ doc, win, button, role, cls, label, fill, start, o
   return {
     open,
     close,
+    place: replace,
     isOpen: () => el !== null,
     destroy() {
       close({ focus: false });
@@ -162,14 +170,15 @@ function leave({ doc, event, el, close }) {
 
 /**
  * A dialog that is not modal, beside `button`. `render({ close })` gives its content at each open. Gives
- * `{ open(), close({ focus }), isOpen(), destroy() }`.
+ * `{ open(), close({ focus }), place(), isOpen(), destroy() }`.
  */
-export function createPopover({ doc, win, button, render, label }) {
+export function createPopover({ doc, win, button, render, label, onClose }) {
   return createLayer({
     doc,
     win,
     button,
     label,
+    onClose,
     role: 'dialog',
     cls: 'popover',
     leaves: true,

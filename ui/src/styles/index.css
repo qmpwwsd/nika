@@ -6,5 +6,6 @@
 @import "../widgets/page-state/page-state.css";
 @import "../widgets/sidebar/sidebar.css";
 @import "../widgets/topbar/topbar.css";
+@import "../widgets/bell/bell.css";
 @import "../features/shortcuts/shortcuts.css";
 @import "../features/palette/palette.css";

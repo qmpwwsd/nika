@@ -1,5 +1,7 @@
 // Starts the page: its state, its routes and what it reads from the host. Whatever comes from the shell or the host
 // is checked for its shape first; anything else changes nothing.
+import { createInbox } from '../entities/inbox/index.js';
+import { stateView } from '../entities/session/index.js';
 import {
   attachTooltips,
   createClock,
@@ -182,7 +184,9 @@ export async function boot({ bridge, doc, win, storage = null, fake = null, acti
   const clock = createClock();
   const store = createStore(initialState(router.current()));
   const feed = createFeed({ bridge, store, router });
-  const ctx = { store, bridge, router, clock, theme, saveSettings: feed.saveSettings };
+  // Before the frame, so it hears of a snapshot before what draws from it.
+  const inbox = createInbox({ store, needsYou: (row) => stateView(row).status === 'attention' });
+  const ctx = { store, bridge, router, clock, theme, inbox, saveSettings: feed.saveSettings };
   const frame = createFrame({ doc, win, ctx, retry: feed.readSnapshot, fake, actions });
   const untip = attachTooltips({ doc, win });
   router.subscribe((route) => store.set({ route }));
@@ -194,6 +198,7 @@ export async function boot({ bridge, doc, win, storage = null, fake = null, acti
   const stop = () => {
     feed.stop();
     frame.stop();
+    inbox.stop();
     untip();
     router.stop();
     clock.stop();

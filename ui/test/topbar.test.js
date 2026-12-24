@@ -38,14 +38,14 @@ const texts = () => parts('.pill').map((el) => el.textContent);
 const names = () => parts('.pill').map((el) => el.getAttribute('aria-label'));
 const main = () => part('main');
 
-async function start({ scenario = 'busy', hash = '', awaits = true, answer = null, actions = {} } = {}) {
+async function start({ scenario = 'busy', hash = '', awaits = true, answer = null } = {}) {
   const host = createFakeHost({ fixtures: FIXTURES, ops: OPS, scenario, awaits });
   const invoke = (name, args) => {
     const real = () => host.invoke(name, args);
     return name === 'host_call' && answer ? answer(args.op, args.args, real) : real();
   };
   const win = fakeWindow(hash);
-  const app = await boot({ bridge: createBridge({ invoke, listen: host.listen }), doc: document, win, actions });
+  const app = await boot({ bridge: createBridge({ invoke, listen: host.listen }), doc: document, win });
   running.push(app);
   await settle();
   const link = (state) => host.push({ ev: 'shell.link', data: { state, reason: null, agents: null } });
@@ -88,22 +88,6 @@ test('(−) nothing needs you: no pill', async () => {
   push(group({ working: 1 }));
   assert.equal(needsPill(), null);
   assert.equal(workingPill().textContent, '1 working · 1 project');
-});
-
-/** Takes the palette's action away, so the header has no search button. */
-const NO_SEARCH = { palette: undefined };
-
-test('(−) without pills, search and bell the header takes no room', async () => {
-  const { push } = await start({ actions: NO_SEARCH });
-  push(group({ waiting: 1 }));
-  assert.equal(parts('.pill').length, 0);
-  assert.equal(header().className, 'topbar');
-});
-
-test('(−) no snapshot: no pills', async () => {
-  await start({ scenario: 'loading', actions: NO_SEARCH });
-  assert.equal(parts('.pill').length, 0);
-  assert.equal(header().className, 'topbar');
 });
 
 test('(+) a count above 99 reads 99+', async () => {
@@ -182,6 +166,25 @@ function alone(options = {}) {
   document.body.append(bar.el);
   return bar;
 }
+
+// The frame always has a bell, so a header that takes no room is checked without the frame.
+test('(−) without pills, search and bell the header takes no room', () => {
+  const bar = alone();
+  const store = createStore({ snapshot: { groups: [group({ waiting: 1 })] }, link: { state: 'online' } });
+  const waiting = createTopbar({ store });
+  for (const { el } of [bar, waiting]) {
+    assert.equal(el.querySelector('a'), null);
+    assert.equal(el.className, 'topbar');
+  }
+});
+
+test('(−) no snapshot: no pills', async () => {
+  assert.equal(alone().el.className, 'topbar');
+  assert.equal(parts('.pill').length, 0);
+  document.body.replaceChildren(h('div', { id: 'app' }));
+  await start({ scenario: 'loading' });
+  assert.equal(parts('.pill').length, 0);
+});
 
 test('(−) no search button and no hint without a handler', () => {
   const bar = alone({ searchHint: { text: '⌘K', aria: 'Meta+K' } });

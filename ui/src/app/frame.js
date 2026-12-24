@@ -12,6 +12,7 @@ import { page as reports } from '../pages/reports/index.js';
 import { page as settings } from '../pages/settings/index.js';
 import { page as workflows } from '../pages/workflows/index.js';
 import { h, routeHref, setChildren } from '../shared/index.js';
+import { createBell } from '../widgets/bell/index.js';
 import { banner, pageState, stateText } from '../widgets/page-state/index.js';
 import { addProject, attempt, createPrefs, createSidebar } from '../widgets/sidebar/index.js';
 import { createTopbar } from '../widgets/topbar/index.js';
@@ -156,8 +157,10 @@ function createChrome({ doc, ctx, win, main, say, more }) {
   const sidebar = createSidebar({ ...ctx, win, prefs, say: speak, onShortcuts: actions.shortcuts });
   // The button names itself as the opener: a click does not focus it in every webview.
   const onSearch = () => actions.palette(topbar.el.querySelector('.topbar-search'));
+  const bell = createBell({ ...ctx, doc, win });
   const topbar = createTopbar({
     store,
+    bell: bell.el,
     onSearch: typeof actions.palette === 'function' ? onSearch : null,
     searchHint: hint('palette', { mac: isMac(win.navigator) }),
     onGone: () => main.querySelector('h1')?.focus(),
@@ -173,6 +176,7 @@ function createChrome({ doc, ctx, win, main, say, more }) {
     palette.close();
     unkey();
     off();
+    bell.stop();
     topbar.stop();
     sidebar.stop();
     prefs.stop();
