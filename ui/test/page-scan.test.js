@@ -25,25 +25,60 @@ function faultsOf(dir, ext, scan, root = REPO) {
 }
 
 /** The files under `dir` whose text holds `what`, a string or a regular expression without the `g` flag. */
-function filesNaming(dir, what) {
-  return listed(dir, '').filter((file) => {
-    const text = read(file);
+function filesNaming(dir, what, root = REPO) {
+  return listed(dir, '', root).filter((file) => {
+    const text = read(file, root);
     return typeof what === 'string' ? text.includes(what) : what.test(text);
   });
 }
 
-// A `url(` or an `@import` that does not start with ./ or ../ leaves the page's own files.
-const NOT_LOCAL = [/url\(\s*(?!["']?\.{1,2}\/)/gi, /@import\s+(?!url\()(?!["']\.{1,2}\/)/gi];
+const FETCH_OR_SECRET = /\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource|document\.cookie|window\.name/;
+const BANNED_WORD = new RegExp('pony' + 'tail', 'i');
+
+// A `url(`, an `@import` or a string of `image-set(` that does not start with ./ or ../ leaves the page's own files.
+const NOT_LOCAL = [/url\((?!\s*["']?\.{1,2}\/)/gi, /@import(?!\s*(?:url\(|["']\.{1,2}\/))/gi];
+const IMAGE_SET = /image-set\(([^;{}]*)/gi;
+// The strings of an image-set, without those of type() and url(): the first are no address, the second are checked above.
+const remoteString = (body) =>
+  [...body.replace(/(?:type|url)\([^)]*\)/gi, '').matchAll(/(["'])(.*?)\1/g)].some((m) => !/^\.{1,2}\//.test(m[2]));
 
 function remoteRefs(css) {
   const found = NOT_LOCAL.flatMap((re) => [...css.matchAll(re)]);
+  found.push(...[...css.matchAll(IMAGE_SET)].filter((m) => remoteString(m[1])));
   return found.map((m) => ({ line: css.slice(0, m.index).split('\n').length }));
+}
+
+/** What `ui/src` may hold: folders and regular .js, .css and .html files, and index.html as the only page. */
+function strays(root) {
+  const walk = (dir) =>
+    fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((entry) => {
+      const name = dir ? `${dir}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) return walk(name);
+      const page = entry.name.endsWith('.html') && name !== 'index.html';
+      return entry.isFile() && /\.(?:js|css|html)$/.test(entry.name) && !page ? [] : [name];
+    });
+  return walk('').sort();
 }
 
 test('(+) the scans read the files of ui/src', () => {
   assert.ok(listed('ui/src', '.js').includes('ui/src/shared/dom.js'));
   assert.deepEqual(listed('ui/src', '.html'), ['ui/src/index.html']);
-  assert.deepEqual(listed('ui/src', '.css'), ['ui/src/styles/index.css']);
+  assert.ok(listed('ui/src', '.css').includes('ui/src/styles/index.css'));
+});
+
+test('(+) ui/src holds only regular .js, .css and .html files, and one page', () => {
+  assert.deepEqual(strays(path.join(REPO, 'ui', 'src')), []);
+});
+
+test('(−) a link, another type and a second page are strays', () => {
+  const root = path.join(tmp, 'strays');
+  fs.mkdirSync(path.join(root, 'a'), { recursive: true });
+  for (const name of ['index.html', 'a/ok.js', 'a/ok.css', 'a/x.mjs', 'a/x.svg', 'a/x.htm', 'a/index.html']) {
+    fs.writeFileSync(path.join(root, name), '');
+  }
+  fs.symlinkSync(path.join(root, 'a', 'ok.js'), path.join(root, 'a', 'link.js'));
+  fs.symlinkSync(path.join(root, 'a'), path.join(root, 'folder'));
+  assert.deepEqual(strays(root), ['a/index.html', 'a/link.js', 'a/x.htm', 'a/x.mjs', 'a/x.svg', 'folder']);
 });
 
 test('(+) no file of ui/src has a DOM sink', () => assert.deepEqual(faultsOf('ui/src', '.js', sinks), []));
@@ -88,6 +123,35 @@ test('(−) the scanner finds the other spellings of a sink', () => {
   assert.deepEqual(found, [1, 2, 3, 5, 6]);
 });
 
+test('(−) the scanner finds the spellings around a named sink', () => {
+  const lines = [
+    "el.setAttribute('STYLE', x);",
+    "el.setAttributeNS(null, 'style', x);",
+    "el['style'] = x;",
+    "el['cssText'] = x;",
+    'new window.Function(x);',
+    '(0, eval)(x);',
+    'frame.srcdoc = x;',
+    'window.open(x);',
+  ];
+  const sink = ["setAttribute('style'", "setAttribute('style'", '.style =', '.cssText', 'new Function', 'eval('];
+  sink.push('.srcdoc =', 'window.open(');
+  const found = sinks(lines.join('\n'));
+  assert.deepEqual(found, sink.map((name, i) => ({ line: i + 1, sink: name })));
+});
+
+const HOST_TAGS = 'script style iframe frame object embed base meta link template noscript'.split(' ');
+
+test('(−) the scanner finds an element of a tag that loads or runs something', () => {
+  const lines = HOST_TAGS.flatMap((t) => [
+    `document.createElement('${t}');`,
+    `doc.createElement("${t.toUpperCase()}", x);`,
+    `document.createElementNS(SVG, \`${t}\`);`,
+  ]);
+  const found = sinks(lines.join('\n')).map((f) => f.line);
+  assert.deepEqual(found, lines.map((_, i) => i + 1));
+});
+
 test('(+) safe code is no sink', () => {
   const code = [
     'el.textContent = x;',
@@ -96,6 +160,8 @@ test('(+) safe code is no sink', () => {
     "el.setAttribute('class', x);",
     'setTimeout(() => x(), 1);',
     'isFunction(x); retrieval(x);',
+    "document.createElement('p'); document.createElement(tag); doc.createElementNS(SVG, 'path');",
+    "el.srcdoc === x; el['style'] === other; dialog.open();",
   ];
   assert.deepEqual(sinks(code.join('\n')), []);
 });
@@ -131,6 +197,51 @@ test('(−) the markup scanner finds each fault', () => {
   for (const [bad, fault] of samples) assert.deepEqual(markupFaults(page(bad)), [{ line: 2, fault }], bad);
 });
 
+test('(−) a rule holds in any case, with blanks in a scheme and on a prefixed href', () => {
+  const samples = [
+    ['<button ONCLICK="x()">x</button>', 'event attribute'],
+    ['<p STYLE="color: red">x</p>', 'style attribute'],
+    ['<STYLE>p {}</STYLE>', '<style>'],
+    ['<a href="java\tscript:x">x</a>', 'javascript: URL'],
+    ['<a href=" java script:x">x</a>', 'javascript: URL'],
+    ['<use xlink:href="https://example.test/a.svg"></use>', 'remote address'],
+  ];
+  for (const [bad, fault] of samples) assert.deepEqual(markupFaults(page(bad)), [{ line: 2, fault }], bad);
+});
+
+test('(−) a tag that cannot be read is a fault, whatever follows it', () => {
+  const probes = [
+    [`<p title=it's onclick="x()">`, `<p title='a'>`],
+    ['<p data-a=a"b style=color:red>', '<p title="a">'],
+    ['<p title="a>', ''],
+  ];
+  for (const [bad, next] of probes) {
+    assert.deepEqual(markupFaults(bad), [{ line: 1, fault: 'unreadable tag' }], bad);
+    assert.deepEqual(markupFaults(`${bad}\n${next}`), [{ line: 1, fault: 'unreadable tag' }], bad);
+    assert.deepEqual(markupFaults(page(bad)), [{ line: 2, fault: 'unreadable tag' }], bad);
+  }
+});
+
+test('(−) every pair of a repeated attribute is checked', () => {
+  const bad = ['<a href="https://example.test/" href="#/x">x</a>', '<a href="#/x" href="https://example.test/">x</a>'];
+  for (const tag of bad) assert.deepEqual(markupFaults(page(tag)), [{ line: 2, fault: 'remote address' }], tag);
+});
+
+test('(+) a comment, the doctype and a tag name inside a quoted value are no fault', () => {
+  const fine = [
+    '<!doctype html>',
+    '<!-- it\'s a "comment" -->',
+    '<p title="<b onclick=x>" data-a=\'it"s\' data-b=a?b=c hidden>x</p>',
+    '<br/>\n<p\n  class="a"\n>x</p >',
+  ];
+  for (const html of fine) assert.deepEqual(markupFaults(page(html)), [], html);
+});
+
+test('(−) a long tag that cannot be read is found at once', () => {
+  const tag = `<p ${'data-aaaaaaaaaaaaaaaa=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb '.repeat(40)}"`;
+  assert.deepEqual(markupFaults(tag), [{ line: 1, fault: 'unreadable tag' }]);
+});
+
 test('(−) a second script and a script that is no module are faults', () => {
   const second = page('<script type="module" src="b.js"></script>');
   assert.deepEqual(markupFaults(second), [{ line: 3, fault: 'second script' }]);
@@ -152,9 +263,23 @@ test('(+) only app/index.js names the Tauri global', () => {
   assert.deepEqual(filesNaming('ui/src', '__TAURI__'), ['ui/src/app/index.js']);
 });
 
-test('(−) no page file fetches or stores secrets', () => {
-  const calls = /\bfetch\(|XMLHttpRequest|WebSocket|EventSource|document\.cookie|window\.name/;
-  assert.deepEqual(filesNaming('ui/src', calls), []);
+test('(+) no page file fetches or stores secrets', () => {
+  assert.deepEqual(filesNaming('ui/src', FETCH_OR_SECRET), []);
+});
+
+test('(−) a file that fetches, stores secrets or says the banned word is found', () => {
+  const root = path.join(tmp, 'words');
+  fs.mkdirSync(path.join(root, 'ui'), { recursive: true });
+  const calls = ['fetch(u)', 'fetch (u)', 'new XMLHttpRequest()', 'new WebSocket(u)', 'new EventSource(u)'];
+  calls.push('document.cookie', 'window.name');
+  for (const [i, code] of calls.entries()) fs.writeFileSync(path.join(root, 'ui', `c${i}.js`), `${code};\n`);
+  fs.writeFileSync(path.join(root, 'ui', 'ok.js'), 'prefetch(u);\n');
+  fs.writeFileSync(path.join(root, 'ui', 'word.js'), `// ${'Pony' + 'Tail'}\n`);
+  assert.deepEqual(
+    filesNaming('ui', FETCH_OR_SECRET, root),
+    calls.map((_, i) => `ui/c${i}.js`),
+  );
+  assert.deepEqual(filesNaming('ui', BANNED_WORD, root), ['ui/word.js']);
 });
 
 test('(+) every sheet uses only local files', () => {
@@ -164,13 +289,23 @@ test('(+) every sheet uses only local files', () => {
 test('(−) a sheet that loads something else is found', () => {
   const local = '@import "./a.css";\n@import url(../b.css);\np { background: url("./c.png"); }';
   assert.deepEqual(remoteRefs(local), []);
-  for (const bad of ['url(https://example.test/a)', "url('//x')", 'url(/a.png)', 'url(data:x)', '@import "a.css";']) {
-    assert.deepEqual(remoteRefs(`\n${bad}`), [{ line: 2 }], bad);
-  }
+  const faults = ['url(https://example.test/a)', "url('//x')", 'url(/a.png)', 'url(data:x)', '@import "a.css";'];
+  faults.push('@import"https://example.test/a.css";', 'p { b: image-set("https://example.test/a" 1x); }');
+  faults.push('p { b: -webkit-image-set("./a.png" 1x, "//x" 2x); }');
+  for (const bad of faults) assert.deepEqual(remoteRefs(`\n${bad}`), [{ line: 2 }], bad);
+});
+
+test('(+) a local file is no remote address, with blanks and in an image-set', () => {
+  const local = [
+    'p { b: url( "./a.png"); }',
+    'p { b: url(\n  ../a.png); }',
+    '@import"./a.css";',
+    'p { b: image-set("./a.png" type("image/png") 1x, url(./b.png) 2x); content: "a:b"; }',
+  ];
+  for (const css of local) assert.deepEqual(remoteRefs(css), [], css);
 });
 
 test('(−) the word the owner banned is in no file of ui/', () => {
-  const banned = new RegExp('pony' + 'tail', 'i');
   assert.ok(listed('ui', '').length > 5);
-  assert.deepEqual(filesNaming('ui', banned), []);
+  assert.deepEqual(filesNaming('ui', BANNED_WORD), []);
 });

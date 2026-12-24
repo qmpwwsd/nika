@@ -3,6 +3,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+// Tags that load or run something; `h` refuses them too.
+const HOST_TAGS = 'script|style|iframe|frame|object|embed|base|meta|link|template|noscript';
+
 const SINKS = [
   ['innerHTML', /\binnerHTML\b/g],
   ['outerHTML', /\bouterHTML\b/g],
@@ -11,12 +14,17 @@ const SINKS = [
   ['createContextualFragment', /\bcreateContextualFragment\b/g],
   ['DOMParser', /\bDOMParser\b/g],
   ['setHTMLUnsafe', /\bsetHTMLUnsafe\b/g],
-  ['eval(', /\beval\s*\(/g],
-  ['new Function', /\bnew\s+Function\b|(?<![\w$.]|new\s)Function\s*\(/g],
-  ["setAttribute('style'", /\bsetAttribute\s*\(\s*["'`]style["'`]/g],
-  ['.cssText', /\.cssText\b/g],
-  ['.style =', /\.style\s*\+?=(?!=)/g],
+  ['eval(', /\beval\s*\(|\(\s*0\s*,\s*eval\s*\)\s*\(/g],
+  ['new Function', /\bnew\s+(?:[\w$]+\s*\.\s*)?Function\b|(?<![\w$.]|new\s)Function\s*\(/g],
+  ["setAttribute('style'", /\bsetAttribute\s*\(\s*["'`]style["'`]/gi],
+  ["setAttribute('style'", /\bsetAttributeNS\s*\([^;]*?,\s*["'`]style["'`]/gi],
+  ['.cssText', /\.cssText\b|\[\s*["'`]cssText["'`]\s*\]/g],
+  ['.style =', /(?:\.style|\[\s*["'`]style["'`]\s*\])\s*\+?=(?!=)/g],
   ["setTimeout('", /\bset(?:Timeout|Interval)\s*\(\s*["'`]/g],
+  ['.srcdoc =', /\.srcdoc\s*\+?=(?!=)/g],
+  ['window.open(', /\bwindow\s*\.\s*open\s*\(/g],
+  ["createElement('", new RegExp(`\\bcreateElement\\s*\\(\\s*(["'\`])(?:${HOST_TAGS})\\1`, 'gi')],
+  ["createElement('", new RegExp(`\\bcreateElementNS\\s*\\([^;]*?,\\s*(["'\`])(?:[\\w-]+:)?(?:${HOST_TAGS})\\1`, 'gi')],
 ];
 
 const lineAt = (text, index) => text.slice(0, index).split('\n').length;
@@ -28,13 +36,27 @@ export function sinks(text) {
   return found.sort((a, b) => a.line - b.line);
 }
 
-const TAG = /<([a-zA-Z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g;
+// A quote may only open a value, right after `=`; `<` may only stand inside a quoted one. An unquoted value takes all its
+// characters at once (the lookahead), so a tag that does not match fails at once.
+const TAG = /<([a-zA-Z][^\s/<>"'=]*)((?:=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>]+(?![^\s"'<>]))|[^=<>"'])*)>/y;
+const TAG_START = /<[a-zA-Z]/g;
 const ATTRIBUTE = /([^\s/"'=<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
 
-/** The attributes of one tag, as a Map of lower-case name to value. */
-function attributes(source) {
-  const pairs = [...source.matchAll(ATTRIBUTE)].map((m) => [m[1].toLowerCase(), m[2] ?? m[3] ?? m[4] ?? '']);
-  return new Map(pairs);
+/** Every attribute of one tag as `[lower-case name, value]`, a repeated name included. */
+const attributes = (source) =>
+  [...source.matchAll(ATTRIBUTE)].map((m) => [m[1].toLowerCase(), m[2] ?? m[3] ?? m[4] ?? '']);
+
+/** The tags of `html` as TAG matches, and `{ index }` alone for a `<name` that is no readable tag. */
+function tags(html) {
+  let end = 0;
+  return [...html.matchAll(TAG_START)].flatMap(({ index }) => {
+    // Inside the tag before: the pattern lets a `<` there only into a quoted value.
+    if (index < end) return [];
+    TAG.lastIndex = index;
+    const m = TAG.exec(html);
+    if (m) end = TAG.lastIndex;
+    return [m ?? { index }];
+  });
 }
 
 /** The faults of one attribute: an inline style or handler, a script address or a remote one. */
@@ -50,12 +72,18 @@ function attributeFaults(name, value) {
 export function markupFaults(html) {
   const found = [...html.matchAll(/@import\b/g)].map((m) => ({ line: lineAt(html, m.index), fault: '@import' }));
   let modules = 0;
-  for (const m of html.matchAll(TAG)) {
+  for (const m of tags(html)) {
+    if (m[0] === undefined) {
+      found.push({ line: lineAt(html, m.index), fault: 'unreadable tag' });
+      continue;
+    }
     const tag = m[1].toLowerCase();
-    const attrs = attributes(m[2]);
-    const faults = [...attrs].flatMap(([name, value]) => attributeFaults(name, value));
+    const pairs = attributes(m[2]);
+    const faults = pairs.flatMap(([name, value]) => attributeFaults(name, value));
     if (tag === 'style') faults.push('<style>');
     if (tag === 'script') {
+      // As in a browser, the first of a repeated name holds.
+      const attrs = new Map(pairs.toReversed());
       const rest = html.slice(m.index + m[0].length);
       const body = rest.slice(0, rest.search(/<\/script/i));
       if (!attrs.has('src') || body.trim() !== '') faults.push('inline script');

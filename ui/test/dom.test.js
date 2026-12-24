@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { h, safeText, setChildren } from '../src/shared/index.js';
-import { El, installDom } from './fake-dom.js';
+import { El, focus, installDom } from './fake-dom.js';
 
 let restore;
 before(() => {
@@ -25,9 +25,27 @@ test('(+) children are flattened, strings and numbers become text and empty valu
 });
 
 test('(−) an unknown attribute, style and srcdoc throw', () => {
-  for (const k of ['style', 'srcdoc', 'action', 'formaction', 'xlink:href']) {
+  for (const k of ['style', 'src', 'srcdoc', 'action', 'formaction', 'xlink:href']) {
     assert.throws(() => h('a', { [k]: 'x' }), new TypeError(`attribute: ${k}`));
   }
+});
+
+const HOST_TAGS = 'script style iframe frame object embed base meta link template noscript'.split(' ');
+
+test('(−) a tag that loads or runs something throws, in any case', () => {
+  for (const tag of HOST_TAGS.flatMap((t) => [t, t.toUpperCase(), t[0].toUpperCase() + t.slice(1)])) {
+    assert.throws(() => h(tag, { text: 'x' }), new TypeError(`tag: ${tag}`), tag);
+  }
+});
+
+test('(−) a tag that is not a lower-case name throws', () => {
+  for (const tag of ['', 'a b', 'svg:path', 'x-y', '1p', 'P', '<p>', 'p\n', ['p'], null, undefined]) {
+    assert.throws(() => h(tag, null), new TypeError(`tag: ${tag}`), String(tag));
+  }
+});
+
+test('(+) an ordinary tag is built', () => {
+  for (const tag of ['p', 'h1', 'svg', 'path', 'dialog']) assert.equal(h(tag, null).tag, tag);
 });
 
 test('(−) a name that only looks allowed throws, also without a value', () => {
@@ -165,6 +183,71 @@ test('(−) the fake DOM finds nothing for another name and throws on a selector
   for (const s of ['', 'div a', 'a,b', '#n', 'a:focus', 'div > a']) {
     assert.throws(() => box.querySelectorAll(s), SyntaxError, s);
   }
+});
+
+test('(+) the fake DOM matches what a property write left, and reads class as an attribute', () => {
+  const e = h('button', { class: 'a b' });
+  assert.equal(e.getAttribute('class'), 'a b');
+  for (const name of ['hidden', 'disabled', 'open']) {
+    e[name] = true;
+    assert.equal(e.matches(`[${name}]`), true, name);
+    e[name] = false;
+    assert.equal(e.matches(`[${name}]`), false, name);
+  }
+  e.className = 'c';
+  assert.equal(e.getAttribute('class'), 'c');
+  assert.equal(e.matches('.c[class="c"]'), true);
+  assert.equal(e.matches('.a'), false);
+});
+
+test('(+) the fake DOM has elements only in children and firstElementChild', () => {
+  assert.equal(h('p', { text: 'x' }).children.length, 0);
+  assert.equal(h('p', null, 'x').children.length, 0);
+  assert.equal(h('p', null, 'x').firstElementChild, null);
+  const i = h('i', null);
+  const p = h('p', null, 'x', i, 'y');
+  assert.deepEqual(p.children, [i]);
+  assert.equal(p.firstElementChild, i);
+  assert.equal(p.childNodes.length, 3);
+});
+
+test('(+) the fake DOM lets a click bubble until a handler stops it', () => {
+  const seen = [];
+  const button = h('button', null);
+  const parent = h('div', { onclick: (e) => seen.push([e.target, e.currentTarget]) }, button);
+  button.click();
+  assert.deepEqual(seen, [[button, parent]]);
+  button.addEventListener('click', (e) => e.stopPropagation());
+  button.click();
+  assert.equal(seen.length, 1);
+  button.disabled = true;
+  button.click();
+  assert.equal(seen.length, 1);
+});
+
+test('(−) the fake DOM gives no focus to a disabled or a detached element', () => {
+  const held = h('button', null);
+  const other = h('button', null);
+  document.body.append(held, other);
+  held.focus();
+  other.disabled = true;
+  other.focus();
+  h('button', null).focus();
+  assert.equal(focus.el, held);
+  other.disabled = false;
+  other.focus();
+  assert.equal(focus.el, other);
+  held.remove();
+  other.remove();
+});
+
+test('(+) the fake DOM leaves hidden children out of a name', () => {
+  const word = h('span', { text: 'gone' });
+  const button = h('button', null, 'Save', word);
+  word.hidden = true;
+  assert.equal(button.accName, 'Save');
+  word.hidden = false;
+  assert.equal(button.accName, 'Savegone');
 });
 
 test('(+) the fake DOM knows tab order, connection, events, rects and namespaces', () => {

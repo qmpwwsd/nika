@@ -6,6 +6,9 @@ const NAMES = new Set(`${COMMON} ${OTHER}`.split(' '));
 const BOOLEAN = new Set(['disabled', 'hidden', 'checked', 'open', 'selected']);
 const PREFIXED = /^(?:aria|data)-[a-z0-9-]+$/;
 const HANDLER = /^on[a-z]+$/;
+const TAG = /^[a-z][a-z0-9]*$/;
+// Tags that load or run something: text or an address on one of them is more than text.
+const HOST_TAGS = new Set('script style iframe frame object embed base meta link template noscript'.split(' '));
 // A route of the page, or the address of a claude.ai session.
 const HREF = /^(?:#\/.*|https:\/\/claude\.ai\/code\/session_[A-Za-z0-9]{1,64})$/;
 
@@ -43,9 +46,11 @@ function nodes(children) {
 
 /**
  * An HTML element. `attrs` takes `class`, `text`, `on<event>` functions, `aria-*`, `data-*` and a fixed list of names;
- * any other name throws. false, null and undefined leave an attribute out, but `aria-*` writes false as "false".
+ * any other name throws, and so does a tag that loads or runs something. false, null and undefined leave an attribute
+ * out, but `aria-*` writes false as "false".
  */
 export function h(tag, attrs, ...children) {
+  if (typeof tag !== 'string' || !TAG.test(tag) || HOST_TAGS.has(tag)) throw new TypeError(`tag: ${tag}`);
   const element = document.createElement(tag);
   for (const [name, value] of Object.entries(attrs ?? {})) setAttribute(element, name, value);
   element.append(...nodes(children));

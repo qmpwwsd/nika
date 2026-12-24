@@ -46,15 +46,49 @@ export class El {
     this.listeners = {};
     this.parent = null;
     this.own = text;
-    this.className = '';
     this.value = '';
     this.checked = false;
-    this.hidden = false;
-    this.disabled = false;
-    this.open = false;
     this.style = fakeStyle();
     this.scrollTop = 0;
     this.rect = { x: 0, y: 0, width: 0, height: 0 };
+  }
+
+  // As in a browser, these properties and their attributes are one thing.
+  get className() {
+    return this.attrs.class ?? '';
+  }
+
+  set className(v) {
+    this.attrs.class = String(v);
+  }
+
+  get hidden() {
+    return 'hidden' in this.attrs;
+  }
+
+  set hidden(v) {
+    this.reflect('hidden', v);
+  }
+
+  get disabled() {
+    return 'disabled' in this.attrs;
+  }
+
+  set disabled(v) {
+    this.reflect('disabled', v);
+  }
+
+  get open() {
+    return 'open' in this.attrs;
+  }
+
+  set open(v) {
+    this.reflect('open', v);
+  }
+
+  reflect(name, on) {
+    if (on) this.attrs[name] = '';
+    else delete this.attrs[name];
   }
 
   get dataset() {
@@ -70,9 +104,6 @@ export class El {
 
   setAttribute(k, v) {
     this.attrs[k] = String(v);
-    if (k === 'class') this.className = String(v);
-    if (k === 'hidden') this.hidden = true;
-    if (k === 'disabled') this.disabled = true;
     if (k === 'checked') this.checked = true;
   }
 
@@ -82,9 +113,6 @@ export class El {
 
   removeAttribute(k) {
     delete this.attrs[k];
-    if (k === 'class') this.className = '';
-    if (k === 'hidden') this.hidden = false;
-    if (k === 'disabled') this.disabled = false;
   }
 
   hasAttribute(k) {
@@ -128,11 +156,11 @@ export class El {
   }
 
   get firstElementChild() {
-    return this.kids[0] ?? null;
+    return this.children[0] ?? null;
   }
 
   get children() {
-    return this.kids;
+    return this.kids.filter((k) => k.tag !== '#text');
   }
 
   set textContent(v) {
@@ -162,7 +190,7 @@ export class El {
     const own = this.className.split(' ');
     if (!classes.every((c) => own.includes(c))) return false;
     return attrs.every(([name, value]) => {
-      const has = name === 'class' && this.className ? this.className : this.attrs[name];
+      const has = this.attrs[name];
       return has !== undefined && (value === undefined || has === value);
     });
   }
@@ -211,6 +239,7 @@ export class El {
       stopped = true;
     };
     for (let n = this; n; n = event.bubbles ? n.parent : null) {
+      Object.defineProperty(event, 'currentTarget', { value: n, configurable: true });
       for (const fn of n.listeners[event.type] ?? []) fn(event);
       if (stopped || event.cancelBubble) break;
     }
@@ -235,10 +264,11 @@ export class El {
   }
 
   click() {
-    if (!this.disabled) this.fire('click', { currentTarget: this });
+    if (!this.disabled) this.dispatchEvent({ type: 'click', bubbles: true, defaultPrevented: false });
   }
 
   focus(opts) {
+    if (this.disabled || !this.isConnected) return;
     focus.el = this;
     this.focusOpts = opts ?? null;
   }
@@ -252,9 +282,10 @@ export class El {
     this.fire('close');
   }
 
-  /** Text as a screen reader builds a name from it: aria-hidden parts are left out. */
+  /** Text as a screen reader builds a name from it: hidden and aria-hidden parts are left out. */
   get accName() {
-    return this.attrs['aria-hidden'] === 'true' ? '' : this.own + this.kids.map((k) => k.accName).join('');
+    const silent = this.hidden || this.attrs['aria-hidden'] === 'true';
+    return silent ? '' : this.own + this.kids.map((k) => k.accName).join('');
   }
 
   all(pred, out = []) {
