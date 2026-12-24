@@ -14,6 +14,8 @@ pub(crate) struct ScreenRecord {
     pub(crate) fed: Vec<u8>,
     /// Every size it was given.
     pub(crate) sizes: Vec<TermSize>,
+    /// The size it had at each reading of its facts.
+    pub(crate) read_at: Vec<Option<TermSize>>,
     /// Whether it was dropped.
     pub(crate) dropped: bool,
 }
@@ -119,6 +121,9 @@ impl ScreenModel for FakeScreen {
     }
 
     fn facts(&self) -> ScreenFacts {
+        let mut record = read(&self.record);
+        let size = record.sizes.last().copied();
+        record.read_at.push(size);
         ScreenFacts {
             needs_you: self.needs_you,
         }
@@ -143,6 +148,7 @@ impl Drop for FakeScreen {
 pub(crate) struct FakeInput {
     record: Arc<Mutex<PortRecord>>,
     on_write: Option<Hook>,
+    refusal: Option<TermIoError>,
 }
 
 impl FakeInput {
@@ -151,7 +157,14 @@ impl FakeInput {
         Self {
             record: Arc::clone(record),
             on_write: None,
+            refusal: None,
         }
+    }
+
+    /// Answers every write with `error`.
+    pub(crate) fn refusing(mut self, error: TermIoError) -> Self {
+        self.refusal = Some(error);
+        self
     }
 
     /// Runs `hook` inside every write.
@@ -167,7 +180,7 @@ impl TermInput for FakeInput {
         if let Some(hook) = self.on_write.as_mut() {
             hook(bytes);
         }
-        Ok(())
+        self.refusal.map_or(Ok(()), Err)
     }
 }
 
@@ -181,6 +194,7 @@ impl Drop for FakeInput {
 pub(crate) struct FakeResize {
     record: Arc<Mutex<PortRecord>>,
     on_resize: Option<Box<dyn FnMut() + Send>>,
+    refusal: Option<TermIoError>,
 }
 
 impl FakeResize {
@@ -189,7 +203,14 @@ impl FakeResize {
         Self {
             record: Arc::clone(record),
             on_resize: None,
+            refusal: None,
         }
+    }
+
+    /// Answers the first resize with `error`, and takes the later ones.
+    pub(crate) fn refusing_once(mut self, error: TermIoError) -> Self {
+        self.refusal = Some(error);
+        self
     }
 
     /// Runs `hook` inside every resize, before it returns.
@@ -205,7 +226,7 @@ impl TermResize for FakeResize {
         if let Some(hook) = self.on_resize.as_mut() {
             hook();
         }
-        Ok(())
+        self.refusal.take().map_or(Ok(()), Err)
     }
 }
 

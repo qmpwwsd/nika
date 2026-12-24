@@ -26,7 +26,8 @@ pub(super) fn discard<T>(spare: T) {
 }
 
 /// Takes the model out, calls it with no lock held and puts it back. `None` when it is not at
-/// home, panicked, or stayed longer than the hang limit: the last two end the screen.
+/// home or panicked. A model that stayed longer than the hang limit comes home all the same,
+/// unless someone who looked in the meantime ended the screen.
 fn lend<'a, R>(
     shared: &'a Shared,
     mut screen: MutexGuard<'a, Screen>,
@@ -43,7 +44,7 @@ fn lend<'a, R>(
     let mut result = None;
     guarded(|| result = Some(call(model.as_mut())));
     let mut screen = shared.screen();
-    let gone = screen.look(shared.waits.hang);
+    let gone = matches!(screen.model, Model::Gone);
     let mut spare = None;
     if gone || result.is_none() {
         screen.lose();
@@ -105,7 +106,24 @@ fn read_facts<'a>(
     (screen, facts)
 }
 
-/// Waits for quiet output outside a frame, for `quiet_max` at most, and reads the facts.
+/// Gives the model the wanted size, which its facts do not show until they are read again.
+fn resize_model<'a>(
+    shared: &'a Shared,
+    mut screen: MutexGuard<'a, Screen>,
+) -> MutexGuard<'a, Screen> {
+    screen.resize_due = false;
+    let (mut screen, resized) = lend(shared, screen, |model| {
+        let size = locked(&shared.program).wanted;
+        model.resize(size);
+    });
+    if resized.is_some() {
+        screen.stale_since.get_or_insert_with(Instant::now);
+    }
+    screen
+}
+
+/// Waits for quiet output outside a frame, for `quiet_max` at most, and reads the facts. A due
+/// resize comes first: no facts of the old size are given.
 pub(super) fn fresh_facts(shared: &Shared) -> Result<ScreenFacts, Unavailable> {
     let waits = shared.waits;
     let asked = Instant::now();
@@ -119,6 +137,11 @@ pub(super) fn fresh_facts(shared: &Shared) -> Result<ScreenFacts, Unavailable> {
         let home = matches!(screen.model, Model::Home(_));
         let quiet_left = waits.quiet.saturating_sub(screen.fed_at.elapsed());
         let rested = screen.queue.is_empty() && quiet_left.is_zero() && !screen.in_frame;
+        // The parser may not have come to it yet, or may have ended: the reading resizes.
+        if home && screen.resize_due {
+            screen = resize_model(shared, screen);
+            continue;
+        }
         if home && (late || rested) {
             let (back, facts) = read_facts(shared, screen);
             screen = back;
@@ -211,14 +234,7 @@ pub(super) fn parse(shared: &Shared) {
     let mut screen = shared.screen();
     while !shared.look(&mut screen) {
         screen = match next_step(shared, &screen) {
-            Step::Resize => {
-                screen.resize_due = false;
-                let resize = |model: &mut dyn ScreenModel| {
-                    let size = locked(&shared.program).wanted;
-                    model.resize(size);
-                };
-                lend(shared, screen, resize).0
-            }
+            Step::Resize => resize_model(shared, screen),
             Step::Facts => read_facts(shared, screen).0,
             Step::Feed => feed_model(shared, screen),
             Step::End => return,

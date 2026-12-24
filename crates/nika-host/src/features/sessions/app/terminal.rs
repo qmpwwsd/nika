@@ -3,8 +3,12 @@
 //! threads are in [`work`], what they share is in [`state`] and the terminals of all agents are in
 //! [`table`].
 //!
-//! A panic in the screen model, or a model that stays in one call longer than the hang limit,
-//! makes this terminal's screen unavailable for good; the program and every other terminal go on.
+//! A panic in the screen model, or a model that someone finds in one call longer than the hang
+//! limit, makes this terminal's screen unavailable for good; the program and every other terminal
+//! go on. A healthy model that comes back late with nobody having looked is kept. Residual: a
+//! looker that runs before such a late call returns still ends the screen.
+//!
+//! A terminal takes one [`connect`](TerminalSink::connect); what a later one brings is dropped.
 //!
 //! Locks: `screen`, `typed` and `program` of a terminal, and the table of [`Terminals`]. No thread
 //! holds two of them at once, and none is held while the model, a [`TermInput`] or a
@@ -35,7 +39,8 @@ pub(crate) struct Waits {
     pub(crate) quiet: Duration,
     /// The longest a reading waits for rest.
     pub(crate) quiet_max: Duration,
-    /// The longest a model may stay in one call, and a full queue may have no room.
+    /// How long a model may be in one call before whoever looks ends the screen, and how long
+    /// a full queue may have no room.
     pub(crate) hang: Duration,
 }
 
@@ -133,7 +138,11 @@ impl Terminal {
     }
 
     /// The screen's facts once the output has come to rest and no frame is open, or after the
-    /// longest wait for that.
+    /// longest wait for that. They are never of a size older than the last
+    /// [`set_size`](Self::set_size).
+    ///
+    /// It may call the model on the caller's thread. Cost: a model that hangs in that call keeps
+    /// the caller for ever, one thread for one agent whose model hangs, and no limit ends it.
     ///
     /// # Errors
     ///
@@ -190,18 +199,18 @@ impl Terminal {
         }
     }
 
-    /// Gives the program and the model `size`, when it differs from the size they have.
+    /// Gives the program and the model `size`, when it differs from the size they have. A size the
+    /// program's port refused is tried again here.
     #[cfg_attr(not(test), expect(dead_code, reason = "E4.2 T7 claims set it"))]
     pub(crate) fn set_size(&self, size: TermSize) {
-        {
+        let changed = {
             let mut program = locked(&self.shared.program);
-            if program.wanted == size {
-                return;
-            }
-            program.wanted = size;
+            std::mem::replace(&mut program.wanted, size) != size
+        };
+        if changed {
+            self.shared.screen().resize_due = true;
+            self.shared.screen_changed.notify_all();
         }
-        self.shared.screen().resize_due = true;
-        self.shared.screen_changed.notify_all();
         self.shared.apply_size();
     }
 }
@@ -210,11 +219,12 @@ impl TerminalSink for Terminal {
     fn connect(&self, input: Box<dyn TermInput>, resize: Box<dyn TermResize>) {
         {
             let mut typed = self.shared.typed();
-            if typed.ended {
+            if typed.ended || typed.connected {
                 drop(typed);
                 work::discard((input, resize));
                 return;
             }
+            typed.connected = true;
             typed.input = Some(input);
             self.shared.typed_changed.notify_all();
         }

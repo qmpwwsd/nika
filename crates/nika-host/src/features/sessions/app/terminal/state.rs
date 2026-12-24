@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::{Waits, work};
 use crate::features::sessions::domain::terminal::{
-    ScreenFacts, ScreenModel, TermInput, TermResize, TermSize,
+    ScreenFacts, ScreenModel, TermInput, TermIoError, TermResize, TermSize,
 };
 
 /// Where the screen model is.
@@ -63,6 +63,8 @@ pub(super) struct Typed {
     pub(super) queue: VecDeque<u8>,
     /// The program's input, until the writer thread takes it.
     pub(super) input: Option<Box<dyn TermInput>>,
+    /// `connect` has been taken: a later one is not.
+    pub(super) connected: bool,
     pub(super) ended: bool,
 }
 
@@ -126,6 +128,7 @@ impl Shared {
             typed: Mutex::new(Typed {
                 queue: VecDeque::new(),
                 input: None,
+                connected: false,
                 ended: false,
             }),
             typed_changed: Condvar::new(),
@@ -180,7 +183,8 @@ impl Shared {
     }
 
     /// Gives the program the wanted size, unless another thread is doing that: that one goes on
-    /// until the program has the newest size.
+    /// until the program has the newest size. A size the port refused is not applied: the next
+    /// claim tries again, the same size included.
     pub(super) fn apply_size(&self) {
         let mut program = locked(&self.program);
         let Some(mut port) = program.port.take() else {
@@ -190,11 +194,21 @@ impl Shared {
             let size = program.wanted;
             program.applied = Some(size);
             drop(program);
-            // A program that is gone needs no size.
-            work::guarded(|| {
-                let _ = port.resize(size);
-            });
+            let mut answer = Ok(());
+            work::guarded(|| answer = port.resize(size));
             program = locked(&self.program);
+            let refused = match answer {
+                // A program that is gone needs no size.
+                Ok(()) | Err(TermIoError::Closed) => false,
+                Err(TermIoError::Full) => true,
+            };
+            if refused {
+                program.applied = None;
+                // A newer claim found no port here: it still gets its try.
+                if program.wanted == size {
+                    break;
+                }
+            }
         }
         if program.ended {
             drop(program);
