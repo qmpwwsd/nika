@@ -1,6 +1,7 @@
 // The fixed parts of the page around the current route: skip link, top bar, sidebar, main and the live region. It also
 // draws the page state: the pages do not know whether the host is there.
 import { frameState, snapshotState } from '../entities/host/index.js';
+import { openPalette } from '../features/palette/index.js';
 import { createShortcuts, hint, isMac, openShortcuts } from '../features/shortcuts/index.js';
 import { page as activity } from '../pages/activity/index.js';
 import { page as agents } from '../pages/agents/index.js';
@@ -116,12 +117,26 @@ function actionsOf({ doc, win, ctx, speak, toggle }) {
     // The router has no way back of its own.
     back: () => win.history.back(),
     sidebar: toggle,
+    theme: (theme) => attempt(speak, () => ctx.saveSettings({ ui: { theme } })),
     'zoom-in': tell('zoom-in'),
     'zoom-out': tell('zoom-out'),
     'zoom-reset': tell('zoom-reset'),
     close: tell('close'),
     // A key press names no opener: the focus goes back to what had it.
     shortcuts: (opener = doc.activeElement) => openShortcuts({ doc, store, router, opener }),
+  };
+}
+
+/** The command palette as an action: `open(opener)` shows it over `actions`, `close()` takes away the one shown. */
+function paletteOf({ doc, ctx, actions }) {
+  const { store, router } = ctx;
+  let shown = null;
+  return {
+    // A key press names no opener: the focus goes back to what had it.
+    open(opener = doc.activeElement) {
+      shown = openPalette({ doc, store, router, actions: actions(), opener });
+    },
+    close: () => shown?.close(),
   };
 }
 
@@ -135,11 +150,15 @@ function createChrome({ doc, ctx, win, main, say, more }) {
     say.textContent = text;
   };
   const prefs = createPrefs({ save: ctx.saveSettings, say: speak });
-  const actions = { ...actionsOf({ doc, win, ctx, speak, toggle: () => sidebar.toggle() }), ...more };
+  const palette = paletteOf({ doc, ctx, actions: () => actions });
+  const base = actionsOf({ doc, win, ctx, speak, toggle: () => sidebar.toggle() });
+  const actions = { ...base, palette: palette.open, ...more };
   const sidebar = createSidebar({ ...ctx, win, prefs, say: speak, onShortcuts: actions.shortcuts });
+  // The button names itself as the opener: a click does not focus it in every webview.
+  const onSearch = () => actions.palette(topbar.el.querySelector('.topbar-search'));
   const topbar = createTopbar({
     store,
-    onSearch: typeof actions.palette === 'function' ? actions.palette : null,
+    onSearch: typeof actions.palette === 'function' ? onSearch : null,
     searchHint: hint('palette', { mac: isMac(win.navigator) }),
     onGone: () => main.querySelector('h1')?.focus(),
   });
@@ -151,6 +170,7 @@ function createChrome({ doc, ctx, win, main, say, more }) {
   prefs.subscribe(widen);
   const off = store.subscribe(widen);
   const stop = () => {
+    palette.close();
     unkey();
     off();
     topbar.stop();

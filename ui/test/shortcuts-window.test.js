@@ -103,7 +103,8 @@ async function start({ scenario = 'busy', platform = PLATFORMS.mac, hash = '', a
 const hit = (key, ...mods) => press(document.activeElement ?? document.body, key, ...mods);
 
 test('(+) the keys run the actions of the page', async () => {
-  const { app, win, commands, seen } = await start({ platform: PLATFORMS.linux });
+  // Without the palette's handler, to show that a shortcut with none stays the browser's.
+  const { app, win, commands, seen } = await start({ platform: PLATFORMS.linux, actions: { palette: undefined } });
   assert.equal(hit(',', CTRL).defaultPrevented, true);
   assert.equal(app.router.current().page, 'settings');
   hit('1', CTRL);
@@ -141,7 +142,7 @@ test('(−) a refused or failed call of the window is said', async () => {
 });
 
 test('(−) an action without a handler has no row and no hint', async () => {
-  await start();
+  await start({ actions: { palette: undefined } });
   assert.equal(part('.topbar-search'), null);
   assert.equal(parts('[aria-keyshortcuts]').length, 0);
   footer().click();
@@ -211,6 +212,7 @@ test('(+) the window lists the groups, shows the setting and gives the focus bac
     [
       'Go to',
       [
+        ['Search or run a command', ['⌘', 'K']],
         ['Dashboard', ['⌘', '1']],
         ['Settings', ['⌘', ',']],
         ['Back', ['⌘', '[']],
