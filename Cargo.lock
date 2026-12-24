@@ -1969,7 +1969,7 @@ version = "1.0.0-dev.1"
 dependencies = [
  "nika-kernel",
  "serde_json",
- "sha2",
+ "sha2 0.11.3",
 ]
 
 [[package]]
