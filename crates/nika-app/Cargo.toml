@@ -8,3 +8,27 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+# The fake window: the page of ui/dev over its own fake host, with no code path to a host (debug builds only).
+test-fakes = []
+# What a bundle turns on, so the page is the embedded one and never a dev server's.
+custom-protocol = ["tauri/custom-protocol"]
+
+# The host looks for `nika-app` next to itself.
+[[bin]]
+name = "nika-app"
+path = "src/main.rs"
+
+[dependencies]
+nika-kernel.workspace = true
+nika-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+
+[dev-dependencies]
+tauri = { workspace = true, features = ["test"] }
+
+[build-dependencies]
+tauri-build.workspace = true
