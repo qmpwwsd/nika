@@ -79,6 +79,13 @@ test('(+) a tab keeps its count and mark apart from its label', () => {
   assert.equal(a.querySelector('.tab-count'), null);
   assert.equal(b.querySelector('.tab-count').textContent, '3');
   assert.equal(b.querySelector('.tab-mark').textContent, 'new');
+  // The whole name: label, count and mark are words of their own.
+  assert.equal(b.accName, 'Beta 3 new');
+  list.setMark('b', null);
+  assert.equal(b.accName, 'Beta 3');
+  list.setMark('b', 'needs you');
+  list.setMark('b', 'needs you');
+  assert.equal(b.accName, 'Beta 3 needs you');
   assert.equal(c.querySelector('.tab-count').textContent, '0');
   list.setMark('a', 'needs you');
   list.setMark('a', 'needs you');

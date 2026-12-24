@@ -32,12 +32,13 @@ export function tablist({ label, tabs, current, onSelect = null, vertical = fals
   function setMark(id, text) {
     const item = items[indexOf(id)];
     if (!item) throw new TypeError(`tab: ${id}`);
-    marks.get(id)?.remove();
+    for (const node of marks.get(id) ?? []) node.remove();
     marks.delete(id);
     if (!present(text)) return;
-    const mark = h('span', { class: 'tab-mark' }, text);
+    // The space keeps the mark apart in the tab's name, as with the count.
+    const mark = [document.createTextNode(' '), h('span', { class: 'tab-mark' }, text)];
     marks.set(id, mark);
-    item.append(mark);
+    item.append(...mark);
   }
 
   for (const tab of tabs) if (present(tab.mark)) setMark(tab.id, tab.mark);

@@ -221,6 +221,21 @@ test('(+) controls are at least 24 px high in the sheet', () => {
 const KINDS = ['plain', 'primary', 'danger', 'danger-fill', 'quiet'];
 const ON = ':not([aria-disabled="true"])';
 
+test('(+) the base fills, the error, the reason and the backdrop are pinned', () => {
+  const pinned = [
+    ['.btn-primary > .btn-face', { background: 'var(--accent-fill)', color: 'var(--on-accent)' }],
+    ['.btn-danger > .btn-face', { 'border-color': 'var(--status-failed)', color: 'var(--status-failed)' }],
+    ['.btn-plain > .btn-face', { 'border-color': 'var(--border)', background: 'var(--surface-raised)' }],
+    ['.field-error', { color: 'var(--status-failed)' }],
+    ['.why', { color: 'var(--text-muted)' }],
+    ['.dialog::backdrop', { background: 'var(--scrim)' }],
+  ];
+  for (const [selector, expected] of pinned) {
+    const found = styleOf(selector);
+    for (const [property, value] of Object.entries(expected)) assert.equal(found[property], value, selector);
+  }
+});
+
 test('(+) every button kind has hover, active, focus and disabled rules', () => {
   for (const kind of KINDS) {
     for (const state of [':hover', ':active']) {

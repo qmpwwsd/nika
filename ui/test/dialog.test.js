@@ -112,6 +112,27 @@ test('(−) a gone opener sends focus to the heading', () => {
   assert.equal(focus.el, heading);
 });
 
+test('(−) an opener disabled while the dialog was open sends focus to the heading', () => {
+  const made = open();
+  opener.disabled = true;
+  made.close();
+  assert.equal(focus.el, heading);
+});
+
+test('(+) a dialog with a body is described by it', () => {
+  const made = open();
+  const body = made.el.querySelector('.dialog-body');
+  assert.ok(body.getAttribute('id'));
+  assert.equal(made.el.getAttribute('aria-describedby'), body.getAttribute('id'));
+  made.close();
+});
+
+test('(−) a dialog without a body has no description', () => {
+  const made = openDialog({ doc: document, title: 'Stop it?' });
+  assert.equal(made.el.getAttribute('aria-describedby'), null);
+  made.close();
+});
+
 test('(−) a second close and an Esc after close do nothing', async () => {
   const made = open();
   made.close();

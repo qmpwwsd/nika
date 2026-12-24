@@ -26,7 +26,8 @@ function firstControl(node) {
 function focusBack(doc, opener) {
   if (opener?.isConnected) {
     opener.focus();
-    return;
+    // A disabled or hidden element takes no focus.
+    if (doc.activeElement === opener) return;
   }
   const heading = doc.documentElement.querySelector('h1');
   // A heading takes focus only with a tabindex.
@@ -58,14 +59,15 @@ export function openDialog({ doc, title, body = null, actions = [], opener = nul
   dialogs += 1;
   const id = `nika-dialog-${dialogs}`;
   const heading = h('h2', { class: 'dialog-title', id, tabindex: -1 }, title);
+  const bodyId = body === null ? null : `${id}-body`;
   const box = h(
     'div',
     { class: 'dialog-box' },
     heading,
-    h('div', { class: 'dialog-body' }, body),
+    h('div', { class: 'dialog-body', id: bodyId }, body),
     h('div', { class: 'dialog-actions' }, actions),
   );
-  const el = h('dialog', { class: 'dialog', 'aria-labelledby': id }, box);
+  const el = h('dialog', { class: 'dialog', 'aria-labelledby': id, 'aria-describedby': bodyId }, box);
   let done = false;
   const listeners = {
     // Esc.

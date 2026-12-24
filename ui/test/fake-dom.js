@@ -333,6 +333,7 @@ export function installDom(extra = {}) {
     createElementNS: (ns, tag) => new El(tag, '', ns),
     ...extra,
   };
+  Object.defineProperty(globalThis.document, 'activeElement', { get: () => focus.el, configurable: true });
   return () => {
     globalThis.document = saved.document;
     globalThis.Node = saved.Node;
