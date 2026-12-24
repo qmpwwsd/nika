@@ -1,7 +1,21 @@
 //! D1, second half: the wrap rules `F1` and `N-3`.
 
 use super::support::{Claude, W, boxed, reason, run, text_of, widths, wrap};
-use crate::draft::Unreadable;
+use crate::draft::{DraftText, Unreadable, draft};
+use crate::fixture::drawn::through_term;
+
+#[test]
+fn pos_a_row_that_a_two_cell_emoji_fills_joins_the_next_one_through_a_terminal() {
+    // 34 cells and the two of the emoji are the 36 of the box.
+    let rows = vec![format!("{}\u{2705}", run("x", 34)), "tail".to_owned()];
+    let claude = Claude {
+        cols: 40,
+        ..boxed(&rows)
+    };
+    let shown = draft(&through_term(&claude.screen())).expect("a box");
+    assert_eq!(shown.text, DraftText::Text(rows.concat()));
+    assert!(shown.cursor_at_end);
+}
 
 fn narrow(lines: &[String]) -> Claude {
     Claude {

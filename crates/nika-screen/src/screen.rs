@@ -4,6 +4,7 @@
 //! character takes two cells: the lead cell holds the text, the second has empty text and the
 //! same style (decision D-31).
 
+use std::fmt;
 use std::ops::RangeInclusive;
 
 /// The colour of a foreground or a background.
@@ -42,7 +43,7 @@ pub struct Style {
 }
 
 /// One column of one row.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct Cell {
     /// The character and its combining marks; empty when the cell was never written, and in the
     /// second cell of a wide character.
@@ -51,6 +52,17 @@ pub struct Cell {
     pub style: Style,
     /// The cell's part of a wide character.
     pub wide: Wide,
+}
+
+/// `text` is the user's screen: it is counted, never printed.
+impl fmt::Debug for Cell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Cell")
+            .field("chars", &self.text.chars().count())
+            .field("style", &self.style)
+            .field("wide", &self.wide)
+            .finish()
+    }
 }
 
 /// A cell's part of a wide character.
@@ -124,9 +136,18 @@ pub struct Cursor {
 }
 
 /// One row of the screen.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Row {
     cells: Vec<Cell>,
+}
+
+/// The width only, never the text.
+impl fmt::Debug for Row {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Row")
+            .field("cells", &self.cells.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Row {
@@ -160,7 +181,7 @@ impl Row {
 }
 
 /// What the terminal shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Screen {
     /// The rows, top first.
     pub rows: Vec<Row>,
@@ -170,6 +191,18 @@ pub struct Screen {
     pub cols: u16,
     /// Whether the alternate screen is shown.
     pub alt: bool,
+}
+
+/// The size and the cursor, never the rows.
+impl fmt::Debug for Screen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Screen")
+            .field("cols", &self.cols)
+            .field("rows", &self.rows.len())
+            .field("cursor", &self.cursor)
+            .field("alt", &self.alt)
+            .finish()
+    }
 }
 
 impl Screen {
@@ -254,6 +287,27 @@ mod tests {
     fn neg_spans_without_text_add_nothing_to_a_row() {
         let plain = Style::default();
         assert_eq!(spans(&[("", plain), ("", plain), ("x", plain)]).text(), "x");
+    }
+
+    #[test]
+    fn neg_debug_of_a_cell_prints_no_text() {
+        let out = format!("{:?}", cell("s3cret"));
+        assert!(!out.contains("s3cret"), "{out}");
+        assert!(out.contains("chars: 6"), "{out}");
+    }
+
+    #[test]
+    fn neg_debug_of_a_row_prints_no_text() {
+        let out = format!("{:?}", Row::new(vec![cell("q"), cell("z")]));
+        assert_eq!(out, "Row { cells: 2, .. }");
+    }
+
+    #[test]
+    fn neg_debug_of_a_screen_prints_no_text() {
+        let shown = screen(40, vec![row("s3cret")], Some((1, 0)));
+        let out = format!("{shown:?}");
+        assert!(!out.contains('3'), "{out}");
+        assert!(out.contains("cols: 40, rows: 1"), "{out}");
     }
 
     #[test]

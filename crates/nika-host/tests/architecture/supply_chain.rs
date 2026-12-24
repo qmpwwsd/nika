@@ -1,6 +1,7 @@
 //! Supply-chain checks (S21): no HTTP or TLS client crate in the lock, `fake-claude` only as a
 //! dev-dependency or as the optional dependency of `nika-cli` that only `test-fakes` turns on, and
-//! `test-fakes` neither a default feature nor turned on by a shipped dependency.
+//! `test-fakes` neither a default feature nor turned on by a shipped dependency. Release builds
+//! unwind, and the screen parser is built without `std`.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -69,6 +70,7 @@ pub(crate) fn check_manifests(root: &Path) -> Vec<Violation> {
     // Any crate may take a shared dependency of the workspace, with the features it turns on.
     let workspace = fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
     let mut out = fakes_in_dependencies(Path::new("Cargo.toml"), &entries(&workspace));
+    out.extend(std_in_screen_parser(Path::new("Cargo.toml"), &workspace));
     for path in manifests(root) {
         // A manifest that cannot be read has no lints table, which `rules` reports.
         let text = fs::read_to_string(&path).unwrap_or_default();
@@ -98,7 +100,95 @@ fn check_manifest(file: &Path, text: &str) -> Vec<Violation> {
     out.extend(fake_claude_features(file, optional, &entries));
     out.extend(fakes_in_dependencies(file, &entries));
     out.extend(fakes_in_default(file, &entries));
+    out.extend(std_in_screen_parser(file, text));
     out
+}
+
+/// The root manifest must make release builds unwind: a panic in a screen parser is caught and
+/// marks one agent only.
+pub(crate) fn check_profile(text: &str) -> Vec<Violation> {
+    let unwinds = lines(text).any(|(_, table, code)| {
+        table == "profile.release" && code.replace(' ', "") == "panic=\"unwind\""
+    });
+    if unwinds {
+        return Vec::new();
+    }
+    let detail = "no `panic = \"unwind\"` in [profile.release]";
+    vec![violation(
+        Path::new("Cargo.toml"),
+        1,
+        "release-unwind",
+        detail,
+    )]
+}
+
+/// One dependency as a manifest declares it: a line, or the whole of a `[dependencies.<name>]`
+/// table.
+struct Declaration<'a> {
+    line: usize,
+    table: &'a str,
+    name: &'a str,
+    /// Its lines, without spaces.
+    code: String,
+}
+
+/// Every dependency declaration of a manifest.
+fn declarations(text: &str) -> Vec<Declaration<'_>> {
+    let mut out: Vec<Declaration<'_>> = Vec::new();
+    for (line, table, code) in lines(text) {
+        let Some((_, named)) = dependency_table(table) else {
+            continue;
+        };
+        let compact = code.replace(' ', "");
+        let package = declared(code, named);
+        match out
+            .last_mut()
+            .filter(|d| named.is_some() && d.table == table)
+        {
+            Some(last) => {
+                last.name = package
+                    .filter(|_| !code.starts_with('['))
+                    .unwrap_or(last.name);
+                last.code.push_str(&compact);
+            }
+            None => out.extend(package.map(|name| Declaration {
+                line,
+                table,
+                name,
+                code: compact,
+            })),
+        }
+    }
+    out
+}
+
+/// `vt100` with its defaults or a feature, and `vte` by name. With `std`, `vte` keeps an OSC that
+/// never ends in memory without a limit. Only `vt100` brings `vte` in, so the manifests decide.
+fn std_in_screen_parser(file: &Path, text: &str) -> Vec<Violation> {
+    let without_std = |code: &str| {
+        let inherited = code.contains("workspace=true");
+        let off = code.contains("default-features=false");
+        let on = code.contains("default-features=true");
+        let features = code.replace("default-features", "").contains("features");
+        (inherited || off) && !on && !features
+    };
+    let declared = declarations(text)
+        .into_iter()
+        .filter(|d| d.name == "vte" || (d.name == "vt100" && !without_std(&d.code)))
+        .map(|d| (d.line, d.name));
+    let turned_on = entries(text)
+        .into_iter()
+        .filter(|e| e.table == "features")
+        .filter(|e| {
+            e.value.split_once('/').is_some_and(|(package, _)| {
+                matches!(package.trim_end_matches('?'), "vt100" | "vte")
+            })
+        })
+        .map(|e| (e.line, e.value));
+    declared
+        .chain(turned_on)
+        .map(|(line, detail)| violation(file, line, "vt100-no-std", detail))
+        .collect()
 }
 
 /// The manifest is `nika-cli`'s, the only crate that may carry `fake-claude` as an optional

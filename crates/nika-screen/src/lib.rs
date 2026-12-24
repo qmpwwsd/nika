@@ -16,5 +16,7 @@ pub mod mode;
 pub mod prompt;
 pub mod screen;
 pub mod survey;
+mod term;
+pub use term::Term;
 mod text;
 pub mod turn;

@@ -6,6 +6,7 @@
 //! screen shows it in full.
 
 mod ask;
+mod debug;
 mod identity;
 mod plan;
 mod preview;
@@ -131,7 +132,7 @@ pub enum Body {
 }
 
 /// An answered question in the review.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Pair {
     /// The question's text.
     pub question: String,
@@ -151,7 +152,7 @@ pub struct Review {
 }
 
 /// An option of a plan approval or of "Switch model?".
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PlanOption {
     /// Its number.
     pub n: u8,
@@ -162,7 +163,7 @@ pub struct PlanOption {
 }
 
 /// The plan approval.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Plan {
     /// The options.
     pub options: Vec<PlanOption>,
@@ -173,7 +174,7 @@ pub struct Plan {
 }
 
 /// "Switch model?".
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Switch {
     /// The title.
     pub title: String,
@@ -184,7 +185,7 @@ pub struct Switch {
 }
 
 /// A tab of the strip.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Tab {
     /// Its header.
     pub header: String,
@@ -193,7 +194,7 @@ pub struct Tab {
 }
 
 /// An option of a question.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Choice {
     /// Its number.
     pub n: u8,
@@ -237,7 +238,7 @@ pub enum Button {
 }
 
 /// A question step.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Question {
     /// The tabs of the strip.
     pub tabs: Vec<Tab>,

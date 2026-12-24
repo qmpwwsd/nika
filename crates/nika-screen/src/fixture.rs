@@ -1,5 +1,6 @@
 //! Synthetic screens for the tests of the readers.
 
+pub(crate) mod drawn;
 pub(crate) mod nudge;
 pub(crate) mod subagents;
 pub(crate) mod tasks;

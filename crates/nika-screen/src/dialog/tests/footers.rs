@@ -7,6 +7,7 @@ use super::fixtures::{
 };
 use super::others::{Preview, preview_footer, pv_52, pv_80, wrap_at};
 use crate::dialog::{Dialog, DialogKind, Focus, Reason, Strip, dialog, strip};
+use crate::fixture::drawn::through_term;
 use crate::prompt::permission_prompt;
 use crate::screen::Row;
 use crate::text::width;
@@ -204,6 +205,16 @@ fn neg_a_two_row_footer_that_fits_on_one_row_is_layout_and_no_strip() {
     };
     assert_eq!(reason_at(three.rows(), 40), Some(Reason::Layout));
     assert!(shown(three.rows(), 40));
+}
+
+#[test]
+fn pos_a_footer_wrapped_before_an_emoji_editor_name_has_a_strip_through_a_terminal() {
+    let first = "Enter to select \u{b7} Tab/Arrow keys to navigate \u{b7} ctrl+g to edit in";
+    // The two emoji take 4 cells: with a space, one more than the row has left.
+    let cols = u16::try_from(width(first) + 4).expect("width");
+    let wrapped = footed(cols, &[first, "\u{2705}\u{2705} \u{b7} Esc to cancel"]);
+    let shown = through_term(&at(wrapped.rows(), cols));
+    assert_eq!(strip(&shown).map(|s| s.current), Some(0));
 }
 
 #[test]

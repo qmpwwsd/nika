@@ -7,7 +7,7 @@ use std::path::Path;
 use nika_platform::testing::TempDir;
 
 use crate::rules::Violation;
-use crate::supply_chain::{NETWORK_CRATES, check_lock, check_manifests, manifests};
+use crate::supply_chain::{NETWORK_CRATES, check_lock, check_manifests, check_profile, manifests};
 use crate::{rules_hit, spot, spots, workspace_root, write};
 
 /// The text of `rel` below the real workspace root, empty when it cannot be read.
@@ -311,6 +311,69 @@ fn pos_test_fakes_outside_default_passes() {
                     [package.metadata.demo]\ndefault = [\"test-fakes\"]\n";
     let v = check(&[manifest]).unwrap();
     assert!(v.is_empty(), "{v:#?}");
+}
+
+#[test]
+fn pos_release_builds_unwind() {
+    let v = check_profile(&read("Cargo.toml"));
+    assert!(v.is_empty(), "{v:#?}");
+    // A panic in the screen parser must stay one agent's, so no other setting passes.
+    for text in [
+        "",
+        "[profile.release]\npanic = \"abort\"\n",
+        "[profile.dev]\npanic = \"unwind\"\n",
+    ] {
+        assert_eq!(
+            rules_hit(&check_profile(text)),
+            ["release-unwind"],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn pos_the_screen_parser_is_built_without_std() {
+    // A wrong root would pass with nothing to check.
+    assert!(read("crates/nika-screen/Cargo.toml").contains("vt100"));
+    let mut v = check_manifests(&workspace_root());
+    v.retain(|x| x.rule == "vt100-no-std");
+    assert!(v.is_empty(), "{v:#?}");
+}
+
+#[test]
+fn neg_std_for_the_screen_parser_is_a_violation() {
+    for form in [
+        "[dependencies]\nvt100 = \"=0.18.1\"\n",
+        "[dependencies]\nvt100 = { version = \"=0.18.1\", default-features = true }\n",
+        "[dependencies]\nvt100 = { workspace = true, default-features = true }\n",
+        "[dependencies]\nvt100 = { workspace = true, features = [\"std\"] }\n",
+        "[dev-dependencies]\nvt100.version = \"=0.18.1\"\n",
+        "[dependencies]\nterm = { package = \"vt100\", version = \"=0.18.1\" }\n",
+        "[dependencies.vt100]\nversion = \"=0.18.1\"\n",
+        "[dependencies.vt100]\nworkspace = true\nfeatures = [\n  \"std\",\n]\n",
+        "[features]\nfast = [\"vt100/std\"]\n",
+        "[features]\nfast = [\"vt100?/std\"]\n",
+        "[features]\nfast = [\"vte/std\"]\n",
+        "[dependencies]\nvte = { version = \"0.15\", default-features = false }\n",
+    ] {
+        let v = check(&[form]).unwrap();
+        assert_eq!(rules_hit(&v), ["vt100-no-std"], "{form}");
+    }
+    let root = "[workspace.dependencies]\nvt100 = \"=0.18.1\"\n";
+    let v = check_one("Cargo.toml", root).unwrap();
+    assert_eq!(rules_hit(&v), ["vt100-no-std"]);
+}
+
+#[test]
+fn pos_the_screen_parser_without_its_defaults_passes() {
+    for form in [
+        "[dependencies]\nvt100.workspace = true\n",
+        "[dependencies]\nvt100 = { version = \"=0.18.1\", default-features = false }\n",
+        "[dependencies.vt100]\nversion = \"=0.18.1\"\ndefault-features = false\n",
+    ] {
+        let v = check(&[form]).unwrap();
+        assert!(v.is_empty(), "{form}: {v:#?}");
+    }
 }
 
 #[test]
