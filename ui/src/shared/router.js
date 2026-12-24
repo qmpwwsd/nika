@@ -30,7 +30,10 @@ const addressOf = (href) => (parseRoute(href).known ? href : routeHref('dashboar
 /** The one guard of a router: `set(fn) → stop`, and whether it lets the route `prev` become `next`. */
 function createGuard() {
   let held = null;
+  let asking = false;
   return {
+    /** Whether the guard is being asked now; no route may change then. */
+    asking: () => asking,
     set(fn) {
       const mine = { fn };
       held = mine;
@@ -41,11 +44,14 @@ function createGuard() {
     /** A guard that throws lets the route change: nobody may be locked in. */
     allows(next, prev) {
       if (!held || !moves(prev, next)) return true;
+      asking = true;
       try {
         return held.fn(next, prev) !== false;
       } catch (error) {
         globalThis.reportError?.(error);
         return true;
+      } finally {
+        asking = false;
       }
     },
     drop() {
@@ -101,7 +107,7 @@ export function createRouter({ win }) {
   }
 
   function replace(href) {
-    if (stopped) return;
+    if (stopped || guard.asking()) return;
     const address = addressOf(href);
     if (allowed(address)) overwrite(address);
   }
@@ -121,7 +127,7 @@ export function createRouter({ win }) {
   return {
     current: current.get,
     go(href) {
-      if (stopped) return;
+      if (stopped || guard.asking()) return;
       const address = addressOf(href);
       // Asked before the address changes, so that a refusal leaves no history entry.
       if (!allowed(address)) return;

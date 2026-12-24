@@ -1,4 +1,4 @@
-import { h } from '../../shared/index.js';
+import { renderSettings } from './frame.js';
 
-// Its heading alone until the settings are built.
-export const page = { title: 'Settings', icon: 'settings', render: () => h('div', { class: 'page-settings' }) };
+// It follows its section itself, so the frame draws it once for all of them.
+export const page = { title: 'Settings', icon: 'settings', ownsId: true, render: renderSettings };

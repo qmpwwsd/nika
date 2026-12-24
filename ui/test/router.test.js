@@ -223,6 +223,40 @@ test('(+) a stopped guard is not asked, and neither is one of a stopped router',
   assert.deepEqual(other.asked, []);
 });
 
+test('(−) a go or a replace made while the guard is asked is refused', () => {
+  const win = fakeWindow('#/settings');
+  const router = createRouter({ win });
+  let asked = 0;
+  router.guard(() => {
+    asked++;
+    router.go('#/reports');
+    router.replace('#/activity');
+    return false;
+  });
+  router.go('#/agents');
+  assert.equal(asked, 1);
+  assert.deepEqual(router.current(), route('settings'));
+  assert.equal(win.location.hash, '#/settings');
+  assert.deepEqual(win.replaced, []);
+});
+
+test('(+) after a guard answered, go works again, and also after it threw', () => {
+  const reported = globalThis.reportError;
+  globalThis.reportError = () => {};
+  try {
+    const win = fakeWindow('#/settings');
+    const router = createRouter({ win });
+    router.guard(() => {
+      throw new Error('broken');
+    });
+    router.go('#/agents');
+    router.go('#/reports');
+    assert.deepEqual(router.current(), route('reports'));
+  } finally {
+    globalThis.reportError = reported;
+  }
+});
+
 test('(−) a guard that throws lets the user through, and a pushState that throws keeps the route', () => {
   const reported = [];
   const before = globalThis.reportError;

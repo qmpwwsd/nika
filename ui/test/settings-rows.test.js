@@ -186,10 +186,32 @@ test('(+) a hint and a reason may follow the draft', () => {
   draft.set('ui.singleKeyShortcuts', false);
   assert.equal(target.getAttribute('aria-disabled'), 'true');
   assert.equal(made.el.querySelector('.why').textContent, 'Auto-compact is off');
-  assert.deepEqual(descriptions(target).sort(), ['6 → 18', 'Auto-compact is off']);
+  assert.deepEqual(descriptions(target), ['6 → 18', 'Auto-compact is off']);
   draft.set('ui.singleKeyShortcuts', true);
   assert.equal(target.hasAttribute('aria-disabled'), false);
   assert.equal(made.el.querySelector('.why'), null);
+});
+
+test('(+) the descriptions stay in one order after every notice: hint, reason, problem', () => {
+  const draft = createDraft(doc());
+  const made = stepperRow({
+    title: 'Agents',
+    path: 'limits.maxAgents',
+    min: 1,
+    max: 8,
+    draft,
+    hint: 'How many',
+    why: (d) => (d.get('ui.singleKeyShortcuts') === false ? 'Auto-compact is off' : null),
+  });
+  document.body.replaceChildren(made.el);
+  const target = made.el.querySelector('[role="spinbutton"]');
+  draft.setProblem('limits.maxAgents', 'Too many');
+  draft.set('permissionMode', 'plan');
+  assert.deepEqual(descriptions(target), ['How many', 'Too many']);
+  draft.set('ui.singleKeyShortcuts', false);
+  assert.deepEqual(descriptions(target), ['How many', 'Auto-compact is off', 'Too many']);
+  draft.set('permissionMode', 'default');
+  assert.deepEqual(descriptions(target), ['How many', 'Auto-compact is off', 'Too many']);
 });
 
 test('(−) a key the host lacks is disabled and says why', () => {

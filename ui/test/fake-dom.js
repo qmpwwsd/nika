@@ -153,6 +153,17 @@ export class El {
     this.parent = null;
   }
 
+  /** As in the DOM, `node` goes in before this one, and its siblings stay where they are. */
+  before(node) {
+    const added = this.parent.adopt(node);
+    this.parent.kids.splice(this.parent.kids.indexOf(this), 0, added);
+  }
+
+  replaceWith(node) {
+    this.before(node);
+    this.remove();
+  }
+
   get childNodes() {
     return this.kids;
   }

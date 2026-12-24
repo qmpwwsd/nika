@@ -5,6 +5,17 @@ import { describe, field, h, icon, safeText, segmented, select, stepper, toggle 
 const NEEDS = 'Needs a newer nika host.';
 let rows = 0;
 
+/** Puts the ids that describe `target` in one order: the hint, what the control adds (the reason), the problem. */
+function order(target, hintId, problemId) {
+  const rank = (id) => (id === hintId ? 0 : id === problemId ? 2 : 1);
+  const now = target.getAttribute('aria-describedby') ?? '';
+  const next = now
+    .split(' ')
+    .sort((a, b) => rank(a) - rank(b))
+    .join(' ');
+  if (next !== now) target.setAttribute('aria-describedby', next);
+}
+
 function markInvalid(target, problemId, on) {
   if (on) target.setAttribute('aria-invalid', 'true');
   else target.removeAttribute('aria-invalid');
@@ -40,7 +51,7 @@ export function row({ title, hint = null, control = null, path = null, draft = n
   function showReason() {
     const lacking = path !== null && !draft.known(path);
     const next = lacking ? NEEDS : (resolve(why) ?? null);
-    // Written only when the words change, so the order of the descriptions stays.
+    // Set only when the words change: setting again would rebuild the words the control shows.
     if (next !== reason) made?.setOff?.(next);
     reason = next;
   }
@@ -60,6 +71,7 @@ export function row({ title, hint = null, control = null, path = null, draft = n
     showReason();
     if (path !== null) made?.set?.(draft.get(path));
     showProblem();
+    if (target) order(target, hintId, problemId);
   }
 
   render();

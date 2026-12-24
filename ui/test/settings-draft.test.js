@@ -138,6 +138,36 @@ test('(−) a reserved path never lands in the patch or in a prototype', () => {
   assert.equal({}.x, undefined);
 });
 
+test('(+) while a save is out a value equal to the saved one stays, and is compared after the answer', () => {
+  const { draft, doc, heard } = made();
+  draft.set('ui.theme', 'dark');
+  const done = draft.hold();
+  draft.set('ui.theme', 'system');
+  draft.set('limits.maxAgents', 5);
+  assert.deepEqual(draft.changed(), ['ui.theme', 'limits.maxAgents']);
+  const next = settings();
+  next.ui.theme = 'dark';
+  draft.rebase(next);
+  const before = heard.n;
+  done();
+  assert.equal(draft.get('ui.theme'), 'system');
+  assert.deepEqual(draft.patch(), { ui: { theme: 'system' } });
+  assert.deepEqual(draft.changed(), ['ui.theme']);
+  assert.ok(heard.n > before);
+  assert.equal(doc.ui.theme, 'system');
+});
+
+test('(−) after a refused save no edit is left that equals the document', () => {
+  const { draft } = made();
+  draft.set('ui.theme', 'dark');
+  const done = draft.hold();
+  draft.set('ui.theme', 'system');
+  done();
+  assert.deepEqual(draft.changed(), []);
+  draft.set('limits.maxAgents', 5);
+  assert.deepEqual(draft.changed(), []);
+});
+
 test('(+) a subscriber may stop while it is told, and the others still hear', () => {
   const draft = createDraft(settings());
   const seen = [];

@@ -1,0 +1,138 @@
+/* The Settings page: the list of sections beside one panel, the notes above it and the save bar at the foot. */
+
+.page-settings,
+.set-body,
+.set-ready,
+.set-main,
+.set-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.page-settings p,
+.page-settings h2 {
+  margin: 0;
+}
+
+.set-intro,
+.set-sub {
+  color: var(--text-muted);
+}
+
+.set-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-5);
+}
+
+.set-nav {
+  flex: none;
+  width: 12.5rem;
+}
+
+.set-pick {
+  display: none;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.set-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.set-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.page-settings .tab-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--status-waiting);
+}
+
+.set-note,
+.set-alert,
+.set-bar-saved {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.set-note-warning {
+  color: var(--status-waiting);
+}
+
+.set-note-notice {
+  color: var(--text-muted);
+}
+
+.set-alert {
+  flex-basis: 100%;
+  color: var(--status-failed);
+}
+
+/* It stays at the foot of what scrolls. */
+.set-bar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-card);
+  background: var(--surface-raised);
+}
+
+.set-bar-words,
+.set-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+}
+
+.set-bar-count {
+  font-weight: 650;
+}
+
+.set-bar-names {
+  color: var(--text-muted);
+}
+
+/* The sheet's own display would show a hidden part. */
+.set-bar[hidden],
+.set-bar [hidden],
+.set-notes[hidden] {
+  display: none;
+}
+
+/* A focused row is scrolled clear of the save bar. */
+#app > main {
+  scroll-padding-bottom: 8rem;
+}
+
+@media (max-width: 45rem) {
+  .set-layout {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .set-nav {
+    width: auto;
+  }
+
+  .set-nav .tablist {
+    display: none;
+  }
+
+  .set-pick {
+    display: flex;
+  }
+}

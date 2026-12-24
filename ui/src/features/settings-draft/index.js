@@ -2,6 +2,8 @@
 // 'group.key' or one key. The draft never changes the document it was given.
 import { notify } from '../../shared/store.js';
 
+export { guardLeaving } from './leave.js';
+
 const RESERVED = new Set(['__proto__', 'constructor', 'prototype']);
 
 const isGroup = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -41,11 +43,14 @@ function patchOf(saved, edits) {
   return patch;
 }
 
-/** Over a newer document, drops an edit it holds already or has no key for, with the problem of its path. */
-function prune(saved, edits, problems) {
+/**
+ * Over a newer document, drops an edit it holds already or has no key for, with the problem of its path. With `keep`
+ * (a save is out) only the edits without a key go.
+ */
+function prune(saved, edits, problems, keep) {
   if (saved === null) return;
   for (const path of new Set([...edits.keys(), ...problems.keys()])) {
-    if (known(saved, path) && !(edits.has(path) && !differs(saved, edits, path))) continue;
+    if (known(saved, path) && (keep || !(edits.has(path) && !differs(saved, edits, path)))) continue;
     edits.delete(path);
     problems.delete(path);
   }
@@ -57,6 +62,8 @@ export function createDraft(settings = null) {
   const edits = new Map();
   const problems = new Map();
   const subscribers = new Set();
+  // While a save is out, a value equal to the saved one stays: the answer may change the document.
+  let holding = false;
   const tell = () => notify(subscribers);
   const has = (path) => known(saved, path);
   const state = (path) => [edits.has(path), edits.get(path), problems.get(path)];
@@ -67,11 +74,28 @@ export function createDraft(settings = null) {
     if (!has(path)) return;
     const before = state(path);
     apply(); // then an edit that equals the saved value goes, unless something is wrong with it
-    if (edits.has(path) && !problems.has(path) && !differs(saved, edits, path)) edits.delete(path);
+    if (!holding) settle(path);
     if (state(path).some((value, i) => !Object.is(value, before[i]))) tell();
   }
 
+  /** Drops the edit of `path` when it equals the document and nothing is wrong with it. */
+  function settle(path) {
+    if (edits.has(path) && !problems.has(path) && !differs(saved, edits, path)) edits.delete(path);
+  }
+
+  /** Until the returned function is called, `set` keeps every value; then the equal ones go. */
+  function hold() {
+    holding = true;
+    return () => {
+      holding = false;
+      const before = all();
+      for (const path of [...edits.keys()]) settle(path);
+      if (all() !== before) tell();
+    };
+  }
+
   return {
+    hold,
     get(path) {
       if (saved === null) return undefined;
       return edits.has(path) ? edits.get(path) : has(path) ? read(saved, path) : undefined;
@@ -95,7 +119,7 @@ export function createDraft(settings = null) {
     rebase(next) {
       const before = all();
       saved = next;
-      prune(saved, edits, problems);
+      prune(saved, edits, problems, holding);
       if (all() !== before) tell();
     },
     discard() {
