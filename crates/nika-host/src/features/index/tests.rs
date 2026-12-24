@@ -175,7 +175,7 @@ impl Rig {
     }
 
     fn of(&self, group: &GroupKey) -> Vec<SessionId> {
-        let files = self.index.transcripts_of(group);
+        let (files, _) = self.index.transcripts_of(group);
         files.into_iter().map(|file| file.session).collect()
     }
 
@@ -1011,7 +1011,7 @@ fn neg_no_claude_folder_has_no_transcript_to_give() {
         size: 1,
     };
 
-    assert!(NoSource.all().is_empty());
+    assert!(NoSource.all().found.is_empty());
     assert!(NoSource.one(&file).is_none());
 }
 

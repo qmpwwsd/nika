@@ -75,6 +75,12 @@ impl FakeClock {
         *self.ahead.lock().unwrap_or_else(PoisonError::into_inner) += by;
     }
 
+    /// Moves the clock back by `by`, at most to the moment it was made.
+    pub(crate) fn rewind(&self, by: Duration) {
+        let mut ahead = self.ahead.lock().unwrap_or_else(PoisonError::into_inner);
+        *ahead = ahead.saturating_sub(by);
+    }
+
     /// How far the clock has been moved.
     fn ahead(&self) -> Duration {
         *self.ahead.lock().unwrap_or_else(PoisonError::into_inner)

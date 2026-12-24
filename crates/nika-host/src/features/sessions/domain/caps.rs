@@ -31,8 +31,9 @@ pub(crate) const fn allowed(caller: &Caller, op: OpName) -> bool {
         OpName::HookDeliver => matches!(caller, Caller::Hook { .. }),
         // The app alone: it stops the host, holds the settings, models, modes, templates and
         // kinds, is shown the list of sessions, and reads and changes the commands, histories,
-        // pictures, reports, plugins, skills and the hidden list (E3.2). E6 opens `history.page`
-        // and `report.get` to orchestrators; until then no other caller gets these.
+        // pictures, reports, plugins, skills and the hidden list (E3.2), and reads the usage
+        // totals (E3.3). E6 opens `history.page` and `report.get` to orchestrators; until then no
+        // other caller gets these.
         OpName::Shutdown
         | OpName::SettingsGet
         | OpName::SettingsSet
@@ -60,7 +61,8 @@ pub(crate) const fn allowed(caller: &Caller, op: OpName) -> bool {
         | OpName::SessionRemove
         | OpName::SessionUnhide
         | OpName::GroupRemove
-        | OpName::GroupUnhide => matches!(caller, Caller::VerifiedApp),
+        | OpName::GroupUnhide
+        | OpName::UsageSummary => matches!(caller, Caller::VerifiedApp),
     }
 }
 
@@ -99,7 +101,8 @@ mod tests {
 
     const VIEW_OPS: [OpName; 3] = [SnapshotGet, Subscribe, Unsubscribe];
 
-    const READ_OPS: [OpName; 17] = [
+    const READ_OPS: [OpName; 18] = [
+        OpName::UsageSummary,
         OpName::CommandsList,
         OpName::HistoryPage,
         OpName::SubagentPage,
@@ -343,9 +346,9 @@ mod tests {
             .chain(VIEW_OPS)
             .chain(READ_OPS)
             .collect();
-        assert_eq!(ops.len(), 38);
+        assert_eq!(ops.len(), 39);
         let cells: Vec<(Caller, OpName)> = yes().into_iter().chain(no()).collect();
-        assert_eq!(cells.len(), 266);
+        assert_eq!(cells.len(), 273);
         for caller in &callers {
             for &op in &ops {
                 let listed = cells.iter().filter(|(c, o)| c == caller && *o == op);

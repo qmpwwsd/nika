@@ -28,7 +28,7 @@ use crate::features::index::domain::groups::{Listed, group, key_of, new_group};
 use crate::features::index::domain::removed::Removed;
 use crate::features::index::domain::rows::{Row, is_running, merge};
 use crate::features::index::domain::sources::{
-    GeneralRecords, SessionSource, Sources, TranscriptRef,
+    Gaps, GeneralRecords, SessionSource, Sources, TranscriptRef, Walk,
 };
 use crate::features::projects::Projects;
 use crate::features::sessions::Sessions;
@@ -215,15 +215,12 @@ impl Index {
     }
 
     /// The transcripts of the group's sessions of any age, the newest first. `General` has only
-    /// the sessions of nika's records that no listed project takes.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E3.3 T3 sums a group's usage with it")
-    )]
-    pub(crate) fn transcripts_of(&self, group: &GroupKey) -> Vec<TranscriptRef> {
+    /// the sessions of nika's records that no listed project takes. With them, what the walk
+    /// over every transcript did not give, of any group.
+    pub(crate) fn transcripts_of(&self, group: &GroupKey) -> (Vec<TranscriptRef>, Gaps) {
         let taken = self.taken();
-        let (seen, files): (Vec<Seen>, Vec<TranscriptRef>) =
-            self.ports.source.all().into_iter().unzip();
+        let Walk { found, gaps } = self.ports.source.all();
+        let (seen, files): (Vec<Seen>, Vec<TranscriptRef>) = found.into_iter().unzip();
         let files: BTreeMap<SessionId, TranscriptRef> = files
             .into_iter()
             .map(|file| (file.session.clone(), file))
@@ -245,7 +242,7 @@ impl Index {
             }
         }
         found.sort_by_key(|file| (Reverse(file.mtime_ms), file.session.clone()));
-        found
+        (found, gaps)
     }
 
     /// Whether `session` runs, is nika's and where it belongs, whatever its age.
@@ -326,7 +323,7 @@ impl Index {
             .cloned()
             .collect();
         if !missing.is_empty() {
-            let seen: Vec<Seen> = (self.ports.source.all().into_iter())
+            let seen: Vec<Seen> = (self.ports.source.all().found.into_iter())
                 .map(|(seen, _)| seen)
                 .collect();
             // A walk that is cut at its bound, or that could not read a file, proves no absence.
