@@ -502,7 +502,7 @@ same menu. Removed and hidden commands are left out.
   bypassPermissions; the exact phrase is checked in 0.4.
 - Whether transcripts record the permission mode (V12): moved to the 0.4 plan.
 - Whether don't-ask is part of the Shift+Tab cycle: nika never switches to or from it.
-- "Allow external CLAUDE.md file imports?": seen on 2.1.358 without its blank rows (§17); the trust dialog was captured on 2.1.357.
+- "Allow external CLAUDE.md file imports?": seen on 2.1.358, its blank rows not recorded (§17); the trust dialog was captured on 2.1.357.
 
 ## 8. Registry status
 

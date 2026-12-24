@@ -67,7 +67,7 @@ fn neg_a_reading_that_waited_for_the_model_gives_the_parser_its_turn_back() {
 fn neg_a_queue_that_stays_full_loses_the_screen_and_frees_the_reader() {
     // No one call reaches the hang limit; a feed and a repaint in a row pass it, and between
     // them nothing is taken from the queue.
-    let hang = Duration::from_secs(1);
+    let hang = Duration::from_secs(2);
     let call = hang * 7 / 10;
     let (release, gate) = mpsc::channel::<()>();
     let screen = FakeScreen::default()
