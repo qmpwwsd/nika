@@ -287,7 +287,10 @@ test('(−) every other at-rule is refused', () => {
 
 test('(−) comment marks inside strings hide no rule', () => {
   const css = 'a::before { content: "/*"; } b { color: red; outline: none; } c::after { content: "*/"; }';
-  assert.deepEqual(rulesOf(css).map((rule) => rule.selector), ['a::before', 'b', 'c::after']);
+  assert.deepEqual(
+    rulesOf(css).map((rule) => rule.selector),
+    ['a::before', 'b', 'c::after'],
+  );
   assert.equal(coloursIn(rulesOf(css)).length, 1);
   assert.equal(hidden(rulesOf(css)).length, 1);
   assert.equal(rulesOf("/* it's */ a { x: '*/'; } /* \"b\" */").length, 1);

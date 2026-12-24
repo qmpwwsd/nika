@@ -41,8 +41,7 @@ const READS = {
     isObject(settings) && listOf(warnings, isString) && listOf(notices, isString)
       ? { settings, warnings, notices }
       : null,
-  'models.list': ({ models }) =>
-    listOf(models, (model) => isObject(model) && isString(model.id)) ? { models } : null,
+  'models.list': ({ models }) => (listOf(models, (model) => isObject(model) && isString(model.id)) ? { models } : null),
   'modes.list': ({ modes }) => (listOf(modes, isString) ? { modes } : null),
 };
 
