@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { FIXTURES } from '../dev/fixtures.gen.js';
-import { badge, counts, statusWord, stateView } from '../src/entities/session/index.js';
+import { badge, counts, stateView, statusWord } from '../src/entities/session/index.js';
 import { chip } from '../src/shared/index.js';
 import { installDom } from './fake-dom.js';
 
