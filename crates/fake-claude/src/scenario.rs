@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::args::Args;
 use crate::hooks::{Hooks, run_program};
 use crate::out::Out;
+use crate::tui::Tui;
 
 /// One hook of a script.
 #[derive(Debug)]
@@ -33,6 +34,8 @@ pub(crate) enum End {
     /// Run the `nika` beside this program with `status`, write what it printed as one line, then
     /// wait as [`End::Wait`] does: a command inside an agent's tree, with that agent's environment.
     AsksStatus,
+    /// Draw a full screen and read lines until `/exit`.
+    Tui(Tui),
 }
 
 /// A script.
@@ -58,7 +61,15 @@ pub(crate) fn plan(brief: &str) -> Plan {
             prints_brief: false,
         };
     }
+    let screen = |tui| Plan {
+        steps: Vec::new(),
+        end: End::Tui(tui),
+        prints_brief: false,
+    };
     match brief {
+        "fake tui now" => screen(Tui::Plain),
+        "fake escapes now" => screen(Tui::Escapes),
+        "fake trust-first now" => screen(Tui::TrustFirst),
         "say hello" => waits(hello(brief, "echo hello")),
         "fake canary-secret now" => waits(hello(brief, &crate::canary())),
         "fake background-task now" => waits(vec![prompt(brief), stop(json!([{"id": "b1"}]))]),
@@ -192,16 +203,12 @@ impl Run<'_> {
         if plan.prints_brief {
             self.out.line(&crate::brief_line(&self.args.brief))?;
         }
-        for step in &plan.steps {
-            self.clock.wait_until(step.at_ms);
-            let reply = self.post(step.event, &step.fields)?;
-            if step.event == "PermissionRequest" {
-                // The hook returned only when the host answered, or the hook failed.
-                self.out
-                    .line(&format!("permission-reply {}", shown(reply.as_ref())))?;
-            }
-        }
+        self.post_all(&plan.steps)?;
         match plan.end {
+            End::Tui(tui) => {
+                self.tui(tui)?;
+                Ok(0)
+            }
             End::Exit(code) => Ok(code),
             End::ExitAfter(ms) => {
                 self.clock.wait_until(ms);
@@ -219,8 +226,32 @@ impl Run<'_> {
         }
     }
 
+    /// Posts `steps`, each at its time.
+    pub(crate) fn post_all(&mut self, steps: &[Step]) -> io::Result<()> {
+        for step in steps {
+            self.clock.wait_until(step.at_ms);
+            let reply = self.post(step.event, &step.fields)?;
+            if step.event == "PermissionRequest" {
+                // The hook returned only when the host answered, or the hook failed.
+                self.out
+                    .line(&format!("permission-reply {}", shown(reply.as_ref())))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The next line of the input without its ends, `None` at the end of the input or on a read
+    /// error. A line that is not UTF-8 is read as text with its bad bytes replaced.
+    pub(crate) fn input_line(&mut self) -> Option<String> {
+        let mut line = Vec::new();
+        if matches!(self.input.read_until(b'\n', &mut line), Ok(0) | Err(_)) {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&line).trim().to_owned())
+    }
+
     /// Posts one hook and records it with its reply.
-    fn post(&mut self, event: &str, fields: &Value) -> io::Result<Option<Value>> {
+    pub(crate) fn post(&mut self, event: &str, fields: &Value) -> io::Result<Option<Value>> {
         let body = self.body(event, fields);
         let reply = self.hooks.post(event, &body);
         self.out
@@ -241,18 +272,14 @@ impl Run<'_> {
     /// ends the program with no `SessionEnd`. A read error is the end of the input, and a line that
     /// is not UTF-8 is read as text with its bad bytes replaced.
     fn wait_for_exit(&mut self) -> io::Result<()> {
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            if matches!(self.input.read_until(b'\n', &mut line), Ok(0) | Err(_)) {
-                return Ok(());
-            }
-            if String::from_utf8_lossy(&line).trim() == "/exit" {
+        while let Some(line) = self.input_line() {
+            if line == "/exit" {
                 let fields = json!({"reason": "prompt_input_exit"});
                 self.post("SessionEnd", &fields)?;
-                return Ok(());
+                break;
             }
         }
+        Ok(())
     }
 }
 

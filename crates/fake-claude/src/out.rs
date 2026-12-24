@@ -9,6 +9,9 @@ pub(crate) trait Out {
     /// Records one fact. An error is a line that did not reach the record.
     fn line(&mut self, text: &str) -> io::Result<()>;
 
+    /// Draws on the screen: bytes for stdout that are no fact of the record.
+    fn draw(&mut self, bytes: &[u8]);
+
     /// Says why the program stops. It is no fact of the record: the program's stderr.
     fn complain(&mut self, why: &str);
 }
@@ -39,6 +42,11 @@ impl<W: Write, E: Write> Out for Report<W, E> {
         let _ = self.echo.write_all(line.as_bytes());
         let _ = self.echo.flush();
         Ok(())
+    }
+
+    fn draw(&mut self, bytes: &[u8]) {
+        let _ = self.echo.write_all(bytes);
+        let _ = self.echo.flush();
     }
 
     fn complain(&mut self, why: &str) {

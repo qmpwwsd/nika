@@ -32,6 +32,8 @@ use super::tests::{log_events, no_other_host, temp_config};
 use super::*;
 use crate::features::hooks::{HookCall, HookReply, Parker};
 use crate::features::sessions::{Caller, FakePeerIdentity, Identity, OsPeerIdentity, PeerFacts};
+use crate::shared::deadline::Until;
+use crate::shared::server::WRITE_LIMIT;
 
 fn current_user() -> Owner {
     current_owner().unwrap()
@@ -330,8 +332,8 @@ fn ask_permission_of(mut client: HostClient<Conn>, n: u8) -> Receiver<Result<Val
     answer
 }
 
-/// How many of `frames` a connection of this OS takes while its peer reads nothing, written with
-/// no limit, as the thread of a connection writes its answers.
+/// How many of `frames` a connection of this OS takes while its peer reads nothing, each written
+/// within [`WRITE_LIMIT`], as the thread of a connection writes its answers.
 fn taken(frames: Vec<Vec<u8>>) -> usize {
     let temp = TempDir::new().unwrap();
     let endpoint = temp_endpoint(&temp);
@@ -341,7 +343,11 @@ fn taken(frames: Vec<Vec<u8>>) -> usize {
     let (wrote, count) = mpsc::channel();
     thread::spawn(move || {
         for frame in frames {
-            if write_frame(&mut server, &frame).is_err() || wrote.send(()).is_err() {
+            let mut limited = Until {
+                conn: &mut server,
+                deadline: Instant::now() + WRITE_LIMIT,
+            };
+            if write_frame(&mut limited, &frame).is_err() || wrote.send(()).is_err() {
                 break;
             }
         }

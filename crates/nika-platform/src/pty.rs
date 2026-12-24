@@ -1,11 +1,12 @@
 //! Runs a program in a pseudo-terminal the host owns: a PTY on Unix, `ConPTY` on Windows.
 //!
-//! The host starts an agent here, reads what it prints, may write to it, and waits for it to
-//! end. The child gets exactly the environment and the working folder it is given. On Windows
-//! each child is also put in a job object of its own, so that a process it starts, however deep,
-//! can be traced back to it (see `PtyChild::job`), and the host puts itself in a job that ends
-//! everything it started when it ends ([`host_job_kill_on_close`]). A child's job ends what is in
-//! it too, when its last handle closes, which the host does once the child has ended.
+//! The host starts an agent here, reads what it prints, may write to it, changes its size, and
+//! waits for it to end. The child gets exactly the environment and the working folder it is
+//! given. On Windows each child is also put in a job object of its own, so that a process it
+//! starts, however deep, can be traced back to it (see `PtyChild::job`), and the host puts itself
+//! in a job that ends everything it started when it ends ([`host_job_kill_on_close`]). A child's
+//! job ends what is in it too, when its last handle closes, which the host does once the child
+//! has ended.
 //!
 //! On Windows `ConPTY` asks the host where the cursor is when it starts, and the child waits for the
 //! answer: the reader the host gets answers it (`cursor_reply`). So the consumer of a terminal
@@ -21,19 +22,28 @@ use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-#[cfg(windows)]
 use std::sync::{Arc, Mutex};
 
-use portable_pty::{Child, CommandBuilder, MasterPty, SlavePty, native_pty_system};
+use portable_pty::{Child, MasterPty, SlavePty, native_pty_system};
 
+use self::resize::Master;
+pub use self::resize::PtyResizer;
 #[cfg(windows)]
-use self::cursor_reply::{CursorReply, SharedWriter};
+use self::start::end_and_reap;
+use self::start::{Ends, builder_for, ends_of, identify, refuse_unusable};
 #[cfg(windows)]
 use crate::procinfo::JobHandle;
-use crate::procinfo::{self, ProcError, ProcStart};
+use crate::procinfo::ProcStart;
 
 #[cfg(any(windows, test))]
 mod cursor_reply;
+// Linux only in a build; on the other Unixes its tests run too, over a socket pair.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod linux_io;
+mod resize;
+mod start;
+#[cfg(test)]
+mod tests;
 #[cfg(windows)]
 mod windows_job;
 
@@ -132,8 +142,9 @@ impl std::error::Error for PtyError {
 /// does not wait for the program. That hangs the program up only when nothing else holds the
 /// terminal: while the reader or the writer that [`PtyChild::take_reader`] and
 /// [`PtyChild::take_writer`] gave is still alive, it holds its end open, and the program is not
-/// hung up (nor does the reader end) until those are dropped too. On Windows the job of the
-/// program is released with it, and ends what is in it when no other handle of it is left.
+/// hung up until those are dropped too. Nor does the reader end while they are alive, except on
+/// Linux, where dropping the child ends it. On Windows the job of the program is released with
+/// it, and ends what is in it when no other handle of it is left.
 pub struct PtyChild {
     child: Box<dyn Child + Send + Sync>,
     pid: u32,
@@ -147,8 +158,12 @@ pub struct PtyChild {
     /// is dropped, on every OS (`ConPTY` ends it only then too). Listed before the master so that it
     /// is dropped first.
     _slave: Box<dyn SlavePty + Send>,
-    /// The terminal itself: it ends when this and the slave are dropped.
-    _master: Box<dyn MasterPty + Send>,
+    /// The terminal itself: it ends when this and the slave are dropped. A [`PtyResizer`] holds
+    /// it only for as long as one of its calls runs.
+    master: Arc<Master>,
+    /// Closing it ends the reader and a write that waits (Linux).
+    #[cfg(target_os = "linux")]
+    _closing: io::PipeWriter,
     #[cfg(windows)]
     job: Arc<JobHandle>,
 }
@@ -178,6 +193,12 @@ impl PtyChild {
         self.start
     }
 
+    /// What changes the size of this child's terminal, for as long as the child is held.
+    #[must_use]
+    pub fn resizer(&self) -> PtyResizer {
+        PtyResizer::new(Arc::downgrade(&self.master))
+    }
+
     /// What the program prints, once. The terminal turns line feeds into carriage return and line
     /// feed. A second call gives a reader that is at its end.
     ///
@@ -185,6 +206,10 @@ impl PtyChild {
     /// The reader itself ends only when the child is dropped, on every OS, so a reader thread
     /// ends by dropping the child once the program has ended and the thread has read what it
     /// needs: on macOS what is unread when the child is dropped is lost.
+    ///
+    /// On Linux dropping the child ends the reader even when another process holds the terminal:
+    /// it gives what can be read at once, at most 256 KiB, and then its end. On macOS and Windows
+    /// a process that holds the terminal may keep the reader waiting.
     ///
     /// On Windows `ConPTY` asks where the cursor is when it starts, and holds the program back
     /// until it is told. The reader answers the first such query (`ESC [ 6 n`) with `ESC [ 1 ; 1 R`
@@ -195,11 +220,18 @@ impl PtyChild {
         self.reader.take().unwrap_or_else(|| Box::new(io::empty()))
     }
 
-    /// What goes to the program's input, once. An Enter is a carriage return. Dropping the writer
-    /// sends the program an end of input on Unix; on Windows it does not close the terminal's
-    /// input while the reader still holds it (the reader answers `ConPTY`'s cursor query on the
-    /// same input, see [`PtyChild::take_reader`]). A second call gives a writer that always fails
-    /// with `BrokenPipe`.
+    /// What goes to the program's input, once. An Enter is a carriage return. A second call gives
+    /// a writer that always fails with `BrokenPipe`.
+    ///
+    /// A write waits while the program does not read and the terminal is full. What ends it:
+    ///
+    /// - Linux: dropping the child, which fails it with `BrokenPipe`. Dropping the writer sends
+    ///   the program nothing.
+    /// - macOS: the end of the program and of the child takes the terminal away. Dropping the
+    ///   writer sends the program an end of input.
+    /// - Windows: dropping the child, which closes the pseudo console. Dropping the writer does
+    ///   not close the terminal's input while the reader still holds it (the reader answers
+    ///   `ConPTY`'s cursor query on the same input, see [`PtyChild::take_reader`]).
     pub fn take_writer(&mut self) -> Box<dyn Write + Send> {
         self.writer.take().unwrap_or_else(|| Box::new(Taken))
     }
@@ -223,8 +255,9 @@ impl PtyChild {
     }
 
     /// Ends the program by force (a kill signal on Unix, `TerminateProcess` on Windows), for a
-    /// caller that cannot go on with it. The program is over once [`PtyChild::wait`] returns: until
-    /// then it may be a zombie, which only a wait removes.
+    /// caller that cannot go on with it. It ends only the program, not what the program started.
+    /// The program is over once [`PtyChild::wait`] returns: until then it may be a zombie, which
+    /// only a wait removes. On macOS that wait needs a running reader, or it can wait for ever.
     ///
     /// # Errors
     ///
@@ -280,17 +313,14 @@ pub fn spawn_pty(cmd: &PtyCommand, size: PtySize) -> Result<PtyChild, PtyError> 
             pixel_height: 0,
         })
         .map_err(|e| PtyError::Open(e.to_string()))?;
-    // Both ends are taken before the program starts, so a failure here leaves no program behind.
-    let reader = pair
-        .master
-        .try_clone_reader()
-        .map_err(|e| PtyError::Open(e.to_string()))?;
-    let writer = pair
-        .master
-        .take_writer()
-        .map_err(|e| PtyError::Open(e.to_string()))?;
-    #[cfg(windows)]
-    let (reader, writer) = share_input(reader, writer);
+    // Both ends are made before the program starts, so a failure here leaves no program behind.
+    let master: Box<dyn MasterPty + Send> = pair.master;
+    let Ends {
+        reader,
+        writer,
+        #[cfg(target_os = "linux")]
+        closing,
+    } = ends_of(master.as_ref())?;
 
     let mut child = pair
         .slave
@@ -312,188 +342,10 @@ pub fn spawn_pty(cmd: &PtyCommand, size: PtySize) -> Result<PtyChild, PtyError> 
         reader: Some(reader),
         writer: Some(writer),
         _slave: pair.slave,
-        _master: pair.master,
+        master: Arc::new(Mutex::new(master)),
+        #[cfg(target_os = "linux")]
+        _closing: closing,
         #[cfg(windows)]
         job,
     })
-}
-
-/// Why `cmd` is refused before anything is made, let alone started: its program is not an absolute
-/// path, its working folder is not a folder, or its environment is empty.
-fn refuse_unusable(cmd: &PtyCommand) -> Result<(), PtyError> {
-    if !cmd.program.is_absolute() {
-        return Err(PtyError::Spawn(format!(
-            "the program must be given as an absolute path: {}",
-            cmd.program.display()
-        )));
-    }
-    if !cmd.cwd.is_dir() {
-        return Err(PtyError::Cwd);
-    }
-    if cmd.env.is_empty() {
-        return Err(PtyError::Spawn(
-            "the environment must not be empty: give the program the names it needs (on Windows, SystemRoot)"
-                .to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-/// `ConPTY` asks where the cursor is and waits for the answer on the terminal's input: the reader
-/// answers, so the reader and the host's writer share the one input (Windows).
-#[cfg(windows)]
-fn share_input(
-    reader: Box<dyn Read + Send>,
-    writer: Box<dyn Write + Send>,
-) -> (Box<dyn Read + Send>, Box<dyn Write + Send>) {
-    let shared = Arc::new(Mutex::new(writer));
-    (
-        Box::new(CursorReply::new(reader, Arc::clone(&shared))),
-        Box::new(SharedWriter::new(shared)),
-    )
-}
-
-/// What the terminal library starts: the program, its arguments, nothing of the host's environment
-/// but what `cmd` gives, and the folder.
-fn builder_for(cmd: &PtyCommand) -> CommandBuilder {
-    let mut builder = CommandBuilder::new(&cmd.program);
-    builder.args(&cmd.args);
-    builder.env_clear();
-    for (name, value) in &cmd.env {
-        builder.env(name, value);
-    }
-    builder.cwd(&cmd.cwd);
-    builder
-}
-
-/// The id and the start of a child just started. While `child` is held, an unreaped child keeps
-/// its id (Unix) and its handle keeps it (Windows), so the start read here belongs to the child.
-/// A child that cannot be identified is ended and reaped: dropped alone it would stay a zombie
-/// (Unix) until the host ends.
-fn identify(child: &mut (dyn Child + Send + Sync)) -> Result<(u32, Option<ProcStart>), PtyError> {
-    let Some(pid) = child.process_id() else {
-        end_and_reap(child);
-        return Err(PtyError::Spawn("the program has no process id".to_owned()));
-    };
-    match start_of(procinfo::start_time(pid)) {
-        Ok(start) => Ok((pid, start)),
-        Err(error) => {
-            end_and_reap(child);
-            Err(PtyError::Spawn(format!(
-                "the start of the program could not be read: {error}"
-            )))
-        }
-    }
-}
-
-/// Ends a child that is not going to be used, and waits for it, so that no zombie is left. Both
-/// are best effort: a child that has ended already refuses the first, and nothing is left to do
-/// when the second fails.
-fn end_and_reap(child: &mut (dyn Child + Send + Sync)) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// The start of a process just started, as [`PtyChild::start`] has it: a process that is gone is
-/// not an error, it ended before it could be read, and it has no start. Any other failure on a
-/// process this host started is one.
-fn start_of(read: Result<ProcStart, ProcError>) -> Result<Option<ProcStart>, ProcError> {
-    match read {
-        Ok(start) => Ok(Some(start)),
-        Err(ProcError::Gone) => Ok(None),
-        Err(other) => Err(other),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::{Arc, Mutex};
-
-    use portable_pty::{ChildKiller, ExitStatus};
-
-    use super::*;
-
-    /// What was done to a [`Idless`], in order.
-    type Calls = Arc<Mutex<Vec<&'static str>>>;
-
-    /// A signal sender that does nothing.
-    #[derive(Debug)]
-    struct NoKiller;
-
-    impl ChildKiller for NoKiller {
-        fn kill(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-
-        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
-            Box::new(Self)
-        }
-    }
-
-    /// A child that has no process id and keeps what it is asked to do.
-    #[derive(Debug)]
-    struct Idless(Calls);
-
-    impl ChildKiller for Idless {
-        fn kill(&mut self) -> io::Result<()> {
-            self.0.lock().unwrap().push("kill");
-            Ok(())
-        }
-
-        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
-            Box::new(NoKiller)
-        }
-    }
-
-    impl Child for Idless {
-        fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-            Ok(None)
-        }
-
-        fn wait(&mut self) -> io::Result<ExitStatus> {
-            self.0.lock().unwrap().push("wait");
-            Ok(ExitStatus::with_exit_code(0))
-        }
-
-        fn process_id(&self) -> Option<u32> {
-            None
-        }
-
-        #[cfg(windows)]
-        fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
-            None
-        }
-    }
-
-    #[test]
-    fn neg_a_child_that_cannot_be_identified_is_killed_and_then_waited_for() {
-        let calls = Calls::default();
-
-        let refused = identify(&mut Idless(Arc::clone(&calls)));
-
-        assert!(matches!(refused, Err(PtyError::Spawn(_))), "{refused:?}");
-        // Killed alone it would stay a zombie until the host ends: it is reaped.
-        assert_eq!(*calls.lock().unwrap(), ["kill", "wait"]);
-    }
-
-    #[test]
-    fn pos_a_child_that_ended_before_its_start_was_read_has_no_start() {
-        assert_eq!(start_of(Err(ProcError::Gone)), Ok(None));
-        assert_eq!(start_of(Ok(ProcStart(7))), Ok(Some(ProcStart(7))));
-    }
-
-    #[test]
-    fn neg_an_unreadable_start_of_a_running_child_is_an_error() {
-        assert_eq!(start_of(Err(ProcError::Denied)), Err(ProcError::Denied));
-        assert_eq!(
-            start_of(Err(ProcError::Unreadable)),
-            Err(ProcError::Unreadable)
-        );
-    }
-
-    #[test]
-    fn pos_the_default_size_is_40_by_120() {
-        let size = PtySize::default();
-        assert_eq!((size.rows, size.cols), (40, 120));
-    }
 }

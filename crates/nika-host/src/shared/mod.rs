@@ -6,6 +6,7 @@ pub(crate) mod clock;
 pub(crate) mod config_doc;
 #[cfg(test)]
 pub(crate) mod config_fixture;
+pub(crate) mod deadline;
 #[cfg(test)]
 pub(crate) mod demo_project;
 pub(crate) mod events;
@@ -22,4 +23,5 @@ pub(crate) mod pipeline;
 pub(crate) mod server;
 mod slots;
 pub(crate) mod stages;
+pub(crate) mod takeover;
 pub(crate) mod throttle;

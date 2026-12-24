@@ -37,12 +37,21 @@ pub(crate) fn full(settings: &str, brief: &str) -> Vec<OsString> {
 
 /// The record of a run, kept in order: the lines of the out-file and the complaints on stderr.
 #[derive(Default)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "the lines are what this double is named for"
+)]
 pub(crate) struct Lines {
     pub(crate) lines: Vec<String>,
     pub(crate) errors: Vec<String>,
+    pub(crate) drawn: Vec<u8>,
 }
 
 impl Out for Lines {
+    fn draw(&mut self, bytes: &[u8]) {
+        self.drawn.extend_from_slice(bytes);
+    }
+
     fn line(&mut self, text: &str) -> io::Result<()> {
         self.lines.push(text.to_owned());
         Ok(())

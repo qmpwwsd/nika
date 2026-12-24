@@ -307,6 +307,24 @@ fn neg_option_numbers_are_one_digit() {
 }
 
 #[test]
+fn neg_debug_of_a_prompt_prints_no_text() {
+    let out = format!("{:?}", read(&PROMPT).unwrap());
+    for text in ["proceed", "Yes", "No\""] {
+        assert!(!out.contains(text), "{text}: {out}");
+    }
+    assert!(out.contains("question_chars: 23"), "{out}");
+}
+
+#[test]
+fn neg_debug_of_a_prompt_option_prints_no_text() {
+    let option = read(&PROMPT).unwrap().options.remove(0);
+    assert_eq!(
+        format!("{option:?}"),
+        "PromptOption { n: 1, label_chars: 3, .. }"
+    );
+}
+
+#[test]
 fn neg_an_empty_or_blank_screen_is_no_prompt() {
     assert_eq!(read::<&str>(&[]), None);
     assert_eq!(read(&["", ""]), None);

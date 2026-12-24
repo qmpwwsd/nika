@@ -82,6 +82,10 @@ pub enum OpName {
     GroupUnhide,
     /// Read the token totals and cost estimates of a period.
     UsageSummary,
+    /// Open a live view of an agent's terminal; the connection then carries its stream.
+    SessionView,
+    /// Set the size of an agent's terminal, which needs an open app view.
+    SessionResize,
 }
 
 impl OpName {
@@ -129,6 +133,8 @@ impl OpName {
             "group.remove" => Some(Self::GroupRemove),
             "group.unhide" => Some(Self::GroupUnhide),
             "usage.summary" => Some(Self::UsageSummary),
+            "session.view" => Some(Self::SessionView),
+            "session.resize" => Some(Self::SessionResize),
             _ => None,
         }
     }
@@ -176,6 +182,8 @@ impl OpName {
             Self::GroupRemove => "group.remove",
             Self::GroupUnhide => "group.unhide",
             Self::UsageSummary => "usage.summary",
+            Self::SessionView => "session.view",
+            Self::SessionResize => "session.resize",
         }
     }
 }
@@ -184,7 +192,9 @@ impl OpName {
 mod tests {
     use super::*;
 
-    const ALL: [(OpName, &str); 39] = [
+    const ALL: [(OpName, &str); 41] = [
+        (OpName::SessionView, "session.view"),
+        (OpName::SessionResize, "session.resize"),
         (OpName::UsageSummary, "usage.summary"),
         (OpName::Hello, "hello"),
         (OpName::Ping, "ping"),

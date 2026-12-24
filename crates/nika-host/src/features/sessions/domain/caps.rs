@@ -62,6 +62,8 @@ pub(crate) const fn allowed(caller: &Caller, op: OpName) -> bool {
         | OpName::SessionUnhide
         | OpName::GroupRemove
         | OpName::GroupUnhide
+        | OpName::SessionView
+        | OpName::SessionResize
         | OpName::UsageSummary => matches!(caller, Caller::VerifiedApp),
     }
 }
@@ -122,6 +124,8 @@ mod tests {
         OpName::GroupUnhide,
     ];
 
+    const SESSION_OPS: [OpName; 2] = [OpName::SessionView, OpName::SessionResize];
+
     /// One cell for each of `callers` with each of `ops`.
     fn rows(callers: &[Caller], ops: &[OpName]) -> Vec<(Caller, OpName)> {
         callers
@@ -163,11 +167,12 @@ mod tests {
         cells.extend(rows(&[VerifiedApp], &SETTINGS_OPS));
         cells.extend(rows(&[VerifiedApp], &VIEW_OPS));
         cells.extend(rows(&[VerifiedApp], &READ_OPS));
+        cells.extend(rows(&[VerifiedApp], &SESSION_OPS));
         cells
     }
 
-    /// The `no` cells of the table: the E1 ops written out, then every other caller of the E2 ops
-    /// and of the E3.2 ops.
+    /// The `no` cells of the table: the E1 ops written out, then every other caller of the E2 ops,
+    /// of the E3.2 ops and of the E4.2 ops.
     fn no() -> Vec<(Caller, OpName)> {
         let mut cells = e1_no().to_vec();
         let agents = [
@@ -184,6 +189,8 @@ mod tests {
         cells.extend(rows(&agents, &VIEW_OPS));
         cells.extend(rows(&[User], &READ_OPS));
         cells.extend(rows(&agents, &READ_OPS));
+        cells.extend(rows(&[User], &SESSION_OPS));
+        cells.extend(rows(&agents, &SESSION_OPS));
         cells
     }
 
@@ -345,10 +352,11 @@ mod tests {
             .chain(SETTINGS_OPS)
             .chain(VIEW_OPS)
             .chain(READ_OPS)
+            .chain(SESSION_OPS)
             .collect();
-        assert_eq!(ops.len(), 39);
+        assert_eq!(ops.len(), 41);
         let cells: Vec<(Caller, OpName)> = yes().into_iter().chain(no()).collect();
-        assert_eq!(cells.len(), 273);
+        assert_eq!(cells.len(), 287);
         for caller in &callers {
             for &op in &ops {
                 let listed = cells.iter().filter(|(c, o)| c == caller && *o == op);

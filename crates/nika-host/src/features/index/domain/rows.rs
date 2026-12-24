@@ -10,8 +10,7 @@ use nika_kernel::ids::{ModelId, ProjectKey, SessionId};
 use nika_kernel::proto::AgentStatus;
 use nika_kernel::text::{clean, display_path};
 use nika_kernel::view::{
-    CompactionState, ContextView, ModelView, ReportView, RowState, SessionRow, SubagentRow,
-    SubagentState,
+    CompactionState, ContextView, ModelView, ReportView, SessionRow, SubagentRow, SubagentState,
 };
 
 use crate::features::index::domain::background;
@@ -19,6 +18,7 @@ use crate::features::index::domain::facts::{Facts, Live, Seen};
 use crate::features::index::domain::folders::{CWD_MAX, Place};
 use crate::features::sessions::OwnedSession;
 use crate::features::settings::{Compaction, compact_point, model_label, model_window};
+use state::{attention_of, state_of};
 
 /// How long ago a session with no process was last active to still be listed.
 pub(crate) const ACTIVE_WINDOW_MS: u64 = 7 * 86_400_000;
@@ -204,9 +204,7 @@ impl Join<'_> {
             session: session.clone(),
             agent: pane.owned.map(|owned| owned.row.clone()),
             state,
-            attention: (state == RowState::Attention)
-                .then(|| text(one.live?.status.as_deref(), ATTENTION_MAX))
-                .flatten(),
+            attention: attention_of(state, &pane, &one),
             unverified: one.live.is_some_and(|live| live.unverified),
             name: self.name(origin, &pane),
             title: one.title(),
@@ -243,16 +241,16 @@ impl Join<'_> {
         }
     }
 
-    /// The report's name, the agent's, the user's registry name, the title, the registry name,
+    /// The agent's name, the report's, the user's registry name, the title, the registry name,
     /// else the start of the id.
     fn name(&self, session: &SessionId, found: &Found<'_>) -> String {
         let registry = found.live.and_then(|live| live.name.as_deref());
         let chosen = found.live.is_some_and(|live| live.name_by_user);
-        self.facts
-            .reports
-            .get(session)
-            .and_then(|report| clean(&report.name, NAME_MAX))
-            .or_else(|| found.owned.map(|owned| owned.row.name.as_str().to_owned()))
+        let report = || clean(&self.facts.reports.get(session)?.name, NAME_MAX);
+        found
+            .owned
+            .map(|owned| owned.row.name.as_str().to_owned())
+            .or_else(report)
             .or_else(|| text(registry.filter(|_| chosen), NAME_MAX))
             .or_else(|| clean(&found.title()?, NAME_MAX))
             .or_else(|| text(registry, NAME_MAX))
@@ -346,27 +344,6 @@ fn resumes(one: &Found<'_>, live: &Live) -> bool {
     })
 }
 
-/// An owned agent's state is the host's; it is unseen while no file of Claude's shows it. An
-/// outside session's, and that of an agent that runs again, is the registry's word.
-fn state_of(pane: &Found<'_>, one: &Found<'_>) -> RowState {
-    if let Some(owned) = pane.owned.filter(|_| !pane.resumed()) {
-        return match owned.row.status {
-            AgentStatus::Ended | AgentStatus::Failed => RowState::Ended,
-            _ if one.live.is_none() && one.seen.is_none() => RowState::Unseen,
-            AgentStatus::Working => RowState::Working,
-            AgentStatus::Waiting => RowState::Waiting,
-        };
-    }
-    let Some(live) = one.live else {
-        return RowState::Ended;
-    };
-    match text(live.status.as_deref(), ATTENTION_MAX).as_deref() {
-        Some("busy" | "shell") => RowState::Working,
-        Some("idle") => RowState::Waiting,
-        _ => RowState::Attention,
-    }
-}
-
 /// `value` cleaned and cut to `max` characters.
 fn text(value: Option<&str>, max: usize) -> Option<String> {
     clean(value?, max)
@@ -422,5 +399,6 @@ fn percent(tokens: u64, window: u64) -> f64 {
     f64::from(u32::try_from(tenths).unwrap_or(u32::MAX)) / 10.0
 }
 
+mod state;
 #[cfg(test)]
 mod tests;

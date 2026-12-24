@@ -73,7 +73,7 @@ fn neg_claudes_folder_is_never_written() {
     let (claude, temp) = folders();
     let root = claude.root().to_path_buf();
     let before = listing(&root);
-    let host = Host::start_over(claude, temp, vec![app_facts()]);
+    let host = Host::start_over(claude, temp, vec![app_facts()], |_| {});
     let mut app = host.app();
     let reports = temp_config(&host.temp).paths.state.join("projects");
     let reports = reports.join(host.project.as_str()).join("reports");

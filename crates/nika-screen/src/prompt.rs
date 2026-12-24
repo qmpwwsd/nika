@@ -3,12 +3,14 @@
 //! The port of `promptFromRows`, `promptTopRow`, `bypassWindow` of `src/mode.js` and `promptSig` of
 //! `src/session-control.js` of 0.x.
 
+use std::fmt;
+
 use crate::footer::{PROMPT_ROWS, block_end, footer_end, numbered_tail, prompt_parts, tail};
 use crate::screen::Screen;
 use crate::text::{mentions_bypass, sig16};
 
 /// One option of a permission prompt.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PromptOption {
     /// The digit that answers it, from 1.
     pub n: u8,
@@ -17,7 +19,7 @@ pub struct PromptOption {
 }
 
 /// Claude's permission prompt.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Prompt {
     /// The row above option 1, cleaned, at most 200 characters.
     pub question: String,
@@ -29,6 +31,28 @@ pub struct Prompt {
     pub bypass: bool,
     /// The screen row of the question, from 0.
     pub top: usize,
+}
+
+/// The label is the user's screen: it is counted, never printed.
+impl fmt::Debug for PromptOption {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PromptOption")
+            .field("n", &self.n)
+            .field("label_chars", &self.label.chars().count())
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for Prompt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Prompt")
+            .field("question_chars", &self.question.chars().count())
+            .field("options", &self.options)
+            .field("sig", &self.sig)
+            .field("bypass", &self.bypass)
+            .field("top", &self.top)
+            .finish()
+    }
 }
 
 /// The permission prompt on `screen`, or `None` when its last rows are not one.

@@ -68,6 +68,10 @@ pub(crate) struct OwnedSession {
     pub(crate) row: AgentRow,
     /// The session the agent was started in.
     pub(crate) session: SessionId,
+    /// The agent's screen asks the user something before the first hook of the agent: it is
+    /// Working for the reason it started with, and the last facts of its screen say so. `false`
+    /// when the screen is unknown or unavailable.
+    pub(crate) needs_you: bool,
 }
 
 #[cfg(test)]

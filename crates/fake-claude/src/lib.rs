@@ -16,6 +16,7 @@ mod scenario;
 mod testing;
 #[cfg(test)]
 mod tests;
+mod tui;
 
 use std::ffi::OsString;
 use std::io::{self, BufRead};

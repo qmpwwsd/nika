@@ -14,7 +14,9 @@ use super::{
     AgentBin, AgentBinPaths, AgentEnvBuilder, BinRefused, ClaudeLocator, EnvRefused, HookTargets,
     LocateError, ProjectDirectory,
 };
-use crate::features::sessions::{HookTarget, LaunchPlan, OnExit, PtySpawn, SpawnError, Spawned};
+use crate::features::sessions::{
+    HookTarget, LaunchPlan, OnExit, PtySpawn, SpawnError, Spawned, TerminalSink,
+};
 
 /// A terminal that starts a program that has the process id 4242.
 pub(crate) fn live_pty() -> Arc<RecordingPty> {
@@ -172,6 +174,7 @@ impl PtySpawn for RecordingPty {
         &self,
         plan: &LaunchPlan,
         id: AgentId,
+        _: Arc<dyn TerminalSink>,
         on_exit: OnExit,
     ) -> Result<Spawned, SpawnError> {
         self.plans

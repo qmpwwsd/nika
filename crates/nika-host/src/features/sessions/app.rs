@@ -15,7 +15,7 @@ use nika_kernel::proc::ProcStart;
 use nika_kernel::proto::{AgentRow, AgentStatus, ClientKind, HelloArgs};
 use serde_json::from_value;
 
-use crate::features::sessions::domain::agent::{AgentRecord, OwnedSession};
+use crate::features::sessions::domain::agent::AgentRecord;
 use crate::features::sessions::domain::caps;
 use crate::features::sessions::domain::identity::{
     AcceptedView, AgentLookup, AgentRoot, IdentityError, PeerFacts, PeerIdentity, resolve_caller,
@@ -26,9 +26,15 @@ use crate::shared::caller::{AgentRole, Caller};
 use crate::shared::limiter::{CallerKey, RateLimiter};
 use crate::shared::pipeline::{RequestCtx, Stage, StageResult, refusal};
 
+mod owned;
 mod start;
+mod terminal;
+mod viewers;
 
 pub(crate) use start::{StartLog, StartPorts};
+#[cfg(all(test, feature = "test-fakes"))]
+pub(crate) use terminal::{Terminal, Waits};
+pub(crate) use viewers::{CHUNK_MAX, ClaimError, EndReason, Next, VIEWERS_MAX, Viewer, WatchError};
 
 /// The agents the host started, kept after they end so `status` can still list them.
 ///
@@ -40,6 +46,8 @@ pub(crate) use start::{StartLog, StartPorts};
 /// revoked it.
 pub(crate) struct Sessions {
     slots: Mutex<Vec<Slot>>,
+    /// The agents' terminals, under a lock of their own.
+    terminals: terminal::Terminals,
 }
 
 /// An agent of the table, and whether its tokens were taken back.
@@ -57,9 +65,10 @@ impl Slot {
 
 impl Sessions {
     /// A host that knows no agent.
-    pub(crate) const fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             slots: Mutex::new(Vec::new()),
+            terminals: terminal::Terminals::default(),
         }
     }
 
@@ -229,18 +238,6 @@ impl Sessions {
                 .collect(),
             Caller::Hook { .. } | Caller::OutsideAgent => Vec::new(),
         }
-    }
-
-    /// Every agent the host started with the Claude session it was started in, ended and failed
-    /// ones included.
-    pub(crate) fn owned(&self) -> Vec<OwnedSession> {
-        self.slots()
-            .iter()
-            .map(|slot| OwnedSession {
-                row: slot.record.row(),
-                session: slot.record.session.clone(),
-            })
-            .collect()
     }
 
     /// Whether the agent `id` still runs: it is Working or Waiting. An agent the table does not

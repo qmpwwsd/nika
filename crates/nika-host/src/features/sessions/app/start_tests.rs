@@ -3,6 +3,7 @@
 //! and a log that keep what they were told. Ids and tokens are synthetic values made at run time.
 
 use std::ffi::OsString;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
@@ -22,6 +23,8 @@ use crate::features::sessions::domain::start::{
     StartError, Started,
 };
 use crate::features::sessions::domain::status::StatusReason;
+use crate::features::sessions::domain::terminal::TerminalSink;
+use crate::features::sessions::domain::terminal::fake::FakeScreens;
 use crate::shared::clock::{Clock, FakeClock};
 
 const PROJECT: &str = "2222222222222222";
@@ -105,7 +108,13 @@ impl FakePty {
 }
 
 impl PtySpawn for FakePty {
-    fn spawn(&self, plan: &LaunchPlan, _: AgentId, on_exit: OnExit) -> Result<Spawned, SpawnError> {
+    fn spawn(
+        &self,
+        plan: &LaunchPlan,
+        _: AgentId,
+        _: Arc<dyn TerminalSink>,
+        on_exit: OnExit,
+    ) -> Result<Spawned, SpawnError> {
         self.plans.lock().unwrap().push(plan.clone());
         if let Some(table) = self.table.lock().unwrap().as_ref() {
             let rows = table
@@ -249,6 +258,7 @@ impl Rig {
         let ports = StartPorts {
             runtime: Arc::new(Echo),
             pty: Arc::clone(&pty) as Arc<dyn PtySpawn>,
+            screens: Arc::new(FakeScreens),
             minter: Arc::new(minter),
             exit: Arc::new(Observer {
                 events: Arc::clone(&events),
@@ -611,4 +621,26 @@ fn pos_the_status_time_is_the_clocks_wall_time() {
     let since = rig.sessions.rows(&Caller::User)[0].since;
 
     assert_eq!(since, rig.clock.unix_ms());
+}
+
+/// An observer that panics when it is told of an end.
+struct Panics;
+
+impl ExitObserver for Panics {
+    fn exited(&self, _: &AgentId) {
+        panic!("the observer");
+    }
+}
+
+#[test]
+fn neg_an_exit_road_that_panics_still_drops_the_terminal() {
+    let mut rig = Rig::working();
+    rig.ports.exit = Arc::new(Panics);
+    let started = rig.start("worker").unwrap();
+    assert!(rig.sessions.terminal(&started.id).is_some());
+
+    let told = catch_unwind(AssertUnwindSafe(|| rig.pty.exit_with(Some(0))));
+
+    assert!(told.is_err());
+    assert!(rig.sessions.terminal(&started.id).is_none());
 }
