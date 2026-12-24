@@ -19,6 +19,7 @@ use crate::shared::caller::{Caller, PeerFacts};
 use crate::shared::events::Mailbox;
 use crate::shared::limiter::CallerKey;
 use crate::shared::optable::OpTable;
+use crate::shared::takeover::{Duplex, STREAMS_MAX, StreamPlace, Streams, Takeover};
 
 /// What the pipeline knows about the connection a request came in on.
 pub(crate) struct ConnInfo {
@@ -69,6 +70,10 @@ pub(crate) struct RequestCtx {
     pub(crate) deferred: Cell<Option<Deferred>>,
     /// Where the connection's events wait; `None` in a server without a bus.
     pub(crate) mailbox: Option<Arc<Mailbox>>,
+    /// The count of the host's streams; the server gives every connection the same one.
+    pub(crate) streams: Streams,
+    /// Set by [`take_over`](Self::take_over): runs only if the request's answer is OK.
+    pub(crate) takeover: Cell<Option<Takeover>>,
 }
 
 /// Writes the one answer of a deferred request on its connection, and then ends the connection.
@@ -92,7 +97,7 @@ impl Deferred {
 
 impl RequestCtx {
     /// The state of a connection that has said nothing yet.
-    pub(crate) const fn new(conn: ConnInfo) -> Self {
+    pub(crate) fn new(conn: ConnInfo) -> Self {
         Self {
             conn,
             caller: None,
@@ -104,7 +109,40 @@ impl RequestCtx {
             op: None,
             deferred: Cell::new(None),
             mailbox: None,
+            streams: Streams::default(),
+            takeover: Cell::new(None),
         }
+    }
+
+    /// One of the host's stream places, for [`take_over`](Self::take_over). An op asks for it
+    /// before it opens a view.
+    ///
+    /// # Errors
+    ///
+    /// `unsupported` on a connection that is subscribed to events; `conflict` `limit` when all
+    /// the places are taken.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "E4.2 T10 streams a view over it")
+    )]
+    pub(crate) fn stream_place(&self) -> Result<StreamPlace, ErrorBody> {
+        if self.mailbox.as_ref().is_some_and(|held| held.is_wanted()) {
+            return Err(refusal(ErrorCode::Unsupported));
+        }
+        self.streams.claim().ok_or_else(|| {
+            let detail = json!({"scope": "streams", "max": STREAMS_MAX});
+            conflict(ConflictReason::Limit, Some(detail))
+        })
+    }
+
+    /// Makes `run` take the connection over once the request's OK answer is sent. An error
+    /// answer drops it, and `place` with it.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "E4.2 T10 streams a view over it")
+    )]
+    pub(crate) fn take_over(&self, place: StreamPlace, run: impl FnOnce(Duplex) + Send + 'static) {
+        self.takeover.set(Some(Takeover::new(place, run)));
     }
 
     /// Starts a new request: keeps what the connection is and drops what the last frame left.
@@ -114,6 +152,7 @@ impl RequestCtx {
         self.req = None;
         self.op = None;
         self.deferred.set(None);
+        self.takeover.set(None);
     }
 }
 
