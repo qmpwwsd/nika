@@ -21,7 +21,7 @@ pub(crate) struct UsageState {
     pub(crate) as_of: Option<u64>,
     /// [`Refreshed::complete`](super::Refreshed::complete) of that refresh: of the transcripts
     /// that nika's index and subagent listing name. False from the moment a refresh takes
-    /// something out of a ledger until it ends.
+    /// something out of a ledger, or finds a group gone or new, until it ends.
     pub(crate) complete: bool,
 }
 

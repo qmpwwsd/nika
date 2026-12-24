@@ -189,6 +189,12 @@ impl UsageService {
         {
             let keys: BTreeSet<&GroupKey> = listed.iter().map(|(key, _)| key).collect();
             let mut held = locked(&self.held);
+            // A group gone or new: its sessions are counted nowhere, or twice, until this
+            // refresh ends.
+            let before: BTreeSet<&GroupKey> = held.groups.iter().map(|(key, _)| key).collect();
+            if before != keys {
+                held.complete = false;
+            }
             held.ledgers.retain(|key, _| keys.contains(key));
             held.unsaved.retain(|key| keys.contains(key));
             held.waiting.retain(|(key, _), _| keys.contains(key));

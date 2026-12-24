@@ -181,7 +181,7 @@ fn neg_a_transcript_listed_by_two_groups_counts_once() {
 }
 
 /// What `state().complete` was at each scan from here on.
-fn seen_at_scans(rig: &Rig) -> Arc<Mutex<Vec<bool>>> {
+pub(super) fn seen_at_scans(rig: &Rig) -> Arc<Mutex<Vec<bool>>> {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let (put, service) = (Arc::clone(&seen), Arc::downgrade(&rig.service));
     rig.files.on_scan(Box::new(move || {

@@ -1,4 +1,5 @@
-//! A transcript that another group lists now is counted in that group only.
+//! A transcript that another group lists now is counted in that group only, and `complete`
+//! while the list of groups changes.
 
 use std::path::Path;
 
@@ -6,7 +7,8 @@ use nika_kernel::ids::ProjectKey;
 use nika_kernel::view::GroupKey;
 use serde_json::json;
 
-use super::{OUTSIDE, Rig, S1, S3, demo, key, listing, other, other_dir, rig, sub};
+use super::summary::seen_at_scans;
+use super::{OUTSIDE, Rig, S1, S2, S3, demo, key, listing, other, other_dir, rig, sub};
 use crate::features::read::domain::ledger::{FileUsage, Ledger, LedgerFiles, UsageKey};
 use crate::shared::config_fixture::ConfigDir;
 use crate::shared::demo_project;
@@ -137,4 +139,90 @@ fn neg_a_group_that_did_not_load_is_cleared_once_it_loads() {
     rig.refresh();
 
     assert_moved(&rig, &GroupKey::General, &other(), &[key(S3)]);
+}
+
+#[test]
+fn neg_complete_is_false_until_the_outer_project_has_the_sessions_of_a_removed_one() {
+    let rig = rig();
+    let (dir, inner) = nested_dir();
+    let inner = GroupKey::Project(inner);
+    listing_nested(&rig.config, true);
+    rig.session(S1, &dir);
+    rig.file(key(S1), 0, &[1]);
+    assert!(rig.refresh().complete);
+
+    listing_nested(&rig.config, false);
+    let seen = seen_at_scans(&rig);
+    assert!(rig.refresh().complete);
+
+    assert_eq!(*seen.lock().unwrap(), [false]);
+    assert!(rig.service.state().complete);
+    assert_eq!(rig.total(&demo(), &key(S1)), 1);
+
+    listing_nested(&rig.config, true);
+    rig.refresh();
+
+    assert_moved(&rig, &demo(), &inner, &[key(S1)]);
+}
+
+#[test]
+fn neg_complete_is_false_while_a_group_listed_for_the_first_time_is_read() {
+    let rig = rig();
+    listing(&rig.config, false);
+    rig.session(S1, demo_project::DIR);
+    rig.session(S2, &other_dir().0);
+    rig.file(key(S1), 0, &[1]);
+    rig.file(key(S2), 0, &[2]);
+    assert!(rig.refresh().complete);
+
+    listing(&rig.config, true);
+    let seen = seen_at_scans(&rig);
+    assert!(rig.refresh().complete);
+
+    assert_eq!(*seen.lock().unwrap(), [false]);
+    assert!(rig.service.state().complete);
+}
+
+#[test]
+fn neg_complete_is_false_while_a_removed_group_that_is_listed_again_is_read() {
+    let rig = rig();
+    rig.session(S2, &other_dir().0);
+    rig.file(key(S2), 0, &[1]);
+    rig.refresh();
+    listing(&rig.config, false);
+    assert!(rig.refresh().complete);
+    rig.file(key(S2), 0, &[1, 2]);
+
+    listing(&rig.config, true);
+    let seen = seen_at_scans(&rig);
+    assert!(rig.refresh().complete);
+
+    assert_eq!(*seen.lock().unwrap(), [false]);
+    assert!(rig.service.state().complete);
+    assert_eq!(rig.total(&other(), &key(S2)), 3, "nothing counts twice");
+    assert_eq!(rig.total(&demo(), &key(S2)), 0);
+    assert_eq!(rig.total(&GroupKey::General, &key(S2)), 0);
+}
+
+#[test]
+fn pos_a_new_name_or_order_of_the_groups_keeps_complete() {
+    let rig = rig();
+    rig.session(S1, demo_project::DIR);
+    rig.file(key(S1), 0, &[1]);
+    assert!(rig.refresh().complete);
+    let (dir, other_key) = other_dir();
+    let doc = json!({"version": 2, "perProject": {}, "projects": [
+        {"key": other_key, "dir": dir, "name": "second"},
+        {"key": demo_project::key(), "dir": demo_project::DIR, "name": "first"},
+    ]});
+    rig.config.write_config(doc.to_string().as_bytes());
+    rig.file(key(S1), 0, &[1, 2]);
+    let seen = seen_at_scans(&rig);
+
+    rig.refresh();
+
+    assert_eq!(*seen.lock().unwrap(), [true]);
+    let groups = rig.service.state().groups;
+    let names: Vec<_> = groups.iter().map(|group| group.1.as_str()).collect();
+    assert_eq!(names, ["second", "first", "general"]);
 }
