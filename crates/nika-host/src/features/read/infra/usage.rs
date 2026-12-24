@@ -8,7 +8,7 @@ use nika_claude::usage::{Resume, UsageEntry, scan};
 use nika_platform::user::Owner;
 
 use crate::features::index::TranscriptRef;
-use crate::features::read::domain::ledger::{Entry, Tokens, UsageKey};
+use crate::features::read::domain::ledger::{Entry, ModelLimit, Tokens, UsageKey};
 use crate::features::read::domain::{ReadError, Scanned, UsageFile, UsageFiles};
 
 /// The transcripts of one user.
@@ -81,8 +81,10 @@ impl UsageFiles for ClaudeUsage {
         };
         // What a failed scan gave is dropped with `sums`.
         let mut sums: BTreeMap<_, Tokens> = BTreeMap::new();
+        // The map of one scan stays as small as the one in the ledger.
+        let mut limit = ModelLimit::of([]);
         let done = scan(&file.path, &self.owner, &from, budget, &mut |one| {
-            let sum = sums.entry((one.hour, one.model.clone())).or_default();
+            let sum = sums.entry((one.hour, limit.file(&one.model))).or_default();
             sum.add(entry_of(one).tokens);
         })
         .map_err(|_| ReadError::Unreadable)?;

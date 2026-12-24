@@ -125,6 +125,7 @@ pub(crate) struct FakeLedgers {
     kept: Mutex<BTreeMap<GroupKey, Ledger>>,
     failing: AtomicBool,
     failing_saves: AtomicBool,
+    failing_of: Mutex<BTreeSet<GroupKey>>,
     loads: AtomicUsize,
     saves: AtomicUsize,
 }
@@ -133,6 +134,17 @@ impl FakeLedgers {
     /// Every load fails while `failing`, as a read that could not be made.
     pub(crate) fn fail_loads(&self, failing: bool) {
         self.failing.store(failing, Ordering::SeqCst);
+    }
+
+    /// Every load of `group` fails while `failing`.
+    #[cfg(test)]
+    pub(crate) fn fail_load_of(&self, group: &GroupKey, failing: bool) {
+        let mut set = locked(&self.failing_of);
+        if failing {
+            set.insert(group.clone());
+        } else {
+            set.remove(group);
+        }
     }
 
     /// Every save fails while `failing`, and keeps what was there.
@@ -160,7 +172,7 @@ impl FakeLedgers {
 impl LedgerFiles for FakeLedgers {
     fn load(&self, group: &GroupKey) -> Result<Ledger, ErrorBody> {
         self.loads.fetch_add(1, Ordering::SeqCst);
-        if self.failing.load(Ordering::SeqCst) {
+        if self.failing.load(Ordering::SeqCst) || locked(&self.failing_of).contains(group) {
             return Err(refusal(ErrorCode::Internal));
         }
         let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
@@ -196,6 +208,7 @@ pub(crate) struct FakeUsage {
     /// The key, offset and budget of every scan.
     scans: Mutex<Vec<(UsageKey, u64, u64)>>,
     failing: Mutex<BTreeSet<UsageKey>>,
+    stalled: Mutex<BTreeSet<UsageKey>>,
     on_scan: Mutex<Option<ScanHook>>,
 }
 
@@ -222,6 +235,17 @@ impl FakeUsage {
     pub(crate) fn fail(&self, key: &UsageKey, failing: bool) {
         let mut set = locked(&self.failing);
         if failing {
+            set.insert(key.clone());
+        } else {
+            set.remove(key);
+        }
+    }
+
+    /// Every scan of `key` reads nothing and is not done while `stalled`.
+    #[cfg(test)]
+    pub(crate) fn stall(&self, key: &UsageKey, stalled: bool) {
+        let mut set = locked(&self.stalled);
+        if stalled {
             set.insert(key.clone());
         } else {
             set.remove(key);
@@ -281,6 +305,10 @@ impl UsageFiles for FakeUsage {
             read: 0,
             done: true,
         };
+        if locked(&self.stalled).contains(&file.key) {
+            scanned.done = false;
+            return Ok(scanned);
+        }
         let mut at = 0;
         for (len, entry) in held.lines {
             let start = at;

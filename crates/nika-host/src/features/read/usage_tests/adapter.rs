@@ -1,6 +1,6 @@
 //! The refresh over the real adapter, the real index and a synthetic Claude folder.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,6 +14,7 @@ use crate::features::index::{ClaudeSource, FakeGit, Index, IndexPorts, NoGeneral
 use crate::features::projects::{OsFolders, Projects, ProjectsSection};
 use crate::features::read::app::usage::UsageService;
 use crate::features::read::domain::ledger::{Ledger, UsageKey};
+use crate::features::read::domain::{UsageFile, UsageFiles};
 use crate::features::read::infra::fake::FakeLedgers;
 use crate::features::read::infra::usage::ClaudeUsage;
 use crate::features::sessions::Sessions;
@@ -125,8 +126,70 @@ fn pos_a_message_split_across_two_refreshes_counts_once() {
     rig.transcript(&[asked(), answered("m1", 5), answered("m1", 5)]);
     let done = rig.service.refresh();
 
-    assert_eq!(done.files, 1);
+    let appended = format!("{}\n", answered("m1", 5)).len() as u64;
+    assert_eq!((done.files, done.bytes), (1, appended));
     assert_eq!(rig.total(&key(S1)), 5);
+}
+
+/// An assistant line of the message `id` by the model `model`.
+fn answered_by(model: &str, id: &str, input: u64) -> Value {
+    let mut line = answered(id, input);
+    line["message"]["model"] = json!(model);
+    line
+}
+
+/// One line of 1 input token for each of `count` models.
+fn models(count: usize) -> Vec<Value> {
+    let numbered = (0..count).map(|n| {
+        let id = format!("claude-m{n:02}");
+        answered_by(&id, &format!("m{n:02}"), 1)
+    });
+    [asked()].into_iter().chain(numbered).collect()
+}
+
+#[test]
+fn neg_one_scan_gives_at_most_32_models_and_claude_other() {
+    let rig = rig();
+    let path = rig.transcript(&models(40));
+    let file = UsageFile {
+        key: key(S1),
+        size: fs::metadata(&path).unwrap().len(),
+        path,
+        mtime_ms: 0,
+    };
+
+    let scanned = ClaudeUsage::new(current_owner().unwrap())
+        .scan(&file, 0, None, u64::MAX)
+        .unwrap();
+
+    let named: BTreeSet<_> = scanned.entries.iter().map(|e| e.model.as_str()).collect();
+    assert_eq!(named.len(), 33);
+    assert!(named.contains("claude-other"));
+    let input: u64 = scanned.entries.iter().map(|e| e.tokens.input).sum();
+    assert_eq!(input, 40);
+}
+
+#[test]
+fn neg_a_split_message_of_a_model_over_the_limit_counts_once() {
+    let rig = rig();
+    let mut lines = models(32);
+    lines.push(answered_by("claude-m32", "mx", 5));
+    rig.transcript(&lines);
+    rig.service.refresh();
+
+    lines.push(answered_by("claude-m32", "mx", 5));
+    rig.transcript(&lines);
+    let done = rig.service.refresh();
+
+    let appended = format!("{}\n", lines[lines.len() - 1]).len() as u64;
+    assert_eq!((done.files, done.bytes), (1, appended));
+    assert_eq!(rig.total(&key(S1)), 37);
+    let file = rig.ledger().files.remove(&key(S1)).unwrap();
+    let other: u64 = (file.hours.iter())
+        .filter(|(at, _)| at.1.as_str() == "claude-other")
+        .map(|(_, tokens)| tokens.input)
+        .sum();
+    assert_eq!(other, 5);
 }
 
 #[test]

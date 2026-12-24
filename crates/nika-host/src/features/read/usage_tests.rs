@@ -26,8 +26,11 @@ use crate::shared::demo_project;
 #[cfg(feature = "test-fakes")]
 mod adapter;
 mod bounds;
+mod idle;
 mod kept;
 mod logged;
+mod models;
+mod moved;
 mod thread;
 
 const S1: &str = "11111111-1111-4111-8111-111111111111";

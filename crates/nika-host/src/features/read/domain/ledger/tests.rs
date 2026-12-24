@@ -212,6 +212,50 @@ fn neg_hours_more_than_a_day_ahead_are_dropped() {
     assert_eq!(kept, [&(HOUR, model(OPUS)), &(HOUR + 24, model(OPUS))]);
 }
 
+/// A ledger of one file changed at the hour `changed`, with a total at each of `hours`.
+fn of_hours(changed: u64, hours: &[u64]) -> Ledger {
+    let file = FileUsage {
+        mtime_ms: changed * HOUR_MS,
+        hours: (hours.iter())
+            .map(|&hour| ((hour, model(OPUS)), tokens(1, 0, 0, 0)))
+            .collect(),
+        ..FileUsage::default()
+    };
+    Ledger {
+        files: [(key(None), file)].into(),
+    }
+}
+
+#[test]
+fn pos_old_or_far_ahead_hours_and_an_old_empty_file_are_something_to_drop() {
+    assert!(of_hours(HOUR, &[HOUR - 721]).has_old(HOUR));
+    assert!(of_hours(HOUR, &[HOUR + 25]).has_old(HOUR));
+    assert!(of_hours(HOUR - 721, &[]).has_old(HOUR));
+}
+
+#[test]
+fn neg_hours_in_the_window_are_nothing_to_drop() {
+    assert!(!of_hours(HOUR, &[HOUR - 720, HOUR + 24]).has_old(HOUR));
+    assert!(!of_hours(HOUR - 720, &[]).has_old(HOUR));
+    assert!(!Ledger::default().has_old(HOUR));
+}
+
+#[test]
+fn neg_only_32_models_are_named_and_the_rest_are_claude_other() {
+    let other = model(OTHER_MODEL);
+    let named: Vec<_> = (0..MODELS_MAX)
+        .map(|n| model(&format!("claude-m{n:02}")))
+        .collect();
+    let mut limit = ModelLimit::of([&other]);
+
+    for one in &named {
+        assert_eq!(limit.file(one), *one);
+    }
+    assert_eq!(limit.file(&model(OPUS)), other);
+    assert_eq!(limit.file(&named[0]), named[0], "a named one stays named");
+    assert_eq!(limit.file(&other), other);
+}
+
 #[test]
 fn neg_a_ledger_holds_no_path_and_no_text() {
     fn check(value: &Value) {

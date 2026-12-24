@@ -5,8 +5,8 @@
 //! failure.
 
 mod background;
+mod listing;
 
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -18,7 +18,7 @@ use crate::features::index::Index;
 use crate::features::projects::Projects;
 use crate::features::read::app::usage::background::{Starter, Turn};
 use crate::features::read::domain::ledger::{
-    FileUsage, HOUR_MS, Ledger, LedgerFiles, Next, UsageKey, not_ahead,
+    FileUsage, HOUR_MS, Ledger, LedgerFiles, ModelLimit, Next, UsageKey, not_ahead,
 };
 use crate::features::read::domain::{Scanned, UsageFile, UsageFiles};
 use crate::shared::clock::Clock;
@@ -42,7 +42,8 @@ pub(crate) struct Refreshed {
     pub(crate) files: u32,
     /// The bytes it passed.
     pub(crate) bytes: u64,
-    /// No transcript was left for a later refresh.
+    /// No transcript was left for a later refresh. It speaks of the transcripts that nika's
+    /// index and subagent listing name; one they do not name is not counted as left.
     pub(crate) complete: bool,
 }
 
@@ -57,7 +58,8 @@ pub(crate) struct UsageState {
     pub(crate) groups: Vec<(GroupKey, String, Arc<Ledger>)>,
     /// When the last refresh ended, Unix milliseconds.
     pub(crate) as_of: Option<u64>,
-    /// [`Refreshed::complete`] of that refresh.
+    /// [`Refreshed::complete`] of that refresh: of the transcripts that nika's index and
+    /// subagent listing name.
     pub(crate) complete: bool,
 }
 
@@ -193,9 +195,12 @@ impl UsageService {
             logged: BTreeSet::new(),
         };
         let mut groups = self.open(&mut round);
-        let planned = self.plan(&mut groups, round.now_ms);
+        let listed = self.list(&groups);
+        self.drop_moved(&mut groups, &listed);
+        let planned = self.plan(&mut groups, listed, round.now_ms);
         self.read(&mut groups, planned, &mut round);
-        // What a bound stopped, what had nothing to read and what was not saved before.
+        // What a bound stopped, what had nothing to read, what was not saved before and what
+        // holds old hours.
         for group in &mut groups {
             self.keep(group, &mut round);
         }
@@ -253,37 +258,6 @@ impl UsageService {
         Some(ledger)
     }
 
-    /// The transcripts with something new, the newest first over all groups.
-    fn plan(&self, groups: &mut [Group], now_ms: u64) -> Vec<Planned> {
-        let age = u64::try_from(FILE_AGE.as_millis()).unwrap_or(u64::MAX);
-        let mut planned = Vec::new();
-        for (place, group) in groups.iter_mut().enumerate() {
-            let listed = self.files.list(&self.index.transcripts_of(&group.key));
-            // A transcript listed twice is read once.
-            let listed: BTreeMap<UsageKey, UsageFile> = listed
-                .into_iter()
-                .map(|file| (file.key.clone(), file))
-                .collect();
-            let held = locked(&self.held);
-            for (key, file) in listed {
-                let seen = (file.size, file.mtime_ms);
-                if now_ms.saturating_sub(file.mtime_ms) > age
-                    || held.waiting.get(&(group.key.clone(), key.clone())) == Some(&seen)
-                    || group.ledger.next(&key, file.size, file.mtime_ms) == Next::Skip
-                {
-                    continue;
-                }
-                group.left += 1;
-                planned.push(Planned { group: place, file });
-            }
-        }
-        planned.sort_by(|a, b| {
-            let order = |one: &Planned| (Reverse(one.file.mtime_ms), one.file.key.clone());
-            order(a).cmp(&order(b))
-        });
-        planned
-    }
-
     /// Reads the planned transcripts until a bound is met, and keeps each ledger after the last
     /// transcript of its group.
     fn read(&self, groups: &mut [Group], planned: Vec<Planned>, round: &mut Round) {
@@ -320,7 +294,8 @@ impl UsageService {
         };
         round.done.bytes = round.done.bytes.saturating_add(scanned.read);
         round.done.complete &= scanned.done;
-        if scanned.read == 0 {
+        // A scan that did not finish is made again, also when it passed nothing.
+        if scanned.read == 0 && scanned.done {
             let at = (group.key.clone(), file.key.clone());
             let seen = (file.size, file.mtime_ms);
             locked(&self.held).waiting.insert(at, seen);
@@ -333,22 +308,30 @@ impl UsageService {
         }
     }
 
-    /// Prunes and saves the ledger of `group` when it changed or an earlier save failed.
+    /// Puts the ledger of `group` in memory as one that is not saved.
+    fn publish(&self, group: &Group) {
+        let mut held = locked(&self.held);
+        held.ledgers
+            .insert(group.key.clone(), Arc::clone(&group.ledger));
+        held.unsaved.insert(group.key.clone());
+    }
+
+    /// Prunes and saves the ledger of `group` when it changed, an earlier save failed or it
+    /// holds something to drop.
     fn keep(&self, group: &mut Group, round: &mut Round) {
         if group.kept {
             return;
         }
         group.kept = true;
-        if !group.changed && !locked(&self.held).unsaved.contains(&group.key) {
+        let now_hour = round.now_ms / HOUR_MS;
+        if !group.changed
+            && !locked(&self.held).unsaved.contains(&group.key)
+            && !group.ledger.has_old(now_hour)
+        {
             return;
         }
-        Arc::make_mut(&mut group.ledger).prune(round.now_ms / HOUR_MS);
-        {
-            let mut held = locked(&self.held);
-            held.ledgers
-                .insert(group.key.clone(), Arc::clone(&group.ledger));
-            held.unsaved.insert(group.key.clone());
-        }
+        Arc::make_mut(&mut group.ledger).prune(now_hour);
+        self.publish(group);
         if self.ledgers.save(&group.key, &group.ledger).is_ok() {
             locked(&self.held).unsaved.remove(&group.key);
         } else {
@@ -369,15 +352,18 @@ impl UsageService {
     }
 }
 
-/// Puts what `scanned` gave of `file` into its `entry`, the hours too far ahead left out.
+/// Puts what `scanned` gave of `file` into its `entry`, the hours too far ahead left out and
+/// the models over the limit filed as one.
 fn add(entry: &mut FileUsage, file: &UsageFile, scanned: Scanned, now_hour: u64) {
     entry.size = file.size;
     entry.mtime_ms = file.mtime_ms;
     entry.offset = scanned.offset;
     entry.last = scanned.last;
+    let mut limit = ModelLimit::of(entry.hours.keys().map(|at| &at.1));
     for one in scanned.entries {
         if not_ahead(one.hour, now_hour) {
-            let sum = entry.hours.entry((one.hour, one.model)).or_default();
+            let at = (one.hour, limit.file(&one.model));
+            let sum = entry.hours.entry(at).or_default();
             sum.add(one.tokens);
         }
     }

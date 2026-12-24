@@ -5,7 +5,7 @@
 //! Its file is `{"v":1,"files":{<key>:{size,mtime,offset,last,hours}}}`, where `last` and each of
 //! `hours` is `[hour, model, input, output, cache_read, cache_write]`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use nika_kernel::error::ErrorBody;
@@ -23,9 +23,50 @@ pub(crate) const HOUR_MS: u64 = 3_600_000;
 const AHEAD_HOURS: u64 = 24;
 const VERSION: u64 = 1;
 
+/// The most models that one transcript keeps apart; [`OTHER_MODEL`] takes no place among them.
+pub(crate) const MODELS_MAX: usize = 32;
+/// The model id that holds the tokens of every further model.
+pub(crate) const OTHER_MODEL: &str = "claude-other";
+
+/// Under which model id the tokens of a model are kept in one transcript.
+pub(crate) struct ModelLimit {
+    named: BTreeSet<ModelId>,
+}
+
+impl ModelLimit {
+    /// The limit of a transcript that holds `models` already.
+    pub(crate) fn of<'a>(models: impl IntoIterator<Item = &'a ModelId>) -> Self {
+        Self {
+            named: models
+                .into_iter()
+                .filter(|model| model.as_str() != OTHER_MODEL)
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// `model` itself while there is a place for it, else [`OTHER_MODEL`].
+    pub(crate) fn file(&mut self, model: &ModelId) -> ModelId {
+        if model.as_str() == OTHER_MODEL || self.named.contains(model) {
+            return model.clone();
+        }
+        if self.named.len() < MODELS_MAX {
+            self.named.insert(model.clone());
+            return model.clone();
+        }
+        // The id is a valid one, which a test asserts.
+        ModelId::parse(OTHER_MODEL).unwrap_or_else(|_| model.clone())
+    }
+}
+
 /// Whether `hour` is not too far ahead of `now_hour` to be kept.
 pub(crate) fn not_ahead(hour: u64, now_hour: u64) -> bool {
     hour <= now_hour.saturating_add(AHEAD_HOURS)
+}
+
+/// Whether a total of `hour` is kept at the hour `now_hour`.
+fn is_kept(hour: u64, now_hour: u64) -> bool {
+    hour >= now_hour.saturating_sub(KEEP_HOURS) && not_ahead(hour, now_hour)
 }
 
 /// The tokens of one or more assistant entries.
@@ -246,13 +287,22 @@ impl Ledger {
         Next::Again
     }
 
+    /// Whether [`prune`](Self::prune) would drop anything at the hour `now_hour`.
+    pub(crate) fn has_old(&self, now_hour: u64) -> bool {
+        let oldest = now_hour.saturating_sub(KEEP_HOURS);
+        self.files.values().any(|file| {
+            let mut hours = file.hours.keys();
+            hours.any(|&(hour, _)| !is_kept(hour, now_hour))
+                || (file.hours.is_empty() && file.mtime_ms / HOUR_MS < oldest)
+        })
+    }
+
     /// Drops the hours older than 30 days at the hour `now_hour` and those more than a day
     /// ahead of it, then the files that have no hour left and are as old.
     pub(crate) fn prune(&mut self, now_hour: u64) {
         let oldest = now_hour.saturating_sub(KEEP_HOURS);
         self.files.retain(|_, file| {
-            file.hours
-                .retain(|&(hour, _), _| hour >= oldest && not_ahead(hour, now_hour));
+            file.hours.retain(|&(hour, _), _| is_kept(hour, now_hour));
             !file.hours.is_empty() || file.mtime_ms / HOUR_MS >= oldest
         });
     }
