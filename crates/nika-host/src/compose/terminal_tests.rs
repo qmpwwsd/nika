@@ -3,6 +3,9 @@
 //! program's folder (`cargo build -p nika-cli --features test-fakes --bin fake-claude`). The
 //! cases of a program of the test itself use a start road of their own, in `road`.
 
+mod control_limits;
+mod control_pump;
+mod control_view;
 mod needs_you;
 mod own_exe;
 mod road;
@@ -27,7 +30,7 @@ use serde_json::{Value, json};
 
 use super::index_tests::{Host, Wire, app_facts};
 use crate::features::sessions::{
-    EndReason, FakeScreen, Next, Screens, TermSize, Terminal, View, Viewer, VtScreens,
+    EndReason, FakeScreen, Next, PeerFacts, Screens, TermSize, Terminal, View, Viewer, VtScreens,
     screen_contract,
 };
 
@@ -126,6 +129,22 @@ impl Agents {
     /// A host that takes for its own the program `own_exe` gives for the host's temp folder, or
     /// the running one.
     fn start_with(own_exe: impl FnOnce(&Path) -> Option<PathBuf>) -> Self {
+        Self::start_over(vec![app_facts()], own_exe)
+    }
+
+    /// [`start`](Self::start) for a host whose first `apps` connections are the app's.
+    fn start_for(apps: usize) -> Self {
+        Self::start_as(std::iter::repeat_with(app_facts).take(apps).collect())
+    }
+
+    /// [`start`](Self::start) for a host whose connections read as `clients`, in order.
+    fn start_as(clients: Vec<PeerFacts>) -> Self {
+        Self::start_over(clients, |temp| {
+            cfg!(windows).then(|| programs_in(&temp.join("b")))
+        })
+    }
+
+    fn start_over(clients: Vec<PeerFacts>, own_exe: impl FnOnce(&Path) -> Option<PathBuf>) -> Self {
         fake_claude_beside();
         let temp = TempDir::new_in(&trusted_parent()).unwrap();
         let own_exe = own_exe(temp.path());
@@ -133,7 +152,7 @@ impl Agents {
         let host = Host::start_over(
             nika_claude::testing::ClaudeFixture::new(),
             temp,
-            vec![app_facts()],
+            clients,
             |config| {
                 if cfg!(unix) {
                     config.endpoint = Endpoint::Unix(socket.path().join("host.sock"));
@@ -155,10 +174,15 @@ impl Agents {
 
     /// What the host answers to the start of an agent with `brief`.
     fn ask_spawn(&mut self, brief: &str) -> Result<Value, ErrorCode> {
+        self.ask_spawn_as("worker", brief)
+    }
+
+    /// [`ask_spawn`](Self::ask_spawn) of an agent called `name`.
+    fn ask_spawn_as(&mut self, name: &str, brief: &str) -> Result<Value, ErrorCode> {
         let project = self.host().project.clone();
         self.app.as_mut().unwrap().call(
             OpName::AgentSpawn,
-            json!({"project": project, "name": "worker", "model": "claude-haiku-5-5",
+            json!({"project": project, "name": name, "model": "claude-haiku-5-5",
                    "brief": brief}),
         )
     }

@@ -74,7 +74,7 @@ pub(super) fn agent_facts() -> PeerFacts {
 
 /// A connection that reads its own frames, as the answers and the events share the stream.
 pub(super) struct Wire {
-    conn: Conn,
+    pub(super) conn: Conn,
     id: u32,
     /// The events read while an answer was awaited.
     events: VecDeque<Event>,
@@ -111,7 +111,7 @@ impl Wire {
 
     /// The next frame, `None` when none comes `within` that time.
     fn frame(&mut self, within: Duration) -> Option<Value> {
-        self.conn.set_read_timeout(Some(within)).unwrap();
+        let _ = self.conn.set_read_timeout(Some(within)); // macOS refuses it after a close
         let bytes = read_frame(&mut self.conn).ok()?;
         Some(from_slice(&bytes).unwrap())
     }

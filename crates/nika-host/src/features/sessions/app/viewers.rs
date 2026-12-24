@@ -104,10 +104,6 @@ impl Terminal {
     /// # Errors
     ///
     /// [`WatchError`]: the screen is unavailable, the terminal has ended or it is full.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T10 streams a viewer over the channel")
-    )]
     pub(crate) fn watch(
         self: &Arc<Self>,
         view: View,
@@ -132,19 +128,11 @@ impl Viewer {
     /// other viewer still gets [`EndReason::Unavailable`]. A call of the model that has begun is
     /// not bounded by `wait`, and claims that follow each other without a pause can hold it past
     /// `wait` too.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T10 streams a viewer over the channel")
-    )]
     pub(crate) fn next(&self, wait: Duration) -> Next {
         self.terminal.next_for(self.id, wait)
     }
 
     /// Claims `size` for this viewer.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T10 takes a client's size frames")
-    )]
     pub(crate) fn resize(&self, size: TermSize) {
         self.terminal.claim_for(self.id, Some(size));
     }

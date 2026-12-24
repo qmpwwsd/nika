@@ -30,6 +30,11 @@ impl Sessions {
         locked(&self.terminals.by_id).get(id).cloned()
     }
 
+    /// Whether the table has an agent `id`, live or ended.
+    pub(crate) fn is_known(&self, id: &AgentId) -> bool {
+        self.slots().iter().any(|slot| slot.record.id == *id)
+    }
+
     /// Files the terminal of the agent `id`.
     pub(crate) fn add_terminal(&self, id: AgentId, terminal: Arc<Terminal>) {
         let replaced = locked(&self.terminals.by_id).insert(id, terminal);

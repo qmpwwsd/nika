@@ -10,9 +10,10 @@ mod infra;
 #[cfg(test)]
 pub(crate) use crate::shared::caller::AgentRole;
 pub(crate) use crate::shared::caller::Caller;
+pub(crate) use app::{CHUNK_MAX, ClaimError, EndReason, Next, VIEWERS_MAX, Viewer, WatchError};
 pub(crate) use app::{Caps, Identity, Rate, Sessions, StartLog, StartPorts};
 #[cfg(all(test, feature = "test-fakes"))]
-pub(crate) use app::{EndReason, Next, Terminal, Viewer};
+pub(crate) use app::{Terminal, Waits};
 #[cfg(test)]
 pub(crate) use domain::agent::AgentRecord;
 pub(crate) use domain::agent::OwnedSession;
@@ -36,7 +37,8 @@ pub(crate) use domain::terminal::fake::FakeScreens;
 #[cfg(all(test, feature = "test-fakes"))]
 pub(crate) use domain::terminal::fake::{FakeScreen, ScreenRecord};
 #[cfg(all(test, feature = "test-fakes"))]
-pub(crate) use domain::terminal::{ScreenModel, Screens, TermSize, View};
+pub(crate) use domain::terminal::{Output, ScreenFacts, ScreenModel, Screens};
+pub(crate) use domain::terminal::{TermSize, View};
 pub(crate) use infra::claude::ClaudeRuntime;
 #[cfg(test)]
 pub(crate) use infra::fake::FakePeerIdentity;

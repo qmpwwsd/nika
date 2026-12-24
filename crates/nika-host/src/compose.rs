@@ -38,6 +38,7 @@ mod peers;
 mod reading;
 mod spawning;
 mod table;
+mod terminal;
 
 use features::features;
 use hooks::Hooks;
@@ -230,6 +231,7 @@ fn claim_and_serve_over(
         .spawner(),
     );
     let channel = hooks.channel();
+    let control = terminal::control(sessions);
     let extras = Extras::of_the_host(
         &spawner,
         channel,
@@ -238,6 +240,7 @@ fn claim_and_serve_over(
         &parts.lists,
     )
     .showing(&parts.views.service)
+    .controlling(&control)
     .with_reading(parts.reading.as_ref());
     let server = Arc::new(
         assemble_over(sessions, owner, config.proto, identity, limiter, extras)
@@ -379,6 +382,10 @@ mod reading_tests;
 #[cfg(test)]
 #[cfg(feature = "test-fakes")]
 mod seed_tests;
+
+#[cfg(test)]
+#[cfg(feature = "test-fakes")]
+mod terminal_probe;
 
 #[cfg(test)]
 #[cfg(feature = "test-fakes")]

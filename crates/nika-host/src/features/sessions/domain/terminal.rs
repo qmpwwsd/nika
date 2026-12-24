@@ -27,10 +27,6 @@ impl TermSize {
     };
 
     /// A size of `cols` by `rows`; `None` outside 40 to 400 by 10 to 200.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T10 makes sizes from claims")
-    )]
     pub(crate) fn new(cols: u16, rows: u16) -> Option<Self> {
         (COLS.contains(&cols) && ROWS.contains(&rows)).then_some(Self { cols, rows })
     }

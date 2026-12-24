@@ -5,6 +5,7 @@ use nika_platform::user::Owner;
 
 use super::reading::Reading;
 use crate::features::agents::{self, AgentSpawner};
+use crate::features::control::{self, ControlService};
 use crate::features::hooks::{self as hook_ops, HookChannel};
 use crate::features::host::{self, HostService, ViewService};
 use crate::features::projects::{self, Projects};
@@ -52,6 +53,8 @@ pub(super) struct Extras<'a> {
     pub(super) views: Option<&'a Arc<ViewService>>,
     /// Adds the ops of history, commands, plugins, skills and the removed list.
     pub(super) reading: Option<&'a Reading>,
+    /// Adds `session.view` and `session.resize`.
+    pub(super) control: Option<&'a Arc<ControlService>>,
 }
 
 impl<'a> Extras<'a> {
@@ -71,6 +74,15 @@ impl<'a> Extras<'a> {
             lists: Some(lists),
             views: None,
             reading: None,
+            control: None,
+        }
+    }
+
+    /// These, and the ops with which the app drives an agent's terminal.
+    pub(super) fn controlling(self, control: &'a Arc<ControlService>) -> Self {
+        Self {
+            control: Some(control),
+            ..self
         }
     }
 
@@ -121,6 +133,9 @@ pub(super) fn op_table(sessions: &Arc<Sessions>, proto: Proto, extras: Extras<'_
     }
     if let Some(reading) = extras.reading {
         ops = reading.register(ops);
+    }
+    if let Some(service) = extras.control {
+        ops = control::register(ops, service);
     }
     ops
 }

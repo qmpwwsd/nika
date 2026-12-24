@@ -120,10 +120,6 @@ impl Terminal {
     /// # Errors
     ///
     /// [`ClaimError`]: the screen is unavailable, the terminal has ended or no app view is open.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T10 `session.resize` claims")
-    )]
     pub(crate) fn claim_app(&self, size: TermSize) -> Result<(), ClaimError> {
         {
             let mut screen = self.shared.screen();
@@ -144,10 +140,7 @@ impl Terminal {
     }
 
     /// The size the program and the model shall have.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T10 tells a client the size")
-    )]
+    #[cfg(test)]
     pub(crate) fn size(&self) -> TermSize {
         locked(&self.shared.program).wanted
     }

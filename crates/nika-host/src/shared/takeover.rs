@@ -109,16 +109,8 @@ pub(crate) enum Left {
 /// The two directions of a taken over connection; each may have a thread of its own.
 pub(crate) struct Duplex {
     /// What the client sends.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T10 streams a view over it")
-    )]
     pub(crate) input: FrameSource,
     /// What goes to the client.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T10 streams a view over it")
-    )]
     pub(crate) output: FrameSink,
 }
 
@@ -128,17 +120,19 @@ pub(crate) struct FrameSource(Conn);
 impl FrameSource {
     /// Waits for the next frame; `None` once the connection is closed or broken. A frame that
     /// cannot be read closes it, so nothing is read from the middle of one.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T10 streams a view over it")
-    )]
     pub(crate) fn next(&mut self) -> Option<Vec<u8>> {
         let frame = read_frame(&mut self.0);
         if frame.is_err() {
-            // Already at its end when this fails.
-            let _ = self.0.shutdown();
+            self.close();
         }
         frame.ok()
+    }
+
+    /// Ends the connection, for the [`FrameSink`] too: a [`send`](FrameSink::send) that waits
+    /// returns. The reading side ends the sending one with it.
+    pub(crate) fn close(&self) {
+        // Already at its end when this fails.
+        let _ = self.0.shutdown();
     }
 }
 
@@ -152,10 +146,6 @@ pub(crate) struct FrameSink {
 impl FrameSink {
     /// Writes `frame`, within [`STREAM_WRITE_LIMIT`] in all; `false` when the connection is at
     /// its end. A frame that could not be written closes it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T10 streams a view over it")
-    )]
     pub(crate) fn send(&mut self, frame: &impl Serialize) -> bool {
         let sent = send_within(&mut self.conn, self.limit, frame);
         if !sent {

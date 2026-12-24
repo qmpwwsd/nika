@@ -12,5 +12,6 @@ pub mod lru;
 pub mod ops;
 pub mod proc;
 pub mod proto;
+pub mod stream;
 pub mod text;
 pub mod view;

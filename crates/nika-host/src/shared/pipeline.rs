@@ -121,10 +121,6 @@ impl RequestCtx {
     ///
     /// `unsupported` on a connection that is subscribed to events; `conflict` `limit` when all
     /// the places are taken.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T10 streams a view over it")
-    )]
     pub(crate) fn stream_place(&self) -> Result<StreamPlace, ErrorBody> {
         if self.mailbox.as_ref().is_some_and(|held| held.is_wanted()) {
             return Err(refusal(ErrorCode::Unsupported));
@@ -137,10 +133,6 @@ impl RequestCtx {
 
     /// Makes `run` take the connection over once the request's OK answer is sent. An error
     /// answer drops it, and `place` with it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.2 T10 streams a view over it")
-    )]
     pub(crate) fn take_over(&self, place: StreamPlace, run: impl FnOnce(Duplex) + Send + 'static) {
         self.takeover.set(Some(Takeover::new(place, run)));
     }
