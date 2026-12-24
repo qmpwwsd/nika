@@ -7,11 +7,14 @@ use nika_kernel::base64::encode;
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::ids::{ImageRef, SessionId, SubagentId};
 use nika_kernel::ops::OpName;
-use nika_kernel::view::{ImagePiece, LIMIT_DEFAULT, LIMIT_MAX, PIECE_MAX, PageRequest};
+use nika_kernel::view::{
+    ImagePiece, LIMIT_DEFAULT, LIMIT_MAX, PIECE_MAX, PageRequest, UsageGroup, UsagePeriod,
+};
 use serde::{Deserialize, Deserializer};
-use serde_json::{Value, json, to_value};
+use serde_json::{Value, from_value, json, to_value};
 
 use crate::features::read::app::ReadService;
+use crate::features::read::app::usage::UsageService;
 use crate::features::read::domain::{PictureError, ReadError};
 use crate::shared::fields::integer;
 use crate::shared::op_args::{args, parsed};
@@ -59,6 +62,16 @@ struct ImageArgs {
     r#ref: Value,
     #[serde(default, deserialize_with = "given")]
     offset: Option<Value>,
+}
+
+/// A missing argument is `null`, so that both are refused by their field.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UsageArgs {
+    #[serde(default)]
+    period: Value,
+    #[serde(default)]
+    group: Value,
 }
 
 /// The piece of a picture that is asked for.
@@ -183,6 +196,29 @@ fn refused(error: ReadError) -> ErrorBody {
 fn page(service: &ReadService, of: &PageOf) -> Result<Value, ErrorBody> {
     let page = service.page(&of.session, of.agent.as_ref(), &of.request);
     to_value(page.map_err(refused)?).map_err(|_| refusal(ErrorCode::Internal))
+}
+
+fn usage_args(args: &Value) -> Result<(UsagePeriod, UsageGroup), ErrorBody> {
+    let args: UsageArgs = parsed(args)?;
+    let period =
+        from_value(args.period).map_err(|_| invalid_field("period", "must be 24h, 7d or 30d"))?;
+    let group = from_value(args.group)
+        .map_err(|_| invalid_field("group", "must be project, model or kind"))?;
+    Ok((period, group))
+}
+
+/// Adds `usage.summary` to `table`.
+pub(crate) fn register_usage(table: OpTable, service: &Arc<UsageService>) -> OpTable {
+    let service = Arc::clone(service);
+    table.with(
+        OpName::UsageSummary,
+        |args| usage_args(args).map(drop),
+        Box::new(move |ctx| {
+            let (period, group) = usage_args(args(ctx)?)?;
+            let summary = service.summary(period, group);
+            to_value(summary).map_err(|_| refusal(ErrorCode::Internal))
+        }),
+    )
 }
 
 /// Adds `history.page`, `subagent.page`, `report.get` and `image.get` to `table`.

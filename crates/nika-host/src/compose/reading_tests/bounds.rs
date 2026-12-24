@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, Permissions};
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use nika_claude::testing::{S1, S2};
 use nika_kernel::error::{ErrorBody, ErrorCode};
@@ -14,7 +14,7 @@ use nika_platform::paths::real_path;
 use serde_json::{Value, json};
 
 use super::{EDITED, OPS, PICTURE_LINE, folders, running};
-use crate::compose::index_tests::{Host, Wire, agent_facts, app_facts, user_facts};
+use crate::compose::index_tests::{EVENT_WAIT, Host, Wire, agent_facts, app_facts, user_facts};
 use crate::compose::tests::temp_config;
 
 #[test]
@@ -103,6 +103,9 @@ fn neg_claudes_folder_is_never_written() {
         json!({"session": S1, "ref": shot}),
     );
     ok(&mut app, OpName::ReportGet, json!({"session": S1}));
+    let of_week = json!({"period": "7d", "group": "project"});
+    ok(&mut app, OpName::UsageSummary, of_week);
+    wait_for_the_refresh(&host);
     ok(&mut app, OpName::PluginsList, of_project.clone());
     let info = json!({"name": "p@m", "project": project});
     ok(&mut app, OpName::PluginsInfo, info);
@@ -129,6 +132,19 @@ fn neg_claudes_folder_is_never_written() {
     host.stop(app);
 }
 
+/// Waits until the refresh that `usage.summary` starts has saved the ledger of the project, its
+/// one group with a transcript, so that all it reads of Claude's folder is seen after it. The
+/// file is watched: a request a turn would meet the host's rate limit.
+fn wait_for_the_refresh(host: &Host) {
+    let ledger = format!("{}.json", host.project.as_str());
+    let ledger = temp_config(&host.temp).paths.usage_dir().join(ledger);
+    let start = Instant::now();
+    while !ledger.exists() {
+        assert!(start.elapsed() < EVENT_WAIT, "no ledger was saved");
+        std::thread::yield_now();
+    }
+}
+
 /// The list of sessions, which is no op of this part.
 fn ok_snapshot(app: &mut Wire) -> Value {
     app.call(OpName::SnapshotGet, json!({})).unwrap()
@@ -147,6 +163,10 @@ fn refused(project: &Value) -> Vec<(OpName, Value)> {
         (OpName::SubagentPage, json!({"session": S1, "agent": "a9"})),
         (OpName::ImageGet, json!({"session": S1, "ref": "0:0"})),
         (OpName::ReportGet, json!({"session": S2})),
+        (
+            OpName::UsageSummary,
+            json!({"period": "1d", "group": "project"}),
+        ),
         (OpName::PluginsList, json!({"project": unlisted})),
         (OpName::PluginsInfo, json!({"name": "bad@m"})),
         (OpName::PluginsInfo, json!({"name": "none@m"})),

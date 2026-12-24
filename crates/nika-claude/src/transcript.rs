@@ -61,8 +61,8 @@ pub struct TranscriptFile {
 pub struct TranscriptIndex {
     /// One file per session.
     pub files: BTreeMap<SessionId, TranscriptFile>,
-    /// The `projects` folder is there, is no link, and it and every folder below it could be
-    /// listed.
+    /// The `projects` folder is there, is no link, it and every folder below it could be
+    /// listed, and every transcript named there could be looked at.
     pub readable: bool,
 }
 
@@ -123,6 +123,9 @@ pub fn index_transcripts(dir: &ClaudeDir) -> TranscriptIndex {
             Err(_) => index.readable = false,
         }
     }
+    if slugs.iter().any(|slug| hidden(slug)) {
+        index.readable = false;
+    }
     slugs.retain(|slug| is_real_dir(slug));
     slugs.sort();
     for slug in slugs {
@@ -135,8 +138,13 @@ pub fn index_transcripts(dir: &ClaudeDir) -> TranscriptIndex {
 
 /// Adds the transcripts of the folder `slug` to `files`.
 fn list_folder(slug: &Path, files: &mut BTreeMap<SessionId, TranscriptFile>) -> io::Result<()> {
+    let mut whole = Ok(());
     for item in fs::read_dir(slug)? {
-        let Some(found) = transcript_at(item?.path()) else {
+        let path = item?.path();
+        if hidden(&path) {
+            whole = Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let Some(found) = transcript_at(path) else {
             continue;
         };
         match files.entry(found.session.clone()) {
@@ -150,7 +158,18 @@ fn list_folder(slug: &Path, files: &mut BTreeMap<SessionId, TranscriptFile>) -> 
             }
         }
     }
-    Ok(())
+    whole
+}
+
+/// Whether something is at `path` that cannot be looked at, as in a folder without the right to
+/// search it. What is not there is not hidden.
+pub(crate) fn hidden(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|error| {
+        !matches!(
+            error.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        )
+    })
 }
 
 /// The transcript at `path`: a regular file named `<uuid>.jsonl`.

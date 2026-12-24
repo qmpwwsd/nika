@@ -4,12 +4,6 @@
 //! not by UTF-16 units, so a cut never splits a surrogate pair. Whole terminal escape sequences
 //! go first, so `ESC [2m text` reads `text` and not `[2m text`.
 
-/// The default limit of [`clean`], in characters.
-pub const CLEAN_MAX: usize = 500;
-
-/// The default limit of [`clean_block`], in characters.
-pub const CLEAN_BLOCK_MAX: usize = 32_768;
-
 /// The limit of [`display_path`], in characters.
 const PATH_MAX: usize = 1000;
 

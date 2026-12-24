@@ -218,7 +218,7 @@ fn neg_an_empty_claude_folder_gives_empty_sources() {
     assert!(!sources.sessions_readable);
     assert!(!sources.transcripts_readable);
     assert_eq!((sources.skipped, sources.more), (0, 0));
-    assert!(source.all().is_empty());
+    assert!(source.all().found.is_empty());
 }
 
 #[test]
@@ -254,7 +254,7 @@ fn pos_a_read_after_all_opens_no_file_again() {
     change_unseen(&recent, "kept", "lost");
     change_unseen(&old, "kept", "lost");
     assert_eq!(prompts(&read(&source)), ["kept"]);
-    let all = source.all();
+    let all = source.all().found;
     assert!(
         all.iter()
             .all(|(seen, _)| seen.facts.last_prompt.as_deref() == Some("kept"))
@@ -282,7 +282,7 @@ fn pos_all_and_one_read_a_transcript_of_any_age() {
     let old = fixture.transcript("-w-demo", S2, &[prompt("two")]);
     age(&old, ACTIVE_WINDOW_MS * 4);
     let source = source(&fixture, None, 16);
-    let all = source.all();
+    let all = source.all().found;
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].0.facts.last_prompt.as_deref(), Some("two"));
     let file = &all[0].1;
@@ -315,7 +315,7 @@ fn neg_past_the_cap_only_the_newest_are_read_and_the_rest_counted() {
     assert_eq!(seen(&sources), [S1, S2]);
     assert_eq!(sources.more, 1);
     assert_eq!(names(sources.files.keys()), [S1, S2, S3]);
-    let all = source.all();
+    let all = source.all().found;
     assert_eq!(names(all.iter().map(|(seen, _)| &seen.session)), [S1, S2]);
 }
 
@@ -432,6 +432,7 @@ fn neg_a_cache_poisoned_by_a_panic_still_gives_the_transcripts() {
     assert!(
         source
             .all()
+            .found
             .first()
             .is_some_and(|(seen, _)| seen.session.as_str() == S1)
     );
