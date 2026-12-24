@@ -1,5 +1,5 @@
-//! `session.view` and `session.resize` on the wire: checks their arguments and maps them to the
-//! [`ControlService`].
+//! `session.view`, `session.resize` and `session.attach` on the wire: checks their arguments and
+//! maps them to the [`ControlService`].
 
 use std::sync::Arc;
 
@@ -20,6 +20,7 @@ const LEAST: (u16, u16) = (40, 10);
 pub(crate) fn register(table: OpTable, service: &Arc<ControlService>) -> OpTable {
     let for_view = Arc::clone(service);
     let for_resize = Arc::clone(service);
+    let for_attach = Arc::clone(service);
     table
         .with(
             OpName::SessionView,
@@ -37,9 +38,17 @@ pub(crate) fn register(table: OpTable, service: &Arc<ControlService>) -> OpTable
                 for_resize.resize(&id, size)
             }),
         )
+        .with_recheck(
+            OpName::SessionAttach,
+            check_view,
+            Box::new(move |ctx| {
+                let (id, size) = view_args(args(ctx)?)?;
+                for_attach.attach(ctx, &id, size)
+            }),
+        )
 }
 
-/// Both ops take the arguments of a [`ViewArgs`](nika_kernel::stream::ViewArgs).
+/// All three ops take the arguments of a [`ViewArgs`](nika_kernel::stream::ViewArgs).
 fn check_view(args: &Value) -> Result<(), ErrorBody> {
     view_args(args).map(drop)
 }

@@ -11,13 +11,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use nika_kernel::frame::read_frame;
+use nika_kernel::frame::{FrameError, read_frame};
 use nika_platform::channel::Conn;
 use serde::Serialize;
 
-use crate::shared::deadline::send_within;
+use crate::shared::deadline::{Until, send_within};
 use crate::shared::pipeline::{ConnInfo, Deferred};
 
 /// How long writing one frame of a stream may take in all. It is long: a terminal that is stopped
@@ -122,6 +122,20 @@ impl FrameSource {
     /// cannot be read closes it, so nothing is read from the middle of one.
     pub(crate) fn next(&mut self) -> Option<Vec<u8>> {
         let frame = read_frame(&mut self.0);
+        self.taken(frame)
+    }
+
+    /// [`next`](Self::next) that has until `deadline` in all for its frame, however slowly the
+    /// bytes come; a frame that is not there by then closes the connection.
+    pub(crate) fn next_by(&mut self, deadline: Instant) -> Option<Vec<u8>> {
+        let frame = read_frame(&mut Until {
+            conn: &mut self.0,
+            deadline,
+        });
+        self.taken(frame)
+    }
+
+    fn taken(&self, frame: Result<Vec<u8>, FrameError>) -> Option<Vec<u8>> {
         if frame.is_err() {
             self.close();
         }

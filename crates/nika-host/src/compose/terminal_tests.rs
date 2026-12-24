@@ -3,6 +3,7 @@
 //! program's folder (`cargo build -p nika-cli --features test-fakes --bin fake-claude`). The
 //! cases of a program of the test itself use a start road of their own, in `road`.
 
+mod control_attach;
 mod control_limits;
 mod control_pump;
 mod control_view;

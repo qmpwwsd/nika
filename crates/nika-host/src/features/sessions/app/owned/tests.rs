@@ -46,6 +46,8 @@ fn terminal(sessions: &Sessions, screen: FakeScreen) -> Arc<Terminal> {
     let waits = Waits {
         // Longer than a test waits: no look ends the screen of a model that hangs.
         hang: Duration::from_secs(60),
+        // Claims apply at once.
+        size_every: Duration::ZERO,
         ..Waits::default()
     };
     let terminal = Terminal::start(&id(), Box::new(screen), waits).unwrap();

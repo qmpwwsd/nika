@@ -24,6 +24,9 @@ pub(crate) const fn allowed(caller: &Caller, op: OpName) -> bool {
         | OpName::ProjectsRemove
         | OpName::ProjectsSettingsGet
         | OpName::ProjectsSettingsSet => matches!(caller, Caller::VerifiedApp | Caller::User),
+        // The user's own terminal alone: not the app, which draws its views with `session.view`,
+        // and no agent, hook or outside session.
+        OpName::SessionAttach => matches!(caller, Caller::User),
         OpName::Status => matches!(
             caller,
             Caller::VerifiedApp | Caller::User | Caller::Agent { .. } | Caller::OutsideAgent
@@ -126,6 +129,8 @@ mod tests {
 
     const SESSION_OPS: [OpName; 2] = [OpName::SessionView, OpName::SessionResize];
 
+    const ATTACH_OPS: [OpName; 1] = [OpName::SessionAttach];
+
     /// One cell for each of `callers` with each of `ops`.
     fn rows(callers: &[Caller], ops: &[OpName]) -> Vec<(Caller, OpName)> {
         callers
@@ -168,6 +173,7 @@ mod tests {
         cells.extend(rows(&[VerifiedApp], &VIEW_OPS));
         cells.extend(rows(&[VerifiedApp], &READ_OPS));
         cells.extend(rows(&[VerifiedApp], &SESSION_OPS));
+        cells.extend(rows(&[User], &ATTACH_OPS));
         cells
     }
 
@@ -191,6 +197,8 @@ mod tests {
         cells.extend(rows(&agents, &READ_OPS));
         cells.extend(rows(&[User], &SESSION_OPS));
         cells.extend(rows(&agents, &SESSION_OPS));
+        cells.extend(rows(&[VerifiedApp], &ATTACH_OPS));
+        cells.extend(rows(&agents, &ATTACH_OPS));
         cells
     }
 
@@ -353,10 +361,11 @@ mod tests {
             .chain(VIEW_OPS)
             .chain(READ_OPS)
             .chain(SESSION_OPS)
+            .chain(ATTACH_OPS)
             .collect();
-        assert_eq!(ops.len(), 41);
+        assert_eq!(ops.len(), 42);
         let cells: Vec<(Caller, OpName)> = yes().into_iter().chain(no()).collect();
-        assert_eq!(cells.len(), 287);
+        assert_eq!(cells.len(), 294);
         for caller in &callers {
             for &op in &ops {
                 let listed = cells.iter().filter(|(c, o)| c == caller && *o == op);

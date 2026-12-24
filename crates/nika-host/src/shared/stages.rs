@@ -1,5 +1,5 @@
-//! The stages that need no feature: `decode`, `version` and `args`. The stages that need to know
-//! who the caller is, `identity`, `caps` and `rate`, belong to the `sessions` feature.
+//! The stages that need no feature: `decode`, `version`, `alive` and `args`. The stages that need
+//! to know who the caller is, `identity`, `caps` and `rate`, belong to the `sessions` feature.
 
 use std::sync::Arc;
 
@@ -8,6 +8,7 @@ use nika_kernel::ops::OpName;
 use nika_kernel::proto::{PROTO_REASON, Proto, REQUEST_VERSION, Request, check_major};
 use serde_json::{Value, from_slice, from_value, json};
 
+use crate::shared::caller::PeerFacts;
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::{RequestCtx, Stage, StageResult, refusal};
 
@@ -119,6 +120,39 @@ impl Stage for Version {
     }
 }
 
+/// Whether the client of these facts still runs, as the process it was when it connected.
+pub(crate) type StillThere = Arc<dyn Fn(&PeerFacts) -> bool + Send + Sync>;
+
+/// For an op whose rule asks for it, reads the client's process again, rather than take it as it
+/// was at `hello`; a client that has gone or changed is `forbidden`.
+pub(crate) struct Alive {
+    table: Arc<OpTable>,
+    still_there: StillThere,
+}
+
+impl Alive {
+    /// A stage that asks `still_there` about the ops of `table` whose rule wants it.
+    pub(crate) const fn new(table: Arc<OpTable>, still_there: StillThere) -> Self {
+        Self { table, still_there }
+    }
+}
+
+impl Stage for Alive {
+    fn name(&self) -> &'static str {
+        "alive"
+    }
+
+    fn run(&self, ctx: &mut RequestCtx) -> StageResult {
+        let Some(entry) = ctx.op.and_then(|op| self.table.get(op)) else {
+            return StageResult::Reject(refusal(ErrorCode::Unsupported));
+        };
+        if entry.rule.recheck_peer && !(self.still_there)(&ctx.conn.facts) {
+            return StageResult::Reject(refusal(ErrorCode::Forbidden));
+        }
+        StageResult::Continue
+    }
+}
+
 /// Runs the argument check of the op, which comes with the op in the table.
 pub(crate) struct Args {
     table: Arc<OpTable>,
@@ -152,6 +186,8 @@ impl Stage for Args {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use nika_kernel::proto::PROTO;
 
     use super::*;
@@ -365,6 +401,41 @@ mod tests {
     fn neg_args_refuses_with_the_error_of_the_check() {
         let (_, mut ctx) = decode(r#"{"v":1,"id":1,"op":"ping","args":{"x":1}}"#);
         assert_eq!(args_stage().run(&mut ctx), StageResult::Reject(invalid()));
+    }
+
+    /// What the `alive` stage says to a request of `op`, when a look at the client says `there`;
+    /// and how often it looked.
+    fn alive(op: &str, there: bool) -> (StageResult, usize) {
+        let looks = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&looks);
+        let table = OpTable::new()
+            .with(OpName::Ping, only_empty_args, Box::new(|_| Ok(json!({}))))
+            .with_recheck(OpName::Hello, only_empty_args, Box::new(|_| Ok(json!({}))));
+        let stage = Alive::new(
+            Arc::new(table),
+            Arc::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                there
+            }),
+        );
+        let (_, mut ctx) = decode(&format!(r#"{{"v":1,"id":1,"op":"{op}","args":{{}}}}"#));
+        (stage.run(&mut ctx), looks.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn pos_an_op_with_the_rule_goes_on_while_its_client_is_there() {
+        assert_eq!(alive("hello", true), (StageResult::Continue, 1));
+    }
+
+    #[test]
+    fn neg_a_client_whose_process_has_gone_or_changed_is_refused() {
+        let forbidden = StageResult::Reject(refusal(ErrorCode::Forbidden));
+        assert_eq!(alive("hello", false), (forbidden, 1));
+    }
+
+    #[test]
+    fn neg_an_op_without_the_rule_is_not_asked_about() {
+        assert_eq!(alive("ping", false), (StageResult::Continue, 0));
     }
 
     #[test]

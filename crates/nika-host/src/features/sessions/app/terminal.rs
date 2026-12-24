@@ -1,7 +1,7 @@
 //! [`Terminal`]: one guarded terminal per agent. Its output waits in a queue for the parser
 //! thread, which feeds the screen model; typed input waits in a queue for the writer thread. Both
 //! threads are in [`work`], what they share is in [`state`] and the terminals of all agents are in
-//! [`table`].
+//! [`table`]. The thread that keeps the pace of the sizes is with their claims in [`claims`].
 //!
 //! A panic in the screen model, or a model that someone finds in one call longer than the hang
 //! limit, makes this terminal's screen unavailable for good; the program and every other terminal
@@ -13,6 +13,14 @@
 //! Locks: `screen`, `typed` and `program` of a terminal, and the table of [`Terminals`]. No thread
 //! holds two of them at once, and none is held while the model, a [`TermInput`] or a
 //! [`TermResize`] is called.
+//!
+//! The size has one pace, whoever claims it: at least [`Waits::size_every`] lies between two
+//! changes of it. A claim that comes sooner waits, and its caller does not: one thread
+//! `term-size-<id>` at most per terminal sleeps until the time has come and takes the newest
+//! claim that is there then. It runs only while a claim waits, holds no lock while it sleeps, and
+//! is neither the parser nor the writer, so a port call that waits in it stops neither. Residual:
+//! while a resize call of the port hangs, a claim that came within the pace waits until a later
+//! claim.
 //!
 //! The viewers ([`super::viewers`]) add no lock: their queues are in `screen` and their claims in
 //! `program`. The parser never waits for a viewer: a full queue is emptied. It gives way only for
@@ -55,6 +63,8 @@ pub(crate) struct Waits {
     /// How long a model may be in one call before whoever looks ends the screen, and how long
     /// a full queue may have no room.
     pub(crate) hang: Duration,
+    /// The least time from one size to the next.
+    pub(crate) size_every: Duration,
 }
 
 impl Default for Waits {
@@ -63,6 +73,7 @@ impl Default for Waits {
             quiet: Duration::from_millis(30),
             quiet_max: Duration::from_millis(300),
             hang: Duration::from_secs(2),
+            size_every: Duration::from_millis(50),
         }
     }
 }
@@ -79,6 +90,9 @@ pub(crate) struct Unavailable;
 
 /// Starts a thread with a name and a body, or says it cannot.
 type Starter<'a> = dyn Fn(String, Box<dyn FnOnce() + Send>) -> io::Result<()> + 'a;
+
+/// Starts the thread that keeps the pace of the sizes.
+type Helper = fn(String, Box<dyn FnOnce() + Send>) -> io::Result<()>;
 
 /// `std`'s thread builder, whose thread is left to run on its own.
 fn std_thread(name: String, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
@@ -109,7 +123,7 @@ impl Drop for Terminal {
 }
 
 impl Terminal {
-    /// A terminal over `model`, with both its threads running. The caller ends it.
+    /// A terminal over `model`, with its parser and writer running. The caller ends it.
     ///
     /// # Errors
     ///
@@ -129,7 +143,8 @@ impl Terminal {
         waits: Waits,
         starter: &Starter<'_>,
     ) -> io::Result<Arc<Self>> {
-        let shared = Arc::new(Shared::new(model, waits));
+        let sizes = format!("term-size-{}", id.as_str());
+        let shared = Arc::new(Shared::new(model, waits, sizes, std_thread));
         // Dropped on an error, which ends the thread that runs already.
         let terminal = Self {
             shared: Arc::clone(&shared),
@@ -148,7 +163,8 @@ impl Terminal {
 
     /// The screen's facts once the output has come to rest and no frame is open, or after the
     /// longest wait for that. They are never of a size older than a `set_size` that returned
-    /// before this call, nor than a claim that did.
+    /// before this call, nor than a claim that was applied before it. A claim the pace holds back
+    /// counts from the moment it is applied.
     ///
     /// Claims without a pause do not keep it past the longest wait: after that it resizes the
     /// model once more and reads, even if a newer claim has come.
@@ -220,7 +236,7 @@ impl Terminal {
     #[cfg(test)]
     pub(crate) fn set_size(&self, size: crate::features::sessions::domain::terminal::TermSize) {
         let before = std::mem::replace(&mut locked(&self.shared.program).wanted, size);
-        self.sized(before, size);
+        self.shared.sized(before, size);
     }
 }
 

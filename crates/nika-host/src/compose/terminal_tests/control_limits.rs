@@ -64,7 +64,10 @@ fn pos_the_smallest_and_the_largest_size_are_taken() {
         let data = app.call(OpName::SessionResize, sized(&id, cols, rows));
 
         assert_eq!(data, Ok(json!({})), "{cols}x{rows}");
-        assert_eq!(terminal.size(), TermSize::new(cols, rows).unwrap());
+        // The answer may come before the pace has let the size in.
+        let asked = TermSize::new(cols, rows).unwrap();
+        wait_for(WAIT, || terminal.size() == asked);
+        assert_eq!(terminal.size(), asked);
     }
 }
 

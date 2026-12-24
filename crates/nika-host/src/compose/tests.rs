@@ -533,7 +533,9 @@ fn pos_stage_order() {
     );
     assert_eq!(
         server.stage_names(),
-        ["decode", "version", "identity", "caps", "rate", "args"]
+        [
+            "decode", "version", "identity", "caps", "rate", "alive", "args"
+        ]
     );
 }
 

@@ -1,4 +1,4 @@
-//! What a terminal and its two threads share: the output side, the input side and the program's
+//! What a terminal and its threads share: the output side, the input side and the program's
 //! size, each under its own lock.
 
 use std::collections::VecDeque;
@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::claims::Claims;
 use super::views::Views;
-use super::{Waits, work};
+use super::{Helper, Waits, work};
 use crate::features::sessions::domain::terminal::{
     ScreenFacts, ScreenModel, TermInput, TermIoError, TermResize, TermSize,
 };
@@ -94,6 +94,13 @@ pub(super) struct Typed {
 /// The size the terminal shall have, and the port that gives it to the program.
 pub(super) struct Program {
     pub(super) wanted: TermSize,
+    /// When a claim last changed `wanted`; `None` before the first one does.
+    pub(super) changed_at: Option<Instant>,
+    /// The thread that keeps the pace runs, or is being started.
+    pub(super) pacing: bool,
+    /// The name of that thread and what starts it.
+    pub(super) helper_name: String,
+    pub(super) helper: Helper,
     /// Who has claimed which size.
     pub(super) claims: Claims,
     /// What the port was given last.
@@ -103,7 +110,7 @@ pub(super) struct Program {
     pub(super) ended: bool,
 }
 
-/// What the terminal and its two threads share. The threads hold no
+/// What the terminal and its threads share. The threads hold no
 /// [`Terminal`](super::Terminal), so the last handle ends them.
 pub(super) struct Shared {
     pub(super) waits: Waits,
@@ -133,7 +140,12 @@ pub(super) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
-    pub(super) fn new(model: Box<dyn ScreenModel>, waits: Waits) -> Self {
+    pub(super) fn new(
+        model: Box<dyn ScreenModel>,
+        waits: Waits,
+        helper_name: String,
+        helper: Helper,
+    ) -> Self {
         let now = Instant::now();
         let screen = Screen {
             model: Model::Home(model),
@@ -162,6 +174,10 @@ impl Shared {
             typed_changed: Condvar::new(),
             program: Mutex::new(Program {
                 wanted: TermSize::DEFAULT,
+                changed_at: None,
+                pacing: false,
+                helper_name,
+                helper,
                 claims: Claims::default(),
                 applied: None,
                 port: None,

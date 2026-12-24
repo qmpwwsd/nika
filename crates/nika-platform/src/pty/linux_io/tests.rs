@@ -2,7 +2,7 @@
 //! the other the program that holds it. No wait is longer than [`LIMIT`].
 
 use std::io::{ErrorKind, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -168,4 +168,42 @@ fn pos_bytes_pass_both_ways_and_a_dropped_writer_sends_nothing() {
     // The reader still holds the terminal, so nothing to read means nothing was sent.
     let after = program.read(&mut got).map_err(|e| e.kind());
     assert_eq!(after, Err(ErrorKind::WouldBlock));
+}
+
+/// A real terminal whose program's end is closed: its master says that it is hung up, and still
+/// takes bytes until it is full.
+#[allow(
+    unsafe_code,
+    reason = "openpty fills two descriptors that this test then owns"
+)]
+fn a_hung_terminal() -> OwnedFd {
+    let (mut master, mut program) = (0, 0);
+    // SAFETY: the two pointers are to integers of this function, and the null pointers ask for no
+    // name and for the settings and the size a new terminal has.
+    let opened = unsafe {
+        libc::openpty(
+            &raw mut master,
+            &raw mut program,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: openpty succeeded, so both are open descriptors that nothing else owns.
+    let (master, program) =
+        unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(program)) };
+    drop(program);
+    master
+}
+
+/// The pipe stays open, so only the hang-up of the terminal can end the write.
+#[test]
+fn neg_a_write_to_a_hung_up_terminal_is_a_broken_pipe() {
+    let master = a_hung_terminal();
+    let (_reader, mut writer, _closing) = ends(master.as_fd()).unwrap();
+
+    let written = start(move || writer.write(b"typed\r").map_err(|error| error.kind()));
+
+    assert_eq!(written.recv_timeout(LIMIT), Ok(Err(ErrorKind::BrokenPipe)));
 }

@@ -1,5 +1,6 @@
-//! The `control` feature: what the app does with a running agent. `session.view` streams the
-//! agent's terminal over the connection and `session.resize` claims its size.
+//! The `control` feature: what a client does with a running agent. `session.view` streams the
+//! agent's terminal to the app and `session.resize` claims its size; `session.attach` streams it,
+//! with input, to the user's own terminal.
 
 mod api;
 mod app;
@@ -7,4 +8,4 @@ mod app;
 pub(crate) use api::register;
 pub(crate) use app::ControlService;
 #[cfg(all(test, feature = "test-fakes"))]
-pub(crate) use app::alongside;
+pub(crate) use app::{alongside, pump, read_client};
