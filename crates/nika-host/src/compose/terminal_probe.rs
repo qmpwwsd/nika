@@ -144,12 +144,26 @@ fn probe_lc3_fresh_captures() {
         .spawn(&plan, id, sink, on_exit)
         .expect("the program did not start");
     // Ends the program however the probe leaves.
-    let _running = EndsTheProgram {
+    let running = EndsTheProgram {
         pid: spawned.pid,
         exited,
     };
 
-    let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
+    let counts = captures(&terminal, &shadow, waits.quiet, &running.exited);
+    for (word, count) in counts {
+        println!("{word}: {count}");
+    }
+}
+
+/// Captures at each of [`SIZES`] in turn for [`FOR`], or until the program or its screen is gone.
+/// Gives how often each word came.
+fn captures(
+    terminal: &Terminal,
+    shadow: &Mutex<Shadow>,
+    quiet: Duration,
+    exited: &AtomicBool,
+) -> BTreeMap<&'static str, u32> {
+    let mut counts = BTreeMap::new();
     let begun = Instant::now();
     for (capture, &(cols, rows)) in (0_u32..).zip(SIZES.iter().cycle()) {
         if begun.elapsed() >= FOR {
@@ -157,19 +171,21 @@ fn probe_lc3_fresh_captures() {
         }
         terminal.set_size(TermSize::new(cols, rows).unwrap());
         thread::sleep(EVERY);
+        if exited.load(Ordering::SeqCst) {
+            println!("{capture} {cols}x{rows}: program ended");
+            break;
+        }
         if terminal.fresh_facts().is_err() {
             println!("{capture} {cols}x{rows}: screen unavailable");
             break;
         }
-        let words = words(&shadow.lock().unwrap(), waits.quiet);
+        let words = words(&shadow.lock().unwrap(), quiet);
         println!("{capture} {cols}x{rows}: {}", words.join(", "));
         for word in words {
             *counts.entry(word).or_default() += 1;
         }
     }
-    for (word, count) in counts {
-        println!("{word}: {count}");
-    }
+    counts
 }
 
 /// Ends the program the probe started, by the pid it holds, also when the probe fails. One that

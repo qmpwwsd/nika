@@ -5,6 +5,9 @@
 //! a send that waits for a client that does not read, and a read that waits for a frame, both
 //! return at the close.
 //!
+//! One exception: a model that hangs in this viewer's own call (`Viewer::next`) keeps the pump,
+//! and with it the connection thread, the viewer and its stream place, until the host ends.
+//!
 //! No byte of the stream is logged.
 
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -24,7 +27,7 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// has not read is lost at the close, so the close waits.
 const END_WAIT: Duration = Duration::from_secs(2);
 
-/// The least time between two `size` frames that are applied.
+/// The least time from an applied `size` frame to one of another size.
 const SIZE_EVERY: Duration = Duration::from_millis(50);
 
 /// Streams `viewer` over `duplex` until one side ends it. Both threads are done with `viewer`
@@ -91,8 +94,12 @@ impl Drop for Closing {
 }
 
 /// Reads the client's frames. A `size` frame claims that size; anything else ends the view.
+///
+/// A size equal to the last one applied here claims at once: another view may have set its own in
+/// between. It must not wait, because it causes no repaint: on a quiet agent no send would fail,
+/// and a view whose client has left would last as long as the waits for its queued frames.
 fn read(input: &mut FrameSource, viewer: &Viewer) {
-    let mut applied: Option<Instant> = None;
+    let mut applied: Option<(TermSize, Instant)> = None;
     while let Some(frame) = input.next() {
         let Ok(Up::Size { cols, rows }) = serde_json::from_slice(&frame) else {
             return;
@@ -100,11 +107,12 @@ fn read(input: &mut FrameSource, viewer: &Viewer) {
         let Some(size) = TermSize::new(cols, rows) else {
             return;
         };
-        if let Some(wait) = applied.and_then(|at| SIZE_EVERY.checked_sub(at.elapsed())) {
+        let other = applied.filter(|&(last, _)| last != size);
+        if let Some(wait) = other.and_then(|(_, at)| SIZE_EVERY.checked_sub(at.elapsed())) {
             thread::sleep(wait);
         }
         viewer.resize(size);
-        applied = Some(Instant::now());
+        applied = Some((size, Instant::now()));
     }
 }
 

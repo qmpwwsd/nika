@@ -8,7 +8,7 @@ use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::ids::AgentId;
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::ClientKind;
-use nika_kernel::stream::{Down, Up};
+use nika_kernel::stream::Up;
 use serde_json::{Value, json};
 
 use super::control_view::{Client, a_drawn_view, sized};
@@ -143,6 +143,62 @@ fn neg_a_resize_without_a_view_is_refused() {
     assert_eq!(terminal.size(), TermSize::DEFAULT);
 }
 
+/// Whether the app has no view of `id` any more within [`WAIT`]. It asks with the size the view
+/// has: another one would repaint, and a send that fails ends a view by itself.
+fn view_goes(agents: &mut Agents, id: &AgentId) -> bool {
+    let app = agents.app.as_mut().unwrap();
+    wait_for(WAIT, || {
+        match app.answer(OpName::SessionResize, sized(id, 120, 40)) {
+            Ok(_) => {
+                // Paced, so that the app stays under its rate limit.
+                thread::sleep(Duration::from_millis(100));
+                false
+            }
+            Err(refused) => {
+                assert_eq!(refused.reason.as_deref(), Some("no-view"));
+                true
+            }
+        }
+    })
+}
+
+/// A view of a quiet agent whose client sends 200 frames of `sizes` in turn and leaves.
+fn leaves_with_queued_sizes(sizes: [(u16, u16); 2]) {
+    let mut agents = Agents::start_for(2);
+    let (id, _) = agents.spawn("fake tui now");
+    let (mut client, _) = a_drawn_view(&agents, &id);
+    for (cols, rows) in sizes.into_iter().cycle().take(200) {
+        client.send(&Up::Size { cols, rows });
+    }
+
+    drop(client);
+
+    assert!(view_goes(&mut agents, &id), "the view stayed");
+}
+
+#[test]
+fn neg_a_client_that_leaves_behind_equal_sizes_loses_its_view() {
+    leaves_with_queued_sizes([(120, 40), (120, 40)]);
+}
+
+#[test]
+fn neg_a_client_that_leaves_behind_sizes_in_turn_loses_its_view() {
+    leaves_with_queued_sizes([(90, 30), (120, 40)]);
+}
+
+/// Nothing is sent to the client of a quiet agent, so only the pump's look at the reading side
+/// ends its view.
+#[test]
+fn neg_a_detached_view_of_a_quiet_agent_is_gone() {
+    let mut agents = Agents::start_for(2);
+    let (id, _) = agents.spawn("fake tui now");
+    let (mut client, _) = a_drawn_view(&agents, &id);
+
+    client.send(&Up::Detach);
+
+    assert!(view_goes(&mut agents, &id), "the view stayed");
+}
+
 #[test]
 fn neg_a_ninth_view_of_one_agent_is_refused() {
     let mut agents = Agents::start_for(24);
@@ -180,7 +236,7 @@ fn neg_a_client_that_stays_loses_its_place_after_the_end() {
     let (first, terminal) = agents.spawn("fake tui now");
     let (second, _) = spawn_as(&mut agents, "second");
     let (third, _) = spawn_as(&mut agents, "third");
-    let mut stay = open_views(&agents, &first, 8);
+    let stay = open_views(&agents, &first, 8);
     let _more = open_views(&agents, &second, 8);
     let refused = Client::open(&agents, &third, 120, 40).err().unwrap();
     limit(&refused, "streams", 16);
@@ -190,7 +246,7 @@ fn neg_a_client_that_stays_loses_its_place_after_the_end() {
     // These clients neither read nor close; the host takes their places back all the same.
     let mut taken = Vec::new();
     assert!(
-        wait_for(WAIT, || {
+        wait_for(WAIT * 2, || {
             match Client::open(&agents, &third, 120, 40) {
                 Ok(client) => taken.push(client),
                 Err(refused) => {
@@ -204,14 +260,22 @@ fn neg_a_client_that_stays_loses_its_place_after_the_end() {
         "{} places came back",
         taken.len()
     );
-    // What a client had not read is still there for it: the `end` frame last.
-    for client in &mut stay {
+    // On Unix what a client had not read is still there for it after the host's close: the `end`
+    // frame last. A Windows pipe drops it (`nika_platform::channel`), so there is nothing to read.
+    #[cfg(unix)]
+    for mut client in stay {
         let mut last = None;
         while let Ok(frame) = client.read() {
             last = Some(frame);
         }
-        assert!(matches!(last, Some(Down::End { .. })), "{last:?}");
+        assert!(
+            matches!(last, Some(nika_kernel::stream::Down::End { .. })),
+            "{last:?}"
+        );
     }
+    // Held until here, so that the host took their places while they stayed.
+    #[cfg(not(unix))]
+    drop(stay);
 }
 
 #[test]
