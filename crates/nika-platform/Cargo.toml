@@ -53,6 +53,7 @@ libc.workspace = true
 # (Win32_System_Threading) and attaches a debugger to a process to see whether it may
 # (Win32_System_Diagnostics_Debug). testing/windows/files.rs makes a junction for the tests of the
 # safe reads: the reparse point's control code (Win32_System_Ioctl) and the mount point's tag
-# (Win32_System_SystemServices).
+# (Win32_System_SystemServices). shell_open.rs opens a link with ShellExecuteW (Win32_UI_Shell,
+# Win32_UI_WindowsAndMessaging) on a thread that has COM (Win32_System_Com).
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

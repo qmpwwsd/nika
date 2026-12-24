@@ -1,0 +1,32 @@
+{
+  "models": [
+    { "id": "claude-fable-5-2", "label": "Fable 5.2", "group": "latest", "window": 1000000 },
+    { "id": "claude-opus-5-6", "label": "Opus 5.6", "group": "latest", "window": 1000000 },
+    { "id": "claude-sonnet-5-6", "label": "Sonnet 5.6", "group": "latest", "window": 1000000 },
+    { "id": "claude-haiku-5-5", "label": "Haiku 5.5", "group": "latest", "window": 1000000 },
+    { "id": "best", "label": "Best available", "group": "alias", "window": 1000000 },
+    { "id": "fable", "label": "Fable (latest)", "group": "alias", "window": 1000000 },
+    { "id": "opus", "label": "Opus (latest)", "group": "alias", "window": 1000000 },
+    { "id": "sonnet", "label": "Sonnet (latest)", "group": "alias", "window": 1000000 },
+    { "id": "haiku", "label": "Haiku (latest)", "group": "alias", "window": 1000000 },
+    {
+      "id": "opusplan",
+      "label": "Opus plan, Sonnet build",
+      "group": "alias",
+      "window": 1000000,
+      "note": "Opus in plan mode, Sonnet otherwise"
+    },
+    { "id": "opus[1m]", "label": "Opus, 1M context", "group": "alias", "window": 1000000 },
+    { "id": "sonnet[1m]", "label": "Sonnet, 1M context", "group": "alias", "window": 1000000 },
+    { "id": "claude-fable-5-1", "label": "Fable 5.1", "group": "older", "window": 1000000 },
+    { "id": "claude-fable-5", "label": "Fable 5", "group": "older", "window": 1000000 },
+    { "id": "claude-opus-5-5", "label": "Opus 5.5", "group": "older", "window": 1000000 },
+    { "id": "claude-opus-5", "label": "Opus 5", "group": "older", "window": 1000000 },
+    { "id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "group": "older", "window": 1000000 },
+    { "id": "claude-sonnet-5", "label": "Sonnet 5", "group": "older", "window": 1000000 },
+    { "id": "claude-opus-4-6", "label": "Opus 4.6", "group": "older", "window": 200000 },
+    { "id": "claude-sonnet-4-6", "label": "Sonnet 4.6", "group": "older", "window": 200000 },
+    { "id": "claude-sonnet-4-5", "label": "Sonnet 4.5", "group": "older", "window": 200000 },
+    { "id": "claude-haiku-4-5", "label": "Haiku 4.5", "group": "older", "window": 200000 }
+  ]
+}

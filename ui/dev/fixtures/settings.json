@@ -1,0 +1,21 @@
+{
+  "settings": {
+    "models": {
+      "orchestrator": "claude-fable-5-1",
+      "reasoner": "claude-opus-5-6",
+      "builder": "claude-sonnet-5-6",
+      "scout": "claude-haiku-5-5"
+    },
+    "remoteControl": { "enabled": false, "prefix": "" },
+    "permissionMode": "default",
+    "limits": { "maxAgents": 5 },
+    "defaults": { "plugins": {}, "skills": {} },
+    "rules": { "localTemplate": null },
+    "ui": { "theme": "system", "singleKeyShortcuts": true, "sidebar": "full" },
+    "compaction": { "enabled": true, "pct": 80, "window": 400000 },
+    "attachments": { "keepDays": 7 },
+    "terminal": { "engine": "xterm", "theme": "nika" }
+  },
+  "warnings": [],
+  "notices": []
+}

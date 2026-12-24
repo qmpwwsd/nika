@@ -1,0 +1,22 @@
+{
+  "agents": [
+    {
+      "id": "1111111111111111",
+      "project": "aaaaaaaaaaaaaaaa",
+      "name": "checkout-form",
+      "model": "claude-sonnet-5-6",
+      "status": "working",
+      "reason": "hook",
+      "since": 1700000000000
+    },
+    {
+      "id": "2222222222222222",
+      "project": "bbbbbbbbbbbbbbbb",
+      "name": "load-test",
+      "model": "claude-sonnet-5-6",
+      "status": "failed",
+      "reason": "exit:3",
+      "since": 1699999000000
+    }
+  ]
+}

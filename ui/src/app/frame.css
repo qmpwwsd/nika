@@ -1,0 +1,34 @@
+/* The window: the sidebar at the full height, the header and the content beside it; sidebar and content scroll by
+   themselves. The header takes no room until it has content. */
+
+#app {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100vh;
+}
+
+#app > header {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+#app > .side {
+  grid-column: 1;
+  grid-row: 1 / -1;
+}
+
+#app > main {
+  position: relative;
+  grid-column: 2;
+  grid-row: 2;
+  overflow: auto;
+  padding: var(--sp-6);
+}
+
+/* The compact width limits what main holds, so its scrollbar stays at the window's edge. :where() gives this no
+   weight: a narrower limit of a page wins. */
+:where(#app > main.compact) > * {
+  max-width: var(--w-page);
+  margin-inline: auto;
+}

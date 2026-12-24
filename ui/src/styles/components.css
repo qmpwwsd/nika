@@ -1,0 +1,416 @@
+/* The icons and shared controls of ui/src/shared, with every state. A chosen segment or tab has a border as its line,
+   which forced-colour modes keep; the others have none and make up its 2 px with a margin, so no text moves. */
+
+.icon {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.icon-14 {
+  width: 14px;
+  height: 14px;
+}
+
+.icon-16 {
+  width: 16px;
+  height: 16px;
+}
+
+.icon-20 {
+  width: 20px;
+  height: 20px;
+}
+
+.icon-24 {
+  width: 24px;
+  height: 24px;
+}
+
+/* A button is bare; its face is what is drawn, so the reason beside a disabled one stays at full strength. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.btn-face {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  box-sizing: border-box;
+  min-height: var(--h-button);
+  padding: 0 var(--sp-4);
+  border: 1px solid transparent;
+  border-radius: var(--r-control);
+  font-weight: 550;
+}
+
+.btn-sm .btn-face {
+  min-height: var(--h-button-sm);
+  padding: 0 var(--sp-3);
+}
+
+.btn-icon .btn-face {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+}
+
+.btn-plain > .btn-face {
+  border-color: var(--border);
+  background: var(--surface-raised);
+}
+
+.btn-primary > .btn-face {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.btn-danger > .btn-face {
+  border-color: var(--status-failed);
+  color: var(--status-failed);
+}
+
+.btn-danger-fill > .btn-face {
+  background: var(--danger-fill);
+  color: var(--on-danger);
+}
+
+.btn[aria-disabled="true"] {
+  cursor: default;
+}
+
+.btn[aria-disabled="true"] > .btn-face {
+  opacity: 0.45;
+}
+
+.btn-plain:not([aria-disabled="true"]):hover > .btn-face,
+.btn-quiet:not([aria-disabled="true"]):hover > .btn-face {
+  background: var(--surface-hover);
+}
+
+.btn-plain:not([aria-disabled="true"]):active > .btn-face,
+.btn-quiet:not([aria-disabled="true"]):active > .btn-face {
+  background: var(--surface-active);
+}
+
+/* The tokens have one step under each fill, so hover and active share it. */
+.btn-primary:not([aria-disabled="true"]):hover > .btn-face,
+.btn-primary:not([aria-disabled="true"]):active > .btn-face {
+  background: var(--accent-fill-hover);
+}
+
+.btn-danger:not([aria-disabled="true"]):hover > .btn-face,
+.btn-danger:not([aria-disabled="true"]):active > .btn-face {
+  background: var(--status-failed-bg);
+}
+
+.btn-danger-fill:not([aria-disabled="true"]):hover > .btn-face,
+.btn-danger-fill:not([aria-disabled="true"]):active > .btn-face {
+  background: var(--danger-fill-hover);
+}
+
+.why {
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+}
+
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.switch-face {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.switch-track {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: 40px;
+  height: 22px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-pill);
+  background: var(--surface-input);
+}
+
+.switch-knob {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--border-control);
+  color: var(--surface-input);
+  transition: transform var(--t-knob);
+}
+
+/* Room for the longer word, so the row does not move when the switch flips. */
+.switch-word {
+  min-width: 2rem;
+  text-align: start;
+}
+
+.switch[aria-checked="true"] .switch-track {
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+}
+
+.switch[aria-checked="true"] .switch-knob {
+  background: var(--on-accent);
+  color: var(--accent-fill);
+  transform: translateX(18px);
+}
+
+.switch[aria-disabled="true"] {
+  cursor: default;
+}
+
+.switch[aria-disabled="true"] > .switch-face {
+  opacity: 0.45;
+}
+
+.switch:not([aria-disabled="true"]):hover .switch-track {
+  border-color: var(--text-muted);
+}
+
+.switch:not([aria-disabled="true"]):active .switch-track {
+  border-color: var(--text);
+}
+
+.switch[aria-checked="true"]:not([aria-disabled="true"]):hover .switch-track,
+.switch[aria-checked="true"]:not([aria-disabled="true"]):active .switch-track {
+  border-color: var(--accent-fill-hover);
+  background: var(--accent-fill-hover);
+}
+
+.segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-seg);
+  background: var(--surface-1);
+}
+
+.segment,
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  box-sizing: border-box;
+  min-height: 30px;
+  margin: 0;
+  margin-bottom: 2px;
+  padding: 0 var(--sp-3);
+  border: 0;
+  border-radius: var(--r-tag);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.segment[aria-checked="true"],
+.tab[aria-selected="true"] {
+  margin-bottom: 0;
+  border-bottom: 2px solid var(--accent);
+  background: var(--surface-selected);
+  color: var(--text);
+}
+
+.segment[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.tablist-vertical .tab {
+  margin-bottom: 0;
+  margin-inline-start: 2px;
+  text-align: start;
+}
+
+/* The chosen one keeps its own background under the pointer. */
+.segment:not([aria-disabled="true"]):not([aria-checked="true"]):hover,
+.tab:not([aria-selected="true"]):hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.segment:not([aria-disabled="true"]):not([aria-checked="true"]):active,
+.tab:not([aria-selected="true"]):active {
+  background: var(--surface-active);
+}
+
+.tablist {
+  display: flex;
+  gap: var(--sp-1);
+  border-bottom: 1px solid var(--border);
+}
+
+.tablist-vertical {
+  flex-direction: column;
+  border-bottom: 0;
+}
+
+.tablist-vertical .tab[aria-selected="true"] {
+  margin-inline-start: 0;
+  border-bottom: 0;
+  border-inline-start: 2px solid var(--accent);
+}
+
+.tab-count,
+.tab-mark {
+  font-size: 0.8125rem;
+}
+
+.tab-mark {
+  font-weight: 650;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.field-label {
+  font-weight: 550;
+}
+
+.field-input {
+  box-sizing: border-box;
+  min-height: var(--h-input);
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-control);
+  background: var(--surface-input);
+  color: var(--text);
+  font: inherit;
+}
+
+.field-input:hover {
+  border-color: var(--text-muted);
+}
+
+.field-input[aria-invalid="true"] {
+  border-color: var(--status-failed);
+}
+
+.field-hint {
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+}
+
+.field-error {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--status-failed);
+  font-size: 0.8125rem;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  box-sizing: border-box;
+  min-height: var(--h-chip);
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-pill);
+  font-size: 0.8125rem;
+  font-weight: 550;
+}
+
+.chip-attention {
+  background: var(--status-attention-bg);
+  color: var(--status-attention);
+}
+
+.chip-waiting {
+  background: var(--status-waiting-bg);
+  color: var(--status-waiting);
+}
+
+.chip-working {
+  background: var(--status-working-bg);
+  color: var(--status-working);
+}
+
+.chip-ended {
+  background: var(--status-ended-bg);
+  color: var(--status-ended);
+}
+
+.chip-failed {
+  background: var(--status-failed-bg);
+  color: var(--status-failed);
+}
+
+/* The dialog itself is only the backdrop's target: its box is inside it. */
+.dialog {
+  box-sizing: border-box;
+  width: 32rem;
+  max-width: calc(100% - 2rem);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-modal);
+  background: transparent;
+  color: var(--text);
+}
+
+.dialog::backdrop {
+  background: var(--scrim);
+}
+
+.dialog-box {
+  position: relative;
+  box-sizing: border-box;
+  max-height: calc(100vh - 4rem);
+  overflow: auto;
+  padding: var(--sp-6);
+  border: 1px solid var(--border);
+  border-radius: var(--r-modal);
+  background: var(--surface-raised);
+}
+
+.dialog-title {
+  margin: 0 0 var(--sp-3);
+}
+
+.dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  margin-top: var(--sp-5);
+}

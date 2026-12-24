@@ -1,0 +1,18 @@
+{
+  "productName": "nika",
+  "identifier": "io.github.qmpwwsd.nika.next",
+  "build": {
+    "frontendDist": "../../ui/src"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.icns", "icons/icon.png", "icons/icon.ico"]
+  }
+}
