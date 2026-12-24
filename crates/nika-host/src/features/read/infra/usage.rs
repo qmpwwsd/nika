@@ -2,13 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use nika_claude::subagents::transcripts;
+use nika_claude::subagents::listed_transcripts;
 use nika_claude::transcript::TranscriptFile;
 use nika_claude::usage::{Resume, UsageEntry, scan};
 use nika_platform::user::Owner;
 
 use crate::features::index::TranscriptRef;
-use crate::features::read::domain::ledger::{Entry, ModelLimit, Tokens, UsageKey};
+use crate::features::read::domain::ledger::{Entry, ModelLimit, Tokens, UsageKey, is_kept};
 use crate::features::read::domain::{ReadError, Scanned, UsageFile, UsageFiles};
 
 /// The transcripts of one user.
@@ -23,8 +23,9 @@ impl ClaudeUsage {
 }
 
 impl UsageFiles for ClaudeUsage {
-    fn list(&self, of: &[TranscriptRef]) -> Vec<UsageFile> {
+    fn list(&self, of: &[TranscriptRef]) -> (Vec<UsageFile>, bool) {
         let mut found = Vec::new();
+        let mut whole = true;
         for at in of {
             found.push(UsageFile {
                 key: UsageKey {
@@ -41,7 +42,9 @@ impl UsageFiles for ClaudeUsage {
                 mtime_ms: at.mtime_ms,
                 size: at.size,
             };
-            found.extend(transcripts(&file).into_iter().map(|sub| UsageFile {
+            let (subagents, listed) = listed_transcripts(&file);
+            whole &= listed;
+            found.extend(subagents.into_iter().map(|sub| UsageFile {
                 key: UsageKey {
                     session: at.session.clone(),
                     agent: Some(sub.id),
@@ -51,7 +54,7 @@ impl UsageFiles for ClaudeUsage {
                 mtime_ms: sub.mtime_ms,
             }));
         }
-        found
+        (found, whole)
     }
 
     fn scan(
@@ -79,8 +82,11 @@ impl UsageFiles for ClaudeUsage {
         // The map of one scan stays as small as the one in the ledger.
         let mut limit = ModelLimit::of([]);
         let done = scan(&file.path, &self.owner, &from, budget, &mut |one| {
-            let sum = sums.entry((one.hour, limit.file(&one.model))).or_default();
-            sum.add(entry_of(one).tokens);
+            // Before the sum, so that the map holds no more hours than the ledger keeps.
+            if is_kept(one.hour, file.mtime_ms) {
+                let sum = sums.entry((one.hour, limit.file(&one.model))).or_default();
+                sum.add(entry_of(one).tokens);
+            }
         })
         .map_err(|_| ReadError::Unreadable)?;
         Ok(Scanned {
@@ -95,6 +101,7 @@ impl UsageFiles for ClaudeUsage {
             offset: done.resume.offset,
             last: done.resume.last.as_ref().map(entry_of),
             read: done.read,
+            from_disk: done.from_disk,
             done: done.done,
         })
     }

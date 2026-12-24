@@ -306,7 +306,7 @@ fn ranked(rows: BTreeMap<String, Tally>) -> Vec<UsageRow> {
 
 /// The buckets of `period` up to `now_ms` and the rows `by` of them, from the ledger of each
 /// group and from nika's records of its agents. A cost is at the list prices `prices`: an
-/// estimate and a lower bound.
+/// estimate, priced low as they say; a message counted twice raises it.
 pub(crate) fn summarize(
     groups: &[(GroupKey, String, Arc<Ledger>)],
     agents: &[AgentUse],

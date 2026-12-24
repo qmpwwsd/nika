@@ -162,6 +162,7 @@ fn neg_a_file_smaller_than_the_stored_offset_is_read_again() {
 #[test]
 fn pos_old_hours_go_and_deleted_files_stay_until_then() {
     let now = HOUR;
+    // An hour stays by the time of its file, a file by the clock.
     let file = |mtime_hour: u64, hours: &[u64]| FileUsage {
         mtime_ms: mtime_hour * 3_600_000,
         hours: (hours.iter())
@@ -171,12 +172,12 @@ fn pos_old_hours_go_and_deleted_files_stay_until_then() {
     };
     let mut ledger = Ledger {
         files: [
-            // Old file, but it still has an hour that counts: it stays.
-            (key(None), file(now - 800, &[now - 721, now - 720])),
-            // Every hour and the file itself are too old: it goes.
-            (key(Some("old")), file(now - 721, &[now - 721])),
+            // The file is new enough, and keeps the hours up to 30 days before its time.
+            (key(None), file(now - 720, &[now - 1441, now - 1440])),
+            // The file is too old: it goes, with an hour that is not.
+            (key(Some("old")), file(now - 721, &[now - 720])),
             // No hour that counts, but the file is new enough: it stays.
-            (key(Some("new")), file(now - 720, &[now - 721])),
+            (key(Some("new")), file(now - 720, &[now - 1441])),
         ]
         .into(),
     };
@@ -187,13 +188,13 @@ fn pos_old_hours_go_and_deleted_files_stay_until_then() {
     assert_eq!(left, [key(None), key(Some("new"))]);
     assert_eq!(
         ledger.files[&key(None)].hours.keys().collect::<Vec<_>>(),
-        [&(now - 720, model(OPUS))]
+        [&(now - 1440, model(OPUS))]
     );
     assert!(ledger.files[&key(Some("new"))].hours.is_empty());
 }
 
 #[test]
-fn neg_hours_more_than_a_day_ahead_are_dropped() {
+fn neg_hours_more_than_a_day_after_the_files_time_are_dropped() {
     let ahead = [HOUR, HOUR + 24, HOUR + 25, u64::MAX];
     let file = FileUsage {
         mtime_ms: HOUR * 3_600_000,
@@ -227,16 +228,19 @@ fn of_hours(changed: u64, hours: &[u64]) -> Ledger {
 }
 
 #[test]
-fn pos_old_or_far_ahead_hours_and_an_old_empty_file_are_something_to_drop() {
+fn pos_hours_far_from_the_files_time_and_an_old_file_are_something_to_drop() {
     assert!(of_hours(HOUR, &[HOUR - 721]).has_old(HOUR));
     assert!(of_hours(HOUR, &[HOUR + 25]).has_old(HOUR));
     assert!(of_hours(HOUR - 721, &[]).has_old(HOUR));
+    assert!(of_hours(HOUR - 721, &[HOUR - 721]).has_old(HOUR));
 }
 
 #[test]
 fn neg_hours_in_the_window_are_nothing_to_drop() {
     assert!(!of_hours(HOUR, &[HOUR - 720, HOUR + 24]).has_old(HOUR));
-    assert!(!of_hours(HOUR - 720, &[]).has_old(HOUR));
+    assert!(!of_hours(HOUR - 720, &[HOUR - 1440]).has_old(HOUR));
+    // A clock that is behind drops nothing.
+    assert!(!of_hours(HOUR, &[HOUR]).has_old(HOUR - 800));
     assert!(!Ledger::default().has_old(HOUR));
 }
 

@@ -42,7 +42,7 @@ fn neg_a_failed_scan_leaves_the_entry() {
     rig.file(key(S1), 0, &[1, 2]);
     rig.files.fail(&key(S1), true);
 
-    rig.refresh();
+    assert!(!rig.service.refresh().complete);
 
     assert_eq!(rig.ledger(&demo()), before);
     rig.files.fail(&key(S1), false);

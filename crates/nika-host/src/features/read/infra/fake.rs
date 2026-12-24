@@ -276,7 +276,7 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl UsageFiles for FakeUsage {
-    fn list(&self, of: &[TranscriptRef]) -> Vec<UsageFile> {
+    fn list(&self, of: &[TranscriptRef]) -> (Vec<UsageFile>, bool) {
         let files = locked(&self.files);
         let listed = |session: &SessionId| of.iter().any(|at| at.session == *session);
         let one = |key: &UsageKey, size, mtime_ms| UsageFile {
@@ -292,7 +292,7 @@ impl UsageFiles for FakeUsage {
                 found.push(one(key, file.size, *mtime_ms));
             }
         }
-        found
+        (found, true)
     }
 
     fn scan(
@@ -316,6 +316,7 @@ impl UsageFiles for FakeUsage {
             offset,
             last: last.cloned(),
             read: 0,
+            from_disk: 0,
             done: true,
         };
         if locked(&self.stalled).contains(&file.key) {
@@ -340,6 +341,13 @@ impl UsageFiles for FakeUsage {
                 scanned.entries.push(entry);
             }
         }
+        // A walk that ends has read the tail from the disk too.
+        let end = if scanned.done {
+            held.size
+        } else {
+            scanned.offset
+        };
+        scanned.from_disk = end.saturating_sub(offset);
         Ok(scanned)
     }
 }

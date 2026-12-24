@@ -80,6 +80,9 @@ pub struct Scan {
     /// The bytes passed: the lines read, the skipped ones included, and what was read of a line
     /// that is too long.
     pub read: u64,
+    /// The bytes read from the disk. They are more than `read` by a line that waits for its
+    /// newline, or by the rest of the window in which the budget ended.
+    pub from_disk: u64,
     /// The end of the file was reached: nothing is left but a line that may still grow to a
     /// whole one.
     pub done: bool,
@@ -125,6 +128,7 @@ pub fn scan(
             last,
         },
         read: walked.read,
+        from_disk: walked.from_disk,
         done: walked.done,
     })
 }

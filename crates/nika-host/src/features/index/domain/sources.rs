@@ -50,6 +50,23 @@ pub(crate) struct Sources {
     pub(crate) transcripts_readable: bool,
 }
 
+/// What a walk over every transcript did not give. The bound of the walk is not one of these.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Gaps {
+    /// The transcripts could not all be listed.
+    pub(crate) unlisted: bool,
+    /// The newest time of a listed transcript that could not be opened; `u64::MAX` when one of
+    /// them has no time.
+    pub(crate) refused: Option<u64>,
+}
+
+/// The facts of every transcript.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Walk {
+    pub(crate) found: Vec<(Seen, TranscriptRef)>,
+    pub(crate) gaps: Gaps,
+}
+
 /// Reads Claude's files.
 pub(crate) trait SessionSource: Send + Sync {
     /// Everything about the sessions that can be listed at `now_ms`. A transcript is read when it
@@ -58,7 +75,7 @@ pub(crate) trait SessionSource: Send + Sync {
     fn read(&self, now_ms: u64, owned: &BTreeSet<SessionId>) -> Sources;
 
     /// The facts of every transcript, whatever its age.
-    fn all(&self) -> Vec<(Seen, TranscriptRef)>;
+    fn all(&self) -> Walk;
 
     /// The facts of the one listed transcript `file`, whatever its age.
     fn one(&self, file: &TranscriptRef) -> Option<Seen>;

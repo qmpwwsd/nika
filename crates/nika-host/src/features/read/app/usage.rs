@@ -21,7 +21,7 @@ use crate::features::read::app::usage::background::Starter;
 #[cfg(test)]
 use crate::features::read::app::usage::background::Turn;
 use crate::features::read::domain::ledger::{
-    FileUsage, HOUR_MS, Ledger, LedgerFiles, ModelLimit, Next, UsageKey, not_ahead,
+    FileUsage, HOUR_MS, Ledger, LedgerFiles, ModelLimit, Next, UsageKey,
 };
 use crate::features::read::domain::{Scanned, UsageFile, UsageFiles, UsageRecords};
 use crate::shared::clock::Clock;
@@ -31,7 +31,7 @@ pub(crate) use answer::UsageState;
 
 /// The most transcripts one refresh opens.
 pub(crate) const FILES_MAX: u32 = 2_000;
-/// The bytes of transcripts one refresh passes; the last scan may go a line past them.
+/// The bytes of transcripts one refresh reads from disk; the last scan may go a line past them.
 pub(crate) const BYTES_MAX: u64 = 1_073_741_824;
 /// The least time between the starts of two refreshes in the background.
 pub(crate) const REFRESH_EVERY: Duration = Duration::from_secs(60);
@@ -45,10 +45,11 @@ const GENERAL: &str = "general";
 pub(crate) struct Refreshed {
     /// The transcripts it opened.
     pub(crate) files: u32,
-    /// The bytes it passed.
+    /// The bytes it read from the disk.
     pub(crate) bytes: u64,
-    /// No transcript was left for a later refresh. It speaks of the transcripts that nika's
-    /// index and subagent listing name; one they do not name is not counted as left.
+    /// No transcript was left for a later refresh, every folder was listed and every recent
+    /// transcript opened. It speaks of the transcripts that nika's index and subagent listing
+    /// name; one they do not name is not counted as left.
     pub(crate) complete: bool,
 }
 
@@ -160,7 +161,7 @@ impl UsageService {
             logged: BTreeSet::new(),
         };
         let mut groups = self.open(&mut round);
-        let mut listed = self.list(&groups);
+        let mut listed = self.list(&groups, &mut round);
         listing::one_group_each(&mut listed);
         self.drop_moved(&mut groups, &listed);
         let planned = self.plan(&mut groups, listed, round.now_ms);
@@ -269,7 +270,8 @@ impl UsageService {
             self.warn_once(round, "scan");
             return;
         };
-        round.done.bytes = round.done.bytes.saturating_add(scanned.read);
+        // A line that waits for its newline is read all the same.
+        round.done.bytes = round.done.bytes.saturating_add(scanned.from_disk);
         round.done.complete &= scanned.done;
         // A scan that did not finish is made again, also when it passed nothing.
         if scanned.read == 0 && scanned.done {
@@ -279,7 +281,7 @@ impl UsageService {
         }
         // Read only in part, the ledger lacks what it had until this refresh or a later one ends.
         let lacks = again && !scanned.done;
-        add(&mut entry, file, scanned, round.now_ms / HOUR_MS);
+        add(&mut entry, file, scanned);
         if lacks {
             locked(&self.held).complete = false;
         }
@@ -313,6 +315,10 @@ impl UsageService {
             return;
         }
         Arc::make_mut(&mut group.ledger).prune(now_hour);
+        // A tail whose entry is gone is read again, from the start.
+        let files = &group.ledger.files;
+        (locked(&self.held).waiting)
+            .retain(|(of, key), _| *of != group.key || files.contains_key(key));
         self.publish(group);
         if self.ledgers.save(&group.key, &group.ledger).is_ok() {
             locked(&self.held).unsaved.remove(&group.key);
@@ -334,20 +340,18 @@ impl UsageService {
     }
 }
 
-/// Puts what `scanned` gave of `file` into its `entry`, the hours too far ahead left out and
-/// the models over the limit filed as one.
-fn add(entry: &mut FileUsage, file: &UsageFile, scanned: Scanned, now_hour: u64) {
+/// Puts what `scanned` gave of `file` into its `entry`, the models over the limit filed as
+/// one. The hours the entry does not keep leave at the [`prune`](Ledger::prune).
+fn add(entry: &mut FileUsage, file: &UsageFile, scanned: Scanned) {
     entry.size = file.size;
     entry.mtime_ms = file.mtime_ms;
     entry.offset = scanned.offset;
     entry.last = scanned.last;
     let mut limit = ModelLimit::of(entry.hours.keys().map(|at| &at.1));
     for one in scanned.entries {
-        if not_ahead(one.hour, now_hour) {
-            let at = (one.hour, limit.file(&one.model));
-            let sum = entry.hours.entry(at).or_default();
-            sum.add(one.tokens);
-        }
+        let at = (one.hour, limit.file(&one.model));
+        let sum = entry.hours.entry(at).or_default();
+        sum.add(one.tokens);
     }
 }
 

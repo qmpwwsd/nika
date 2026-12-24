@@ -15,11 +15,11 @@ use serde::{Deserialize, Serialize};
 
 /// The most bytes of a ledger file.
 pub(crate) const LEDGER_MAX: u64 = 16 * 1024 * 1024;
-/// The hours a total is kept.
+/// The hours before its file's time that a total is kept, and the hours the ledger keeps a
+/// file that did not change.
 const KEEP_HOURS: u64 = 30 * 24;
 pub(crate) const HOUR_MS: u64 = 3_600_000;
-/// The hours a transcript may be ahead of the clock. An agent can write a transcript, and hours
-/// further ahead would never age out.
+/// The hours a line of a transcript may be ahead of its file's time.
 const AHEAD_HOURS: u64 = 24;
 const VERSION: u64 = 1;
 
@@ -59,14 +59,12 @@ impl ModelLimit {
     }
 }
 
-/// Whether `hour` is not too far ahead of `now_hour` to be kept.
-pub(crate) fn not_ahead(hour: u64, now_hour: u64) -> bool {
-    hour <= now_hour.saturating_add(AHEAD_HOURS)
-}
-
-/// Whether a total of `hour` is kept at the hour `now_hour`.
-fn is_kept(hour: u64, now_hour: u64) -> bool {
-    hour >= now_hour.saturating_sub(KEEP_HOURS) && not_ahead(hour, now_hour)
+/// Whether a total of `hour` is kept for a file changed at `mtime_ms`. The clock takes no
+/// part: an hour that a wrong clock dropped would be gone, because the file is not read again.
+/// An agent can write a transcript, and this window bounds what one file holds.
+pub(crate) fn is_kept(hour: u64, mtime_ms: u64) -> bool {
+    let changed = mtime_ms / HOUR_MS;
+    hour >= changed.saturating_sub(KEEP_HOURS) && hour <= changed.saturating_add(AHEAD_HOURS)
 }
 
 /// The tokens of one or more assistant entries.
@@ -292,18 +290,19 @@ impl Ledger {
         let oldest = now_hour.saturating_sub(KEEP_HOURS);
         self.files.values().any(|file| {
             let mut hours = file.hours.keys();
-            hours.any(|&(hour, _)| !is_kept(hour, now_hour))
-                || (file.hours.is_empty() && file.mtime_ms / HOUR_MS < oldest)
+            file.mtime_ms / HOUR_MS < oldest
+                || hours.any(|&(hour, _)| !is_kept(hour, file.mtime_ms))
         })
     }
 
-    /// Drops the hours older than 30 days at the hour `now_hour` and those more than a day
-    /// ahead of it, then the files that have no hour left and are as old.
+    /// Drops the files changed more than 30 days before the hour `now_hour`, which are read
+    /// again if the clock was wrong, and of the others the hours that [`is_kept`] refuses.
     pub(crate) fn prune(&mut self, now_hour: u64) {
         let oldest = now_hour.saturating_sub(KEEP_HOURS);
         self.files.retain(|_, file| {
-            file.hours.retain(|&(hour, _), _| is_kept(hour, now_hour));
-            !file.hours.is_empty() || file.mtime_ms / HOUR_MS >= oldest
+            let mtime_ms = file.mtime_ms;
+            file.hours.retain(|&(hour, _), _| is_kept(hour, mtime_ms));
+            mtime_ms / HOUR_MS >= oldest
         });
     }
 }

@@ -30,9 +30,9 @@ const fn row(
 /// Where and when [`PRICES`] was read.
 pub(crate) const PRICES_OF: &str = "Anthropic list prices, 2026-12-24";
 
-/// The list prices. A cost from them is an estimate and a lower bound: Haiku 5.5 is at its price
-/// for prompts of up to 100,000 tokens (the ledger does not know a prompt's length), and every
-/// cache write at the 5-minute rate.
+/// The list prices. A cost from them is an estimate, priced low: Haiku 5.5 is at its price for
+/// prompts of up to 100,000 tokens (the ledger does not know a prompt's length), and every
+/// cache write at the 5-minute rate. A message counted twice raises it.
 pub(crate) const PRICES: &[Price] = &[
     row("claude-fable-5-2", 8.0, 40.0, 0.20, 10.0),
     row("claude-mythos-5-2", 8.0, 40.0, 0.20, 10.0),

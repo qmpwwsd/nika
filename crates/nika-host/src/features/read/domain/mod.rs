@@ -84,6 +84,8 @@ pub(crate) struct Scanned {
     pub(crate) last: Option<Entry>,
     /// The bytes passed.
     pub(crate) read: u64,
+    /// The bytes read from the disk, which the budget of a refresh counts.
+    pub(crate) from_disk: u64,
     /// Nothing is left but a line that may still grow.
     pub(crate) done: bool,
 }
@@ -97,8 +99,9 @@ pub(crate) trait UsageRecords: Send + Sync {
 
 /// Reads the usage numbers of transcripts.
 pub(crate) trait UsageFiles: Send + Sync {
-    /// Each transcript of `of`, and those of its subagents.
-    fn list(&self, of: &[TranscriptRef]) -> Vec<UsageFile>;
+    /// Each transcript of `of`, and those of its subagents; `false` when the subagents of a
+    /// session could not all be listed.
+    fn list(&self, of: &[TranscriptRef]) -> (Vec<UsageFile>, bool);
 
     /// Reads `file` from `offset` on, up to about `budget` bytes; `last` is the last assistant
     /// entry before `offset`.

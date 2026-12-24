@@ -4,12 +4,17 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{FILE_AGE, Group, Planned, UsageService, locked};
+use super::{FILE_AGE, Group, Planned, Round, UsageService, locked};
 use crate::features::read::domain::UsageFile;
 use crate::features::read::domain::ledger::{Next, UsageKey};
 
 /// The transcripts of one group.
 pub(super) type Listed = BTreeMap<UsageKey, UsageFile>;
+
+/// Whether a transcript changed at `mtime_ms` is young enough to be read at `now_ms`.
+fn is_young(mtime_ms: u64, now_ms: u64) -> bool {
+    u128::from(now_ms.saturating_sub(mtime_ms)) <= FILE_AGE.as_millis()
+}
 
 /// Leaves each transcript in one of `lists` only: one listed in two, because it moved during the
 /// listing, stays where its time is the newer, of equal times in the later list.
@@ -29,11 +34,17 @@ pub(super) fn one_group_each(lists: &mut [Listed]) {
 
 impl UsageService {
     /// The transcripts of each of `groups`, in their order. One listed twice is in there once.
-    pub(super) fn list(&self, groups: &[Group]) -> Vec<Listed> {
+    /// The round is not complete when a transcript of the last 30 days may be missing.
+    pub(super) fn list(&self, groups: &[Group], round: &mut Round) -> Vec<Listed> {
         groups
             .iter()
             .map(|group| {
-                let files = self.files.list(&self.index.transcripts_of(&group.key));
+                let (of, gaps) = self.index.transcripts_of(&group.key);
+                let (files, whole) = self.files.list(&of);
+                let young = |at| is_young(at, round.now_ms);
+                if !whole || gaps.unlisted || gaps.refused.is_some_and(young) {
+                    round.done.complete = false;
+                }
                 files
                     .into_iter()
                     .map(|file| (file.key.clone(), file))
@@ -73,13 +84,12 @@ impl UsageService {
         listed: Vec<Listed>,
         now_ms: u64,
     ) -> Vec<Planned> {
-        let age = u64::try_from(FILE_AGE.as_millis()).unwrap_or(u64::MAX);
         let mut planned = Vec::new();
         for (place, (group, listed)) in groups.iter_mut().zip(listed).enumerate() {
             let held = locked(&self.held);
             for (key, file) in listed {
                 let seen = (file.size, file.mtime_ms);
-                if now_ms.saturating_sub(file.mtime_ms) > age
+                if !is_young(file.mtime_ms, now_ms)
                     || held.waiting.get(&(group.key.clone(), key.clone())) == Some(&seen)
                     || group.ledger.next(&key, file.size, file.mtime_ms) == Next::Skip
                 {

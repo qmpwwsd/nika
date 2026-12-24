@@ -48,6 +48,28 @@ fn pos_exactly_the_bound_is_complete() {
 }
 
 #[test]
+fn neg_waiting_tails_count_against_the_budget() {
+    let rig = rig();
+    rig.session(S1, demo_project::DIR);
+    for n in 0..70 {
+        let key = sub(S1, &format!("a{n}"));
+        rig.files.put(key.clone(), rig.now(), Vec::new());
+        rig.files.tail(&key, 16 * MIB);
+    }
+
+    let first = rig.refresh();
+
+    let expected = Refreshed {
+        files: 64,
+        bytes: BYTES_MAX,
+        complete: false,
+    };
+    assert_eq!(first, expected);
+    let second = rig.refresh();
+    assert_eq!((second.files, second.complete), (6, true));
+}
+
+#[test]
 fn neg_no_scan_is_asked_with_no_budget() {
     let rig = rig();
     rig.session(S1, demo_project::DIR);

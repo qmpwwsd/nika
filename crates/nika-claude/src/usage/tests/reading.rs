@@ -132,6 +132,26 @@ fn pos_the_budget_stops_at_a_line() {
 }
 
 #[test]
+fn neg_a_budget_that_ends_inside_a_long_line_stops_before_it() {
+    let fixture = ClaudeFixture::new();
+    let mut bytes = [sized(1, 1000), sized(2, 1000), sized(3, 1000)].concat();
+    bytes.extend(sized(4, 5 * 1_048_576));
+    let path = fixture.raw("t.jsonl", &bytes);
+
+    let (found, scan) = read_from(&path, &Resume::default(), 2 * MIB);
+
+    assert_eq!(numbers(&found), [1, 2, 3]);
+    assert_eq!(
+        (scan.read, scan.resume.offset, scan.done),
+        (3000, 3000, false)
+    );
+    // The window in which the budget ends is read, and the walk stops there.
+    assert_eq!(scan.from_disk, 3 * MIB);
+    let (found, rest) = read_from(&path, &scan.resume, 2 * MIB);
+    assert_eq!((numbers(&found), rest.done), (vec![4], true));
+}
+
+#[test]
 fn neg_a_line_over_16_mib_is_skipped_and_the_next_one_counts() {
     let fixture = ClaudeFixture::new();
     let mut bytes = sized(1, LINE_MAX + 1);
@@ -152,11 +172,14 @@ fn neg_a_line_without_an_end_is_passed_within_the_budget() {
     let most = LINE_MAX as u64 + MIB;
 
     let (mut reads, mut from) = (Vec::new(), Resume::default());
+    let mut disk = Vec::new();
     loop {
         let (found, scan) = read_from(&path, &from, MIB);
         assert_eq!(found, []);
         assert!(scan.read <= most, "{}", scan.read);
+        assert!(scan.from_disk <= most, "{}", scan.from_disk);
         reads.push(scan.read);
+        disk.push(scan.from_disk);
         from = scan.resume;
         if scan.done {
             break;
@@ -166,9 +189,12 @@ fn neg_a_line_without_an_end_is_passed_within_the_budget() {
     }
     // The last 6 MiB are no more than a line may be, so they wait as a half line does.
     assert_eq!(reads, [17 * MIB, 17 * MIB, 0]);
+    // What waits is read from disk all the same.
+    assert_eq!(disk, [17 * MIB, 17 * MIB, 6 * MIB]);
     assert_eq!(from.offset, 34 * MIB);
     let (_, again) = read_from(&path, &from, MIB);
     assert_eq!((again.read, again.done), (0, true));
+    assert_eq!(again.from_disk, 6 * MIB);
 
     let entry = text(&[assistant(SONNET, [7, 2, 3, 4])]);
     append(&path, &[b"\n".as_slice(), &entry].concat());

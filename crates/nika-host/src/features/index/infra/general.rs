@@ -8,7 +8,7 @@ use nika_kernel::ids::SessionId;
 
 use crate::features::index::domain::facts::Seen;
 use crate::features::index::domain::sources::{
-    GeneralRecords, SessionSource, Sources, TranscriptRef,
+    GeneralRecords, SessionSource, Sources, TranscriptRef, Walk,
 };
 
 /// No Claude folder (there is no home to hold one): nothing is listed, and nothing was readable.
@@ -19,8 +19,8 @@ impl SessionSource for NoSource {
         Sources::default()
     }
 
-    fn all(&self) -> Vec<(Seen, TranscriptRef)> {
-        Vec::new()
+    fn all(&self) -> Walk {
+        Walk::default()
     }
 
     fn one(&self, _file: &TranscriptRef) -> Option<Seen> {

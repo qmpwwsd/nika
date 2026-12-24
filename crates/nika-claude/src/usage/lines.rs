@@ -12,6 +12,8 @@ const WINDOW: usize = 1_048_576;
 pub(super) struct Walked {
     /// The bytes it passed: the whole lines, and of a line that is too long what it read.
     pub(super) read: u64,
+    /// The bytes it read from the disk, also those it did not pass.
+    pub(super) from_disk: u64,
     /// Nothing is left but a line that may still grow to a whole one.
     pub(super) done: bool,
 }
@@ -63,7 +65,11 @@ pub(super) fn walk(
             let too_long = line.len > LINE_MAX;
             let passed = read.saturating_add(line.len);
             if !too_long && read > 0 && passed > budget {
-                return Ok(Walked { read, done: false });
+                return Ok(Walked {
+                    read,
+                    from_disk: at - offset,
+                    done: false,
+                });
             }
             if part.ends_with(b"\n") {
                 read = passed;
@@ -75,6 +81,7 @@ pub(super) fn walk(
             } else if too_long && passed > budget {
                 return Ok(Walked {
                     read: passed,
+                    from_disk: at - offset,
                     done: at >= file.len(),
                 });
             }
@@ -83,5 +90,9 @@ pub(super) fn walk(
     if line.len > LINE_MAX {
         read = read.saturating_add(line.len);
     }
-    Ok(Walked { read, done: true })
+    Ok(Walked {
+        read,
+        from_disk: at.saturating_sub(offset),
+        done: true,
+    })
 }

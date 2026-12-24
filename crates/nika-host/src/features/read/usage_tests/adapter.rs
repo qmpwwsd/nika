@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use nika_claude::testing::ClaudeFixture;
 use nika_platform::user::current_owner;
@@ -100,8 +101,21 @@ fn rig() -> Rig {
 }
 
 impl Rig {
+    /// Writes the transcript, changed at the time of its lines.
     fn transcript(&self, lines: &[Value]) -> PathBuf {
-        self.fixture.transcript(SLUG, S1, lines)
+        let path = self.fixture.transcript(SLUG, S1, lines);
+        changed_at(&path, ANSWERED_HOUR);
+        path
+    }
+
+    /// Writes the subagent `a1`, changed at the time of its lines.
+    fn subagent(&self, lines: &[Value]) -> PathBuf {
+        let meta = json!({"agentType": "Explore"});
+        self.fixture.subagent(SLUG, S1, "a1", &meta, lines);
+        let file = format!("projects/{SLUG}/{S1}/subagents/agent-a1.jsonl");
+        let path = self.fixture.root().join(file);
+        changed_at(&path, ANSWERED_HOUR);
+        path
     }
 
     fn ledger(&self) -> Ledger {
@@ -155,7 +169,7 @@ fn neg_one_scan_gives_at_most_32_models_and_claude_other() {
         key: key(S1),
         size: fs::metadata(&path).unwrap().len(),
         path,
-        mtime_ms: 0,
+        mtime_ms: ANSWERED_HOUR * 3_600_000,
     };
 
     let scanned = ClaudeUsage::new(current_owner().unwrap())
@@ -210,9 +224,7 @@ fn pos_an_appended_line_and_a_subagent_are_counted() {
     let rig = rig();
     let first = [asked(), answered("m1", 5), answered("m2", 5)];
     rig.transcript(&first);
-    let meta = json!({"agentType": "Explore"});
-    let lines = [answered("s1", 3), answered("s2", 4)];
-    rig.fixture.subagent(SLUG, S1, "a1", &meta, &lines);
+    rig.subagent(&[answered("s1", 3), answered("s2", 4)]);
     let done = rig.service.refresh();
     assert_eq!((done.files, done.complete), (2, true));
     assert_eq!(rig.total(&sub(S1, "a1")), 7);
@@ -225,6 +237,114 @@ fn pos_an_appended_line_and_a_subagent_are_counted() {
     let appended = format!("{}\n", grown[3]).len() as u64;
     assert_eq!((again.files, again.bytes), (1, appended));
     assert_eq!(rig.total(&key(S1)), 18);
+}
+
+/// The hour of every line of [`answered`].
+const ANSWERED_HOUR: u64 = 1_700_000_000_000 / 3_600_000;
+
+/// Sets the time of the file at `path` to the start of the hour `hour`.
+fn changed_at(path: &Path, hour: u64) {
+    let file = fs::File::options().write(true).open(path).unwrap();
+    let at = UNIX_EPOCH + Duration::from_secs(hour * 3_600);
+    file.set_modified(at).unwrap();
+}
+
+/// The input tokens that one scan of `lines` gives for a file changed at the hour `changed`.
+fn scanned_input(changed: u64) -> u64 {
+    let rig = rig();
+    let path = rig.transcript(&[asked(), answered("m1", 5)]);
+    let file = UsageFile {
+        key: key(S1),
+        size: fs::metadata(&path).unwrap().len(),
+        path,
+        mtime_ms: changed * 3_600_000,
+    };
+    let scanned = ClaudeUsage::new(current_owner().unwrap())
+        .scan(&file, 0, None, u64::MAX)
+        .unwrap();
+    scanned.entries.iter().map(|e| e.tokens.input).sum()
+}
+
+#[test]
+fn neg_a_transcript_of_old_hours_gives_no_entries() {
+    assert_eq!(scanned_input(ANSWERED_HOUR + 720), 5);
+    assert_eq!(scanned_input(ANSWERED_HOUR + 721), 0);
+}
+
+#[test]
+fn neg_a_scan_gives_no_hour_far_after_the_files_mtime() {
+    assert_eq!(scanned_input(ANSWERED_HOUR - 24), 5);
+    assert_eq!(scanned_input(ANSWERED_HOUR - 25), 0);
+}
+
+#[test]
+fn pos_no_transcript_folder_is_complete() {
+    let done = rig().service.refresh();
+
+    assert_eq!((done.files, done.complete), (0, true));
+}
+
+/// Whether a refresh is complete with a transcript changed at the hour `changed` that cannot
+/// be opened, because it has a second hard link.
+fn complete_with_a_refused_transcript(changed: u64) -> bool {
+    let rig = rig();
+    let path = rig.transcript(&[asked(), answered("m1", 5)]);
+    changed_at(&path, changed);
+    fs::hard_link(&path, rig.fixture.root().join("second")).unwrap();
+
+    let done = rig.service.refresh();
+
+    assert_eq!(done.files, 0);
+    done.complete
+}
+
+#[test]
+fn neg_a_recent_transcript_that_cannot_be_opened_is_not_complete() {
+    assert!(!complete_with_a_refused_transcript(ANSWERED_HOUR));
+    // A file with no time may be a new one.
+    assert!(!complete_with_a_refused_transcript(0));
+}
+
+#[test]
+fn pos_an_old_transcript_that_cannot_be_opened_leaves_it_complete() {
+    assert!(complete_with_a_refused_transcript(ANSWERED_HOUR - 721));
+}
+
+/// Whether a refresh is complete while the folder `folder` of the Claude folder has `mode`.
+#[cfg(unix)]
+fn complete_with_mode(folder: &str, mode: u32) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    let rig = rig();
+    rig.transcript(&[asked(), answered("m1", 5)]);
+    rig.subagent(&[answered("s1", 3)]);
+    let path = rig.fixture.root().join(folder);
+    let set = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    set(mode);
+
+    let done = rig.service.refresh();
+
+    set(0o700);
+    done.complete
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_a_transcript_folder_that_cannot_be_listed_is_not_complete() {
+    assert!(!complete_with_mode(&format!("projects/{SLUG}"), 0o000));
+    // The names are listed, and no file can be looked at.
+    assert!(!complete_with_mode(&format!("projects/{SLUG}"), 0o600));
+    assert!(!complete_with_mode("projects", 0o000));
+    assert!(!complete_with_mode("projects", 0o600));
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_a_subagent_folder_that_cannot_be_listed_is_not_complete() {
+    let session = format!("projects/{SLUG}/{S1}");
+    assert!(!complete_with_mode(&format!("{session}/subagents"), 0o000));
+    assert!(!complete_with_mode(&format!("{session}/subagents"), 0o600));
+    assert!(!complete_with_mode(&session, 0o000));
 }
 
 /// Every file below `dir`: its bytes and the time it was changed.
@@ -244,9 +364,7 @@ fn files_below(dir: &Path, found: &mut BTreeMap<PathBuf, (Vec<u8>, std::time::Sy
 fn neg_claudes_folder_is_not_written() {
     let rig = rig();
     rig.transcript(&[asked(), answered("m1", 5)]);
-    let meta = json!({"agentType": "Explore"});
-    rig.fixture
-        .subagent(SLUG, S1, "a1", &meta, &[answered("s1", 3)]);
+    rig.subagent(&[answered("s1", 3)]);
     let mut before = BTreeMap::new();
     files_below(rig.fixture.root(), &mut before);
 

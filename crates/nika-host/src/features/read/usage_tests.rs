@@ -26,6 +26,7 @@ use crate::shared::demo_project;
 #[cfg(feature = "test-fakes")]
 mod adapter;
 mod bounds;
+mod clock;
 mod idle;
 mod kept;
 mod logged;
@@ -373,22 +374,4 @@ fn pos_general_sessions_have_their_own_ledger() {
     without.file(key(S3), 0, &[7]);
     assert_eq!(without.refresh().files, 0);
     assert_eq!(without.ledgers.kept(&GroupKey::General), None);
-}
-
-#[test]
-fn neg_hours_far_ahead_are_not_taken_in() {
-    let rig = rig();
-    rig.session(S1, demo_project::DIR);
-    let at = |ahead| Entry {
-        hour: rig.hour() + ahead,
-        ..rig.entry(1)
-    };
-    let lines = vec![(10, Some(at(24))), (10, Some(at(25)))];
-    rig.files.put(key(S1), rig.now(), lines);
-
-    rig.refresh();
-
-    let ledger = rig.ledger(&demo());
-    let hours: Vec<_> = ledger.files[&key(S1)].hours.keys().map(|k| k.0).collect();
-    assert_eq!(hours, [rig.hour() + 24]);
 }

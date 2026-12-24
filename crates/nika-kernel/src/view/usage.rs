@@ -35,7 +35,9 @@ pub struct UsageSummary {
     pub period: UsagePeriod,
     /// When the last refresh ended, Unix milliseconds.
     pub as_of: Option<u64>,
-    /// No transcript was left for a later refresh.
+    /// `false` when the last refresh left transcripts to read, could not list a folder of them
+    /// or could not open a recent one, and while a refresh that took entries out, or met a
+    /// changed list of groups, has not ended. It speaks of the transcripts nika's index lists.
     pub complete: bool,
     /// The date and source of the list prices the costs are estimated from.
     pub prices_of: String,
@@ -80,9 +82,9 @@ pub struct UsageRow {
     pub sessions: u32,
     /// The hours its agents ran in the period.
     pub agent_hours: f64,
-    /// An estimate at list price in US dollars, and a lower bound: a long prompt of Haiku 5.5
-    /// is counted at the price of a short one, and every cache write at the 5-minute rate.
-    /// `None` when no model of the row has a price.
+    /// An estimate at list price in US dollars. It is priced low: a long prompt of Haiku 5.5
+    /// is counted at the price of a short one, and every cache write at the 5-minute rate. A
+    /// message counted twice raises it. `None` when no model of the row has a price.
     pub cost_est: Option<f64>,
     /// Every model with tokens in the row has a price.
     pub cost_complete: bool,

@@ -18,7 +18,7 @@ use nika_platform::safe_read::{is_real_dir, read_bounded};
 use nika_platform::user::Owner;
 use serde_json::{Map, Value};
 
-use crate::transcript::TranscriptFile;
+use crate::transcript::{TranscriptFile, hidden};
 
 /// The most metas, transcripts or `.session` files read of one folder: the first by name.
 pub(crate) const LIST_MAX: usize = 1024;
@@ -85,14 +85,25 @@ pub fn read_subagents(file: &TranscriptFile, owner: &Owner) -> Vec<Subagent> {
 /// listed and not opened.
 #[must_use]
 pub fn transcripts(file: &TranscriptFile) -> Vec<SubagentFile> {
+    listed_transcripts(file).0
+}
+
+/// As [`transcripts`], and whether the listing is whole: `false` when the folder is there and
+/// cannot be listed, or a file in it cannot be looked at.
+#[must_use]
+pub fn listed_transcripts(file: &TranscriptFile) -> (Vec<SubagentFile>, bool) {
     let Some(folder) = folder(file) else {
-        return Vec::new();
+        let parent = file.path.parent();
+        let at = parent.map(|dir| dir.join(file.session.as_str()).join("subagents"));
+        return (Vec::new(), !at.is_some_and(|at| hidden(&at)));
     };
+    let mut whole = fs::read_dir(&folder).is_ok();
     let mut found: Vec<SubagentFile> =
         first_names(&folder, LIST_MAX, |name| id_of(name, ".jsonl").is_some())
             .iter()
             .filter_map(|name| {
                 let path = folder.join(name);
+                whole &= !hidden(&path);
                 let meta = regular(&path)?;
                 Some(SubagentFile {
                     id: id_of(name, ".jsonl")?,
@@ -103,7 +114,7 @@ pub fn transcripts(file: &TranscriptFile) -> Vec<SubagentFile> {
             })
             .collect();
     found.sort_by(|a, b| a.id.cmp(&b.id));
-    found
+    (found, whole)
 }
 
 /// The label of a subagent of `agent_type`: a built-in type's kind, else its own name.
