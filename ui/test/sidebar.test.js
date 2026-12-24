@@ -18,7 +18,7 @@ const EMPTY = JSON.parse(FIXTURES['snapshot-empty.json']);
 const WEB = 'a'.repeat(16);
 const TIDE = 'b'.repeat(16);
 const NARROW = '(max-width: 56.25rem)';
-const NOT_SAVED = 'Could not save the sidebar setting. The sidebar is back as it was.';
+const NOT_SAVED = 'Could not save the setting. It is back as it was.';
 const TOO_NARROW = 'The window is too narrow for the full sidebar.';
 const LATER = 'Comes with a host update';
 const sheet = (name) => parseSheet(fs.readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8')).rules;
@@ -91,14 +91,14 @@ test('(+) the header has the logo, the name and two icon buttons', async () => {
   assert.deepEqual(names(part('.side-tools').querySelectorAll('button')), ['Collapse sidebar', 'Full width']);
 });
 
-test('(+) the skip link stays first and the sidebar stands between header and main', async () => {
+test('(+) the tab order follows the screen: skip link, sidebar, header, main', async () => {
   await start();
   const app = part('[id="app"]');
   assert.deepEqual(
     app.children.map((el) => el.tag),
-    ['button', 'header', 'div', 'main', 'div'],
+    ['button', 'div', 'header', 'main', 'div'],
   );
-  assert.equal(app.children[2].className, 'side');
+  assert.equal(app.children[1].className, 'side');
 });
 
 test('(+) eight nav links, the current one marked', async () => {
@@ -163,7 +163,8 @@ test('(+) the badge counts what needs you and is in the name, not read by itself
 
 test('(+) a project row says its counts in words', async () => {
   await start();
-  assert.deepEqual(names(rows()), ['web-shop, 1 needs you, 3 live', 'tide-api, 1 needs you, 3 live', 'notes, 3 live']);
+  const spoken = ['web-shop, 1 needs you, 3 live', 'tide-api, 1 needs you, 3 live', 'notes, working, 3 live'];
+  assert.deepEqual(names(rows()), spoken);
   assert.deepEqual(
     rows().map((el) => el.getAttribute('href')),
     ['a', 'b', 'c'].map((c) => `#/projects/${c.repeat(16)}`),
@@ -189,7 +190,7 @@ test('(+) a failed project has the failed icon; folders are not listed', async (
   const { host } = await start();
   const folder = { ...groupOf('tmp', TIDE), kind: 'folder' };
   host.push({ ev: 'agents', data: snapshotOf({ ...groupOf('atlas'), sessions: failed }, folder) });
-  assert.deepEqual(names(rows()), ['atlas, 0 live']);
+  assert.deepEqual(names(rows()), ['atlas, failed, 0 live']);
   assert.equal(part('.side-mark-failed').querySelector('path').getAttribute('d'), ICONS.x);
 });
 
@@ -215,7 +216,7 @@ test('(−) a hostile name is text', async () => {
   host.push({ ev: 'agents', data: snapshotOf(groupOf(hostile)) });
   const [row] = rows();
   assert.equal(row.querySelector('.side-label').textContent, clean);
-  assert.equal(row.getAttribute('title'), clean);
+  assert.equal(row.getAttribute('title'), `${clean}, 0 live`);
   assert.equal(row.getAttribute('aria-label'), `${clean}, 0 live`);
   assert.equal(part('.side').querySelector('img'), null);
 });
@@ -338,6 +339,131 @@ test('(−) a refused save puts the view back and says so', async () => {
     running.splice(0)[0].stop();
     document.body.replaceChildren(h('div', { id: 'app' }));
   }
+});
+
+const pressBoth = (first) => {
+  const press = { sidebar: () => tool('Collapse sidebar').click(), pageWidth: () => tool('Full width').click() };
+  const other = first === 'sidebar' ? 'pageWidth' : 'sidebar';
+  press[first]();
+  press[other]();
+  return other;
+};
+const isWide = () => part('main').className === 'full';
+const chosen = { sidebar: inRail, pageWidth: isWide };
+
+test('(−) a refused save keeps a later choice of the other key, in both orders', async () => {
+  for (const first of ['sidebar', 'pageWidth']) {
+    const { answer, waiting } = heldSaves();
+    const { saves, app } = await start({ answer });
+    const other = pressBoth(first);
+    waiting[0].refuse({ code: 'internal' });
+    await settle();
+    assert.equal(said(), NOT_SAVED, first);
+    assert.equal(chosen[first](), false, `${first} goes back`);
+    assert.equal(chosen[other](), true, `${other} stays`);
+    assert.equal(saves.length, 2, first);
+    waiting[1].pass();
+    await settle();
+    const value = { sidebar: 'rail', pageWidth: 'full' };
+    assert.deepEqual(saves[1], { ui: { [other]: value[other] } }, first);
+    assert.equal(app.store.get().settings.ui[other], value[other]);
+    assert.equal(chosen[other](), true);
+    running.splice(0)[0].stop();
+    document.body.replaceChildren(h('div', { id: 'app' }));
+  }
+});
+
+test('(+) a later choice of the same key is kept and sent after a refusal', async () => {
+  const { answer, waiting } = heldSaves();
+  const { saves, app } = await start({ answer });
+  tool('Collapse sidebar').click();
+  tool('Expand sidebar').click();
+  waiting[0].refuse({ code: 'internal' });
+  await settle();
+  assert.deepEqual(
+    saves.map((patch) => patch.ui.sidebar),
+    ['rail', 'full'],
+  );
+  waiting[1].pass();
+  await settle();
+  assert.equal(app.store.get().settings.ui.sidebar, 'full');
+  assert.equal(inRail(), false);
+});
+
+test('(−) two refused saves put both back, and the saving ends', async () => {
+  const { answer, waiting } = heldSaves();
+  const { saves } = await start({ answer });
+  pressBoth('sidebar');
+  waiting[0].refuse({ code: 'internal' });
+  await settle();
+  waiting[1].refuse({ code: 'internal' });
+  await settle();
+  assert.deepEqual([inRail(), isWide(), said(), saves.length], [false, false, NOT_SAVED, 2]);
+  // A choice made afterwards is saved as usual.
+  tool('Collapse sidebar').click();
+  assert.equal(saves.length, 3);
+});
+
+test('(−) after stop a refused save with a later choice draws, says and sends nothing', async () => {
+  const { answer, waiting } = heldSaves();
+  const { saves, app } = await start({ answer });
+  pressBoth('sidebar');
+  app.stop();
+  const before = [side().className, part('main').className];
+  waiting[0].refuse({ code: 'internal' });
+  await settle();
+  assert.deepEqual([side().className, part('main').className], before);
+  assert.equal(said(), '');
+  assert.equal(saves.length, 1);
+});
+
+test('(+) a project row says its state in words, and shows them in its title', async () => {
+  const { host } = await start();
+  const session = (state, status = null) => ({ state, agent: status && { status } });
+  const cases = [
+    ['web-shop', [session('ended', 'failed'), session('working'), session('working'), session('waiting')]],
+    ['atlas', [session('working'), session('working'), session('waiting')]],
+    ['tide', [session('waiting')]],
+    ['api', [session('attention'), session('attention'), session('working')]],
+    ['docs', [session('ended')]],
+    ['odd', [session('no-such-state')]],
+  ];
+  const groups = cases.map(([name, sessions], i) => ({ ...groupOf(name, String(i).repeat(16)), sessions }));
+  host.push({ ev: 'agents', data: snapshotOf(...groups) });
+  const words = [
+    'web-shop, failed, 3 live',
+    'atlas, working, 3 live',
+    'tide, waiting, 1 live',
+    'api, 2 need you, 3 live',
+    'docs, 0 live',
+    'odd, 0 live',
+  ];
+  assert.deepEqual(names(rows()), words);
+  assert.deepEqual(
+    rows().map((el) => el.getAttribute('title')),
+    words,
+  );
+});
+
+test('(−) before the settings are read the width button says so', async () => {
+  const answer = (op, _args, real) => (op === 'settings.get' ? new Promise(() => {}) : real());
+  const { saves } = await start({ answer });
+  const width = tool('Full width');
+  assert.equal(isOff(width), true);
+  assert.equal(width.querySelector('.why').textContent, 'The settings are not loaded yet.');
+  width.click();
+  assert.equal(said(), 'The settings are not loaded yet.');
+  assert.deepEqual(saves, []);
+});
+
+test('(−) an unreadable sessions folder without a project does not claim there is none', async () => {
+  const { host } = await start();
+  host.push({ ev: 'agents', data: { ...EMPTY, sessions_readable: false } });
+  assert.equal(part('.side-none').textContent, 'The projects could not be read.');
+  host.push({ ev: 'agents', data: { ...BUSY, sessions_readable: false } });
+  assert.equal(rows().length, 3);
+  host.push({ ev: 'agents', data: EMPTY });
+  assert.equal(part('.side-none').textContent, 'No projects yet.');
 });
 
 test('(+) the width button follows ui.pageWidth and saves the other one', async () => {

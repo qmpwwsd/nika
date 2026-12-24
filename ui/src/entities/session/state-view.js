@@ -10,6 +10,14 @@ const STATES = Object.freeze({
 const FAILED = Object.freeze({ status: 'failed', label: 'Failed', icon: 'x' });
 const UNKNOWN = Object.freeze({ status: 'ended', label: 'Unknown', icon: 'stop' });
 
+/** The statuses whose word a project row says: its counts already tell the other two. */
+const SAID = Object.freeze({ failed: FAILED, working: STATES.working, waiting: STATES.waiting });
+
+/** The word of `status` in a project row, or '' for none. */
+export function statusWord(status) {
+  return Object.hasOwn(SAID, status) ? SAID[status].label.toLowerCase() : '';
+}
+
 /** `{ status, label, icon }` of `row`. A failed agent wins over the state of its row. */
 export function stateView({ state, agent }) {
   if (agent?.status === 'failed') return { ...FAILED };

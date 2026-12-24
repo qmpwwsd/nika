@@ -271,6 +271,20 @@ test('(−) a deprecated system colour, a -webkit- keyword and an escape are ref
   for (const value of fine) assert.deepEqual(coloursIn(rulesOf(`p { x: ${value}; }`)), [], value);
 });
 
+test('(+) a @keyframes block is read, its steps as rules under it', () => {
+  const [step, after] = rulesOf('@keyframes a-b { 50% { opacity: 0.5; } } p { color: red; }');
+  assert.deepEqual([step.at, step.selector], [['@keyframes a-b'], '50%']);
+  assert.deepEqual(after.at, []);
+  // A colour in a step is found like one anywhere else.
+  assert.equal(coloursIn(rulesOf('@keyframes a { to { color: red; } }')).length, 1);
+});
+
+test('(−) every other at-rule is refused', () => {
+  for (const css of ['@supports (x: y) { a { x: y; } }', '@font-face { x: y; }', '@keyframesx a { to { x: y; } }']) {
+    assert.throws(() => parseSheet(css), /unknown at-rule/, css);
+  }
+});
+
 test('(−) comment marks inside strings hide no rule', () => {
   const css = 'a::before { content: "/*"; } b { color: red; outline: none; } c::after { content: "*/"; }';
   assert.deepEqual(rulesOf(css).map((rule) => rule.selector), ['a::before', 'b', 'c::after']);

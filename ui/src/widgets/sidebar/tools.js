@@ -2,17 +2,23 @@
 import { button, disable, h, setChildren } from '../../shared/index.js';
 import { addProject, attempt, onChange } from './parts.js';
 
-const NOT_SAVED = 'Could not save the sidebar setting. The sidebar is back as it was.';
+const NOT_SAVED = 'Could not save the setting. It is back as it was.';
 const BUSY = 'Working…';
 
 /**
  * The choices the host has not confirmed yet. `of(ui)` lays them over the saved `ui`. One save runs at a time, and
- * the last choice wins; a refused one drops them all. `redraw` follows every change.
+ * the last choice of each key wins; a refused save drops what it sent, not a later choice. Every `subscribe`d
+ * function follows each change.
  */
-export function createPrefs({ save, say, redraw }) {
+export function createPrefs({ save, say }) {
+  const listeners = new Set();
   let wanted = {};
   let saving = false;
   let stopped = false;
+
+  const redraw = () => {
+    for (const fn of listeners) fn();
+  };
 
   async function run() {
     saving = true;
@@ -22,17 +28,19 @@ export function createPrefs({ save, say, redraw }) {
         await save({ ui: sent });
       } catch {
         if (!stopped) say(NOT_SAVED);
-        wanted = {};
-        break;
       }
+      // Saved or refused: what was sent is settled, a choice made meanwhile is not.
       for (const [key, value] of Object.entries(sent)) if (wanted[key] === value) delete wanted[key];
+      if (!stopped) redraw();
     }
     saving = false;
-    if (!stopped) redraw();
   }
 
   return {
     of: (ui) => ({ ...ui, ...wanted }),
+    subscribe(fn) {
+      listeners.add(fn);
+    },
     choose(key, value) {
       if (stopped) return;
       say('');
@@ -43,6 +51,7 @@ export function createPrefs({ save, say, redraw }) {
     stop() {
       stopped = true;
       wanted = {};
+      listeners.clear();
     },
   };
 }

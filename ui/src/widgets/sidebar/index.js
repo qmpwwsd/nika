@@ -4,24 +4,28 @@ import { h, icon } from '../../shared/index.js';
 import { createHostBox } from './host.js';
 import { createNav } from './nav.js';
 import { createProjects } from './projects.js';
-import { addButton, createPrefs, createSlot } from './tools.js';
+import { addButton, createSlot } from './tools.js';
 
 export { addProject, attempt } from './parts.js';
+export { createPrefs } from './tools.js';
 
 /** Below this width the rail is forced. */
 const NARROW = '(max-width: 56.25rem)';
 const TOO_NARROW = 'The window is too narrow for the full sidebar.';
 const LATER = 'Comes with a host update';
+const NOT_LOADED = 'The settings are not loaded yet.';
 
-/** The button of `ui.pageWidth`; a host that lacks the key cannot save it. */
-function widthView(pageWidth) {
+/** The button of `ui.pageWidth`; before the settings are read, and on a host that lacks the key, nothing is saved. */
+function widthView(pageWidth, loaded) {
   if (pageWidth === 'full') return { label: 'Compact width', icon: 'compress', why: null };
-  return { label: 'Full width', icon: 'expand', why: pageWidth === undefined ? LATER : null };
+  const missing = pageWidth === undefined ? LATER : null;
+  return { label: 'Full width', icon: 'expand', why: loaded ? missing : NOT_LOADED };
 }
 
-/** The project rows of `state`, or null while there is no snapshot. */
+/** The project rows of `state`: null without a snapshot, 'unreadable' when it names none because it could not. */
 function rowsOf({ snapshot, route }, total) {
   if (!total) return null;
+  if (!snapshot.sessions_readable && total.projects === 0) return 'unreadable';
   return snapshot.groups
     .filter((group) => group.kind === 'project')
     .map(({ key, name }) => ({
@@ -48,16 +52,15 @@ function frameOf({ rail, width, nav, projects, add, host }) {
 }
 
 /**
- * The sidebar over `store`: `el`, `toggle()` between full and rail, and `stop()`. `saveSettings(patch)` rejects a save
- * the host refused; `say(text)` speaks to the page's live region. It follows the route through the store, and `router`
- * is not needed: its links are addresses.
+ * The sidebar over `store`: `el`, `toggle()` between full and rail, and `stop()`. `prefs` holds the user's choices
+ * that are not saved yet (see createPrefs; whoever made it stops it); `say(text)` speaks to the page's live region. It
+ * follows the route through the store, and `router` is not needed: its links are addresses.
  */
-export function createSidebar({ store, bridge, saveSettings, say, win }) {
+export function createSidebar({ store, bridge, prefs, say, win }) {
   const narrow = win.matchMedia(NARROW);
   const nav = createNav();
   const projects = createProjects();
   const host = createHostBox();
-  const prefs = createPrefs({ save: saveSettings, say, redraw: () => draw() });
   const shown = () => (narrow.matches ? 'rail' : prefs.of(store.get().settings?.ui).sidebar);
   function toggle() {
     if (narrow.matches) say(TOO_NARROW);
@@ -79,7 +82,7 @@ export function createSidebar({ store, bridge, saveSettings, say, win }) {
       icon: 'panel',
       why: narrow.matches ? TOO_NARROW : null,
     });
-    width.draw(widthView(pageWidth()));
+    width.draw(widthView(pageWidth(), Boolean(state.settings)));
     nav.draw({ page: state.route.page, needsYou: total?.needsYou ?? 0 });
     projects.draw(rowsOf(state, total));
     host.draw({ state: state.link.state, version: state.shell?.version ?? null });
@@ -87,6 +90,7 @@ export function createSidebar({ store, bridge, saveSettings, say, win }) {
 
   draw();
   const off = store.subscribe(draw);
+  prefs.subscribe(draw);
   narrow.addEventListener('change', draw);
   return {
     el,
@@ -94,7 +98,6 @@ export function createSidebar({ store, bridge, saveSettings, say, win }) {
     stop() {
       off();
       narrow.removeEventListener('change', draw);
-      prefs.stop();
     },
   };
 }

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { FIXTURES } from '../dev/fixtures.gen.js';
-import { badge, counts, stateView } from '../src/entities/session/index.js';
+import { badge, counts, statusWord, stateView } from '../src/entities/session/index.js';
 import { chip } from '../src/shared/index.js';
 import { installDom } from './fake-dom.js';
 
@@ -31,6 +31,18 @@ test('(+) counts of the busy snapshot', () => {
 });
 
 test('(−) no snapshot has no counts', () => assert.equal(counts(null), null));
+
+test('(+) a project row says failed, working and waiting', () => {
+  assert.deepEqual(['failed', 'working', 'waiting'].map(statusWord), ['failed', 'working', 'waiting']);
+});
+
+test('(−) the counts say the other statuses, and an unknown one adds no word', () => {
+  const none = ['attention', 'ended', 'unseen', 'no-such-status', 'constructor', undefined];
+  assert.deepEqual(
+    none.map(statusWord),
+    none.map(() => ''),
+  );
+});
 
 test('(+) sessions of a folder count; only projects count as projects', () => {
   const c = counts(snapshotOf(group('f', 'folder', [row('attention'), row('working'), row('waiting')])));

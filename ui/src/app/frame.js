@@ -11,7 +11,8 @@ import { page as settings } from '../pages/settings/index.js';
 import { page as workflows } from '../pages/workflows/index.js';
 import { h, setChildren } from '../shared/index.js';
 import { banner, pageState, stateText } from '../widgets/page-state/index.js';
-import { addProject, attempt, createSidebar } from '../widgets/sidebar/index.js';
+import { addProject, attempt, createPrefs, createSidebar } from '../widgets/sidebar/index.js';
+import { createTopbar } from '../widgets/topbar/index.js';
 
 /** The page of each route, in the order of the routes. */
 export const PAGES = Object.freeze({
@@ -104,6 +105,33 @@ function createDrawer({ doc, main, say, ctx, retry }) {
 }
 
 /**
+ * The top bar and the sidebar, with the one place for the choices the host has not saved yet: the sidebar shows them
+ * and `main` takes its width from them.
+ */
+function createChrome({ ctx, win, main, say }) {
+  const { store } = ctx;
+  const speak = (text) => {
+    say.textContent = text;
+  };
+  const prefs = createPrefs({ save: ctx.saveSettings, say: speak });
+  const sidebar = createSidebar({ ...ctx, win, prefs, say: speak });
+  const topbar = createTopbar({ store, win, onGone: () => main.querySelector('h1')?.focus() });
+  const widen = () => {
+    main.className = prefs.of(store.get().settings?.ui).pageWidth === 'full' ? 'full' : 'compact';
+  };
+  widen();
+  prefs.subscribe(widen);
+  const off = store.subscribe(widen);
+  const stop = () => {
+    off();
+    topbar.stop();
+    sidebar.stop();
+    prefs.stop();
+  };
+  return { header: topbar.el, side: sidebar.el, stop };
+}
+
+/**
  * Draws the frame into `#app` and follows the router and the store. `retry` reads the snapshot again. `fake` adds a
  * ribbon that says the data is made up.
  */
@@ -116,13 +144,7 @@ export function createFrame({ doc, win, ctx, retry, fake = null }) {
   const ribbon = fake && h('div', { class: 'ribbon' }, h('span', { text: fake.label }), fake.controls);
   const suffix = fake ? ` (${fake.label.toLowerCase()})` : '';
   const draw = createDrawer({ doc, main, say, ctx, retry });
-  const sidebar = createSidebar({
-    ...ctx,
-    win,
-    say: (text) => {
-      say.textContent = text;
-    },
-  });
+  const chrome = createChrome({ ctx, win, main, say });
 
   /** Draws `route` and names it in the title; returns the new heading. */
   function show(route) {
@@ -131,7 +153,8 @@ export function createFrame({ doc, win, ctx, retry, fake = null }) {
   }
 
   const app = doc.getElementById('app');
-  setChildren(app, skip, h('header', null), sidebar.el, main, say, ribbon);
+  // The order of the tab key follows the screen: the sidebar stands left of the header.
+  setChildren(app, skip, chrome.side, chrome.header, main, say, ribbon);
   show(router.current());
   router.subscribe((route) => {
     show(route)?.focus();
@@ -139,5 +162,5 @@ export function createFrame({ doc, win, ctx, retry, fake = null }) {
     win.scrollTo(0, 0);
   });
   store.subscribe(() => draw(router.current()));
-  return { stop: sidebar.stop };
+  return { stop: chrome.stop };
 }

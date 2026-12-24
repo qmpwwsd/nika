@@ -261,7 +261,7 @@ test('(+) the shell can send the page to a route', async () => {
 test('(+) the frame has its parts and a link to each route', async () => {
   await start();
   const tags = part('[id="app"]').childNodes.map((node) => node.tag);
-  assert.deepEqual(tags, ['button', 'header', 'div', 'main', 'div']);
+  assert.deepEqual(tags, ['button', 'div', 'header', 'main', 'div']);
   assert.equal(part('main').getAttribute('tabindex'), '-1');
   const links = part('nav').querySelectorAll('a');
   assert.equal(links.length, 8);
