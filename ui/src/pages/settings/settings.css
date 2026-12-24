@@ -28,7 +28,19 @@
 
 .set-nav {
   flex: none;
-  width: 12.5rem;
+  width: 16rem;
+}
+
+/* A name stays on its line when its mark appears, so the list does not move. */
+.set-nav .tab {
+  white-space: nowrap;
+}
+
+/* A row is a border of 1 px and then its padding: the heading starts where the text of the rows does. */
+.set-panel > h2,
+.set-panel > .set-sub,
+.set-rows > .set-sub {
+  padding-inline-start: calc(var(--sp-3) + 1px);
 }
 
 .set-pick {
@@ -85,6 +97,32 @@
 
 .set-mode-dontAsk {
   color: var(--mode-dont-ask);
+}
+
+/* A value of About, its Copy button and the words of how the copy went. */
+.set-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.set-value {
+  overflow-wrap: anywhere;
+}
+
+.set-said {
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+}
+
+.set-said:empty {
+  position: absolute;
+}
+
+/* The sheet's own display would show a hidden button. */
+.set-text [hidden] {
+  display: none;
 }
 
 .page-settings .tab-mark {

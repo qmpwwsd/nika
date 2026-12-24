@@ -64,15 +64,6 @@ test('(−) a path of no page has none', () => {
   for (const path of ['ui.sidebar', 'constructor', '__proto__', '', 'ui']) assert.equal(pageOf(path), null, path);
 });
 
-test('(+) the sections are stubs until their pages come', () => {
-  const filled = ['general', 'models', 'permissions', 'agents'];
-  for (const section of SECTIONS.filter((one) => !filled.includes(one.id))) {
-    const made = section.render({});
-    assert.deepEqual(made.rows, [], section.id);
-    assert.equal(made.el.textContent, 'These settings come with the next step.');
-  }
-});
-
 test('(+) #/settings shows General under the line of the page', async () => {
   await start();
   assert.equal(part('h1').textContent, 'Settings');

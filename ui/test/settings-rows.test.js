@@ -8,6 +8,7 @@ import {
   followRow,
   optionKeeper,
   row,
+  rowsOf,
   segmentedRow,
   selectRow,
   stepperRow,
@@ -352,6 +353,17 @@ test('(−) a kept select is left alone by the same options', () => {
   keep([{ value: 'a', label: 'A' }]);
   keep([{ value: 'a', label: 'A' }]);
   assert.equal(given.length, 1);
+});
+
+test('(+) the rows of a section go under one element, and the section gets them back', () => {
+  const rows = [row({ title: 'A' }), row({ title: 'B' })];
+  const made = rowsOf(rows);
+  assert.equal(made.rows, rows);
+  assert.equal(made.el.className, 'set-rows');
+  assert.deepEqual(
+    [...made.el.children],
+    rows.map((one) => one.el),
+  );
 });
 
 test('(+) a row is at least 44 px high and puts the control under the words below 45 rem', () => {

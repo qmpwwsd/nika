@@ -14,14 +14,20 @@ export function field({ label, hint = null, value = '', onInput = null, maxLengt
   input.value = value ?? '';
   const hintLine = hint ? h('span', { class: 'field-hint', id: `${id}-hint` }, hint) : null;
   const errorLine = h('span', { class: 'field-error', id: `${id}-error` });
-  const el = h('div', { class: 'field' }, h('label', { class: 'field-label', for: id }, label), input, hintLine);
+  // A screen reader says what comes into a region that was there before.
+  const live = h('div', { class: 'field-live', 'aria-live': 'polite', 'aria-atomic': 'true' });
+  const el = h('div', { class: 'field' }, h('label', { class: 'field-label', for: id }, label), input, hintLine, live);
   if (hintLine) describe(input, `${id}-hint`, true);
+  let said = null;
 
   /** An error is a border, an icon, words and a description; null takes all four away. */
   function setError(text) {
+    // The same words are not written again, so they are not said again.
+    if ((text || null) === said) return;
+    said = text || null;
     if (text) {
       setChildren(errorLine, icon('alert'), h('span', null, text));
-      el.append(errorLine);
+      live.append(errorLine);
       input.setAttribute('aria-invalid', 'true');
     } else {
       errorLine.remove();

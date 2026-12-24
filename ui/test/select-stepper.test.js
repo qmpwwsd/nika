@@ -299,6 +299,19 @@ test('(+) a value off the steps is shown as it is and a step goes to the next on
   assert.equal(made.target.textContent, '95');
 });
 
+test('(+) a stepper says its value in the words it is given, drawn and read out', () => {
+  const format = (v) => (v === 45 ? '45 % (saved)' : `${v} %`);
+  const made = stepper({ label: 'P', value: 45, min: 50, max: 95, step: 5, format });
+  assert.equal(made.target.textContent, '45 % (saved)');
+  assert.equal(made.target.getAttribute('aria-valuetext'), '45 % (saved)');
+  assert.equal(made.target.getAttribute('aria-valuenow'), '45');
+  made.setOff('Off for now');
+  assert.equal(made.target.textContent, '45 % (saved)');
+  made.setOff(null);
+  key(made, 'ArrowUp');
+  assert.equal(made.target.getAttribute('aria-valuetext'), '50 %');
+});
+
 test('(−) a stepper value that is no number shows empty, and a step starts at an end', () => {
   for (const wrong of [undefined, null, '5', Number.NaN]) {
     const made = stepper({ label: 'N', value: wrong, min: 1, max: 8 });

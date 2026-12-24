@@ -1,16 +1,17 @@
 // The sections of Settings: their line, the settings each of them holds and what draws them. Their names and icons are
 // the entity's. A section's `render({ draft, store, bridge, theme, readShell })` gives `{ el, rows }`.
 import { SETTINGS_PAGES } from '../../entities/site/index.js';
-import { h } from '../../shared/index.js';
+import { about } from './about.js';
 import { agents } from './agents.js';
+import { compact } from './compact.js';
 import { general } from './general.js';
+import { integrations } from './integrations.js';
 import { models } from './models.js';
+import { notifications } from './notifications.js';
 import { permissions } from './permissions.js';
+import { terminal } from './terminal.js';
 
-const RENDERS = { general, models, permissions, agents };
-const LATER = 'These settings come with the next step.';
-
-const later = () => ({ el: h('p', { class: 'set-later', text: LATER }), rows: [] });
+const RENDERS = { general, models, permissions, agents, compact, notifications, integrations, terminal, about };
 
 // The line under the title of each section, and its paths.
 const DETAILS = {
@@ -37,7 +38,7 @@ const DETAILS = {
 export const SECTIONS = Object.freeze(
   SETTINGS_PAGES.map((section) => {
     const [sub, paths] = DETAILS[section.id];
-    const render = RENDERS[section.id]?.render ?? later;
+    const { render } = RENDERS[section.id];
     return Object.freeze({ ...section, sub, paths: Object.freeze(paths), render });
   }),
 );

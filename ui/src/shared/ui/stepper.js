@@ -13,9 +13,9 @@ function stepButton(name, sign, onClick) {
   return el;
 }
 
-/** Writes `value` and its `unit` into the spin button. */
-function showNumber(spin, value, unit) {
-  const text = Number.isFinite(value) ? `${value}${unit}` : '';
+/** Writes `value`, in the words `format` gives it, into the spin button. */
+function showNumber(spin, value, format) {
+  const text = Number.isFinite(value) ? format(value) : '';
   spin.textContent = text;
   if (text) {
     spin.setAttribute('aria-valuenow', String(value));
@@ -36,8 +36,9 @@ function nextStep(value, direction, { min, max, step }) {
 }
 
 /**
- * `{ el, target, set(value), setOff(why) }`. `unit` follows the number as it is written. A value off the steps is shown
- * as it is, and a step goes to the next step in its direction; a value that is no number shows empty.
+ * `{ el, target, set(value), setOff(why) }`. `unit` follows the number as it is written, or `format(value)` gives the
+ * words. A value off the steps is shown as it is, and a step goes to the next step in its direction; a value that is no
+ * number shows empty.
  */
 export function stepper({
   label,
@@ -46,6 +47,7 @@ export function stepper({
   max,
   step = 1,
   unit = '',
+  format = (number) => `${number}${unit}`,
   onChange = null,
   disabled = false,
   why = null,
@@ -66,7 +68,7 @@ export function stepper({
   const el = h('div', { class: 'stepper' }, down, spin, up);
 
   function show() {
-    showNumber(spin, current, unit);
+    showNumber(spin, current, format);
     const off = isOff(spin);
     down.disabled = off || (Number.isFinite(current) && current <= min);
     up.disabled = off || (Number.isFinite(current) && current >= max);

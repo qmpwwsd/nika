@@ -182,6 +182,29 @@ test('(+) clearing the error removes all four', () => {
   assert.equal(input.hasAttribute('aria-describedby'), false);
 });
 
+const liveOf = (made) => made.el.querySelector('[aria-live="polite"]');
+
+test('(+) an error is said by a polite region that was there before its words', () => {
+  const made = field({ label: 'Name' });
+  const live = liveOf(made);
+  assert.ok(live);
+  assert.equal(live.textContent, '');
+  made.setError('Already used');
+  assert.equal(liveOf(made), live);
+  assert.equal(live.textContent, 'Already used');
+  assert.equal(styleOf('.field-live:empty').position, 'absolute');
+});
+
+test('(−) the same words are not written again, so they are not said again', () => {
+  const made = field({ label: 'Name' });
+  made.setError('Bad');
+  const words = liveOf(made).querySelector('span');
+  made.setError('Bad');
+  assert.equal(liveOf(made).querySelector('span'), words);
+  made.setError('Worse');
+  assert.equal(liveOf(made).textContent, 'Worse');
+});
+
 const STATUSES = [
   ['attention', 'alert', 'Needs you'],
   ['waiting', 'clock', 'Waiting'],

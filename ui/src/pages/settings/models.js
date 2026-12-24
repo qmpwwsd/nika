@@ -1,6 +1,6 @@
 // Models & effort: one row for each role over the host's list of models, with a text field for a custom id.
 import { field, h, select } from '../../shared/index.js';
-import { followRow, optionKeeper, row } from '../../widgets/settings-rows/index.js';
+import { followRow, optionKeeper, row, rowsOf } from '../../widgets/settings-rows/index.js';
 
 const ROLES = [
   ['orchestrator', 'Orchestrator', 'Splits work and decides'],
@@ -17,7 +17,7 @@ const CUSTOM_PROBLEM = 'Letters, digits and . _ - [ ] only, 64 at most.';
 const UNREAD = 'The list of models could not be read.';
 
 /** A context size as "1M" or "200K", or null. */
-function sizeOf(window) {
+export function sizeOf(window) {
   if (!Number.isFinite(window) || window <= 0) return null;
   return window >= 1_000_000 ? `${window / 1_000_000}M` : `${Math.round(window / 1000)}K`;
 }
@@ -124,13 +124,7 @@ function modelRow([role, title, hint], { draft, store }) {
 
 function render(ctx) {
   const effort = row({ title: 'Effort', hint: "nika has no effort setting yet. Claude's own default is used." });
-  const rows = [...ROLES.map((role) => modelRow(role, ctx)), effort];
-  const el = h(
-    'div',
-    { class: 'set-rows' },
-    rows.map((one) => one.el),
-  );
-  return { el, rows };
+  return rowsOf([...ROLES.map((role) => modelRow(role, ctx)), effort]);
 }
 
 export const models = Object.freeze({ render });

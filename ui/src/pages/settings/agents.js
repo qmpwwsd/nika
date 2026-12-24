@@ -1,6 +1,5 @@
 // Agents: how many run at once, and how a session opens.
-import { h } from '../../shared/index.js';
-import { segmentedRow, stepperRow } from '../../widgets/settings-rows/index.js';
+import { rowsOf, segmentedRow, stepperRow } from '../../widgets/settings-rows/index.js';
 
 const LIMIT = 'limits.maxAgents';
 const LIMIT_HINT = 'A project runs at most three times this, never more than 24';
@@ -18,7 +17,7 @@ function limitHint(draft) {
 }
 
 function render({ draft }) {
-  const rows = [
+  return rowsOf([
     stepperRow({ title: 'Agents per orchestrator', hint: limitHint, path: LIMIT, min: 1, max: 8, draft }),
     segmentedRow({
       title: 'Default session view',
@@ -27,13 +26,7 @@ function render({ draft }) {
       options: VIEWS,
       draft,
     }),
-  ];
-  const el = h(
-    'div',
-    { class: 'set-rows' },
-    rows.map((one) => one.el),
-  );
-  return { el, rows };
+  ]);
 }
 
 export const agents = Object.freeze({ render });

@@ -191,7 +191,8 @@ test('(−) every way to write a colour is found, and no token or keyword', () =
 test('(+) reduced motion covers every animation and transition', () => {
   const reduced = RULES.filter((rule) => rule.at.includes(REDUCED));
   assert.equal(reduced.length, 1);
-  assert.equal(reduced[0].selector, '*, *::before, *::after');
+  // A `*` does not reach the backdrop of a dialog, so it is named.
+  assert.equal(reduced[0].selector, '*, *::before, *::after, ::backdrop');
   assert.deepEqual(reduced[0].decls, STILL);
   // Nothing else may be important, or it would win over the rule above.
   const important = declarations(RULES).filter((d) => !d.at.includes(REDUCED) && d.value.includes('!important'));

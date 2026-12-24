@@ -7,6 +7,7 @@ import { nameTip } from './parts.js';
 import { createProjects } from './projects.js';
 import { addButton, createSlot } from './tools.js';
 
+export { linkWords } from './host.js';
 export { addProject, attempt } from './parts.js';
 export { createPrefs } from './tools.js';
 

@@ -10,6 +10,9 @@ const LINKS = {
   connecting: ['Connecting…', 'waiting'],
 };
 
+/** The words of the link `state`, as the foot of the sidebar says them. */
+export const linkWords = (state) => LINKS[state]?.[0] ?? '';
+
 /** `{ el, draw({ state, version }) }`; `version` is null while the shell has not told it. */
 export function createHostBox() {
   const el = h('div', { class: 'side-host' });

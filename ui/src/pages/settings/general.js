@@ -1,6 +1,5 @@
 // General: appearance, page width and startup. Start at login is the system's state, so it has no draft.
-import { h } from '../../shared/index.js';
-import { followRow, row, segmentedRow, switchOf, toggleRow } from '../../widgets/settings-rows/index.js';
+import { followRow, row, rowsOf, segmentedRow, switchOf, toggleRow } from '../../widgets/settings-rows/index.js';
 
 const NOT_INSTALLED = 'Available in the installed app';
 const WAITING = 'Working…';
@@ -66,7 +65,7 @@ function loginRow({ store, bridge, readShell }) {
 
 function render(ctx) {
   const { draft } = ctx;
-  const rows = [
+  return rowsOf([
     segmentedRow({ title: 'Theme', hint: 'Follows the system by default', path: 'ui.theme', options: THEMES, draft }),
     segmentedRow({
       title: 'Page width',
@@ -90,13 +89,7 @@ function render(ctx) {
       options: RESTARTS,
       draft,
     }),
-  ];
-  const el = h(
-    'div',
-    { class: 'set-rows' },
-    rows.map((one) => one.el),
-  );
-  return { el, rows };
+  ]);
 }
 
 export const general = Object.freeze({ render });

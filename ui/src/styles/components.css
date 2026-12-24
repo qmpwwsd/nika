@@ -303,6 +303,11 @@
   gap: var(--sp-1);
 }
 
+/* The region that says an error is there before one, and takes no room until then. */
+.field-live:empty {
+  position: absolute;
+}
+
 .field-label {
   font-weight: 550;
 }

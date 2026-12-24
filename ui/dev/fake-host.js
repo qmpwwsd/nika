@@ -34,6 +34,42 @@ function lay(target, patch) {
   }
 }
 
+const within = (low, high) => (value) => Number.isInteger(value) && value >= low && value <= high;
+const oneOf =
+  (...names) =>
+  (value) =>
+    names.includes(value);
+
+/** The values the host checks, in the order of its keys, with its words: copies of `schema.rs`. */
+const VALUES = [
+  [
+    'remoteControl',
+    'prefix',
+    (value) => typeof value === 'string' && /^([a-z0-9][a-z0-9-]{0,19})?$/.test(value),
+    'must be empty or a prefix of a-z, 0-9 and -',
+  ],
+  ['limits', 'maxAgents', within(1, 8), 'must be an integer from 1 to 8'],
+  ['compaction', 'pct', within(20, 95), 'must be an integer from 20 to 95'],
+  ['attachments', 'keepDays', within(1, 30), 'must be an integer from 1 to 30'],
+  ['terminal', 'engine', oneOf('xterm', 'ghostty'), 'must be xterm or ghostty'],
+  [
+    'terminal',
+    'theme',
+    oneOf(
+      'nika',
+      'catppuccin-latte',
+      'catppuccin-frappe',
+      'catppuccin-macchiato',
+      'catppuccin-mocha',
+      'tokyo-night-night',
+      'tokyo-night-storm',
+      'tokyo-night-moon',
+      'tokyo-night-day',
+    ),
+    'unknown theme',
+  ],
+];
+
 /** Why the host would refuse `patch` over the settings `doc`, or null. */
 function faultOf(patch, doc) {
   if (!isObject(patch)) return { code: 'invalid' };
@@ -47,11 +83,8 @@ function faultOf(patch, doc) {
     if (!isObject(value)) return invalid(key, 'must be an object');
     if (Object.keys(value).some((sub) => !Object.hasOwn(doc[key], sub))) return invalid(key, 'unknown key');
   }
-  const max = patch.limits?.maxAgents;
-  if (max !== undefined && !(Number.isInteger(max) && max >= 1 && max <= 8)) {
-    return invalid('limits.maxAgents', 'must be an integer from 1 to 8');
-  }
-  return null;
+  const bad = VALUES.find(([group, key, holds]) => patch[group]?.[key] !== undefined && !holds(patch[group][key]));
+  return bad ? invalid(`${bad[0]}.${bad[1]}`, bad[3]) : null;
 }
 
 export function createFakeHost({ fixtures, ops, now = Date.now, scenario = 'busy', awaits = false }) {

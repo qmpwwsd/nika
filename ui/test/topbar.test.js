@@ -289,7 +289,7 @@ test('(+) only the dot of need you pulses, in 1.8 s, and base.css stills it', ()
   assert.ok(rules.some((rule) => rule.at.includes('@keyframes topbar-pulse')));
   // The rule for less motion is the universal one of base.css; css.test.js holds its values.
   const still = sheet('styles/base.css').filter((rule) => rule.at.includes('@media (prefers-reduced-motion: reduce)'));
-  assert.equal(still[0].selector, '*, *::before, *::after');
+  assert.equal(still[0].selector, '*, *::before, *::after, ::backdrop');
 });
 
 test('(−) the dot of a stale pill does not pulse', () => {

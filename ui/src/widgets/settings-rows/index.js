@@ -45,6 +45,16 @@ function problemLineOf({ el, words, made, problemId }) {
   };
 }
 
+/** The rows of one section under one element: what a section's `render` gives. */
+export function rowsOf(rows) {
+  const el = h(
+    'div',
+    { class: 'set-rows' },
+    rows.map((one) => one.el),
+  );
+  return { el, rows };
+}
+
 /** A function that gives a select the options of its argument, only when they differ, so an open list is left alone. */
 export function optionKeeper(pick) {
   let shown = '';
@@ -152,14 +162,32 @@ export function selectRow({ title, path, options, draft, ...rest }) {
   return row({ title, path, draft, control, ...rest });
 }
 
+/**
+ * A select over `choices` of `{ value, label }`. The saved value, which `saved(settings)` picks, is kept when it is
+ * none of them: an extra choice, named by `nameOf` and marked "(saved)".
+ */
+export function savedSelectRow({ title, path, choices, saved, nameOf, draft, store, ...rest }) {
+  const onChange = (v) => draft.set(path, v);
+  const pick = select({ label: title, options: choices, value: draft.get(path), onChange });
+  const keep = optionKeeper(pick);
+  const set = (value) => {
+    const held = saved(store.get().settings);
+    const extra = held !== undefined && !choices.some((choice) => Object.is(choice.value, held));
+    keep(extra ? [{ value: held, label: `${nameOf(held)} (saved)` }, ...choices] : choices);
+    pick.set(value);
+  };
+  const made = row({ title, path, draft, control: { ...pick, set }, ...rest });
+  return followRow(made, store, (state) => [saved(state.settings)]);
+}
+
 export function toggleRow({ title, path, draft, ...rest }) {
   const control = switchOf({ title, on: draft.get(path) === true, onChange: (on) => draft.set(path, on) });
   return row({ title, path, draft, control, ...rest });
 }
 
-export function stepperRow({ title, path, min, max, step, unit, draft, ...rest }) {
+export function stepperRow({ title, path, min, max, step, unit, format, draft, ...rest }) {
   const onChange = (v) => draft.set(path, v);
-  const control = stepper({ label: title, value: draft.get(path), min, max, step, unit, onChange });
+  const control = stepper({ label: title, value: draft.get(path), min, max, step, unit, format, onChange });
   return row({ title, path, draft, control, ...rest });
 }
 

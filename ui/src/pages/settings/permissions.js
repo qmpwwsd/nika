@@ -1,6 +1,6 @@
 // Permissions: the mode nika starts agents with. Bypass is never offered.
 import { h, icon, select, setChildren } from '../../shared/index.js';
-import { followRow, optionKeeper, row, switchOf } from '../../widgets/settings-rows/index.js';
+import { followRow, optionKeeper, row, rowsOf, switchOf } from '../../widgets/settings-rows/index.js';
 
 /** The modes that have words, with their icon; a mode that is not here, bypass among them, is not offered. */
 const MODES = {
@@ -54,16 +54,10 @@ function modeRow(ctx) {
 
 function render(ctx) {
   const bypass = switchOf({ title: 'Allow bypass', on: false, disabled: true });
-  const rows = [
+  return rowsOf([
     modeRow(ctx),
     row({ title: 'Allow bypass', hint: 'Needs the sandbox switch (after 1.0)', control: bypass }),
-  ];
-  const el = h(
-    'div',
-    { class: 'set-rows' },
-    rows.map((one) => one.el),
-  );
-  return { el, rows };
+  ]);
 }
 
 export const permissions = Object.freeze({ render });
