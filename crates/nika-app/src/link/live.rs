@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{PROTO, PROTO_REASON, Proto};
-use nika_platform::channel::Conn;
+use nika_platform::channel::{Conn, ConnectError};
 use serde_json::{Value, json};
 
 use super::HostLink;
 use super::events::{Failed, Limits, Miss, Reading, Side, closed, end_old_host, greet, split};
-use super::road::Road;
+use super::road::{Road, RoadError};
 use super::state::{LinkState, PageEvent};
 use crate::commands::refusal;
 
@@ -349,6 +349,40 @@ impl HostLink for LiveLink {
             LinkState::Offline { reason } => Err(unavailable(reason)),
             LinkState::Mismatch { .. } => Err(refusal(ErrorCode::Unsupported, Some(PROTO_REASON))),
             LinkState::Connecting => Err(closed()),
+        }
+    }
+
+    fn no_host(&self) -> bool {
+        matches!(
+            self.road.connect(false),
+            Err(RoadError::Connect(ConnectError::NotRunning))
+        )
+    }
+
+    fn greet_again(&self) -> Option<u32> {
+        if !matches!(self.lock().state, LinkState::Mismatch { .. }) {
+            return None;
+        }
+        // No lock while the host is asked.
+        let found = greet(&*self.road, false, PROTO, self.limits.answer);
+        let mut core = self.lock();
+        if !matches!(core.state, LinkState::Mismatch { .. }) {
+            return None;
+        }
+        match found {
+            Err(Miss::Mismatch { host, agents }) => {
+                core.old = host;
+                self.set(&mut core, LinkState::Mismatch { agents });
+                Some(agents)
+            }
+            Ok(_) => {
+                self.begin(&mut core, false, None);
+                None
+            }
+            Err(Miss::Offline(reason)) => {
+                self.set(&mut core, LinkState::Offline { reason });
+                None
+            }
         }
     }
 

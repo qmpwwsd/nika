@@ -1,7 +1,7 @@
 //! A host of another protocol major, and the restart that ends it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
@@ -21,7 +21,7 @@ fn proto_refused() -> Result<Value, (ErrorCode, Option<String>)> {
 
 /// A host of protocol 2.0 with 3 agents until it is told to shut down (or `renew` is set), then
 /// one of 1.0.
-fn old_host(renew: &Arc<AtomicBool>) -> impl Fn(&Asked) -> Do + Send + Sync + 'static {
+fn old_host(renew: &Arc<AtomicBool>) -> impl Fn(&Asked) -> Do + Send + Sync + 'static + use<> {
     let renewed = Arc::clone(renew);
     move |asked| {
         if renewed.load(Ordering::SeqCst) {
@@ -205,6 +205,59 @@ fn neg_one_silent_look_does_not_outlast_the_wait() {
         "{:?}",
         start.elapsed()
     );
+}
+
+/// The old host, with as many agents as `agents` says at each greeting.
+fn counted(agents: &Arc<AtomicU32>) -> impl Fn(&Asked) -> Do + Send + Sync + 'static {
+    let agents = Arc::clone(agents);
+    let renewed = Arc::default();
+    let old = old_host(&renewed);
+    move |asked| match old(asked) {
+        Do::Refuse(mut body) => {
+            body.detail = Some(json!({"proto": [2, 0], "agents": agents.load(Ordering::SeqCst)}));
+            Do::Refuse(body)
+        }
+        other => other,
+    }
+}
+
+#[test]
+fn pos_a_new_greeting_gives_the_count_of_now_and_tells_the_page() {
+    let agents = Arc::new(AtomicU32::new(3));
+    let peer = Peer::start(counted(&agents));
+    let rig = mismatched(&PeerRoad::to(&peer));
+    agents.store(6, Ordering::SeqCst);
+
+    assert_eq!(rig.link.greet_again(), Some(6));
+
+    rig.link_is("mismatch", None, Some(6));
+    assert_eq!(rig.link.state(), LinkState::Mismatch { agents: 6 });
+    assert!(peer.asked().iter().all(|asked| asked.op != "shutdown"));
+}
+
+#[test]
+fn neg_a_greeting_that_finds_a_new_host_connects_to_it() {
+    let renew = Arc::default();
+    let peer = Peer::start(old_host(&renew));
+    let rig = mismatched(&PeerRoad::to(&peer));
+    renew.store(true, Ordering::SeqCst);
+
+    assert_eq!(rig.link.greet_again(), None);
+
+    rig.link_is("connecting", None, None);
+    rig.link_is("online", None, None);
+}
+
+#[test]
+fn neg_a_greeting_that_finds_no_host_is_offline() {
+    let peer = Peer::start(old_host(&Arc::default()));
+    let road = PeerRoad::to(&peer);
+    let rig = mismatched(&road);
+    lock(&road.faults).push_back(Some(not_running()));
+
+    assert_eq!(rig.link.greet_again(), None);
+
+    rig.link_is("offline", Some("not-running"), None);
 }
 
 #[test]

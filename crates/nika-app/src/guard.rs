@@ -195,7 +195,7 @@ mod tests {
         let Ok(app) = app else {
             unreachable!("the mock app builds")
         };
-        let window = crate::window::build(app.handle(), false);
+        let window = crate::window::build(app.handle(), false, true);
         let Ok(window) = window else {
             unreachable!("the mock window builds")
         };

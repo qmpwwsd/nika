@@ -33,8 +33,21 @@ pub(crate) trait HostLink: Send + Sync {
     fn state(&self) -> LinkState;
 
     /// Ends a host of another protocol major, with its agents, and starts this install's.
-    #[allow(dead_code, reason = "called from Task 6")]
     fn restart_host(&self) -> Result<(), ErrorBody>;
+
+    /// Whether one connect, which starts nothing, finds no host. Any doubt is `false`.
+    fn no_host(&self) -> bool {
+        false
+    }
+
+    /// Greets a host of another major once more: the agents it has now. `None` when it is no
+    /// longer a mismatch, or no greeting could tell.
+    fn greet_again(&self) -> Option<u32> {
+        match self.state() {
+            LinkState::Mismatch { agents } => Some(agents),
+            _ => None,
+        }
+    }
 
     /// Sends the page `shell.link` with the current state.
     fn tell(&self);
@@ -58,6 +71,10 @@ impl HostLink for NoHost {
 
     fn restart_host(&self) -> Result<(), ErrorBody> {
         Err(refusal(ErrorCode::Unavailable, Some("no-host")))
+    }
+
+    fn no_host(&self) -> bool {
+        true
     }
 
     fn tell(&self) {}

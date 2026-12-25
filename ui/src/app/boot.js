@@ -74,7 +74,8 @@ export async function boot({ bridge, doc, win, storage = null, fake = null, acti
   router.subscribe((route) => store.set({ route }));
   const unfollow = followTheme({ doc, store, draft, theme });
   await feed.ready;
-  feed.readShell();
+  // Without an answer the page stays as it is.
+  feed.readShell().catch(() => {});
   const stop = () => {
     unfollow();
     feed.stop();

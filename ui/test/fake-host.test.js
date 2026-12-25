@@ -119,7 +119,15 @@ async function linkOf(scenario) {
   const seen = await listening(fake);
   const state = await fake.invoke('window', { action: 'state' });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(Object.keys(state), ['version', 'fake', 'login_item', 'zoom', 'config_dir', 'state_dir']);
+  assert.deepEqual(Object.keys(state), [
+    'version',
+    'fake',
+    'login_item',
+    'login_error',
+    'zoom',
+    'config_dir',
+    'state_dir',
+  ]);
   assert.equal(state.fake, true);
   assert.equal(seen.length, 1);
   assert.equal(seen[0].ev, 'shell.link');

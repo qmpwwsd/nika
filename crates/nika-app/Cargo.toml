@@ -26,6 +26,8 @@ nika-platform = { workspace = true, features = ["press-and-hold"] }
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
+# Start at login. Used from Rust: the page gets no permission for it.
+tauri-plugin-autostart.workspace = true
 # The native folder picker. Used from Rust: the page gets no permission for it.
 tauri-plugin-dialog.workspace = true
 # A second start only shows the window. Used from Rust: the page gets no permission for it.
