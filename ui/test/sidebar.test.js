@@ -155,7 +155,7 @@ test('(+) the badge counts what needs you and is in the name, not read by itself
   assert.equal(part('.side-badge').textContent, '2');
   assert.equal(part('.side-badge').getAttribute('aria-hidden'), 'true');
   const asking = (n) => {
-    const sessions = Array.from({ length: n }, () => ({ state: 'attention', agent: null }));
+    const sessions = Array.from({ length: n }, (_, i) => ({ session: `s${i}`, state: 'attention', agent: null }));
     host.push({ ev: 'agents', data: snapshotOf({ ...groupOf('web-shop'), sessions }) });
   };
   asking(1);
@@ -184,15 +184,15 @@ test('(+) a project row says its counts in words', async () => {
 });
 
 test('(+) two sessions that need you say so', async () => {
-  const sessions = [1, 2].map(() => ({ state: 'attention', agent: null }));
-  sessions.push({ state: 'working', agent: null }, { state: 'waiting', agent: null });
+  const sessions = [1, 2].map((i) => ({ session: `s${i}`, state: 'attention', agent: null }));
+  sessions.push({ session: 's3', state: 'working', agent: null }, { session: 's4', state: 'waiting', agent: null });
   const { host } = await start();
   host.push({ ev: 'agents', data: snapshotOf({ ...groupOf('web-shop'), sessions }) });
   assert.deepEqual(names(rows()), ['web-shop, 2 need you, 4 live']);
 });
 
 test('(+) a failed project has the failed icon; folders are not listed', async () => {
-  const failed = [{ state: 'ended', agent: { status: 'failed' } }];
+  const failed = [{ session: 's1', state: 'ended', agent: { status: 'failed' } }];
   const { host } = await start();
   const folder = { ...groupOf('tmp', TIDE), kind: 'folder' };
   host.push({ ev: 'agents', data: snapshotOf({ ...groupOf('atlas'), sessions: failed }, folder) });
@@ -425,7 +425,7 @@ test('(−) after stop a refused save with a later choice draws, says and sends 
 
 test('(+) a project row says its state in words, and shows them in its title', async () => {
   const { host } = await start();
-  const session = (state, status = null) => ({ state, agent: status && { status } });
+  const session = (state, status = null) => ({ session: 's1', state, agent: status && { status } });
   const cases = [
     ['web-shop', [session('ended', 'failed'), session('working'), session('working'), session('waiting')]],
     ['atlas', [session('working'), session('working'), session('waiting')]],

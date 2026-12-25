@@ -1,4 +1,4 @@
-export { createBridge, HostError, word } from './bridge.js';
+export { BUSY_WORDS, createBridge, HostError, UNREAD_WORDS, unanswered, unread, word } from './bridge.js';
 export { ago, createClock } from './clock.js';
 export { h, safeText, setChildren } from './dom.js';
 export { icon } from './icon.js';
@@ -8,10 +8,9 @@ export { createStore } from './store.js';
 export { applyTheme, createTheme } from './theme.js';
 export { button, describe, disable } from './ui/button.js';
 export { chip } from './ui/chip.js';
-export { openDialog, returnFocus } from './ui/dialog.js';
+export { openDialog, returnFocus, topDialog } from './ui/dialog.js';
 export { field, spokenLine } from './ui/field.js';
 export { createMenu } from './ui/menu.js';
-export { place } from './ui/place.js';
 export { createPopover } from './ui/popover.js';
 export { segmented } from './ui/segmented.js';
 export { select } from './ui/select.js';

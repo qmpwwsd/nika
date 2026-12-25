@@ -333,7 +333,9 @@ test('(−) leaving Settings stops the page: the draft moves nothing', async () 
   win.open('#/reports');
   app.draft.set('ui.theme', 'dark');
   assert.equal(left.hidden, true);
-  assert.equal(left.querySelector('.set-bar-count').textContent, '0 unsaved changes');
+  // A running bar would have written the count of the draft here.
+  app.draft.set('limits.maxAgents', 3);
+  assert.equal(left.querySelector('.set-bar-count').textContent, '');
 });
 
 /** Wraps `source.subscribe` so that each later subscription counts how often it was stopped. */

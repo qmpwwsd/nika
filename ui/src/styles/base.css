@@ -60,7 +60,6 @@ a {
 }
 
 /* Text for a screen reader alone. */
-.sr-only,
 .visually-hidden {
   position: absolute;
   width: 1px;

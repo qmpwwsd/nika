@@ -1,8 +1,10 @@
 // The buttons of the sidebar and what the user chose with them.
-import { button, disable, h, setChildren } from '../../shared/index.js';
+import { button, disable, h, setChildren, UNREAD_WORDS, unanswered, unread } from '../../shared/index.js';
+import { notify } from '../../shared/store.js';
 import { addProject, attempt, nameTip, onChange } from './parts.js';
 
 const NOT_SAVED = 'Could not save the setting. It is back as it was.';
+const UNKNOWN = 'No answer yet. It is not known whether the setting was saved.';
 const BUSY = 'Working…';
 
 /**
@@ -16,9 +18,8 @@ export function createPrefs({ save, say }) {
   let saving = false;
   let stopped = false;
 
-  const redraw = () => {
-    for (const fn of listeners) fn();
-  };
+  // One that throws must not end the saving.
+  const redraw = () => notify(listeners);
 
   async function run() {
     saving = true;
@@ -26,8 +27,9 @@ export function createPrefs({ save, say }) {
       const sent = { ...wanted };
       try {
         await save({ ui: sent });
-      } catch {
-        if (!stopped) say(NOT_SAVED);
+      } catch (error) {
+        const words = unread(error) ? UNREAD_WORDS : unanswered(error) ? UNKNOWN : NOT_SAVED;
+        if (!stopped) say(words, { seen: true });
       }
       // Saved or refused: what was sent is settled, a choice made meanwhile is not.
       for (const [key, value] of Object.entries(sent)) if (wanted[key] === value) delete wanted[key];
@@ -66,7 +68,7 @@ export function createSlot({ say, onPress }) {
     const held = el.contains(document.activeElement);
     const off = why !== null;
     const made = button({ label, icon, iconOnly: true, kind: 'quiet', disabled: off, why, onClick: onPress });
-    if (off) made.addEventListener('click', () => say(why));
+    if (off) made.addEventListener('click', () => say(why, { seen: true }));
     nameTip(made, label, rail);
     setChildren(el, made);
     if (held) made.focus();

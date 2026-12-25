@@ -16,9 +16,10 @@ function ends(agents) {
 const STATES = Object.freeze({
   loading: { title: 'Loading', words: ({ text }) => [text ?? 'Reading your sessions.'] },
   empty: { title: 'Nothing here yet', words: ({ text }) => [text], action: ({ action }) => action },
+  stale: { title: 'Live updates are not arriving', words: () => ['What you see may be old.'] },
   error: {
     title: 'Could not load this page',
-    words: ({ code }) => [`The host answered with an error (${word(code) ?? 'internal'}).`],
+    words: ({ code, text }) => [text ?? `The host answered with an error (${word(code) ?? 'internal'}).`],
     action: 'Try again',
   },
   unreadable: {
@@ -71,7 +72,11 @@ function actionButton({ label, onClick, busy = false, kind }) {
     new Promise((resolve) => resolve(onClick?.())).then(ready, ready);
   };
   const el = button({ label, kind, onClick: (event) => press(event.currentTarget) });
-  if (busy) disable(el, { label, why: BUSY });
+  // `busy` may be the promise of the press that still runs: the button is free when that ends.
+  if (busy) {
+    const ready = disable(el, { label, why: BUSY });
+    busy.then?.(ready, ready);
+  }
   return el;
 }
 
@@ -81,7 +86,7 @@ function skeleton() {
 }
 
 /** The state `kind` in the place of a page's content. */
-export function pageState(kind, { onAction, detail } = {}) {
+export function pageState(kind, { onAction, detail, busy = false } = {}) {
   const { title, words, action } = stateText(kind, detail);
   const loading = kind === 'loading';
   return h(
@@ -90,7 +95,7 @@ export function pageState(kind, { onAction, detail } = {}) {
     h('h2', { text: title }),
     h('p', null, words),
     loading && skeleton(),
-    action && actionButton({ label: action, onClick: onAction, kind: 'primary' }),
+    action && actionButton({ label: action, onClick: onAction, busy, kind: 'primary' }),
   );
 }
 

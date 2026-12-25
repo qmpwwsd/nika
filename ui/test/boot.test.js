@@ -234,7 +234,7 @@ test('(−) an event of a wrong shape, or of a name the page does not know, chan
   ];
   for (const [ev, data] of events) host.push({ ev, seq: 100, data });
   await settle();
-  assert.equal(state(), kept);
+  assert.deepEqual(state(), { ...kept, behind: 'missed' }); // only: the data may be old
   assert.equal(win.location.hash, '#/settings');
   assert.equal(state().route.page, 'settings');
   assert.deepEqual(seen.ops, LOAD);

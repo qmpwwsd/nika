@@ -1,6 +1,17 @@
 // The save bar of Settings: how much differs, Discard and Save, and what a save said. It stays in the page; its parts
 // are hidden and shown, so the focus it holds is not lost by a redraw.
-import { button, disable, HostError, h, icon, safeText } from '../../shared/index.js';
+import {
+  BUSY_WORDS,
+  button,
+  disable,
+  HostError,
+  h,
+  icon,
+  safeText,
+  UNREAD_WORDS,
+  unanswered,
+  unread,
+} from '../../shared/index.js';
 import { pageOf } from './sections.js';
 
 const SAVED_MS = 4000;
@@ -9,14 +20,31 @@ const OFFLINE = "nika's host is not connected.";
 const FULL = 'config.json is full. Remove something first.';
 const UNWRITTEN = 'nika could not write config.json.';
 const KEPT = 'Your changes are still here.';
+const UNKNOWN = 'No answer yet, so it is not known whether your changes were saved.';
+// The reasons with which the shell says that the save did not reach the host.
+const NOT_REACHED = ['no-host', 'no-program', 'not-running', 'not-nika', 'setup', 'connecting'];
 
 /** The words of why `error` refused a save; `kept` says whether the draft still holds changes. */
 function wordsOf(error, kept) {
   const code = error instanceof HostError ? error.code : 'internal';
+  const keeping = (words) => [kept ? `${words} ${KEPT}` : words];
   if (code === 'conflict' && error.reason === 'config-full') return [FULL];
-  if (code === 'unavailable') return [kept ? `${UNWRITTEN} ${KEPT}` : UNWRITTEN];
+  if (unanswered(error)) return [UNKNOWN];
+  if (unread(error)) return [UNREAD_WORDS];
+  if (code === 'unavailable') {
+    if (error.reason === 'busy') return keeping(BUSY_WORDS);
+    if (NOT_REACHED.includes(error.reason)) return keeping(OFFLINE);
+    // With no reason it is the host's own answer: it could not write.
+    if (!error.reason) return keeping(UNWRITTEN);
+  }
   return ['Could not save (', h('code', { text: code }), ').'];
 }
+
+/** A save that did not end well, for the leave question; `maybeSaved` when there is nothing it can discard. */
+const failureOf = (error, draft) => ({
+  words: wordsOf(error, draft.changed().length > 0),
+  maybeSaved: unanswered(error) || unread(error),
+});
 
 /** The field and words of a refusal that names one, or null. */
 function fieldOf(error) {
@@ -55,9 +83,9 @@ function createOutcome({ view, draft, say, win, redraw }) {
     timer = null;
   }
 
-  function fail(node) {
+  function fail(node, unsure = false) {
     failure?.node.remove();
-    failure = node && { node, key: keyOf(draft) };
+    failure = node && { node, unsure, key: keyOf(draft) };
     if (failure) view.el.append(failure.node);
   }
 
@@ -74,10 +102,13 @@ function createOutcome({ view, draft, say, win, redraw }) {
         redraw();
       }, SAVED_MS);
     },
-    /** An edit ends the word Saved and, when it changes what a refusal saw, the refusal. */
-    edited() {
-      endSaved();
-      if (failure && failure.key !== keyOf(draft)) fail(null);
+    /**
+     * An edit of the user ends the word Saved and, when it changes what a refusal saw, the refusal. A newer document
+     * leaves the word, and also a doubt whether a save was made: reading again is what follows that doubt.
+     */
+    edited(byUser) {
+      if (byUser) endSaved();
+      if (failure && failure.key !== keyOf(draft) && (byUser || !failure.unsure)) fail(null);
     },
   };
 }
@@ -102,7 +133,9 @@ function paint(view, { draft, sections, outcome }) {
   view.words.hidden = !open;
   view.actions.hidden = !open;
   view.saved.hidden = !outcome.saved();
-  view.count.textContent = `${paths.length} unsaved change${paths.length === 1 ? '' : 's'}`;
+  // While a save is out there may be nothing left to count: no number then.
+  view.count.hidden = paths.length === 0;
+  view.count.textContent = view.count.hidden ? '' : `${paths.length} unsaved change${paths.length === 1 ? '' : 's'}`;
   const dirty = sections.filter((section) => section.paths.some((path) => paths.includes(path)));
   view.names.textContent = dirty.map((section) => section.title).join(', ');
   return open;
@@ -123,8 +156,8 @@ function refuse(error, patch, { draft, sections, hasRow, reveal, outcome }) {
   const judged = found && Object.is(draft.get(found.field), sentOf(patch, found.field));
   if (judged && pageOf(found.field, sections) && draft.known(found.field) && hasRow(found.field)) {
     draft.setProblem(found.field, found.words);
-    reveal(found.field);
-    return;
+    // Behind a dialog no row is shown and no focus moves: the bar says the refusal until the dialog goes.
+    if (!document.body.querySelector('dialog')) return reveal(found.field);
   }
   outcome.fail(
     h(
@@ -133,6 +166,7 @@ function refuse(error, patch, { draft, sections, hasRow, reveal, outcome }) {
       icon('alert'),
       h('span', null, wordsOf(error, draft.changed().length > 0)),
     ),
+    unanswered(error),
   );
 }
 
@@ -182,10 +216,13 @@ export function createSaveBar({ draft, store, save, say, win, sections, reveal, 
     const release = draft.hold();
     const error = await errorOf(() => save(patch));
     release();
-    if (stopped) return;
-    if (error) refuse(error, patch, { draft, sections, hasRow, reveal, outcome });
-    else outcome.succeed();
-    draw();
+    if (!stopped) {
+      if (error) refuse(error, patch, { draft, sections, hasRow, reveal, outcome });
+      else outcome.succeed();
+      draw();
+    }
+    // What the leave question asks next.
+    draft.answered(error && failureOf(error, draft));
   }
 
   function dismiss() {
@@ -194,8 +231,8 @@ export function createSaveBar({ draft, store, save, say, win, sections, reveal, 
     draw();
   }
 
-  const unsubscribe = draft.subscribe(() => {
-    if (!draft.saving()) outcome.edited();
+  const unsubscribe = draft.subscribe((cause) => {
+    if (!draft.saving()) outcome.edited(cause !== 'rebase');
     draw();
   });
   const off = store.subscribe((state, prev) => {

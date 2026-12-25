@@ -62,9 +62,10 @@ export function createDraft(settings = null) {
   const edits = new Map();
   const problems = new Map();
   const subscribers = new Set();
+  const answers = new Set();
   // A save is out, for the whole window. A value equal to the saved one stays then: the answer may change the document.
   let holding = false;
-  const tell = () => notify(subscribers);
+  const tell = (cause) => notify(subscribers, cause);
   const has = (path) => known(saved, path);
   const state = (path) => [edits.has(path), edits.get(path), problems.get(path)];
   const all = () => JSON.stringify([saved, [...edits], [...problems]]);
@@ -100,6 +101,12 @@ export function createDraft(settings = null) {
   return {
     hold,
     saving: () => holding,
+    /** Says how the save that was out ended, after the bar has said it: null, or `{ words, maybeSaved }`. */
+    answered: (failure) => notify(answers, failure),
+    onAnswer(fn) {
+      answers.add(fn);
+      return () => answers.delete(fn);
+    },
     get(path) {
       if (saved === null) return undefined;
       return edits.has(path) ? edits.get(path) : has(path) ? read(saved, path) : undefined;
@@ -124,7 +131,8 @@ export function createDraft(settings = null) {
       const before = all();
       saved = next;
       prune(saved, edits, problems, holding);
-      if (all() !== before) tell();
+      // Not the user's own doing, and the subscribers are told so.
+      if (all() !== before) tell('rebase');
     },
     discard() {
       if (edits.size === 0 && problems.size === 0) return;
