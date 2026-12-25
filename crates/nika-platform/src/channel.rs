@@ -297,6 +297,9 @@ impl Conn {
     /// that waits in another thread returns, and every later one fails with
     /// `io::ErrorKind::NotConnected`. Ending a connection that has ended is not an error.
     ///
+    /// The socket's own shutdown does not keep this for a read on every OS (macOS can lose the
+    /// wakeup), so on Unix a waiting read also watches a wake pair that the clones share.
+    ///
     /// The other end reads the end of the stream. Windows: a shutdown by the client ends its own
     /// calls only, and the server is told when the client's last handle closes. A shutdown by
     /// the server drops what the client has not read yet.
