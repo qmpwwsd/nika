@@ -2,13 +2,51 @@
 //! window closes.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
+use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::text::display_path;
 use tauri_plugin_dialog::MessageDialogResult;
 
-use super::RESTART_YES;
+use super::{LoginItem, RESTART_YES};
+use crate::commands::refusal;
+
+/// The reason of a refused Start at login: the entry cannot hold the program's path.
+pub(crate) const LOGIN_PATH: &str = "login-path";
+
+/// Whether the login entry can hold `program`. The autostart library writes the path without quotes
+/// (CWE-428), so a space or a special character would make the system run something else. E11 replaces
+/// this with quoting.
+pub(crate) fn login_path_ok(program: &Path) -> bool {
+    program.to_str().is_some_and(|path| {
+        !path.is_empty()
+            && path
+                .chars()
+                .all(|c| c.is_alphanumeric() || "/\\:._-+".contains(c))
+    })
+}
+
+/// A login item that is switched on only for a program its entry can hold. Off always works.
+pub(crate) struct Guarded {
+    pub(crate) inner: Arc<dyn LoginItem>,
+    /// The program the entry would name; `None` when it could not be found.
+    pub(crate) program: Option<PathBuf>,
+}
+
+impl LoginItem for Guarded {
+    fn enabled(&self) -> Result<Option<bool>, ErrorBody> {
+        self.inner.enabled()
+    }
+
+    fn set(&self, on: bool) -> Result<(), ErrorBody> {
+        if on && !self.program.as_deref().is_some_and(login_path_ok) {
+            return Err(refusal(ErrorCode::Unavailable, Some(LOGIN_PATH)));
+        }
+        self.inner.set(on)
+    }
+}
 
 /// The name of the login entry, until 1.0 takes the place of 0.x.
 pub(crate) const LOGIN_ENTRY: &str = "nika-next";

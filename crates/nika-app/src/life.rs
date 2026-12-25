@@ -25,6 +25,8 @@ pub(crate) mod system;
 #[cfg(test)]
 pub(crate) mod doubles;
 #[cfg(test)]
+mod login_tests;
+#[cfg(test)]
 mod tests;
 
 const FAILED: &str = "The agents could not be ended. nika stays open.";

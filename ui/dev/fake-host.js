@@ -1,7 +1,17 @@
 // A stand-in for the shell and the host, over made-up data. It is a test tool: nothing of ui/src imports it, and it
 // is never shipped. It answers `invoke` and sends events the way Tauri does.
 
-export const SCENARIOS = ['busy', 'empty', 'many', 'offline', 'mismatch', 'loading'];
+export const SCENARIOS = [
+  'busy',
+  'empty',
+  'many',
+  'offline',
+  'not-nika',
+  'no-program',
+  'mismatch',
+  'notices',
+  'loading',
+];
 
 /** The time the fixtures are written at. */
 const BASE = 1_700_000_000_000;
@@ -9,8 +19,16 @@ const BASE = 1_700_000_000_000;
 const TIMES = new Set(['since', 'started_at', 'last_activity', 'at']);
 
 const ONLINE = { state: 'online', reason: null, agents: null };
+const offline = (reason) => ({ state: 'offline', reason, agents: null });
+/** What a first start after moving from the old nika would tell, until `notices.seen`. */
+const MOVED = {
+  notices: ['nika moved your settings to the new format. A copy of the old file is in its state folder.'],
+  warnings: ['A setting that nika does not know was left out.'],
+};
 const LINKS = {
-  offline: { state: 'offline', reason: 'no-host', agents: null },
+  offline: offline('not-running'),
+  'not-nika': offline('not-nika'),
+  'no-program': offline('no-program'),
   mismatch: { state: 'mismatch', reason: 'proto', agents: 3 },
 };
 const SNAPSHOTS = { empty: 'snapshot-empty.json', many: 'snapshot-many.json' };
@@ -125,7 +143,8 @@ export function createFakeHost({ fixtures, ops, now = Date.now, scenario = 'busy
   function settings(view) {
     lay(known(view).settings, saved);
     // What `notices.seen` ended is told no more.
-    return seen ? { ...view, warnings: [], notices: [] } : view;
+    if (seen) return { ...view, warnings: [], notices: [] };
+    return current === 'notices' ? { ...view, ...MOVED } : view;
   }
 
   /** `settings.set`: all of the patch is remembered, or none of it. */

@@ -108,7 +108,9 @@ pub fn run() -> ExitCode {
                 // argument is read.
                 let hidden = life::hidden_launch(std::env::args_os().skip(1));
                 let window = window::build(app.handle(), fake, !hidden)?;
-                life::system::set_up(app.handle(), &window, hidden)?;
+                #[cfg(target_os = "macos")]
+                life::system::set_menu(app.handle())?;
+                life::system::set_up(app.handle(), &window, hidden);
                 // Only now is there a page to tell.
                 let _ = app_of.set(app.handle().clone());
                 link.open();

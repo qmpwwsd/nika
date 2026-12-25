@@ -12,7 +12,7 @@ use tauri::menu::{CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Emitter, EventTarget, Manager};
 
-use super::{Heard, Next, Press, TrayView, pressed};
+use super::{Heard, Next, Press, TrayView, pause, pressed};
 use crate::commands::Shell;
 use crate::life;
 use crate::link::PageEvent;
@@ -126,26 +126,37 @@ pub(crate) fn observe(app: &AppHandle, event: &PageEvent) {
         return;
     }
     post_refresh(app);
-    if next == Next::Fetch {
-        fetch(app.clone());
+    if next == Next::Fetch && held(&state.heard).start_asking() {
+        fetch(app);
     }
 }
 
-/// Asks for the snapshot on a thread of its own: the next event may be far off.
-fn fetch(app: AppHandle) {
+/// Asks for the snapshot on a thread of its own, the next event may be far off, and again after a pause while
+/// [`Heard::keep_asking`] says so.
+fn fetch(app: &AppHandle) {
+    let asker = app.clone();
     let ask = move || {
-        let Some(shell) = app.try_state::<Shell>() else {
+        let Some(shell) = asker.try_state::<Shell>() else {
+            held(&asker.state::<Tray>().heard).stopped_asking();
             return;
         };
-        let at = held(&app.state::<Tray>().heard).seen();
-        if let Ok(data) = shell.link.call("snapshot.get", json!({}))
-            && held(&app.state::<Tray>().heard).fetched(at, &data) != Next::Nothing
-        {
-            post_refresh(&app);
+        let mut tries = 0;
+        // Looked at before each call: the link may be gone, or an event may have filled the menu, during the pause.
+        while held(&asker.state::<Tray>().heard).keep_asking() {
+            let at = held(&asker.state::<Tray>().heard).seen();
+            if let Ok(data) = shell.link.call("snapshot.get", json!({}))
+                && held(&asker.state::<Tray>().heard).fetched(at, &data) != Next::Nothing
+            {
+                post_refresh(&asker);
+            }
+            thread::sleep(pause(tries));
+            tries = tries.saturating_add(1);
         }
     };
     // Without it the next event fills the menu.
-    let _ = thread::Builder::new().spawn(ask);
+    if thread::Builder::new().spawn(ask).is_err() {
+        held(&app.state::<Tray>().heard).stopped_asking();
+    }
 }
 
 fn tell_page(app: &AppHandle, ev: &str, data: Value) {
@@ -172,11 +183,13 @@ fn toggle_login(app: &AppHandle) {
         .login
         .enabled()
         .and_then(|on| shell.desk.login.set(!on.unwrap_or(false)));
-    if done.is_err() {
-        shell
-            .desk
-            .ask
-            .tell("nika", "Start at login could not be changed.");
+    if let Err(refused) = done {
+        let words = if refused.reason.as_deref() == Some(life::LOGIN_PATH) {
+            "nika cannot start at login from a folder with a space or special character in its path."
+        } else {
+            "Start at login could not be changed."
+        };
+        shell.desk.ask.tell("nika", words);
     }
     tell_page(app, "shell.state", json!({}));
     // The item has already ticked itself: build the menu again from what is true.

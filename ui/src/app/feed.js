@@ -19,16 +19,30 @@ const isSession = (row) =>
 const isKey = (key) => isString(key) && parseRoute(routeHref('projects', key)).known;
 
 const isGroup = (group) =>
-  isObject(group) && isKey(group.key) && [group.kind, group.name].every(isString) && listOf(group.sessions, isSession);
+  isObject(group) && isKey(group.key) && [group.kind, group.name].every(isString) && Array.isArray(group.sessions);
 
 const isSnapshot = (value) =>
   isObject(value) &&
-  listOf(value.groups, isGroup) &&
+  Array.isArray(value.groups) &&
   [value.hidden, value.skipped, value.more].every(isCount) &&
   [value.sessions_readable, value.transcripts_readable].every((flag) => typeof flag === 'boolean');
 
-const isLink = ({ state, reason, agents }) =>
-  LINK_STATES.includes(state) && orNull(reason, isString) && orNull(agents, isCount);
+/**
+ * `{ snapshot, missing }` of `value`, or null when its own shape is wrong. A group or a row with a wrong shape is left
+ * out, and `missing` counts them.
+ */
+function snapshotOf(value) {
+  if (!isSnapshot(value)) return null;
+  const groups = value.groups.filter(isGroup).map((group) => {
+    const sessions = group.sessions.filter(isSession);
+    return sessions.length === group.sessions.length ? group : { ...group, sessions };
+  });
+  const rows = (list) => list.reduce((sum, group) => sum + group.sessions.length, 0);
+  const missing = value.groups.length - groups.length + rows(value.groups.filter(isGroup)) - rows(groups);
+  return { snapshot: missing ? { ...value, groups } : value, missing };
+}
+
+const isLink = ({ state, reason, agents }) => isString(state) && orNull(reason, isString) && orNull(agents, isCount);
 
 const isShell = (value) =>
   isObject(value) &&
@@ -92,13 +106,16 @@ function createReads({ bridge, store, failures, life }) {
   function readSnapshot() {
     const mine = life.generation;
     const seen = life.events;
+    const dropped = life.drops;
     const current = () => !life.stopped && mine === life.generation && seen === life.events;
     return bridge.call('snapshot.get').then(
-      (snapshot) => {
+      (answer) => {
         if (!current()) return;
-        if (!isSnapshot(snapshot)) return missed('snapshot.get');
-        const behind = life.deaf ? 'missed' : null;
-        store.set(failures.answered('snapshot.get', { snapshot, behind }));
+        const found = snapshotOf(answer);
+        if (!found) return missed('snapshot.get');
+        // An event that was dropped since this was asked for may be newer than the answer.
+        const behind = life.deaf || dropped !== life.drops ? 'missed' : null;
+        store.set(failures.answered('snapshot.get', { ...found, behind }));
       },
       (error) => {
         if (current()) missed('snapshot.get', error);
@@ -201,11 +218,45 @@ function createSaves({ bridge, store, life, read }) {
   };
 }
 
+/**
+ * Tells the host that the notes of a migration have been shown, in the queue of the settings, so that a read asked for
+ * before cannot bring them back. They go from the store when the host answers; a refusal rejects.
+ */
+function createNotices({ bridge, store, life, read }) {
+  const reread = () => {
+    if (!life.stopped) read('settings.get').catch(() => {});
+  };
+
+  return function seeNotices() {
+    const mine = life.generation;
+    const send = () => {
+      if (mine !== life.generation) throw new HostError('unavailable', 'closed');
+      return bridge.call('notices.seen', {});
+    };
+    return life.settings.run(send).then(
+      () => {
+        if (life.stopped) return;
+        if (mine === life.generation) store.set({ notices: [] });
+        reread();
+      },
+      (error) => {
+        if (unanswered(error)) reread();
+        throw error;
+      },
+    );
+  };
+}
+
 /** Takes a changed link: one that comes online reads again, one that goes makes what was asked for old. */
-function followLink({ store, life, load }, { state, reason, agents }) {
+function followLink({ store, life, load }, told) {
+  const { reason, agents } = told;
+  // A state the page does not know is never read as fine.
+  const known = LINK_STATES.includes(told.state);
+  const state = known ? told.state : 'offline';
   const last = store.get().link;
-  if (last.state === state && last.reason === reason && last.agents === agents) return;
-  const next = { link: { state, reason, agents } };
+  const shown = known ? reason : null;
+  if (last.state === state && last.reason === shown && last.agents === agents) return;
+  const next = { link: { state, reason: shown, agents } };
   if (last.state === state) {
     store.set(next);
   } else if (state === 'online') {
@@ -220,15 +271,21 @@ function followLink({ store, life, load }, { state, reason, agents }) {
 
 /** Keeps `store` up to date, until `stop`. */
 export function createFeed({ bridge, store, router }) {
-  // `deaf`: the host refused to send the events of this link.
-  const life = { generation: 0, events: 0, stopped: false, deaf: false, settings: createQueue() };
+  // `deaf`: the host refused to send the events of this link. `drops`: the events of a wrong shape.
+  const life = { generation: 0, events: 0, drops: 0, stopped: false, deaf: false, settings: createQueue() };
   const failures = createFailures(store);
   const { readSnapshot, read, load } = createReads({ bridge, store, failures, life });
 
-  /** Reads the window's state. A refusal is the caller's. */
+  let asked = 0;
+  let stored = 0;
+  /** Reads the window's state. A refusal is the caller's; an answer older than the one kept changes nothing. */
   function readShell() {
+    asked += 1;
+    const mine = asked;
     return bridge.window('state').then((shell) => {
-      if (!life.stopped && isShell(shell)) store.set({ shell });
+      if (life.stopped || mine < stored || !isShell(shell)) return;
+      stored = mine;
+      store.set({ shell });
     });
   }
 
@@ -236,13 +293,15 @@ export function createFeed({ bridge, store, router }) {
     agents(data, seq) {
       const { link: now, seq: last } = store.get();
       if (now.state !== 'online' || seq <= last) return;
-      if (!isSnapshot(data)) {
+      const found = snapshotOf(data);
+      if (!found) {
         globalThis.reportError?.(new Error('agents event: unknown shape'));
+        life.drops += 1;
         store.set({ behind: 'missed' });
         return;
       }
       life.events += 1;
-      store.set(failures.answered('snapshot.get', { snapshot: data, seq, behind: null }));
+      store.set(failures.answered('snapshot.get', { ...found, seq, behind: null }));
     },
     'shell.link'(data) {
       if (isLink(data)) followLink({ store, life, load }, data);
@@ -265,6 +324,7 @@ export function createFeed({ bridge, store, router }) {
     readSnapshot,
     readSettings: () => read('settings.get'),
     saveSettings: createSaves({ bridge, store, life, read }),
+    seeNotices: createNotices({ bridge, store, life, read }),
     /** Settles once the shell's state is stored, or the shell refused. */
     readShell,
     stop() {

@@ -1,6 +1,6 @@
 // What a page says when it cannot show its content, and the banner over one that shows old content. The words are
 // written here once.
-import { button, disable, h, icon, word } from '../../shared/index.js';
+import { button, disable, h, icon, safeText, word } from '../../shared/index.js';
 
 const BUSY = 'Working…';
 const ROLES = Object.freeze({ info: 'status', warn: 'status', error: 'alert' });
@@ -12,7 +12,31 @@ function ends(agents) {
   return agents === 1 ? '1 agent' : `${agents} agents`;
 }
 
-// `words` gives the children of the paragraph; `action` is a label or null, or comes from the detail.
+const NOT_RUNNING = {
+  title: "nika's host is not running",
+  words: ['Your agents run inside the host. Start it to see them.'],
+  action: "Start nika's host",
+};
+
+const OFFLINE = new Map([
+  [
+    'not-nika',
+    {
+      title: 'Another nika install runs the host',
+      words: ['It stops when no agent runs and nothing uses it.'],
+      action: 'Try again',
+    },
+  ],
+  [
+    'no-program',
+    { title: 'The nika program is missing next to this app', words: ['Install nika again.'], action: null },
+  ],
+  ['setup', { title: 'nika cannot read its own folders', words: [], action: 'Try again' }],
+]);
+
+const offlineOf = (reason) => OFFLINE.get(reason) ?? NOT_RUNNING;
+
+// `words` gives the children of the paragraph; `title` and `action` are fixed or come from the detail.
 const STATES = Object.freeze({
   loading: { title: 'Loading', words: ({ text }) => [text ?? 'Reading your sessions.'] },
   empty: { title: 'Nothing here yet', words: ({ text }) => [text], action: ({ action }) => action },
@@ -31,10 +55,19 @@ const STATES = Object.freeze({
     ],
     action: 'Try again',
   },
+  // The words and the button depend on the reason the link gave; any other reason reads as not running.
   offline: {
-    title: "nika's host is not running",
-    words: () => ['Your agents run inside the host. Start it to see them.'],
-    action: "Start nika's host",
+    title: ({ reason }) => offlineOf(reason).title,
+    words: ({ reason }) => offlineOf(reason).words,
+    action: ({ reason }) => offlineOf(reason).action,
+  },
+  partial: {
+    title: 'Part of the list is missing',
+    words: ({ missing }) => [
+      missing === 1
+        ? '1 entry could not be read and is not shown.'
+        : `${missing} entries could not be read and are not shown.`,
+    ],
   },
   mismatch: {
     title: 'nika was updated',
@@ -61,7 +94,33 @@ const STATES = Object.freeze({
 export function stateText(kind, detail = {}) {
   if (!Object.hasOwn(STATES, kind)) throw new TypeError(`state: ${kind}`);
   const { title, words, action = null } = STATES[kind];
-  return { title, words: words(detail), action: typeof action === 'function' ? action(detail) : action };
+  const of = (value) => (typeof value === 'function' ? value(detail) : value);
+  return { title: of(title), words: words(detail), action: of(action) };
+}
+
+/** The banner's line: the title, then the words when there are any. */
+export const bannerText = ({ title, words }) => (words.length ? `${title}. ${words.join('')}` : `${title}.`);
+
+const clean = (texts) => [...new Set((texts ?? []).map((text) => safeText(text, 500)))];
+
+/**
+ * What the app has to tell of a migration: the notes, the warnings under "Details", and OK. Null without a note.
+ * `busy` is the promise of the press that still runs, or false.
+ */
+export function noticesBanner({ notices, warnings, onOk, busy = false }) {
+  const told = clean(notices);
+  if (told.length === 0) return null;
+  const notes = told.map((text) => h('p', { text }));
+  const more = clean(warnings);
+  const details =
+    more.length > 0 && h('details', null, h('summary', { text: 'Details' }), ...more.map((text) => h('p', { text })));
+  return h(
+    'div',
+    { class: 'banner banner-info banner-notices', role: 'status' },
+    icon('info', { size: 20 }),
+    h('div', { class: 'banner-text' }, notes, details),
+    actionButton({ label: 'OK', onClick: onOk, busy, kind: 'plain' }),
+  );
 }
 
 /** A button that waits for what `onClick` returns, and takes no second press until then. */

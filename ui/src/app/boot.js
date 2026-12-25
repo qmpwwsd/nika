@@ -10,6 +10,8 @@ const initialState = (route) => ({
   route,
   link: { state: 'connecting', reason: null, agents: null },
   snapshot: null,
+  // The groups and rows of the snapshot that could not be read and are not shown.
+  missing: 0,
   // Why the snapshot may be old although the link is there: 'waiting' for a new one, 'missed', or null.
   behind: null,
   seq: -1,
@@ -24,7 +26,12 @@ const initialState = (route) => ({
 });
 
 /** What of the feed the frame and its pages call. */
-const hostCalls = ({ saveSettings, readSettings, readShell }) => ({ saveSettings, readSettings, readShell });
+const hostCalls = ({ saveSettings, readSettings, readShell, seeNotices }) => ({
+  saveSettings,
+  readSettings,
+  readShell,
+  seeNotices,
+});
 
 /**
  * Keeps the theme of `doc`. A saved theme is applied, stored and told to the shell; the one of the draft shows at once,

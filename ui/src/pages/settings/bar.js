@@ -21,8 +21,10 @@ const FULL = 'config.json is full. Remove something first.';
 const UNWRITTEN = 'nika could not write config.json.';
 const KEPT = 'Your changes are still here.';
 const UNKNOWN = 'No answer yet, so it is not known whether your changes were saved.';
+const NOT_RUNNING = "nika's host is not running.";
 // The reasons with which the shell says that the save did not reach the host.
-const NOT_REACHED = ['no-host', 'no-program', 'not-running', 'not-nika', 'setup', 'connecting'];
+const NO_ROAD = ['no-program', 'not-running', 'not-nika', 'setup'];
+const NOT_REACHED = [...NO_ROAD, 'no-host', 'connecting'];
 
 /** The words of why `error` refused a save; `kept` says whether the draft still holds changes. */
 function wordsOf(error, kept) {
@@ -33,7 +35,7 @@ function wordsOf(error, kept) {
   if (unread(error)) return [UNREAD_WORDS];
   if (code === 'unavailable') {
     if (error.reason === 'busy') return keeping(BUSY_WORDS);
-    if (NOT_REACHED.includes(error.reason)) return keeping(OFFLINE);
+    if (NOT_REACHED.includes(error.reason)) return keeping(NO_ROAD.includes(error.reason) ? NOT_RUNNING : OFFLINE);
     // With no reason it is the host's own answer: it could not write.
     if (!error.reason) return keeping(UNWRITTEN);
   }

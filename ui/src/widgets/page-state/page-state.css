@@ -46,6 +46,10 @@
   margin: 0;
 }
 
+.banner-notices p {
+  margin: 0;
+}
+
 .banner-warn {
   border-color: var(--status-waiting);
   background: var(--status-waiting-bg);

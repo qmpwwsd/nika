@@ -156,14 +156,14 @@ async function linkOf(scenario) {
 }
 
 test('(+) each scenario tells its link', async () => {
-  assert.deepEqual(SCENARIOS, ['busy', 'empty', 'many', 'offline', 'mismatch', 'loading']);
+  const states = ['offline', 'not-nika', 'no-program', 'mismatch', 'notices'];
+  assert.deepEqual(SCENARIOS, ['busy', 'empty', 'many', ...states, 'loading']);
   const online = { state: 'online', reason: null, agents: null };
   for (const name of ['busy', 'empty', 'many', 'loading']) assert.deepEqual(await linkOf(name), online, name);
-  assert.deepEqual(await linkOf('offline'), { state: 'offline', reason: 'no-host', agents: null });
+  assert.deepEqual(await linkOf('offline'), { state: 'offline', reason: 'not-running', agents: null });
   assert.deepEqual(await linkOf('mismatch'), { state: 'mismatch', reason: 'proto', agents: 3 });
   assert.deepEqual(await linkOf('<nonsense>'), online);
 });
-
 test('(+) empty and many answer their own snapshot; offline and mismatch refuse; loading never answers', async () => {
   assert.deepEqual(await call(host({ scenario: 'empty' }), 'snapshot.get'), fixture('snapshot-empty.json'));
   assert.deepEqual(await call(host({ scenario: 'many' }), 'snapshot.get'), fixture('snapshot-many.json'));

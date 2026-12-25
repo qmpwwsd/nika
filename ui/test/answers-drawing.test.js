@@ -38,17 +38,18 @@ const changed = (change) => async (op, _args, real) => {
   return answer;
 };
 
-test('(−) a project key that no address can hold refuses the snapshot', async () => {
+test('(−) a project key that no address can hold leaves out that group alone', async () => {
   const { app } = await start({
     hash: '#/agents',
     answer: changed((found) => {
       found.groups[0].key = 'a\nb';
     }),
   });
-  assert.equal(snapshot(app), null);
+  assert.ok(snapshot(app).groups.every((group) => group.key !== 'a\nb'));
+  assert.equal(app.store.get().missing, 1);
 });
 
-test('(−) a session row without an id refuses the snapshot, so the pill and the bell count the same', async () => {
+test('(−) a session row without an id is left out, so the pill and the bell count the same', async () => {
   for (const session of [undefined, 7, '']) {
     reset();
     const { app } = await start({
@@ -57,7 +58,12 @@ test('(−) a session row without an id refuses the snapshot, so the pill and th
         found.groups[0].sessions[0].session = session;
       }),
     });
-    assert.equal(snapshot(app), null, String(session));
+    const rows = snapshot(app).groups.flatMap((group) => group.sessions);
+    assert.ok(
+      rows.every((row) => typeof row.session === 'string' && row.session),
+      String(session),
+    );
+    assert.equal(app.store.get().missing, 1, String(session));
   }
 });
 

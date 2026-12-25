@@ -30,7 +30,9 @@ export function nameTip(el, name, rail) {
 
 const UNREACHABLE = 'The host is not reachable. Try again.';
 // The reasons with which the shell says that it did not reach the host.
-const LINK_REASONS = ['no-program', 'not-running', 'not-nika', 'setup', 'closed', 'connecting'];
+const LINK_REASONS = ['no-program', 'not-running', 'not-nika', 'setup', 'connecting'];
+// A call that a closing host cut may have added the folder; the list is read again when the host is back.
+const CUT = 'No answer yet, so nika does not know whether the folder was added. Look in the list before you try again.';
 
 /** The words of a refused folder that the code alone decides. */
 const BY_CODE = new Map([
@@ -44,6 +46,7 @@ const BY_REASON = new Map([
   ['conflict config-full', "nika's settings file is full. The folder was not added."],
   ['conflict dialog-open', 'A folder window is already open.'],
   ['unavailable busy', BUSY_WORDS],
+  ['unavailable closed', CUT],
   ['unavailable timeout', 'No answer yet. Look in the list before you try again.'],
   ['unavailable ', 'nika cannot change its settings file. Check it in Settings.'],
   ...LINK_REASONS.map((reason) => [`unavailable ${reason}`, UNREACHABLE]),

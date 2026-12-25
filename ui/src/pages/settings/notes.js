@@ -1,10 +1,8 @@
-// The warnings and notices the host sent with the settings, each once, as text.
+// The warnings the host sent with the settings, each once, as text. The notes of a migration are in the banner that
+// every page shows.
 import { h, icon, safeText, setChildren } from '../../shared/index.js';
 
-const KINDS = [
-  ['warnings', 'warning', 'alert', 'Warning'],
-  ['notices', 'notice', 'info', 'Note'],
-];
+const KINDS = [['warnings', 'warning', 'alert', 'Warning']];
 
 const note = ([, kind, name, word], text) =>
   h('p', { class: `set-note set-note-${kind}` }, icon(name), h('strong', { text: word }), ' ', h('span', { text }));

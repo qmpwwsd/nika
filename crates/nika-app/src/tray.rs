@@ -1,6 +1,8 @@
 //! The tray: what its menu says and what a press on an item means. The icon itself is in
 //! `system`, which no test builds.
 
+use std::time::Duration;
+
 use nika_kernel::ids::ProjectKey;
 use nika_kernel::proto::AgentStatus;
 use nika_kernel::text::clean;
@@ -174,6 +176,8 @@ pub(crate) struct Heard {
     snapshot: Option<Snapshot>,
     /// How many link changes and snapshots were taken in.
     count: u64,
+    /// Whether a thread asks for the snapshot.
+    asking: bool,
 }
 
 impl Default for Heard {
@@ -182,6 +186,7 @@ impl Default for Heard {
             link: LinkState::Connecting,
             snapshot: None,
             count: 0,
+            asking: false,
         }
     }
 }
@@ -247,9 +252,30 @@ impl Heard {
         self.hear("agents", data)
     }
 
+    /// Whether a thread that asks for the snapshot is to start: false while one asks already.
+    pub(crate) fn start_asking(&mut self) -> bool {
+        !std::mem::replace(&mut self.asking, true)
+    }
+
+    /// Whether that thread goes on: the link is up and no answer or event has filled the menu.
+    pub(crate) fn keep_asking(&mut self) -> bool {
+        self.asking = self.link == LinkState::Online && self.snapshot.is_none();
+        self.asking
+    }
+
+    /// The thread ends without having been told to.
+    pub(crate) fn stopped_asking(&mut self) {
+        self.asking = false;
+    }
+
     pub(crate) fn view(&self) -> TrayView {
         tray_view(&self.link, self.snapshot.as_ref())
     }
+}
+
+/// How long to wait after the try number `tries`, from 0: longer each time, never more than 5 s.
+pub(crate) fn pause(tries: u32) -> Duration {
+    Duration::from_secs((1 << tries.min(3)).min(5))
 }
 
 /// What an item of the tray's menu asks for.

@@ -144,10 +144,6 @@
   color: var(--status-waiting);
 }
 
-.set-note-notice {
-  color: var(--text-muted);
-}
-
 .set-alert {
   flex-basis: 100%;
   color: var(--status-failed);

@@ -4,6 +4,7 @@ export { h, safeText, setChildren } from './dom.js';
 export { icon } from './icon.js';
 export { ICONS, KIND_ICONS } from './icons-data.js';
 export { createRouter, parseRoute, ROUTES, routeHref } from './router.js';
+export { scoped } from './scope.js';
 export { createStore } from './store.js';
 export { applyTheme, createTheme } from './theme.js';
 export { button, describe, disable } from './ui/button.js';

@@ -357,5 +357,6 @@ jobs:
             cargo-gui-${{ runner.os }}-${{ runner.arch }}-
             cargo-${{ runner.os }}-${{ runner.arch }}-
       - run: bash scripts/gui-smoke.sh
-      # The 1.0 window on fake data: its page's script runs.
+      # The 1.0 window on fake data (its page's script runs), then the real app: it starts the host, and the host ends
+      # by itself after it.
       - run: bash scripts/ui-smoke.sh

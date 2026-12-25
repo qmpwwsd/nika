@@ -125,6 +125,56 @@ fn pos_a_fetched_snapshot_with_nothing_newer_is_taken() {
     assert_eq!(heard.view().line, "2 need you · 5 working");
 }
 
+/// Online, with one thread asking.
+fn asking() -> Heard {
+    let mut heard = Heard::default();
+    heard.hear("shell.link", &link_event("online"));
+    assert!(heard.start_asking());
+    heard
+}
+
+#[test]
+fn pos_it_keeps_asking_while_the_link_is_up_and_no_snapshot_came() {
+    let mut heard = asking();
+    // A refused call changes nothing, so it asks again.
+    assert!(heard.keep_asking());
+    assert!(heard.keep_asking());
+}
+
+#[test]
+fn neg_one_thread_asks_at_a_time() {
+    let mut heard = asking();
+    heard.hear("shell.link", &link_event("mismatch"));
+    heard.hear("shell.link", &link_event("online"));
+    assert!(!heard.start_asking());
+    heard.stopped_asking();
+    assert!(heard.start_asking());
+}
+
+#[test]
+fn neg_it_stops_asking_once_an_answer_or_an_event_came_or_the_link_went() {
+    let mut heard = asking();
+    let asked_at = heard.seen();
+    heard.fetched(asked_at, &busy());
+    assert!(!heard.keep_asking());
+    let mut heard = asking();
+    heard.hear("agents", &busy());
+    assert!(!heard.keep_asking());
+    let mut heard = asking();
+    heard.hear("shell.link", &link_event("offline"));
+    assert!(!heard.keep_asking());
+    // It stopped, so the link that comes back starts one anew.
+    heard.hear("shell.link", &link_event("online"));
+    assert!(heard.start_asking());
+}
+
+#[test]
+fn pos_the_pause_between_tries_grows_and_stays_small() {
+    let seconds: Vec<u64> = (0..6).map(|tries| pause(tries).as_secs()).collect();
+    assert_eq!(seconds, [1, 2, 4, 5, 5, 5]);
+    assert_eq!(pause(u32::MAX).as_secs(), 5);
+}
+
 /// A snapshot with no group.
 fn empty() -> Value {
     let mut value = busy();

@@ -679,7 +679,6 @@ const REFUSALS = [
   ['unavailable', 'not-running', UNREACHABLE],
   ['unavailable', 'not-nika', UNREACHABLE],
   ['unavailable', 'setup', UNREACHABLE],
-  ['unavailable', 'closed', UNREACHABLE],
   ['unavailable', 'connecting', UNREACHABLE],
   ['unavailable', 'busy', 'nika is busy. Try again in a moment.'],
   ['unavailable', undefined, NOT_WRITTEN],

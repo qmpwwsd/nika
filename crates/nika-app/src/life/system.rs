@@ -1,6 +1,7 @@
 //! The real dialog, login entry and exit. Only `run` names them, so no test opens a dialog or
 //! writes a login entry.
 
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
@@ -10,8 +11,8 @@ use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
 
 use super::{
-    Ask, Desk, HIDDEN_FLAG, LOGIN_ENTRY, LoginItem, answered_yes, buttons, dialog_text, home_short,
-    stays_hidden,
+    Ask, Desk, Guarded, HIDDEN_FLAG, LOGIN_ENTRY, LoginItem, answered_yes, buttons, dialog_text,
+    home_short, stays_hidden,
 };
 use crate::commands::{self, refusal};
 use crate::link::PageEvent;
@@ -105,12 +106,17 @@ pub(crate) fn login_plugin() -> tauri::plugin::TauriPlugin<Wry> {
         .build()
 }
 
-/// The tray, the menus and what closing the window does. `hidden`: started by the login entry,
-/// with the window not yet shown.
-pub(crate) fn set_up(app: &AppHandle, window: &WebviewWindow, hidden: bool) -> tauri::Result<()> {
-    app.manage(tray::system::Tray::default());
-    #[cfg(target_os = "macos")]
+/// The app's menu, which only macOS has.
+#[cfg(target_os = "macos")]
+pub(crate) fn set_menu(app: &AppHandle) -> tauri::Result<()> {
     app.set_menu(menu::app_menu(app)?)?;
+    Ok(())
+}
+
+/// The tray, the menus' events and what closing the window does. `hidden`: started by the login entry,
+/// with the window not yet shown.
+pub(crate) fn set_up(app: &AppHandle, window: &WebviewWindow, hidden: bool) {
+    app.manage(tray::system::Tray::default());
     app.on_menu_event(|app, event| tray::system::on_menu(app, event.id().as_ref()));
     let tray = tray::system::build(app);
     window::close_to_tray(app, window, tray);
@@ -119,7 +125,20 @@ pub(crate) fn set_up(app: &AppHandle, window: &WebviewWindow, hidden: bool) -> t
     } else if hidden {
         window::show(app);
     }
-    Ok(())
+}
+
+/// The program the login entry names, chosen as the autostart library chooses it.
+fn login_program() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(image) = std::env::var_os("APPIMAGE") {
+        return Some(PathBuf::from(image));
+    }
+    let own = std::env::current_exe().ok()?;
+    if cfg!(target_os = "macos") {
+        own.canonicalize().ok()
+    } else {
+        Some(own)
+    }
 }
 
 /// The desktop of the app's own run.
@@ -130,7 +149,10 @@ pub(crate) fn desk(app: &App) -> Desk {
     let quit = Arc::clone(app);
     Desk {
         ask: Arc::new(SystemAsk(Arc::clone(app))),
-        login: Arc::new(SystemLogin(Arc::clone(app))),
+        login: Arc::new(Guarded {
+            inner: Arc::new(SystemLogin(Arc::clone(app))),
+            program: login_program(),
+        }),
         quit: Arc::new(move || {
             if let Some(app) = quit.get() {
                 app.exit(0);

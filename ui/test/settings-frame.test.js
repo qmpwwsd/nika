@@ -170,7 +170,7 @@ test('(−) a key the host lacks is disabled and says why', async () => {
   assert.match(lacking.textContent, /Needs a newer nika host\./);
 });
 
-test('(+) warnings and notices are shown once each, as text, above the panel', async () => {
+test('(+) warnings are shown once each, as text, above the panel; notices are not repeated here', async () => {
   const answer = (op, _args, real) =>
     op === 'settings.get'
       ? real().then((found) => ({
@@ -183,7 +183,7 @@ test('(+) warnings and notices are shown once each, as text, above the panel', a
   const notes = parts('.set-note');
   assert.deepEqual(
     notes.map((note) => note.textContent),
-    ['Warning <b>bold</b>', 'Warning ab', 'Note A note'],
+    ['Warning <b>bold</b>', 'Warning ab'],
   );
   assert.ok(notes.every((note) => note.querySelector('svg')));
   assert.equal(part('.set-main').children[0], part('.set-notes'));
