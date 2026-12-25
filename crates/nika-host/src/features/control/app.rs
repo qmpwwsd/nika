@@ -7,14 +7,27 @@ use nika_kernel::ids::AgentId;
 use nika_kernel::proto::AgentRow;
 use serde_json::{Value, json};
 
-use crate::features::sessions::{ClaimError, Sessions, TermSize, VIEWERS_MAX, View, WatchError};
+use crate::features::sessions::{
+    ClaimError, Refused, Sessions, TermSize, VIEWERS_MAX, View, WatchError,
+};
 use crate::shared::caller::Caller;
 use crate::shared::pipeline::{RequestCtx, conflict, refusal};
 
 mod activity;
+mod keys;
 mod stream;
 
 pub(crate) use activity::Activity;
+pub(super) use keys::KeysAsk;
+
+/// The error answer of a refusal of the guarded writer.
+fn refused(why: Refused) -> ErrorBody {
+    match why {
+        Refused::Why(reason) => conflict(reason, None),
+        Refused::Rate => refusal(ErrorCode::RateLimited),
+        Refused::Unavailable => refusal(ErrorCode::Unavailable),
+    }
+}
 
 #[cfg(all(test, feature = "test-fakes"))]
 pub(crate) use stream::{alongside, pump, read_client};

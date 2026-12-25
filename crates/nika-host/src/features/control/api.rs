@@ -1,5 +1,5 @@
 //! `session.view`, `session.resize` and `session.attach` on the wire: checks their arguments and
-//! maps them to the [`ControlService`].
+//! maps them to the [`ControlService`]. `session.keys` is in `keys`.
 
 use std::sync::Arc;
 
@@ -13,6 +13,8 @@ use crate::features::sessions::TermSize;
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::{RequestCtx, invalid_field, refusal};
 
+mod keys;
+
 /// The smallest size there is, to check one side of a size on its own.
 const LEAST: (u16, u16) = (40, 10);
 
@@ -21,7 +23,7 @@ pub(crate) fn register(table: OpTable, service: &Arc<ControlService>) -> OpTable
     let for_view = Arc::clone(service);
     let for_resize = Arc::clone(service);
     let for_attach = Arc::clone(service);
-    table
+    keys::register(table, service)
         .with(
             OpName::SessionView,
             check_view,

@@ -99,6 +99,8 @@ pub enum ConflictReason {
     SurveyUndo,
     /// The footer cannot be read, and the window mentions bypass or there is no box.
     ScreenUnclear,
+    /// A paste of several lines while Claude has no bracketed paste.
+    PasteMode,
 }
 
 impl ConflictReason {
@@ -132,6 +134,7 @@ impl ConflictReason {
             Self::ScreenChanged => "screen-changed",
             Self::SurveyUndo => "survey-undo",
             Self::ScreenUnclear => "screen-unclear",
+            Self::PasteMode => "paste-mode",
         }
     }
 }
@@ -166,7 +169,8 @@ mod tests {
         (ErrorCode::Internal, "internal"),
     ];
 
-    const REASONS: [(ConflictReason, &str); 26] = [
+    const REASONS: [(ConflictReason, &str); 27] = [
+        (ConflictReason::PasteMode, "paste-mode"),
         (ConflictReason::BusySwitching, "busy-switching"),
         (ConflictReason::ScreenChanged, "screen-changed"),
         (ConflictReason::SurveyUndo, "survey-undo"),

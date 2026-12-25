@@ -76,11 +76,12 @@ impl TermInput for Program {
     }
 }
 
-pub(super) struct Rig {
-    pub(super) terminal: Arc<Terminal>,
+/// The tests of the `control` feature drive their ops over the same rig.
+pub(crate) struct Rig {
+    pub(crate) terminal: Arc<Terminal>,
     pub(super) writer: Arc<GuardedWriter>,
-    pub(super) clock: Arc<FakeClock>,
-    pub(super) machine: Arc<Mutex<Machine>>,
+    pub(crate) clock: Arc<FakeClock>,
+    pub(crate) machine: Arc<Mutex<Machine>>,
     pub(super) shut: Arc<Shut>,
 }
 
@@ -92,11 +93,11 @@ impl Drop for Rig {
 }
 
 impl Rig {
-    pub(super) fn new(setup: Setup) -> Self {
+    pub(crate) fn new(setup: Setup) -> Self {
         Self::build(setup, Vec::new(), Waits::default(), None)
     }
 
-    pub(super) fn build(
+    pub(crate) fn build(
         setup: Setup,
         quirks: Vec<Quirk>,
         waits: Waits,
@@ -130,7 +131,7 @@ impl Rig {
         }
     }
 
-    pub(super) fn idle() -> Self {
+    pub(crate) fn idle() -> Self {
         Self::new(Setup::default())
     }
 
@@ -138,7 +139,7 @@ impl Rig {
         self.writer.hold(Wait::No).unwrap()
     }
 
-    pub(super) fn act(&self, act: Act) {
+    pub(crate) fn act(&self, act: Act) {
         let drawn = read(&self.machine).act(act);
         self.terminal.feed(&drawn);
     }
@@ -148,17 +149,17 @@ impl Rig {
         self.terminal.feed(bytes);
     }
 
-    pub(super) fn advance(&self, millis: u64) {
+    pub(crate) fn advance(&self, millis: u64) {
         self.clock.advance(Duration::from_millis(millis));
     }
 
     /// Waits until the screen read last holds `wanted`.
-    pub(super) fn shows(&self, what: &str, wanted: impl Fn(&Reading) -> bool) {
+    pub(crate) fn shows(&self, what: &str, wanted: impl Fn(&Reading) -> bool) {
         until(what, || self.terminal.last().is_some_and(|r| wanted(&r)));
     }
 
     /// Every write the program got, after all that was queued has reached it.
-    pub(super) fn log(&self) -> Vec<Vec<u8>> {
+    pub(crate) fn log(&self) -> Vec<Vec<u8>> {
         until("the input is written", || self.terminal.unwritten() == 0);
         read(&self.machine).log().to_vec()
     }
@@ -168,7 +169,7 @@ impl Rig {
     }
 
     /// A permission prompt in the place of the box, once the screen shows it.
-    pub(super) fn prompt(&self, question: &str) {
+    pub(crate) fn prompt(&self, question: &str) {
         self.act(Act::Scene(Scene::Prompt {
             question: question.to_owned(),
             options: vec!["Yes".to_owned(), "No".to_owned()],
@@ -231,6 +232,7 @@ fn neg_an_answer_is_never_an_own_stroke() {
         Stroke::Text("a\u{ff11}"),
         Stroke::Text("\r"),
         Stroke::Paste("a"),
+        Stroke::RawPaste("a"),
     ];
     for stroke in answers {
         assert!(OwnStroke::of(stroke).is_none(), "{stroke:?}");

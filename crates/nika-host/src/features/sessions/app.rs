@@ -25,7 +25,7 @@ mod terminal;
 mod viewers;
 #[cfg_attr(
     not(all(test, feature = "test-fakes")),
-    expect(dead_code, reason = "used by E5.1 T7")
+    expect(dead_code, reason = "the interrupt and the rating are E5.1 T9's")
 )]
 mod writer;
 
@@ -34,6 +34,9 @@ pub(crate) use start::{StartLog, StartPorts};
 #[cfg(all(test, feature = "test-fakes"))]
 pub(crate) use terminal::{Terminal, Waits};
 pub(crate) use viewers::{CHUNK_MAX, ClaimError, EndReason, Next, VIEWERS_MAX, Viewer, WatchError};
+#[cfg(all(test, feature = "test-fakes"))]
+pub(crate) use writer::tests::Rig;
+pub(crate) use writer::{GuardedWriter, Hands, Held, OwnStroke, Wait};
 
 /// The agents the host started, kept after they end so `status` can still list them.
 ///

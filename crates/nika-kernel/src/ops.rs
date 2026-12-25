@@ -88,6 +88,8 @@ pub enum OpName {
     SessionResize,
     /// Attach the user's own terminal to an agent's; the connection then carries its stream.
     SessionAttach,
+    /// Send the user's own keys, text and pastes to an agent.
+    SessionKeys,
 }
 
 impl OpName {
@@ -138,6 +140,7 @@ impl OpName {
             "session.view" => Some(Self::SessionView),
             "session.resize" => Some(Self::SessionResize),
             "session.attach" => Some(Self::SessionAttach),
+            "session.keys" => Some(Self::SessionKeys),
             _ => None,
         }
     }
@@ -188,6 +191,7 @@ impl OpName {
             Self::SessionView => "session.view",
             Self::SessionResize => "session.resize",
             Self::SessionAttach => "session.attach",
+            Self::SessionKeys => "session.keys",
         }
     }
 }
@@ -196,7 +200,8 @@ impl OpName {
 mod tests {
     use super::*;
 
-    const ALL: [(OpName, &str); 42] = [
+    const ALL: [(OpName, &str); 43] = [
+        (OpName::SessionKeys, "session.keys"),
         (OpName::SessionAttach, "session.attach"),
         (OpName::SessionView, "session.view"),
         (OpName::SessionResize, "session.resize"),

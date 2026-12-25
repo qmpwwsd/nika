@@ -11,8 +11,9 @@ const BYPASS: Result<(), Refused> = Err(Refused::Why(ConflictReason::BypassPromp
 const UNCLEAR: Result<(), Refused> = Err(Refused::Why(ConflictReason::ScreenUnclear));
 
 /// The strokes that can answer a question. Claude takes a full-width digit as a digit.
-fn answers() -> [Stroke<'static>; 7] {
+fn answers() -> [Stroke<'static>; 8] {
     [
+        Stroke::RawPaste("a"),
         Stroke::Key(NamedKey::Enter),
         Stroke::Key(NamedKey::BTab),
         Stroke::Digit(1),
@@ -199,6 +200,26 @@ fn neg_a_paste_that_paste_text_did_not_leave_is_never_pressed() {
         assert_eq!(may_press(&stroke, Some(&reading)), UNAVAILABLE);
         assert_eq!(stroke.bytes(), None);
     }
+}
+
+/// A paste with no marks is for a program that takes no paste: one line only, as `paste_text`
+/// leaves it, and an answer like every paste.
+#[test]
+fn neg_a_raw_paste_of_more_than_one_line_is_never_pressed() {
+    let long = "a".repeat(16 * 1024 + 1);
+    let reading = idle_reading();
+    for text in ["a\nb", "a\n", "a\tb", "a\rb", "a\x1bb", "", &long] {
+        let stroke = Stroke::RawPaste(text);
+        assert_eq!(may_press(&stroke, Some(&reading)), UNAVAILABLE);
+        assert_eq!(stroke.bytes(), None);
+    }
+}
+
+#[test]
+fn pos_a_raw_paste_is_its_text_alone_and_shows_none_of_it() {
+    let stroke = Stroke::RawPaste("canary");
+    assert_eq!(stroke.bytes().as_deref(), Some(b"canary".as_slice()));
+    assert_eq!(format!("{stroke:?}"), "RawPaste(6 chars)");
 }
 
 #[test]

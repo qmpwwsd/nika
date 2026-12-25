@@ -12,8 +12,9 @@ pub(crate) use crate::shared::caller::AgentRole;
 pub(crate) use crate::shared::caller::Caller;
 pub(crate) use app::{CHUNK_MAX, ClaimError, EndReason, Next, VIEWERS_MAX, Viewer, WatchError};
 pub(crate) use app::{Caps, Identity, Rate, Sessions, StartLog, StartPorts};
+pub(crate) use app::{GuardedWriter, Hands, Held, OwnStroke, Wait};
 #[cfg(all(test, feature = "test-fakes"))]
-pub(crate) use app::{Terminal, Waits};
+pub(crate) use app::{Rig, Terminal, Waits};
 #[cfg(test)]
 pub(crate) use domain::agent::AgentRecord;
 pub(crate) use domain::agent::OwnedSession;
@@ -22,8 +23,12 @@ pub(crate) use domain::caps::allowed;
 #[cfg(test)]
 pub(crate) use domain::identity::{AcceptedView, AgentLookup, AgentRoot, ChainResult, PeerFacts};
 pub(crate) use domain::identity::{NoAgents, PeerIdentity};
+pub(crate) use domain::press::{
+    KEYS_MAX, NamedKey, PASTE_MAX, Stroke, chunks, paste_text, typed_text,
+};
 #[cfg(all(test, feature = "test-fakes"))]
 pub(crate) use domain::reading::Reading;
+pub(crate) use domain::refused::Refused;
 #[cfg(test)]
 pub(crate) use domain::runtime::LaunchPlan;
 pub(crate) use domain::runtime::{

@@ -5,6 +5,7 @@
 
 mod activity;
 mod control_attach;
+mod control_keys;
 mod control_limits;
 mod control_pump;
 mod control_view;

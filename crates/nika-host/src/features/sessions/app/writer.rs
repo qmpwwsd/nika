@@ -24,10 +24,6 @@ use nika_kernel::error::ConflictReason;
 
 use self::gap::Gap;
 pub(super) use self::gap::Stamp;
-#[cfg_attr(
-    not(all(test, feature = "test-fakes")),
-    expect(unused_imports, reason = "used by E5.1 T7")
-)]
 pub(crate) use self::hands::{Editor, Hands, Held, Interrupt, OwnStroke, Taken};
 use self::lock::Locks;
 pub(crate) use self::lock::Wait;
@@ -379,4 +375,4 @@ mod hooks;
 // Two attributes: clippy knows test code by `cfg(test)` alone.
 #[cfg(test)]
 #[cfg(feature = "test-fakes")]
-mod tests;
+pub(super) mod tests;

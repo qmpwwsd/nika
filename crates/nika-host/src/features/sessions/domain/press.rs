@@ -10,7 +10,9 @@ use std::borrow::Cow;
 use std::fmt;
 
 use nika_kernel::error::ConflictReason;
-pub(crate) use nika_screen::keys::{CHUNK_CHARS, NamedKey, bracketed, paste_text};
+pub(crate) use nika_screen::keys::{
+    CHUNK_CHARS, KEYS_MAX, NamedKey, PASTE_MAX, bracketed, chunks, paste_text, typed_text,
+};
 
 use super::reading::{Ask, FooterRead, Reading};
 use super::refused::Refused;
@@ -29,6 +31,9 @@ pub(crate) enum Stroke<'a> {
     Text(&'a str),
     /// A text that [`paste_text`] left as it is, sent as a bracketed paste.
     Paste(&'a str),
+    /// A paste of one line while Claude has no bracketed paste: the text alone, checked as any
+    /// paste.
+    RawPaste(&'a str),
 }
 
 impl fmt::Debug for Stroke<'_> {
@@ -38,6 +43,7 @@ impl fmt::Debug for Stroke<'_> {
             Self::Digit(_) => f.write_str("Digit"),
             Self::Text(text) => write!(f, "Text({} chars)", text.chars().count()),
             Self::Paste(text) => write!(f, "Paste({} chars)", text.chars().count()),
+            Self::RawPaste(text) => write!(f, "RawPaste({} chars)", text.chars().count()),
         }
     }
 }
@@ -52,7 +58,8 @@ impl<'a> Stroke<'a> {
             Self::Paste(text) if paste_text(text).as_deref() == Some(text) => {
                 Some(Cow::Owned(bracketed(text)))
             }
-            Self::Digit(_) | Self::Text(_) | Self::Paste(_) => None,
+            Self::RawPaste(text) if is_one_line_paste(text) => Some(Cow::Borrowed(text.as_bytes())),
+            Self::Digit(_) | Self::Text(_) | Self::Paste(_) | Self::RawPaste(_) => None,
         }
     }
 }
@@ -60,6 +67,12 @@ impl<'a> Stroke<'a> {
 /// Whether `text` is typed text only: not empty, not too long and with no key inside it.
 fn is_typed(text: &str) -> bool {
     !text.is_empty() && text.chars().count() <= CHUNK_CHARS && !text.chars().any(char::is_control)
+}
+
+/// Whether `text` can go as it is: [`paste_text`] leaves it so, and it has no line end or tab,
+/// which would be a key without bracketed paste.
+fn is_one_line_paste(text: &str) -> bool {
+    !text.contains(['\n', '\t']) && paste_text(text).as_deref() == Some(text)
 }
 
 /// The keys of the row "Plain".
@@ -99,7 +112,7 @@ fn needs_reading_by(plain: &[NamedKey], stroke: &Stroke<'_>) -> bool {
         Stroke::Key(key) => !plain.contains(key),
         // Claude also takes a full-width digit of a Japanese input method as a digit.
         Stroke::Text(text) => !is_typed(text) || text.chars().any(char::is_numeric),
-        Stroke::Digit(_) | Stroke::Paste(_) => true,
+        Stroke::Digit(_) | Stroke::Paste(_) | Stroke::RawPaste(_) => true,
     }
 }
 
