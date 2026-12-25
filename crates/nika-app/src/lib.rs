@@ -44,11 +44,17 @@ pub fn run() -> ExitCode {
     #[cfg(not(feature = "test-fakes"))]
     let (context, fake) = (context::<tauri::Wry>(), false);
 
-    let shell = commands::Shell::new(
-        Arc::new(link::NoHost),
-        Arc::new(commands::SystemOpener),
-        fake,
+    #[cfg(not(feature = "test-fakes"))]
+    let app_of = Arc::new(std::sync::OnceLock::<tauri::AppHandle>::new());
+    #[cfg(not(feature = "test-fakes"))]
+    let link = link::LiveLink::new(
+        Box::new(link::Beside),
+        commands::page_of(Arc::clone(&app_of)),
     );
+    #[cfg(feature = "test-fakes")]
+    let link = Arc::new(link::NoHost);
+
+    let shell = commands::Shell::new(link.clone(), Arc::new(commands::SystemOpener), fake);
     let builder = tauri::Builder::default();
     // The first plugin, so that a second start ends before anything else runs. The fake window has
     // none: two of them may be open.
@@ -59,6 +65,12 @@ pub fn run() -> ExitCode {
     let ran = commands::with_commands(builder, shell)
         .setup(move |app| {
             window::build(app.handle(), fake)?;
+            // Only now is there a page to tell.
+            #[cfg(not(feature = "test-fakes"))]
+            {
+                let _ = app_of.set(app.handle().clone());
+                link.open();
+            }
             Ok(())
         })
         .run(context);

@@ -1,7 +1,8 @@
 //! The commands through a mock window, with the capability and the context of the app.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -12,7 +13,7 @@ use tauri::{App, Listener, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use super::*;
 use crate::PAGE_COMMANDS;
-use crate::link::NoHost;
+use crate::link::{LinkState, NoHost, PageEvent};
 
 const APP_URL: &str = if cfg!(windows) {
     "http://tauri.localhost"
@@ -49,13 +50,39 @@ impl HostLink for Silent {
         }
         Ok(Value::Null)
     }
+
+    fn state(&self) -> LinkState {
+        LinkState::Online
+    }
+
+    fn restart_host(&self) -> Result<(), ErrorBody> {
+        Ok(())
+    }
+
+    fn tell(&self) {}
 }
 
-struct Echo;
+/// Answers each call with what it was asked, and counts how often it is told to send its state.
+#[derive(Default)]
+struct Echo {
+    told: AtomicUsize,
+}
 
 impl HostLink for Echo {
     fn call(&self, op: &str, args: Value) -> Result<Value, ErrorBody> {
         Ok(json!({ "op": op, "args": args }))
+    }
+
+    fn state(&self) -> LinkState {
+        LinkState::Online
+    }
+
+    fn restart_host(&self) -> Result<(), ErrorBody> {
+        Ok(())
+    }
+
+    fn tell(&self) {
+        self.told.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -219,40 +246,54 @@ fn neg_an_unknown_window_action_is_refused() {
     }
 }
 
-/// The events `host_event` that the window `main` received while `actions` ran on it.
-fn events_for(actions: &[&str]) -> Vec<Value> {
+/// How often the link was told to send its state while `actions` ran on the window `main`.
+fn told_by(actions: &[&str]) -> usize {
+    let link = Arc::new(Echo::default());
+    let shared: Arc<dyn HostLink> = link.clone();
+    let app = app_with(Shell::new(shared, Arc::new(Recorded::default()), false));
+    let window = window_of(&app, "main");
+    for action in actions {
+        let body = json!({ "action": action });
+        ok(send(&window, APP_URL, "window", body));
+    }
+    link.told.load(Ordering::SeqCst)
+}
+
+#[test]
+fn pos_each_state_call_tells_the_link_once() {
+    assert_eq!(told_by(&["state", "state"]), 2);
+}
+
+#[test]
+fn neg_the_other_actions_do_not_tell_the_link() {
+    let actions = ["minimize", "zoom-in", "zoom-out", "zoom-reset", "close"];
+    assert_eq!(told_by(&actions), 0);
+}
+
+#[test]
+fn pos_a_page_event_reaches_the_main_window_once_the_app_is_up() {
     let app = app_with(shell_over(Arc::default()));
     let window = window_of(&app, "main");
     let (tx, rx) = mpsc::channel();
     window.listen("host_event", move |event| {
         let _ = tx.send(event.payload().to_owned());
     });
-    for action in actions {
-        let body = json!({ "action": action });
-        ok(send(&window, APP_URL, "window", body));
-    }
-    rx.try_iter()
+    let handle = Arc::new(OnceLock::new());
+    let to_page = page_of(Arc::clone(&handle));
+    let event = PageEvent {
+        ev: "agents".to_owned(),
+        seq: 7,
+        data: json!({}),
+    };
+    // Before the app is up there is no page to tell.
+    to_page(event.clone());
+    let _ = handle.set(app.handle().clone());
+    to_page(event);
+    let got: Vec<Value> = rx
+        .try_iter()
         .map(|payload| ok(serde_json::from_str(&payload)))
-        .collect()
-}
-
-#[test]
-fn pos_a_state_call_is_followed_by_the_link_event() {
-    let data = json!({ "state": "offline", "reason": "no-host", "agents": null });
-    let events = events_for(&["state", "state"]);
-    assert_eq!(
-        events,
-        [
-            json!({ "ev": "shell.link", "seq": 1, "data": data }),
-            json!({ "ev": "shell.link", "seq": 2, "data": data }),
-        ]
-    );
-}
-
-#[test]
-fn neg_the_other_actions_send_no_event() {
-    let actions = ["minimize", "zoom-in", "zoom-out", "zoom-reset", "close"];
-    assert_eq!(events_for(&actions), Vec::<Value>::new());
+        .collect();
+    assert_eq!(got, [json!({ "ev": "agents", "seq": 7, "data": {} })]);
 }
 
 #[test]
@@ -315,7 +356,11 @@ fn neg_an_opener_that_fails_is_unavailable() {
 
 #[test]
 fn pos_a_host_call_reaches_the_link_with_its_op_and_args() {
-    let shell = Shell::new(Arc::new(Echo), Arc::new(Recorded::default()), false);
+    let shell = Shell::new(
+        Arc::new(Echo::default()),
+        Arc::new(Recorded::default()),
+        false,
+    );
     let app = app_with(shell);
     let body = json!({ "op": "settings.set", "args": { "patch": {} } });
     let answer = send(&window_of(&app, "main"), APP_URL, "host_call", body.clone());

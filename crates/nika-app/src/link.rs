@@ -1,27 +1,71 @@
-//! The shell's door to the host. This part has none: every call is refused.
+//! The shell's door to the host: one road for calls, one for events, and a state the page can
+//! show. The fakes build has no link to a host.
 
-use nika_kernel::error::{ErrorBody, ErrorCode};
+#[cfg(any(not(feature = "test-fakes"), test))]
+mod events;
+#[cfg(any(not(feature = "test-fakes"), test))]
+mod live;
+#[cfg(any(not(feature = "test-fakes"), test))]
+mod road;
+mod state;
+
+use nika_kernel::error::ErrorBody;
+#[cfg(any(feature = "test-fakes", test))]
+use nika_kernel::error::ErrorCode;
 use serde_json::Value;
 
+#[cfg(any(feature = "test-fakes", test))]
 use crate::commands::refusal;
+#[cfg(not(feature = "test-fakes"))]
+pub(crate) use live::LiveLink;
+#[cfg(not(feature = "test-fakes"))]
+pub(crate) use road::Beside;
+pub(crate) use state::LinkState;
+#[cfg(any(not(feature = "test-fakes"), test))]
+pub(crate) use state::PageEvent;
 
-/// What answers the page's `host_call`.
+/// What answers the page's `host_call`, and knows where the link stands.
 pub(crate) trait HostLink: Send + Sync {
     /// Sends `op` and waits for its answer.
     fn call(&self, op: &str, args: Value) -> Result<Value, ErrorBody>;
+
+    /// Where the link stands.
+    #[allow(dead_code, reason = "called from Task 4")]
+    fn state(&self) -> LinkState;
+
+    /// Ends a host of another protocol major, with its agents, and starts this install's.
+    #[allow(dead_code, reason = "called from Task 6")]
+    fn restart_host(&self) -> Result<(), ErrorBody>;
+
+    /// Sends the page `shell.link` with the current state.
+    fn tell(&self);
 }
 
-/// No host: this part of the app cannot start one or read nika's folders.
+/// No host: the fakes build's page has its own.
+#[cfg(any(feature = "test-fakes", test))]
 pub(crate) struct NoHost;
 
+#[cfg(any(feature = "test-fakes", test))]
 impl HostLink for NoHost {
     fn call(&self, _op: &str, _args: Value) -> Result<Value, ErrorBody> {
         Err(refusal(ErrorCode::Unavailable, Some("no-host")))
     }
+
+    fn state(&self) -> LinkState {
+        LinkState::Offline {
+            reason: "not-running",
+        }
+    }
+
+    fn restart_host(&self) -> Result<(), ErrorBody> {
+        Err(refusal(ErrorCode::Unavailable, Some("no-host")))
+    }
+
+    fn tell(&self) {}
 }
 
 #[cfg(test)]
-mod tests {
+mod no_host_tests {
     use serde_json::json;
 
     use super::*;
@@ -42,4 +86,19 @@ mod tests {
             assert!(NoHost.call(op, json!(null)).is_err(), "{op:?}");
         }
     }
+
+    #[test]
+    fn neg_no_host_is_not_running_and_cannot_be_restarted() {
+        let offline = LinkState::Offline {
+            reason: "not-running",
+        };
+        assert_eq!(NoHost.state(), offline);
+        let refused = NoHost.restart_host().map_err(|body| body.code);
+        assert_eq!(refused, Err(ErrorCode::Unavailable));
+    }
 }
+
+// Two attributes, so that clippy sees the module is a test's and lets it unwrap.
+#[cfg(test)]
+#[cfg(feature = "test-fakes")]
+mod tests;

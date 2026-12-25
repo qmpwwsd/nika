@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # The fake window: the page of ui/dev over its own fake host, with no code path to a host (debug builds only).
-test-fakes = []
+test-fakes = ["nika-host/test-fakes", "nika-platform/test-fakes"]
 # What a bundle turns on, so the page is the embedded one and never a dev server's.
 custom-protocol = ["tauri/custom-protocol"]
 
@@ -30,6 +30,8 @@ tauri.workspace = true
 tauri-plugin-single-instance.workspace = true
 
 [dev-dependencies]
+# The tests of the link run a real host.
+nika-host.workspace = true
 tauri = { workspace = true, features = ["test"] }
 
 [build-dependencies]

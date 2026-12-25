@@ -1,22 +1,29 @@
 //! The commands the page may call, and nothing else.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(any(not(feature = "test-fakes"), test))]
+use std::sync::OnceLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use tauri::{Emitter, EventTarget, Runtime, State, Theme, WebviewWindow};
+use serde_json::Value;
+#[cfg(any(not(feature = "test-fakes"), test))]
+use tauri::{Emitter, EventTarget};
+use tauri::{Runtime, State, Theme, WebviewWindow};
 
 use crate::link::HostLink;
+#[cfg(any(not(feature = "test-fakes"), test))]
+use crate::link::PageEvent;
 use crate::nav;
-use crate::window::{MAIN, next_zoom};
+#[cfg(any(not(feature = "test-fakes"), test))]
+use crate::window::MAIN;
+use crate::window::next_zoom;
 
 /// How long `host_call` waits for the host. A call that never ends would block the page's later
 /// saves.
-const HOST_LIMIT: Duration = Duration::from_secs(30);
+pub(crate) const HOST_LIMIT: Duration = Duration::from_secs(30);
 
 /// Opens a link outside the app.
 pub(crate) trait Opener: Send + Sync {
@@ -40,8 +47,6 @@ pub(crate) struct Shell {
     pub(crate) fake: bool,
     pub(crate) limit: Duration,
     zoom: Mutex<f64>,
-    /// The number of the last page event sent.
-    seq: AtomicU64,
 }
 
 impl Shell {
@@ -52,7 +57,6 @@ impl Shell {
             fake,
             limit: HOST_LIMIT,
             zoom: Mutex::new(1.0),
-            seq: AtomicU64::new(0),
         }
     }
 }
@@ -144,16 +148,25 @@ pub(crate) struct ShellState {
     state_dir: Option<String>,
 }
 
-/// Tells the page that there is no host. The page stays "connecting" until it hears the link.
-fn send_link<R: Runtime>(webview: &WebviewWindow<R>, seq: u64) -> Result<(), ErrorBody> {
-    let data = json!({ "state": "offline", "reason": "no-host", "agents": null });
-    let event = json!({ "ev": "shell.link", "seq": seq, "data": data });
-    webview
-        .emit_to(EventTarget::webview_window(MAIN), "host_event", event)
-        .map_err(internal)
+/// Sends an event to the page of the window `main`, once `app` is set. It does not wait for the
+/// page, so the link may call it under its lock. With Tauri's `tracing` feature the send would
+/// wait for the main thread and could deadlock there: the feature stays off.
+#[cfg(any(not(feature = "test-fakes"), test))]
+pub(crate) fn page_of<R: Runtime>(
+    app: Arc<OnceLock<tauri::AppHandle<R>>>,
+) -> Arc<dyn Fn(PageEvent) + Send + Sync> {
+    Arc::new(move |event| {
+        if let Some(app) = app.get() {
+            // A page that is gone is told nothing.
+            let _ = app.emit_to(EventTarget::webview_window(MAIN), "host_event", event);
+        }
+    })
 }
 
-#[tauri::command]
+// Off the main thread, so that what it tells the page is queued behind what the link has sent: a
+// send from the main thread is run at once. What it asks of the window is only posted to the main
+// thread, so nothing waits for that thread while the zoom is locked.
+#[tauri::command(async)]
 #[expect(
     clippy::needless_pass_by_value,
     reason = "a command takes its arguments by value"
@@ -177,8 +190,9 @@ fn window<R: Runtime>(
         *zoom = next;
         next
     };
+    // The page stays "connecting" until it hears the link, and it may listen late.
     if matches!(action, WindowAction::State) {
-        send_link(&webview, shell.seq.fetch_add(1, Ordering::Relaxed) + 1)?;
+        shell.link.tell();
     }
     Ok(ShellState {
         version: env!("CARGO_PKG_VERSION"),
