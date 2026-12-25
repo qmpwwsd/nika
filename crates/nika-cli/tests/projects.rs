@@ -17,7 +17,8 @@ use serde_json::{Value, from_str, json};
 
 /// The one line of a usage error.
 const USAGE_LINE: &str = "nika: usage: nika <status [--json] | spawn <name> <model> <brief> | \
-                          projects <list [--json] | add <dir> | remove <key>> | help | --version>\n";
+                          attach <name> | projects <list [--json] | add <dir> | remove <key>> | \
+                          help | --version>\n";
 
 fn host(sandbox: &Sandbox) -> TestResult<HostProcess> {
     let mut host = sandbox.host("{}")?;

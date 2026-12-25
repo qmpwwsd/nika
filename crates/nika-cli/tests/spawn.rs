@@ -22,7 +22,8 @@ use serde_json::json;
 
 /// The one line of a usage error.
 const USAGE_LINE: &str = "nika: usage: nika <status [--json] | spawn <name> <model> <brief> | \
-                          projects <list [--json] | add <dir> | remove <key>> | help | --version>\n";
+                          attach <name> | projects <list [--json] | add <dir> | remove <key>> | \
+                          help | --version>\n";
 
 /// Far above any wait here, so no host idles out during a test.
 const NEVER_IDLE_MS: u64 = 60_000;
