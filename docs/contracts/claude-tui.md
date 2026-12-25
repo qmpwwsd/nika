@@ -1796,3 +1796,21 @@ Only the user answers this dialog; nika never does.
 - It says "needs you" and nothing else: nika never answers such a dialog.
 - A start dialog with numbered options may be read by another reader instead; `confirm_shown` is then false and the pane needs the user
   all the same.
+
+## 18. What Claude writes to the terminal (nika 1.0)
+
+Seen on 2.1.358 (2026-12-24) in the host's own PTY at 120 × 40: one turn, the model picker closed with Esc, two resizes and `/exit`.
+What passes and what is dropped is decided by `crates/nika-screen/src/filter/rules.rs` (spec 3.8).
+
+- **Kept by the `attach` filter:** cursor movement and erase (`CSI A B C D G H J K`), the scroll region (`CSI r`), DEC modes 25,
+  1000, 1002, 1003, 1004, 1006, 1049 and 2004, `ESC 7`, `ESC 8`, `ESC ( B`, and SGR with bold, dim, underline, the 8 and 16
+  colours, and the 256-colour and RGB forms. The `app` filter drops the mouse modes and 1004.
+- **Dropped:** the keyboard protocol sequences (`CSI < u`, `CSI ? u`), the terminal queries (`CSI c`, `CSI > 0 q`), `CSI > m`,
+  modes 7, 1016 and 2031, `SI`, and OSC 0, 8, 10, 11 and 7501. Claude works with no reply to any query.
+- **Not seen:** `ESC D`, `ESC E`, `CSI s`, `CSI u` without a prefix, the tabs, repeat and scroll sequences, styled underlines,
+  and `CSI 3 J`. Synchronized updates (mode 2026) were not asked for, because nothing answered the query.
+- **Not covered:** inline rendering, a long turn with tools, and background colours by index.
+- **Rest.** In plan mode, 268 captures at 120 × 40, 80 × 24 and 200 × 60 were all taken at rest and outside a synchronized update
+  (30 ms without output, at most 300 ms of waiting). The footer could not be read only in the captures taken while Claude started.
+- **Leaving.** At `/exit` Claude leaves the alternate screen itself and then prints the line that starts `Resume this session with`.
+  A terminal that is told to leave the alternate screen a second time moves its cursor and overwrites those lines.

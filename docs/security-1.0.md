@@ -2,7 +2,8 @@
 
 These tables cover the 1.0 host: the local channel (ADR 0023) and hook delivery (ADR 0025) as built at the end of
 epic E1, files and config (ADR 0028) as built at the end of epic E2, with `skills.apply` as built in E3.2, and what
-nika reads of Claude's files as built at the end of epic E3.
+nika reads of Claude's files as built at the end of epic E3, and terminals and screens (ADR 0024) as built at the end
+of epic E4.
 `docs/security.md` stays the table of 0.x.
 
 ## Trust model
@@ -98,6 +99,21 @@ residual of ADR 0028.
 | FS-14 | The limits that stay: swaps during a write, Windows, other file systems, the trusted chain, `config.json`, `kinds.json`, `hidden.json` and the start of an agent. | Accepted under the trust model or named as work to do; the list is RES-1 to RES-35 in ADR 0028. | none |
 | FS-15 | An agent starts in a folder the user did not add. | `agent.spawn` takes a project's key and judges the listed folder again: a project that is not listed, or whose folder is gone, is not a folder, has another key or is refused, answers `not_found`. The judgement comes before the start (RES-29); the list is `config.json`, which a process of the same user can write (trust model). | `neg_root_is_none_for_every_folder_error_and_for_another_folder`, `neg_registered_projects_misses_unknown_removed_and_moved_projects` |
 | FS-16 | An edit of a skill destroys work: the file changed since the user saw the diff, two saves race, or a failed write leaves no copy. | `skills.apply` takes only the hash of a preview, which covers the file, its old bytes and the new ones. Under the project's lock it reads, checks the hash, backs up, reads again and writes; a changed file is a conflict, and the unused backup is removed. A write that reports an error counts as done only when the file holds the new text; when the file is left as it was, the unused backup of that write is removed as well. No answer holds a full path, and no refusal holds a word of the text. Residual: a save by another program between the second read and the rename is replaced, and only the older bytes are in the backup (RES-34). | `neg_a_file_changed_since_the_preview_is_a_conflict`, `neg_another_hash_is_a_conflict`, `neg_two_applies_of_one_preview_write_once`, `pos_an_apply_holds_the_lock_of_its_project`, `neg_a_poisoned_lock_does_not_stop_later_applies`, `neg_a_save_right_after_the_rename_is_kept_and_named`, `neg_a_file_removed_between_the_backup_and_the_write_is_not_made_again`, `pos_a_write_that_landed_with_an_error_is_a_success_with_a_note`, `neg_a_write_that_did_not_land_leaves_the_file`, `neg_a_backup_that_fails_writes_nothing`, `neg_every_file_refusal_has_its_word`, `neg_failed_writes_do_not_push_real_backups_out`, `neg_a_failed_write_with_other_bytes_on_disk_keeps_its_set`, `neg_a_failed_write_whose_file_cannot_be_read_keeps_its_set`, `neg_the_listing_of_a_second_apply_waits_for_the_lock` |
+
+## Terminals and screens
+
+The host's terminals, screen models and streams (ADR 0024), as built at the end of epic E4.
+
+| # | Threat | Mitigation | Tests |
+|---|---|---|---|
+| TS-1 | S9: an agent's output writes the clipboard of the user's terminal, or makes it send a reply that the agent reads as input. | Output to a viewer passes a filter that keeps a fixed list of sequences; a new or late viewer starts from a repaint of the screen. The host answers no terminal query. Input from the user's own terminal is not filtered. | `neg_s9_each_dropped_sequence_leaves_no_byte`, `neg_s9_nothing_dropped_reaches_the_users_terminal`, `neg_a_query_changes_nothing_on_the_screen` |
+| TS-2 | S9: an agent, or a process inside one, attaches to another agent and reads or types. | `session.attach` is for the CLI user only, and the host checks that the caller is still alive when it attaches; the CLI refuses inside an agent and without a terminal. It does not check again while the attach runs. | `neg_only_the_user_may_attach`, `neg_an_attach_by_a_process_that_has_changed_is_refused`, `neg_attach_inside_an_agent_is_refused`, `neg_attach_without_a_terminal_is_refused_and_starts_nothing` |
+| TS-3 | A process of the same user outside every agent attaches. | Accepted (owner R-10): such a caller has the user's CLI rights, as with `tmux attach` in 0.x. | none, accepted |
+| TS-4 | S14: hostile output panics or hangs the screen model inside the host. | Every call into the model is guarded; a panic, or a call over 2 s, makes only that agent's screen unavailable. Output waits in a bounded queue. Residual RES-E4-4: a call that hangs keeps its thread, and a viewer's own call also keeps its connection thread, viewer place and stream place. | `neg_a_panic_makes_only_this_screen_unavailable`, `neg_a_hang_makes_the_screen_unavailable_and_blocks_nobody`, `neg_a_hanging_parser_does_not_stop_the_program`, `neg_a_repaint_that_panics_ends_every_viewer`, `neg_a_repaint_that_hangs_keeps_its_own_caller_only` |
+| TS-5 | A letter of another alphabet that looks like a Latin one hides a mention of bypass from the check. | Not folded, as in 0.x (RES-E4-1). | none, accepted |
+| TS-6 | A viewer that does not read, or reads very slowly, fills the host's memory or delays the others. | Each viewer has a queue of 256 KiB that is emptied and replaced by a repaint; a write to a client has a limit of 30 s; 8 viewers for a terminal, 16 streams for the host. | `neg_a_viewer_that_falls_behind_gets_a_repaint_and_not_half_a_sequence`, `neg_a_slow_viewer_does_not_delay_another`, `neg_a_peer_that_reads_one_byte_at_a_time_does_not_stretch_the_write_limit`, `neg_a_stream_frame_cut_by_its_limit_ends_the_stream` |
+| TS-7 | An agent that does not read its input holds an attach and the typed bytes. | After 2 s with the 256 KiB input queue full the attach ends, not the agent; a longer input frame than the limit ends the attach and types nothing. | `neg_an_agent_that_reads_nothing_ends_the_attach_and_not_the_agent`, `neg_an_input_frame_over_the_limit_ends_the_attach_and_types_nothing` |
+| TS-8 | S22: typed text or screen text lands in a log. | The host and the CLI never log it, and the types that hold it print only lengths. | `neg_typed_text_reaches_no_log`, `neg_no_byte_of_a_view_reaches_the_log`, `neg_hostile_output_reaches_no_log`, `neg_screen_bytes_reach_no_debug_text` |
 
 ## Claude's files and the usage totals
 

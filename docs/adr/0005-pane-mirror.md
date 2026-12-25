@@ -1,6 +1,6 @@
 # ADR 0005 — Session window: transcript history + tmux pane mirror
 
-Date 2026-11-08 · Status accepted
+Date 2026-11-08 · Status accepted · Replaced by 0024 (in 1.0)
 
 ## Context
 The owner wants to watch and drive a Claude Code session from nika without switching terminals. Claude Code renders a

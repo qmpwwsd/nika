@@ -378,6 +378,18 @@ synthetic 5-minute run (200 sessions, history paging, agent polling). The deskto
 `--max-semi-space-size=4` (`child.rs` `NODE_HEAP_FLAG`): on the same run it holds about 90 MB, with the same history
 latency. `--optimize-for-size` saved about 10 MB more but made history requests about 1 ms slower, so it is not used.
 
+## Terminals and screens (1.0)
+
+nika 1.0 (the Cargo workspace under `crates/`) has no tmux. The host starts each agent in its own PTY and keeps one
+`vt100` screen for it ([ADR 0024](adr/0024-pty-ownership-and-screen-model.md)).
+
+- The program's output goes through a bounded queue into the screen model. Footers and dialogs are read from the model.
+- A viewer (`nika attach`, or the app's terminal view) first gets a repaint of the screen, then the output that follows,
+  all through one filter.
+- Typed input goes through a bounded queue to the program. The newest viewer claim sets the PTY size.
+
+The other sections of this document describe 0.x.
+
 ## Module map
 
 ### `src/` (Node, ES modules)
