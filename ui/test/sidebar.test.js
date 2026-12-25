@@ -487,7 +487,13 @@ test('(+) the width button follows ui.pageWidth and saves the other one', async 
 });
 
 test('(−) a missing pageWidth key disables the width button with a reason', async () => {
-  const { saves } = await start({ awaits: false });
+  // A host that is older than the key.
+  const answer = async (op, _args, real) => {
+    const view = await real();
+    if (op === 'settings.get') delete view.settings.ui.pageWidth;
+    return view;
+  };
+  const { saves } = await start({ answer });
   const width = tool('Full width');
   assert.equal(isOff(width), true);
   assert.equal(width.disabled, false, 'it stays in the tab order');

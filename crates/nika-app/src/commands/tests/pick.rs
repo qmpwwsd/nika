@@ -8,7 +8,7 @@ use nika_platform::paths::real_path;
 use nika_platform::testing::TempDir;
 
 use super::*;
-use crate::pick::{FolderDialog, project_path};
+use crate::pick::FolderDialog;
 
 /// A dialog that answers with `path`. With `hold`, it first says that it is open and waits.
 #[derive(Default)]
@@ -240,6 +240,8 @@ fn neg_a_path_that_is_not_utf8_is_invalid() {
 #[cfg(unix)]
 #[test]
 fn pos_a_link_to_a_folder_is_resolved() {
+    use crate::pick::project_path;
+
     let temp = ok(TempDir::new());
     let dir = temp.path().join("real");
     ok(fs::create_dir(&dir));

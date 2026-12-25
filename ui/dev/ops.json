@@ -7,12 +7,12 @@
   },
   "host_wire": {
     "settings.get": { "fixture": "settings.json" },
-    "settings.set": { "fixture": "settings.json" },
+    "settings.set": { "fixture": "settings.json", "args": { "patch": {} } },
     "models.list": { "fixture": "models.json" },
     "modes.list": { "fixture": "modes.json" },
     "kinds.list": { "fixture": "kinds.json" },
-    "subscribe": { "fixture": null },
-    "ping": { "fixture": null }
+    "subscribe": { "fixture": null, "args": { "topics": ["agents"] }, "reply": { "topics": ["agents"] } },
+    "ping": { "fixture": null, "reply": {} }
   },
   "spec_only": ["doctor", "session.new", "session.resume"]
 }

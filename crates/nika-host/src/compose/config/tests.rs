@@ -176,9 +176,26 @@ fn pos_migration_carries_over_the_values_that_are_not_the_defaults() {
 
     assert_eq!(l.warnings, Vec::<String>::new());
     let v2 = s.value();
+    // Version 2 also has keys that no 0.x file had: each group is the defaults under what the
+    // file carried, so a key that only the migration adds is noticed.
+    let defaults = default_settings();
     for (key, value) in groups.as_object().unwrap() {
-        assert_eq!(&v2[key], value, "{key}");
+        let mut want = defaults[key].clone();
+        for (inner, carried) in value.as_object().unwrap() {
+            want[inner] = carried.clone();
+        }
+        assert_eq!(v2[key], want, "{key}");
     }
+}
+
+/// The settings of a host that finds no `config.json`.
+fn default_settings() -> Value {
+    let tmp = TempDir::new().unwrap();
+    let paths = temp_paths(&tmp);
+    let log = HostLog::open(&paths).unwrap();
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new());
+    let (_, settings) = config_features(&paths, current_owner().unwrap(), clock, &log);
+    serde_json::to_value(settings.get().settings).unwrap()
 }
 
 #[test]

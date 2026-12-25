@@ -20,6 +20,11 @@ custom-protocol = ["tauri/custom-protocol"]
 name = "nika-app"
 path = "src/main.rs"
 
+# The fake's fixtures against a real host, which it starts as a child of its own.
+[[test]]
+name = "wire"
+required-features = ["test-fakes"]
+
 [dependencies]
 nika-kernel.workspace = true
 nika-platform = { workspace = true, features = ["press-and-hold"] }

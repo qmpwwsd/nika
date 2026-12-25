@@ -8,7 +8,7 @@ use crate::shared::config_doc::Section;
 /// 0.x settings that no longer exist.
 const DROPPED: [&str; 2] = ["fit", "panePlacement"];
 
-/// The ten keys of the settings.
+/// The keys of the settings.
 pub(crate) struct SettingsSection;
 
 impl Section for SettingsSection {

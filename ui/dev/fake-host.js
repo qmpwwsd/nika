@@ -39,6 +39,8 @@ const oneOf =
   (...names) =>
   (value) =>
     names.includes(value);
+const bool = oneOf(true, false);
+const NOT_A_BOOL = 'must be true or false';
 
 /** The values the host checks, in the order of its keys, with its words: copies of `schema.rs`. */
 const VALUES = [
@@ -49,6 +51,9 @@ const VALUES = [
     'must be empty or a prefix of a-z, 0-9 and -',
   ],
   ['limits', 'maxAgents', within(1, 8), 'must be an integer from 1 to 8'],
+  ['ui', 'pageWidth', oneOf('full', 'compact'), 'must be full or compact'],
+  ['ui', 'density', oneOf('comfortable', 'compact'), 'must be comfortable or compact'],
+  ['ui', 'sessionView', oneOf('chat', 'split', 'terminal'), 'must be chat, split or terminal'],
   ['compaction', 'pct', within(20, 95), 'must be an integer from 20 to 95'],
   ['attachments', 'keepDays', within(1, 30), 'must be an integer from 1 to 30'],
   ['terminal', 'engine', oneOf('xterm', 'ghostty'), 'must be xterm or ghostty'],
@@ -68,6 +73,9 @@ const VALUES = [
     ),
     'unknown theme',
   ],
+  ['host', 'afterRestart', oneOf('ask', 'resume', 'nothing'), 'must be ask, resume or nothing'],
+  ['notifications', 'needsYou', bool, NOT_A_BOOL],
+  ['notifications', 'workflowFailed', bool, NOT_A_BOOL],
 ];
 
 /** Why the host would refuse `patch` over the settings `doc`, or null. */

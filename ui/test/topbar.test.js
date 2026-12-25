@@ -234,7 +234,13 @@ test('(+) page width follows the setting', async () => {
 });
 
 test('(−) a missing pageWidth key or no settings is compact', async () => {
-  await start({ awaits: false });
+  // A host that is older than the key.
+  const answer = async (op, _args, real) => {
+    const view = await real();
+    if (op === 'settings.get') delete view.settings.ui.pageWidth;
+    return view;
+  };
+  await start({ answer });
   assert.equal(main().className, 'compact');
   running.splice(0)[0].stop();
   document.body.replaceChildren(h('div', { id: 'app' }));

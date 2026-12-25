@@ -167,21 +167,16 @@ test('(+) the times of the fixtures move with the clock', async () => {
   assert.equal(now.agent.since, then.agent.since + 5000);
 });
 
-test('(+) the keys the host lacks are merged into the settings only with awaits', async () => {
+test("(+) the app's own keys are the host's: the same settings with awaits and without", async () => {
+  assert.deepEqual(fixture('settings-awaits.json'), {});
   for (const op of ['settings.get', 'settings.set']) {
-    const { settings } = await call(host({ awaits: true }), op, { patch: {} });
-    assert.deepEqual(settings.ui, {
-      ...fixture('settings.json').settings.ui,
-      pageWidth: 'compact',
-      density: 'comfortable',
-      sessionView: 'split',
-    });
-    assert.deepEqual(settings.host, { afterRestart: 'ask' });
-    assert.deepEqual(settings.notifications, { needsYou: true, workflowFailed: true });
+    const plain = await call(host(), op, { patch: {} });
+    const { ui, host: restart, notifications } = plain.settings;
+    assert.deepEqual([ui.pageWidth, ui.density, ui.sessionView], ['compact', 'comfortable', 'split']);
+    assert.deepEqual(restart, { afterRestart: 'ask' });
+    assert.deepEqual(notifications, { needsYou: true, workflowFailed: true });
+    assert.deepEqual(await call(host({ awaits: true }), op, { patch: {} }), plain);
   }
-  const plain = (await call(host(), 'settings.get')).settings;
-  assert.equal(plain.host, undefined);
-  assert.equal(plain.ui.density, undefined);
 });
 
 test('(+) settings.set lays its patch one level deep over the settings and remembers it', async () => {
@@ -241,13 +236,22 @@ test('(−) a patch with an unknown group or key is refused', async () => {
   await refused(fake, { ui: 'rail' }, { field: 'ui', why: 'must be an object' });
 });
 
-test('(−) the keys the host lacks are unknown without awaits', async () => {
+test("(−) a wrong value of the app's own keys is refused in the words of the host", async () => {
   const fake = host();
-  await refused(fake, { ui: { density: 'compact' } }, { field: 'ui', why: 'unknown key' });
-  await refused(fake, { host: { afterRestart: 'ask' } }, { field: 'patch', why: 'unknown or read-only key' });
-  const patch = { host: { afterRestart: 'resume' } };
-  const { settings } = await call(host({ awaits: true }), 'settings.set', { patch });
-  assert.equal(settings.host.afterRestart, 'resume');
+  const toggle = 'must be true or false';
+  for (const [group, key, value, why] of [
+    ['ui', 'pageWidth', 'wide', 'must be full or compact'],
+    ['ui', 'density', 'dense', 'must be comfortable or compact'],
+    ['ui', 'sessionView', 'tabs', 'must be chat, split or terminal'],
+    ['host', 'afterRestart', 'maybe', 'must be ask, resume or nothing'],
+    ['notifications', 'needsYou', 'off', toggle],
+    ['notifications', 'workflowFailed', 0, toggle],
+  ]) {
+    await refused(fake, { [group]: { [key]: value } }, { field: `${group}.${key}`, why });
+  }
+  const patch = { host: { afterRestart: 'resume' }, notifications: { needsYou: false } };
+  const { settings } = await call(fake, 'settings.set', { patch });
+  assert.deepEqual([settings.host.afterRestart, settings.notifications.needsYou], ['resume', false]);
 });
 
 test('(+) a test can have the next save refused, once', async () => {
@@ -358,7 +362,7 @@ test("(+) settings, models, modes and kinds are the host's answers", () => {
   const view = fixture('settings.json');
   keys(view, 'settings warnings notices', 'SettingsView');
   const groups = 'models remoteControl permissionMode limits defaults rules ui compaction attachments terminal';
-  keys(view.settings, groups, 'Settings');
+  keys(view.settings, `${groups} host notifications`, 'Settings');
   const { models } = fixture('models.json');
   assert.equal(models.length, 22);
   const plain = 'id label group window';

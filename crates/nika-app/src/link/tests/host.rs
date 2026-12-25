@@ -3,44 +3,28 @@
 //! the helper below, which runs the host.
 
 use std::io::Read as _;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::PathBuf;
+use std::process::Child;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nika_host::{DEFAULT_HOLD_TIMEOUT, HostConfig, Transport};
-use nika_kernel::proto::PROTO;
-use nika_platform::channel::{Conn, ConnectError, Endpoint, FakeServerCheck, connect_checked};
-use nika_platform::paths::Paths;
-use nika_platform::procinfo::own_exe_realpath;
+use nika_platform::channel::{Conn, ConnectError, FakeServerCheck, connect_checked};
 use nika_platform::testing::TempDir;
 use nika_platform::user::current_owner;
 
 use super::super::road::{Road, RoadError};
 use super::peer::{DEADLINE, lock};
 
+#[path = "../../../tests/support/host.rs"]
+mod support;
+
 /// Names the temp folder of the helper. Without it the helper does nothing, so that
 /// `cargo test -- --ignored` starts no host.
 const ROOT_VAR: &str = "NIKA_TEST_LINK_HOST_ROOT";
 
-fn paths(root: &Path) -> Paths {
-    let state = root.join("s").join("nika");
-    Paths {
-        config: root.join("c").join("nika"),
-        run: state.join("run"),
-        state,
-    }
-}
-
-fn endpoint(root: &Path) -> Endpoint {
-    if cfg!(windows) {
-        let name = root.file_name().unwrap().to_string_lossy();
-        Endpoint::Pipe(format!(r"\\.\pipe\nika-test-link-host-{name}"))
-    } else {
-        Endpoint::Unix(paths(root).run.join("host.sock"))
-    }
-}
+/// Starts the name of the host's pipe on Windows.
+const PIPE: &str = "nika-test-link-host";
 
 #[test]
 #[ignore = "helper process: the host of the link tests, which start it"]
@@ -48,21 +32,7 @@ fn helper_is_a_host() {
     let Some(root) = std::env::var_os(ROOT_VAR).map(PathBuf::from) else {
         return;
     };
-    let config = HostConfig {
-        paths: paths(&root),
-        endpoint: endpoint(&root),
-        // A second end for a host whose test went away.
-        idle_exit: Duration::from_secs(5),
-        inode_check_every: Duration::from_secs(60),
-        proto: PROTO,
-        app_exe: Some(own_exe_realpath().unwrap()),
-        conn_idle: Duration::from_secs(60),
-        hold_timeout: DEFAULT_HOLD_TIMEOUT,
-        transport: Transport::H1,
-        claude_dir: Some(root.join("claude")),
-        seed_projects: Vec::new(),
-        own_exe: None,
-    };
+    let config = support::config(&root, PIPE).unwrap();
     // It looks for no other host: its folder is new.
     let none = FakeServerCheck {
         allowed: Vec::new(),
@@ -89,31 +59,8 @@ impl HostRoad {
     }
 
     fn spawn(&self) -> Child {
-        let root = self.temp.path();
-        let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--ignored",
-                "--exact",
-                "link::tests::host::helper_is_a_host",
-                "--nocapture",
-            ])
-            .env_clear()
-            .env(ROOT_VAR, root)
-            .env(home, root.join("h"))
-            .env("TMPDIR", root.join("t"))
-            .env("NIKA_CONFIG_DIR", root.join("c"))
-            .env("XDG_STATE_HOME", root.join("s"))
-            .env("CLAUDE_CONFIG_DIR", root.join("claude"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        // A Windows process started with no environment at all may fail to load its libraries.
-        #[cfg(windows)]
-        if let Some(system) = std::env::var_os("SystemRoot") {
-            command.env("SystemRoot", system);
-        }
+        let helper = "link::tests::host::helper_is_a_host";
+        let mut command = support::command(self.temp.path(), helper, ROOT_VAR).unwrap();
         command.spawn().unwrap()
     }
 }
@@ -134,7 +81,7 @@ impl Road for Arc<HostRoad> {
         let me = current_owner().unwrap();
         let waited = Instant::now();
         loop {
-            match connect_checked(&endpoint(self.temp.path()), &me, &check) {
+            match connect_checked(&support::endpoint(self.temp.path(), PIPE), &me, &check) {
                 Err(ConnectError::NotRunning) if start => {}
                 done => return done.map_err(RoadError::Connect),
             }
