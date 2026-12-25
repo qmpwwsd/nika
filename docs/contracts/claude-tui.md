@@ -1813,4 +1813,5 @@ What passes and what is dropped is decided by `crates/nika-screen/src/filter/rul
 - **Rest.** In plan mode, 268 captures at 120 × 40, 80 × 24 and 200 × 60 were all taken at rest and outside a synchronized update
   (30 ms without output, at most 300 ms of waiting). The footer could not be read only in the captures taken while Claude started.
 - **Leaving.** At `/exit` Claude leaves the alternate screen itself and then prints the line that starts `Resume this session with`.
-  A terminal that is told to leave the alternate screen a second time moves its cursor and overwrites those lines.
+  A terminal that is told to leave the alternate screen a second time moves its cursor and overwrites those lines. A reset
+  of the scroll region (`CSI r`) moves the cursor too, to the top left.

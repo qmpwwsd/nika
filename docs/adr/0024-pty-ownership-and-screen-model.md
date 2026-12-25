@@ -110,6 +110,8 @@ Other limits of this design:
 - Bytes accepted before an attach ended can still be typed into the agent.
 - A terminal smaller than the agent's screen shows wrapped rows until someone types in it. The "terminal attached" count
   follows an attach or detach within about 1 s.
+- An attach in the first moment of an agent, before its program has switched to the alternate screen, clears the visible
+  page of the user's terminal: the repaint of the main screen is drawn over it (D-48).
 - On Windows, ConPTY keeps mouse mode 1003 for itself (seen in CI), so the host and its viewers never get it.
 - `vt100` ignores some sequences that the filter keeps (`ESC D`, `ESC E`, the line-drawing character set, and some
   cursor sequences), so a viewer can show another picture than the model. Whether to drop them is an open question for
@@ -117,7 +119,8 @@ Other limits of this design:
 
 ## Live checks
 
-All with a real Claude Code, in a throwaway folder.
+All with a real Claude Code. LC-1 to LC-3 ran in a throwaway folder; LC-4 and LC-5 ran with the repository folder as the
+project and a host of their own.
 
 - **LC-1** (2.1.357, private tmux): the trust dialog's footer is in lower case and wraps under 34 columns, and a typed
   letter changes nothing. The import dialog did not show in two starts.
@@ -128,8 +131,10 @@ All with a real Claude Code, in a throwaway folder.
   and each repaint was equal. 30 ms and 300 ms stay the defaults.
 - **LC-4** (2.1.358, macOS, `nika attach`): the real screen showed, typing and a resize worked, `Ctrl-]` gave the
   terminal back, a second attach showed the same picture with the unsent text, and `/exit` ended the agent and the
-  attach. The log held no typed text. It found that the CLI left the alternate screen twice, which is fixed. Linux and
-  Windows have the CI demo only.
+  attach. The log held no typed text. It found that after `/exit` the closing line stood over what Claude had printed:
+  the CLI left the alternate screen a second time, which moves the cursor to the saved place. The restore now keeps the
+  cursor on the main screen. Seen again after the fix: after `Ctrl-]` and after `/exit` every line of the page and of
+  Claude stood in its place, with the closing line below. Linux and Windows have the CI demo only.
 - **LC-5** (2.1.358, macOS, two attaches): the size followed the terminal that was typed in last, both ways, and the count
   went 2, 1, 0.
 

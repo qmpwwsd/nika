@@ -239,7 +239,7 @@ fn no_size() -> Size {
 fn start(
     up: impl Write + Send + 'static,
     down: impl Read + Send + 'static,
-    input: Feed,
+    input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
     size: Size,
 ) -> Receiver<Finish> {
@@ -278,8 +278,19 @@ fn rig() -> Rig {
     }
 }
 
+/// The restore of a terminal on the main screen: the saved cursor around the reset of the scroll
+/// region, and no leave of the alternate screen.
+const MAIN_RESTORE: &str = "\x1b7\x1b[r\x1b8\x1b(B\x1b)B\x1b[0m\x1b[0 q\x1b[?1l\x1b>\
+                            \x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\
+                            \x1b[?1006l\x1b[?2004l\x1b[?2026l\x1b[?25h";
+
+/// The terminal was put back once, at the end, as one on the main screen.
 fn restored(screen: &[u8]) {
-    let restore = RESTORE.as_bytes();
+    restored_with(screen, MAIN_RESTORE);
+}
+
+fn restored_with(screen: &[u8], restore: &str) {
+    let restore = restore.as_bytes();
     let times = screen.windows(restore.len()).filter(|w| *w == restore);
     assert_eq!(times.count(), 1, "{:?}", String::from_utf8_lossy(screen));
     assert!(screen.ends_with(restore));
@@ -345,12 +356,11 @@ fn ended_after(pieces: &[&str]) -> String {
     String::from_utf8(rig.screen.bytes()).unwrap()
 }
 
-/// Whether the terminal was put back with a leave of the alternate screen, or without one.
+/// Whether the terminal was put back as one on the alternate screen, or as one on the main screen.
 fn leaves(pieces: &[&str]) -> bool {
     let screen = ended_after(pieces);
     let rest = screen.strip_prefix(&pieces.concat()).unwrap();
-    let kept = RESTORE.strip_suffix("\x1b[?1049l").unwrap();
-    assert!(rest == RESTORE || rest == kept, "{rest:?}");
+    assert!(rest == RESTORE || rest == MAIN_RESTORE, "{rest:?}");
     rest == RESTORE
 }
 
@@ -367,9 +377,13 @@ fn neg_an_agent_that_left_the_alternate_screen_is_not_left_twice() {
 #[test]
 fn pos_an_agent_on_the_alternate_screen_is_left() {
     assert!(leaves(&["\x1b[?1049l", "\x1b[?1049hhi"]));
-    // Nothing is known: no switch at all, or only other modes.
-    assert!(leaves(&["hi"]));
-    assert!(leaves(&["\x1b[?25l\x1b[1049l\x1b[?10490l"]));
+}
+
+#[test]
+fn neg_without_a_switch_the_terminal_is_on_the_main_screen() {
+    assert!(!leaves(&["hi"]));
+    // Only other modes.
+    assert!(!leaves(&["\x1b[?25l\x1b[1049h\x1b[?10490h"]));
 }
 
 #[test]
@@ -392,7 +406,140 @@ fn pos_a_detach_on_the_alternate_screen_leaves_it() {
     rig.input.send(b"\x1d".to_vec()).unwrap();
 
     assert_eq!(rig.done.recv_timeout(WAIT), Ok(Finish::Detached));
-    restored(&rig.screen.bytes());
+    restored_with(&rig.screen.bytes(), RESTORE);
+}
+
+// What the restore does to the screen, on the host's own model of a terminal.
+
+/// What a shell shows when it starts an attach.
+const PAGE: &str = "$ cargo build\r\nwarning: one\r\n$ nika attach demo\r\n";
+
+/// The line `nika attach` prints once the terminal is put back.
+const CLOSING: &str = "nika: closing line\r\n";
+
+/// What a 40 x 10 terminal shows after [`PAGE`], all that `written` holds and [`CLOSING`].
+fn terminal_after(written: &[u8]) -> nika_screen::screen::Screen {
+    let mut term = nika_screen::Term::new(nika_screen::screen::Size::new(40, 10).unwrap());
+    for bytes in [PAGE.as_bytes(), written, CLOSING.as_bytes()] {
+        term.feed(bytes);
+    }
+    term.screen()
+}
+
+/// The rows that hold something, from the top to the last of them.
+fn filled(screen: &nika_screen::screen::Screen) -> Vec<String> {
+    let mut rows: Vec<String> = screen.texts();
+    for row in &mut rows {
+        row.truncate(row.trim_end().len());
+    }
+    while rows.last().is_some_and(String::is_empty) {
+        rows.pop();
+    }
+    rows
+}
+
+/// What the attach wrote when the user left once the agent had printed `piece`.
+fn detached_after(piece: &str) -> Vec<u8> {
+    let rig = rig();
+    rig.down.send(frame(&out(piece.as_bytes()))).unwrap();
+    until(|| rig.screen.bytes().ends_with(piece.as_bytes()));
+    rig.input.send(b"\x1d".to_vec()).unwrap();
+    assert_eq!(rig.done.recv_timeout(WAIT), Ok(Finish::Detached));
+    rig.screen.bytes()
+}
+
+#[test]
+fn pos_after_an_agent_ends_on_the_main_screen_every_line_stays() {
+    let written = ended_after(&[
+        "\x1b[?1049h\x1b[Hagent picture",
+        "\x1b[?1049lResume with: demo\r\n",
+    ]);
+
+    assert_eq!(
+        filled(&terminal_after(written.as_bytes())),
+        [
+            "$ cargo build",
+            "warning: one",
+            "$ nika attach demo",
+            "Resume with: demo",
+            "nika: closing line",
+        ]
+    );
+}
+
+#[test]
+fn pos_after_a_detach_from_an_inline_agent_every_line_stays_and_is_plain() {
+    // A scroll region, a colour and the line drawing set are on when the user leaves.
+    let written = detached_after("\x1b[1;8r\x1b[4;1H\x1b[1;31m\x1b(0last line\r\n");
+
+    let screen = terminal_after(&written);
+
+    assert_eq!(
+        filled(&screen),
+        [
+            "$ cargo build",
+            "warning: one",
+            "$ nika attach demo",
+            "last line",
+            "nika: closing line",
+        ]
+    );
+    let closing = screen.rows[4].cells();
+    assert_eq!(closing[0].style, nika_screen::screen::Style::default());
+    let written = String::from_utf8(written).unwrap();
+    assert!(written.contains("\x1b8\x1b(B\x1b)B\x1b[0m"));
+}
+
+#[test]
+fn pos_after_a_detach_on_the_alternate_screen_the_page_is_back() {
+    let written = detached_after("\x1b[?1049h\x1b[2;5r\x1b[Hagent picture");
+
+    assert_eq!(
+        filled(&terminal_after(&written)),
+        [
+            "$ cargo build",
+            "warning: one",
+            "$ nika attach demo",
+            "nika: closing line",
+        ]
+    );
+}
+
+// A thread that panics.
+
+/// A stream that panics at its first read.
+struct Panics;
+
+impl Read for Panics {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        panic!("a reader that panics");
+    }
+}
+
+#[test]
+fn neg_a_panic_of_the_input_thread_detaches() {
+    let (_down, from_host) = feed();
+    let screen = Sink::default();
+    let done = start(
+        Sink::default(),
+        from_host,
+        Panics,
+        screen.clone(),
+        no_size(),
+    );
+
+    assert_eq!(done.recv_timeout(SOON), Ok(Finish::Detached));
+    restored(&screen.bytes());
+}
+
+#[test]
+fn neg_a_panic_of_the_receiving_thread_is_a_lost_connection() {
+    let (_input, keys) = feed();
+    let screen = Sink::default();
+    let done = start(Sink::default(), Panics, keys, screen.clone(), no_size());
+
+    assert_eq!(done.recv_timeout(SOON), Ok(Finish::Lost));
+    restored(&screen.bytes());
 }
 
 #[test]

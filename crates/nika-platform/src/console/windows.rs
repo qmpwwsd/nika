@@ -10,9 +10,9 @@ use ::windows::Win32::System::Console::{
     CONSOLE_MODE, CONSOLE_SCREEN_BUFFER_INFO, DISABLE_NEWLINE_AUTO_RETURN, ENABLE_AUTO_POSITION,
     ENABLE_ECHO_INPUT, ENABLE_EXTENDED_FLAGS, ENABLE_INSERT_MODE, ENABLE_LINE_INPUT,
     ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT, ENABLE_QUICK_EDIT_MODE,
-    ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
-    GetConsoleOutputCP, GetConsoleScreenBufferInfo, GetStdHandle, ReadConsoleW, STD_HANDLE,
-    STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode, SetConsoleOutputCP,
+    ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, FlushConsoleInputBuffer,
+    GetConsoleMode, GetConsoleOutputCP, GetConsoleScreenBufferInfo, GetStdHandle, ReadConsoleW,
+    STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode, SetConsoleOutputCP,
 };
 
 /// The code page of UTF-8.
@@ -118,10 +118,20 @@ impl Saved {
     }
 }
 
+/// Drops what was typed or pasted and not read, as `TCSAFLUSH` does on Unix: whatever reads the
+/// console next, the user's shell, must not get it.
+#[allow(unsafe_code, reason = "a console call that takes a handle")]
+fn drop_unread() -> io::Result<()> {
+    let handle = std_handle(STD_INPUT_HANDLE)?;
+    // SAFETY: `FlushConsoleInputBuffer` takes a handle and no pointer; a wrong handle is an error.
+    Ok(unsafe { FlushConsoleInputBuffer(handle) }?)
+}
+
 impl Drop for Saved {
     fn drop(&mut self) {
         // Each on its own: one that fails must not keep the others as they are, and a drop has
-        // nobody to tell.
+        // nobody to tell. The input goes first, while it is still raw.
+        let _ = drop_unread();
         let _ = set_mode(STD_INPUT_HANDLE, self.input);
         let _ = set_mode(STD_OUTPUT_HANDLE, self.output);
         let _ = set_code_page(self.code_page);

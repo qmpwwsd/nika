@@ -317,6 +317,8 @@ where
         output,
         ..
     } = console;
+    // Nothing may be written to stdout before this line: on Windows Rust's stdout picks its write
+    // mode at the first write, and raw mode sets the code page it must see.
     let raw = raw().map_err(|e| {
         let line = format!("cannot put the terminal into raw mode: {}", e.kind());
         Stop::Said(line, exit::RUNTIME)

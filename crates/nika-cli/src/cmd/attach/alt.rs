@@ -29,9 +29,10 @@ pub(super) struct AltScreen {
 }
 
 impl AltScreen {
-    /// Whether the last switch left the alternate screen. No switch at all is no.
-    pub(super) fn left(&self) -> bool {
-        self.on == Some(false)
+    /// Whether the last switch entered the alternate screen. With no switch at all the terminal
+    /// is on the main one: `attach` never turns the other on, and a stream starts with the switch.
+    pub(super) fn entered(&self) -> bool {
+        self.on == Some(true)
     }
 
     pub(super) fn read(&mut self, bytes: &[u8]) {

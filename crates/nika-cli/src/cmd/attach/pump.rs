@@ -3,7 +3,7 @@
 //!
 //! Three threads work beside the caller's, and none of them can hold up `Ctrl-]`: the input
 //! reader never writes to the connection, and nothing waits for the other two. The caller
-//! writes the terminal, puts it back with [`RESTORE`] on every way out, and returns; a thread
+//! writes the terminal, puts it back with [`restore`] on every way out, and returns; a thread
 //! that still waits in a read or a write ends with the process.
 //!
 //! No byte of the input or the output is logged.
@@ -38,15 +38,33 @@ const DETACH_KEY: u8 = 0x1D;
 
 /// What puts the user's terminal back, whatever the agent's program switched on: the scroll
 /// region, the charsets, the colours, the cursor, the key, mouse and paste modes and the main
-/// screen. The user's scrollback stays. [`LEAVE_ALT`] at its end is left out when the terminal
-/// is on the main screen already.
+/// screen. The user's scrollback stays. This is the text for a terminal on the alternate screen;
+/// [`restore`] makes the one for the main screen from it.
 pub(crate) const RESTORE: &str = "\x1b[r\x1b(B\x1b)B\x1b[0m\x1b[0 q\x1b[?1l\x1b>\x1b[?1000l\
                                   \x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\
                                   \x1b[?2004l\x1b[?2026l\x1b[?25h\x1b[?1049l";
 
-/// The leave of the alternate screen. tmux and xterm also move the cursor to the saved place for
-/// it, so a second one would put the closing line over what the program printed after its own.
+/// The reset of the scroll region, the first part of [`RESTORE`].
+const SCROLL_RESET: &str = "\x1b[r";
+
+/// The leave of the alternate screen, the last part of [`RESTORE`].
 const LEAVE_ALT: &str = "\x1b[?1049l";
+
+/// The restore for a terminal on the alternate screen, or else on the main one.
+///
+/// On the main screen the cursor stays where the program left it, or the closing line would be
+/// written over its lines. So nothing is left there (tmux and xterm move the cursor to the saved
+/// place for a leave), and the cursor is saved around the reset of the scroll region, which moves
+/// it to the top left. The colours and charsets that come back with it are reset by what follows.
+fn restore(alternate: bool) -> String {
+    let main = RESTORE
+        .strip_prefix(SCROLL_RESET)
+        .and_then(|rest| rest.strip_suffix(LEAVE_ALT));
+    match main {
+        Some(rest) if !alternate => format!("\x1b7{SCROLL_RESET}\x1b8{rest}"),
+        _ => RESTORE.to_owned(),
+    }
+}
 
 /// The user's side: what is typed, where the output goes and how large the terminal is.
 pub(crate) struct Ends<I, O> {
@@ -130,7 +148,18 @@ impl Shared {
     }
 }
 
-/// The terminal's output; it gets [`RESTORE`] when this is dropped, a panic included.
+/// Ends the attach when its thread unwinds: a panic there must not leave the terminal raw.
+struct OnUnwind<'a>(&'a Shared, fn(&mut State));
+
+impl Drop for OnUnwind<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.change(self.1);
+        }
+    }
+}
+
+/// The terminal's output; it is put back when this is dropped, a panic included.
 struct Restoring<O: Write> {
     out: O,
     /// Read from what was written only: output that a detach drops never switched anything.
@@ -151,10 +180,7 @@ impl<O: Write> Write for Restoring<O> {
 
 impl<O: Write> Drop for Restoring<O> {
     fn drop(&mut self) {
-        let restore = match RESTORE.strip_suffix(LEAVE_ALT) {
-            Some(kept) if self.alt.left() => kept,
-            _ => RESTORE,
-        };
+        let restore = restore(self.alt.entered());
         // A terminal that cannot be written cannot be put back.
         let _ = self.out.write_all(restore.as_bytes());
         let _ = self.out.flush();
@@ -187,9 +213,15 @@ where
         Arc::clone(&shared),
         Arc::clone(&shared),
     );
-    thread::spawn(move || read_input(&typing, input));
+    thread::spawn(move || {
+        let _end = OnUnwind(&typing, |state| state.detach = true);
+        read_input(&typing, input);
+    });
     thread::spawn(move || send_up(&sending, up, size));
-    thread::spawn(move || read_down(&receiving, down));
+    thread::spawn(move || {
+        let _end = OnUnwind(&receiving, |state| state.ended = Some(Finish::Lost));
+        read_down(&receiving, down);
+    });
     write_output(&shared, &mut output)
 }
 

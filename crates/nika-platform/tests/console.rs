@@ -32,6 +32,8 @@ const WAIT: Duration = Duration::from_secs(30);
 const RESIZE: Duration = Duration::from_secs(5);
 /// What the parent types: `Ctrl-C`, `Ctrl-Z`, `Ctrl-S`, `Ctrl-]`, Enter, two non-ASCII letters.
 const TYPED: &[u8] = b"\x03\x1a\x13\x1d\r\xc3\xa9\xe6\x97\xa5";
+/// What the parent types and the helper never reads. Its last letter stands nowhere else in it.
+const UNREAD: &[u8] = b"unread";
 
 // ---------------------------------------------------------------------------------------------
 // The helpers: this binary run again.
@@ -189,6 +191,22 @@ fn console_child_pipe() {
     assert_eq!(size(), None);
 }
 
+#[test]
+#[ignore = "helper process of the console tests, started by them"]
+fn console_child_unread() {
+    if !is_child() {
+        return;
+    }
+    let raw = RawMode::enter().unwrap();
+    say(READY);
+    os::await_unread(UNREAD);
+    drop(raw);
+    let _raw = RawMode::enter().unwrap();
+    say("CONSOLE-NEXT;");
+    echo_hex(&mut ConsoleInput::new(), "GOT", 1, 64);
+    say(PASSED);
+}
+
 #[cfg(windows)]
 #[test]
 #[ignore = "helper process of the console tests, started by them"]
@@ -209,6 +227,22 @@ fn console_child_surrogates() {
 #[cfg(unix)]
 mod os {
     use std::mem::MaybeUninit;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    /// Waits, within [`super::WAIT`], until all of `typed` waits in the terminal, unread.
+    #[allow(unsafe_code, reason = "ioctl fills a number this function owns")]
+    pub(super) fn await_unread(typed: &[u8]) {
+        let until = Instant::now() + super::WAIT;
+        let mut waiting: libc::c_int = 0;
+        while usize::try_from(waiting).unwrap_or(0) < typed.len() {
+            assert!(Instant::now() < until, "the input did not arrive");
+            thread::sleep(Duration::from_millis(5));
+            // SAFETY: `FIONREAD` writes one `int` to the pointer.
+            let result = unsafe { libc::ioctl(0, libc::FIONREAD, &raw mut waiting) };
+            assert_eq!(result, 0);
+        }
+    }
 
     /// The fields of a `termios`, under its own names.
     #[derive(Debug, PartialEq, Eq)]
@@ -247,13 +281,53 @@ mod os {
 /// The console's two modes and its output code page.
 #[cfg(windows)]
 mod os {
+    use std::thread;
+    use std::time::{Duration, Instant};
+
     use ::windows::Win32::System::Console::{
         CONSOLE_MODE, ENABLE_AUTO_POSITION, ENABLE_ECHO_INPUT, ENABLE_EXTENDED_FLAGS,
         ENABLE_INSERT_MODE, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT,
         ENABLE_QUICK_EDIT_MODE, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
-        GetConsoleMode, GetConsoleOutputCP, GetStdHandle, STD_HANDLE, STD_INPUT_HANDLE,
-        STD_OUTPUT_HANDLE, SetConsoleMode, SetConsoleOutputCP,
+        GetConsoleMode, GetConsoleOutputCP, GetStdHandle, INPUT_RECORD, KEY_EVENT,
+        PeekConsoleInputW, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode,
+        SetConsoleOutputCP,
     };
+
+    /// Waits, within [`super::WAIT`], until the key of the last byte of `typed` waits in the
+    /// console's input, unread.
+    #[allow(unsafe_code, reason = "console calls on this process's own handle")]
+    #[allow(
+        clippy::unwrap_used,
+        reason = "a test helper: failing is how it reports"
+    )]
+    pub(super) fn await_unread(typed: &[u8]) {
+        let last = typed.last().copied().map(u16::from);
+        let until = Instant::now() + super::WAIT;
+        loop {
+            let mut records = [INPUT_RECORD::default(); 128];
+            let mut count = 0_u32;
+            // SAFETY: `GetStdHandle` takes a number; the call writes at most as many records as
+            // the slice has, and their count to `count`.
+            unsafe {
+                let input = GetStdHandle(STD_INPUT_HANDLE).unwrap();
+                PeekConsoleInputW(input, &mut records, &raw mut count).unwrap();
+            }
+            let filled = records.iter().take(count as usize);
+            let mut keys = filled.filter(|record| u32::from(record.EventType) == KEY_EVENT);
+            let arrived = keys.any(|record| {
+                // SAFETY: the type says that the record holds a key event.
+                let key = unsafe { record.Event.KeyEvent };
+                // SAFETY: the wide call fills the wide character of a key event.
+                let unit = unsafe { key.uChar.UnicodeChar };
+                key.bKeyDown.as_bool() && Some(unit) == last
+            });
+            if arrived {
+                return;
+            }
+            assert!(Instant::now() < until, "the input did not arrive");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
 
     #[derive(Debug, PartialEq, Eq)]
     pub(super) struct Mode {
@@ -460,6 +534,18 @@ fn pos_dropping_raw_mode_restores_what_was() {
 #[test]
 fn pos_a_panic_restores_the_mode() {
     passes("console_child_panic");
+}
+
+#[test]
+fn neg_input_left_unread_in_raw_mode_is_gone_after_the_drop() {
+    let mut helper = Helper::start("console_child_unread");
+    helper.expect(READY);
+    helper.type_bytes(UNREAD);
+    helper.expect("CONSOLE-NEXT;");
+    helper.type_bytes(b"z");
+    helper.expect("GOT:7a;");
+    helper.expect(PASSED);
+    helper.ends_well();
 }
 
 #[cfg(windows)]
