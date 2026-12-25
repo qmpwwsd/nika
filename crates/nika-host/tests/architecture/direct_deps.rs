@@ -22,6 +22,7 @@ const APPROVED: &[&str] = &[
     "tauri-build",
     "tauri-plugin-autostart",
     "tauri-plugin-dialog",
+    "tauri-plugin-notification",
     "tauri-plugin-single-instance",
     "unicode-width",
     "vt100",

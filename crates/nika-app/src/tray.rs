@@ -32,6 +32,17 @@ pub(crate) struct TrayView {
     pub(crate) attention: bool,
 }
 
+fn failed(row: &SessionRow) -> bool {
+    let agent = row.agent.as_ref();
+    agent.is_some_and(|agent| agent.status == AgentStatus::Failed)
+}
+
+/// Whether the session of `row` needs the user, as the page's `needsYou` has it. The menu and the
+/// notifications both ask here.
+pub(crate) fn needs_you(row: &SessionRow) -> bool {
+    row.state == RowState::Attention && !failed(row)
+}
+
 /// The sessions by state, counted as the page counts them: a failed agent is in no count.
 #[derive(Default, Clone, Copy)]
 struct Counts {
@@ -44,17 +55,15 @@ struct Counts {
 
 impl Counts {
     fn add(mut self, row: &SessionRow) -> Self {
-        let failed = row
-            .agent
-            .as_ref()
-            .is_some_and(|agent| agent.status == AgentStatus::Failed);
-        match row.state {
-            _ if failed => {}
-            RowState::Attention => self.needs_you += 1,
-            RowState::Waiting => self.waiting += 1,
-            RowState::Working => self.working += 1,
-            RowState::Unseen => self.starting += 1,
-            RowState::Ended => {}
+        if needs_you(row) {
+            self.needs_you += 1;
+        } else if !failed(row) {
+            match row.state {
+                RowState::Waiting => self.waiting += 1,
+                RowState::Working => self.working += 1,
+                RowState::Unseen => self.starting += 1,
+                RowState::Attention | RowState::Ended => {}
+            }
         }
         self
     }
@@ -242,6 +251,11 @@ impl Heard {
     /// Where things stand, to be given to [`Heard::fetched`] after a fetch.
     pub(crate) fn seen(&self) -> u64 {
         self.count
+    }
+
+    /// The snapshot, when one has been taken in since `at`.
+    pub(crate) fn news(&self, at: u64) -> Option<&Snapshot> {
+        self.snapshot.as_ref().filter(|_| self.count != at)
     }
 
     /// Takes in the snapshot fetched since `at`, unless something newer came or the link went.

@@ -20,6 +20,8 @@ use crate::life::{self, Desk};
 use crate::link::PageEvent;
 use crate::link::{HostLink, LinkState};
 use crate::nav;
+#[cfg(any(not(feature = "test-fakes"), test))]
+use crate::notify::Alerts;
 use crate::pick::{self, FolderDialog};
 use crate::policy::{self, CALLS_AT_ONCE, Slots};
 #[cfg(any(not(feature = "test-fakes"), test))]
@@ -61,6 +63,9 @@ pub(crate) struct Shell {
     pub(crate) desk: Desk,
     /// One question to the user at a time.
     pub(crate) questions: Slots,
+    /// The desktop notifications; none in the fake window.
+    #[cfg(any(not(feature = "test-fakes"), test))]
+    pub(crate) alerts: Option<Alerts>,
 }
 
 impl Shell {
@@ -82,7 +87,16 @@ impl Shell {
             zoom: Mutex::new(1.0),
             desk: Desk::default(),
             questions: Slots::new(1),
+            #[cfg(any(not(feature = "test-fakes"), test))]
+            alerts: None,
         }
+    }
+
+    /// Gives the shell what tells the user on the desktop.
+    #[cfg(any(not(feature = "test-fakes"), test))]
+    pub(crate) fn with_alerts(mut self, alerts: Alerts) -> Self {
+        self.alerts = Some(alerts);
+        self
     }
 
     /// Gives the shell the dialog, the login entry, the exit and the folders.
@@ -163,7 +177,17 @@ async fn ask(shell: &Shell, op: String, args: Value) -> Result<Value, ErrorBody>
 async fn host_call(shell: State<'_, Shell>, op: String, args: Value) -> Result<Value, ErrorBody> {
     // Before a thread is started for it.
     let args = policy::checked(&op, args)?;
-    ask(&shell, op, args).await
+    #[cfg(any(not(feature = "test-fakes"), test))]
+    let settings = matches!(
+        OpName::parse(&op),
+        Some(OpName::SettingsGet | OpName::SettingsSet)
+    );
+    let answer = ask(&shell, op, args).await?;
+    #[cfg(any(not(feature = "test-fakes"), test))]
+    if settings && let Some(alerts) = &shell.alerts {
+        alerts.settings(&answer);
+    }
+    Ok(answer)
 }
 
 #[tauri::command(async)]

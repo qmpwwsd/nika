@@ -53,6 +53,23 @@ fn pos_the_tray_line_counts_what_the_page_counts() {
 }
 
 #[test]
+fn pos_news_is_a_snapshot_taken_in_since() {
+    let mut heard = Heard::default();
+    let online = json!({ "state": "online" });
+    let at = heard.seen();
+    heard.hear("shell.link", &online);
+    assert!(heard.news(at).is_none());
+    let at = heard.seen();
+    heard.hear("agents", &busy());
+    assert!(heard.news(at).is_some());
+    // The link says its state again, an unreadable event comes: no news.
+    let at = heard.seen();
+    heard.hear("shell.link", &online);
+    heard.hear("agents", &json!({}));
+    assert!(heard.news(at).is_none());
+}
+
+#[test]
 fn pos_each_link_state_has_a_line() {
     let offline = LinkState::Offline {
         reason: "not-running",

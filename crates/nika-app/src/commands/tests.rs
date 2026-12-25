@@ -1,5 +1,6 @@
 //! The commands through a mock window, with the capability and the context of the app.
 
+mod alerts;
 mod life;
 mod links;
 mod page;

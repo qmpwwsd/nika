@@ -35,6 +35,8 @@ tauri.workspace = true
 tauri-plugin-autostart.workspace = true
 # The native folder picker. Used from Rust: the page gets no permission for it.
 tauri-plugin-dialog.workspace = true
+# The desktop message that an agent needs the user. Used from Rust: the page gets no permission for it.
+tauri-plugin-notification.workspace = true
 # A second start only shows the window. Used from Rust: the page gets no permission for it.
 tauri-plugin-single-instance.workspace = true
 

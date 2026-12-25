@@ -12,6 +12,8 @@ mod link;
 #[cfg(all(target_os = "macos", not(feature = "test-fakes")))]
 mod menu;
 mod nav;
+#[cfg(any(not(feature = "test-fakes"), test))]
+mod notify;
 mod pick;
 mod policy;
 #[cfg(any(not(feature = "test-fakes"), test))]
@@ -30,6 +32,8 @@ use std::sync::Arc;
 use tauri_plugin_autostart as _;
 #[cfg(feature = "test-fakes")]
 use tauri_plugin_dialog as _;
+#[cfg(all(feature = "test-fakes", not(test)))]
+use tauri_plugin_notification as _;
 #[cfg(feature = "test-fakes")]
 use tauri_plugin_single_instance as _;
 
@@ -63,6 +67,7 @@ fn plugins(
     };
     builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(notify::plugin())
         .plugin(life::system::login_plugin())
 }
 
@@ -96,7 +101,11 @@ pub fn run() -> ExitCode {
     let shell = commands::Shell::new(link.clone(), opener, dialog, fake);
     // The fake window has no desktop: nothing of it quits, asks or starts at login.
     #[cfg(not(feature = "test-fakes"))]
-    let shell = shell.with_desk(life::system::desk(&app_of));
+    let shell = shell
+        .with_desk(life::system::desk(&app_of))
+        .with_alerts(notify::Alerts::new(Arc::new(notify::system::SystemShow(
+            Arc::clone(&app_of),
+        ))));
     let builder = tauri::Builder::default();
     #[cfg(not(feature = "test-fakes"))]
     let builder = plugins(builder, &context);

@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_platform::paths::{Paths, home_from_process_env};
-use tauri::{AppHandle, Manager, WebviewWindow, Wry};
+use tauri::{AppHandle, Manager, WebviewWindow, WindowEvent, Wry};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
 
@@ -118,6 +118,22 @@ pub(crate) fn set_menu(app: &AppHandle) -> tauri::Result<()> {
 pub(crate) fn set_up(app: &AppHandle, window: &WebviewWindow, hidden: bool) {
     app.manage(tray::system::Tray::default());
     app.on_menu_event(|app, event| tray::system::on_menu(app, event.id().as_ref()));
+    let focused = app.clone();
+    // While the window has the focus no notification is shown.
+    window.on_window_event(move |event| {
+        if let WindowEvent::Focused(focus) = event
+            && let Some(shell) = focused.try_state::<commands::Shell>()
+            && let Some(alerts) = &shell.alerts
+        {
+            alerts.focus(*focus);
+        }
+    });
+    // The window may have got the focus before the listener was there.
+    if let Some(shell) = app.try_state::<commands::Shell>()
+        && let Some(alerts) = &shell.alerts
+    {
+        alerts.focus(window.is_focused().unwrap_or(false));
+    }
     let tray = tray::system::build(app);
     window::close_to_tray(app, window, tray);
     if stays_hidden(hidden, tray) {

@@ -116,12 +116,28 @@ pub(crate) fn post_refresh(app: &AppHandle) {
     let _ = app.run_on_main_thread(move || refresh(&on_main));
 }
 
+/// Lets `hear` take something in, and tells the notifications of a new snapshot. The lock is held
+/// for both, so they get the snapshots in order.
+fn take_in(app: &AppHandle, hear: impl FnOnce(&mut Heard) -> Next) -> Next {
+    let state = app.state::<Tray>();
+    let mut heard = held(&state.heard);
+    let at = heard.seen();
+    let next = hear(&mut heard);
+    if let Some(shell) = app.try_state::<Shell>()
+        && let Some(alerts) = &shell.alerts
+        && let Some(snapshot) = heard.news(at)
+    {
+        alerts.snapshot(snapshot);
+    }
+    next
+}
+
 /// Takes in what the page is told.
 pub(crate) fn observe(app: &AppHandle, event: &PageEvent) {
     let Some(state) = app.try_state::<Tray>() else {
         return;
     };
-    let next = held(&state.heard).hear(&event.ev, &event.data);
+    let next = take_in(app, |heard| heard.hear(&event.ev, &event.data));
     if next == Next::Nothing {
         return;
     }
@@ -145,7 +161,7 @@ fn fetch(app: &AppHandle) {
         while held(&asker.state::<Tray>().heard).keep_asking() {
             let at = held(&asker.state::<Tray>().heard).seen();
             if let Ok(data) = shell.link.call("snapshot.get", json!({}))
-                && held(&asker.state::<Tray>().heard).fetched(at, &data) != Next::Nothing
+                && take_in(&asker, |heard| heard.fetched(at, &data)) != Next::Nothing
             {
                 post_refresh(&asker);
             }
