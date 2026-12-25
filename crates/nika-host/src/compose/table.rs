@@ -46,7 +46,7 @@ pub(super) struct Extras<'a> {
     pub(super) hooks: Option<HookChannel>,
     /// Adds the `projects.*` ops.
     pub(super) projects: Option<&'a Arc<Projects>>,
-    /// Adds `settings.get` and `settings.set`.
+    /// Adds `settings.get`, `settings.set` and `notices.seen`.
     pub(super) settings: Option<&'a Arc<SettingsService>>,
     /// Adds the ops of the lists the Settings page picks from.
     pub(super) lists: Option<&'a Arc<Lists>>,

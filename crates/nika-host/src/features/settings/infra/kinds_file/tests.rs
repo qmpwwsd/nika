@@ -1,6 +1,7 @@
 //! Tests of `kinds.json`, over real files.
 
 use std::fs;
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use super::*;
 use crate::shared::config_fixture::ConfigDir;
 
 fn file(dir: &ConfigDir) -> KindsFile {
-    KindsFile::new(&dir.paths, current_owner().unwrap())
+    KindsFile::new(&dir.paths, current_owner().unwrap(), Arc::new(|_, _| {}))
 }
 
 fn kind(name: &str) -> Kind {

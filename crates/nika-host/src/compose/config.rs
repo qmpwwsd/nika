@@ -18,15 +18,21 @@ use crate::features::projects::ProjectsSection;
 use crate::features::settings::SettingsSection;
 use crate::shared::clock::Clock;
 use crate::shared::config_doc::{ConfigStore, FileState, Loaded};
-use crate::shared::log::{HostLog, LogEvent};
+use crate::shared::log::{HostLog, LogEvent, OnWriteFailed, write_failures};
 
 /// The store with the sections of the settings and of the projects, in the order they are written.
-fn store(paths: &Paths, owner: Owner, clock: Arc<dyn Clock>) -> ConfigStore {
+fn store(
+    paths: &Paths,
+    owner: Owner,
+    clock: Arc<dyn Clock>,
+    on_failed: OnWriteFailed,
+) -> ConfigStore {
     ConfigStore::new(
         paths,
         owner,
         vec![Arc::new(SettingsSection), Arc::new(ProjectsSection)],
         clock,
+        on_failed,
     )
 }
 
@@ -37,18 +43,23 @@ pub(super) fn start(
     paths: &Paths,
     owner: Owner,
     clock: Arc<dyn Clock>,
-    log: &HostLog,
+    log: &Arc<HostLog>,
 ) -> Arc<ConfigStore> {
-    let store = Arc::new(store(paths, owner, clock));
+    let on_failed = write_failures(Arc::clone(log));
+    let store = Arc::new(store(paths, owner, clock, on_failed));
     let Loaded {
-        state, warnings, ..
+        state,
+        warnings,
+        remembered,
+        ..
     } = store.load();
     if let FileState::Migrated { dropped, .. } = state {
         log.write(LogEvent::ConfigMigrated { dropped });
     }
-    if !warnings.is_empty() {
+    // What an earlier host's migration still has to tell was logged by that host.
+    if warnings.len() > remembered {
         log.write(LogEvent::ConfigWarnings {
-            count: warnings.len(),
+            count: warnings.len() - remembered,
         });
     }
     store

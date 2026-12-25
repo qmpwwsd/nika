@@ -92,11 +92,17 @@ pub(crate) fn register_lists(table: OpTable, lists: &Arc<Lists>) -> OpTable {
         )
 }
 
-/// Adds the settings' ops to `table`.
+/// Adds `settings.get`, `settings.set` and `notices.seen` to `table`.
 pub(crate) fn register(table: OpTable, settings: &Arc<SettingsService>) -> OpTable {
     let for_get = Arc::clone(settings);
     let for_set = Arc::clone(settings);
+    let for_seen = Arc::clone(settings);
     table
+        .with(
+            OpName::NoticesSeen,
+            |args| parsed::<NoArgs>(args).map(drop),
+            Box::new(move |_| for_seen.notices_seen().map(|()| json!({}))),
+        )
         .with(
             OpName::SettingsGet,
             |args| parsed::<NoArgs>(args).map(drop),

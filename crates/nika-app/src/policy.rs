@@ -50,6 +50,7 @@ pub(crate) fn page_may(op: OpName) -> PageMay {
         | OpName::ProjectsSettingsSet
         | OpName::SettingsGet
         | OpName::SettingsSet
+        | OpName::NoticesSeen
         | OpName::ModelsList
         | OpName::ModesList
         | OpName::TemplatesList

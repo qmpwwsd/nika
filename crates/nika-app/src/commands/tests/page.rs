@@ -10,7 +10,8 @@ use serde_json::Map;
 use super::*;
 
 /// Every op with what the page gets for it: `None` is asked of the host.
-const ROWS: [(&str, Option<&str>); 42] = [
+const ROWS: [(&str, Option<&str>); 43] = [
+    ("notices.seen", None),
     ("hello", Some("shell")),
     ("ping", None),
     ("status", None),

@@ -101,6 +101,7 @@ export function createFakeHost({ fixtures, ops, now = Date.now, scenario = 'busy
   let seq = 0;
   const saved = {};
   let nextFault = null;
+  let seen = false;
   const link = () => LINKS[current] ?? ONLINE;
 
   const read = (name) =>
@@ -122,7 +123,8 @@ export function createFakeHost({ fixtures, ops, now = Date.now, scenario = 'busy
 
   function settings(view) {
     lay(known(view).settings, saved);
-    return view;
+    // What `notices.seen` ended is told no more.
+    return seen ? { ...view, warnings: [], notices: [] } : view;
   }
 
   /** `settings.set`: all of the patch is remembered, or none of it. */
@@ -140,6 +142,10 @@ export function createFakeHost({ fixtures, ops, now = Date.now, scenario = 'busy
     const entry = entryOf(op);
     if (!entry) return refuse('unsupported');
     if (op === 'ping') return Promise.resolve({});
+    if (op === 'notices.seen') {
+      seen = true;
+      return Promise.resolve({});
+    }
     if (op === 'subscribe') return Promise.resolve({ topics: args?.topics ?? [] });
     if (op === 'snapshot.get') return Promise.resolve(read(SNAPSHOTS[current] ?? entry.fixture));
     // What was saved is remembered for the reads that follow.

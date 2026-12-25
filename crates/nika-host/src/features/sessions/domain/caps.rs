@@ -40,6 +40,7 @@ pub(crate) const fn allowed(caller: &Caller, op: OpName) -> bool {
         OpName::Shutdown
         | OpName::SettingsGet
         | OpName::SettingsSet
+        | OpName::NoticesSeen
         | OpName::ModelsList
         | OpName::ModesList
         | OpName::TemplatesList
@@ -94,9 +95,10 @@ mod tests {
         ProjectsSettingsSet,
     ];
 
-    const SETTINGS_OPS: [OpName; 7] = [
+    const SETTINGS_OPS: [OpName; 8] = [
         SettingsGet,
         SettingsSet,
+        OpName::NoticesSeen,
         ModelsList,
         ModesList,
         TemplatesList,
@@ -303,6 +305,21 @@ mod tests {
     }
 
     #[test]
+    fn neg_only_the_app_may_say_seen() {
+        assert!(allowed(&VerifiedApp, OpName::NoticesSeen));
+        for c in [
+            User,
+            orchestrator(),
+            sub_orchestrator(),
+            worker(),
+            OutsideAgent,
+            hook(),
+        ] {
+            assert!(!allowed(&c, OpName::NoticesSeen), "{c:?}");
+        }
+    }
+
+    #[test]
     fn neg_the_list_of_sessions_is_for_the_app_only() {
         for op in VIEW_OPS {
             assert!(allowed(&VerifiedApp, op));
@@ -363,9 +380,9 @@ mod tests {
             .chain(SESSION_OPS)
             .chain(ATTACH_OPS)
             .collect();
-        assert_eq!(ops.len(), 42);
+        assert_eq!(ops.len(), 43);
         let cells: Vec<(Caller, OpName)> = yes().into_iter().chain(no()).collect();
-        assert_eq!(cells.len(), 294);
+        assert_eq!(cells.len(), 301);
         for caller in &callers {
             for &op in &ops {
                 let listed = cells.iter().filter(|(c, o)| c == caller && *o == op);

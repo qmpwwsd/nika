@@ -40,7 +40,7 @@ pub(crate) struct ProjectRow {
 pub(crate) struct ListView {
     pub(crate) projects: Vec<ProjectRow>,
     pub(crate) warnings: Vec<String>,
-    pub(crate) notices: Vec<&'static str>,
+    pub(crate) notices: Vec<String>,
 }
 
 /// What an add gave.

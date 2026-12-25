@@ -39,6 +39,18 @@ test('(+) every op of ops.json answers from its fixture', async () => {
   assert.deepEqual(await call(fake, 'subscribe', { topics: ['agents'] }), { topics: ['agents'] });
 });
 
+test('(+) after notices.seen the settings tell no notice and no warning', async () => {
+  const notices = { ...fixture('settings.json'), notices: ['a notice'], warnings: ['a warning'] };
+  const fake = createFakeHost({ fixtures: { ...FIXTURES, 'settings.json': JSON.stringify(notices) }, ops: OPS });
+  assert.deepEqual((await call(fake, 'settings.get')).notices, ['a notice']);
+
+  assert.deepEqual(await call(fake, 'notices.seen', {}), {});
+
+  for (const answer of [await call(fake, 'settings.get'), await call(fake, 'settings.set', { patch: {} })]) {
+    assert.deepEqual([answer.notices, answer.warnings], [[], []]);
+  }
+});
+
 test('(−) an op in no list is unsupported', async () => {
   const fake = host();
   const unknown = ['nope', 'agents', 'constructor', '__proto__', 'toString', ...OPS.spec_only];
@@ -56,7 +68,16 @@ test('(+) the lists of ops.json are the ones of the plan', () => {
     ['snapshot.get', 'Snapshot'],
     ['agents', 'Snapshot'],
   ]);
-  const wire = ['settings.get', 'settings.set', 'models.list', 'modes.list', 'kinds.list', 'subscribe', 'ping'];
+  const wire = [
+    'settings.get',
+    'settings.set',
+    'notices.seen',
+    'models.list',
+    'modes.list',
+    'kinds.list',
+    'subscribe',
+    'ping',
+  ];
   assert.deepEqual(Object.keys(OPS.host_wire), wire);
   assert.deepEqual(OPS.spec_only, ['doctor', 'session.new', 'session.resume']);
 });

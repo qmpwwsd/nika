@@ -25,8 +25,8 @@ pub(crate) struct SettingsView {
     pub(crate) settings: Settings,
     /// What the file held that could not be used, and what a migration could not carry over.
     pub(crate) warnings: Vec<String>,
-    /// What the user is to be told once about a migration of this process.
-    pub(crate) notices: Vec<&'static str>,
+    /// What the user is to be told about a migration, until the app has shown it.
+    pub(crate) notices: Vec<String>,
 }
 
 /// Gives the names of the user's templates.
@@ -164,6 +164,15 @@ impl SettingsService {
             warnings: loaded.warnings,
             notices: self.store.notices(),
         }
+    }
+
+    /// The app has shown the notices of a migration.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ConfigStore::notices_seen`].
+    pub(crate) fn notices_seen(&self) -> Result<(), ErrorBody> {
+        self.store.notices_seen()
     }
 
     /// Lays `patch` over the settings and gives them as they then are.

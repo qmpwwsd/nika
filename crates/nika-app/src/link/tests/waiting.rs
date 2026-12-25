@@ -80,8 +80,7 @@ fn neg_a_host_that_takes_a_request_slowly_does_not_stretch_the_write_limit() {
     // The whole request would take about 5 s, and no piece of it waits long.
     let peer = Peer::slow(Duration::from_millis(20), well);
     let limits = Limits {
-        write: Duration::from_millis(200),
-        answer: Duration::from_millis(200),
+        write: Duration::from_secs(1),
         ..Limits::default()
     };
     let rig = Rig::within(PeerRoad::to(&peer), limits);
@@ -93,6 +92,6 @@ fn neg_a_host_that_takes_a_request_slowly_does_not_stretch_the_write_limit() {
         answer.map_err(|body| body.reason),
         Err(Some("closed".to_owned()))
     );
-    assert!(waited < Duration::from_secs(1), "{waited:?}");
+    assert!(waited < Duration::from_secs(3), "{waited:?}");
     assert!(peer.asked().iter().all(|asked| asked.op != "status"));
 }

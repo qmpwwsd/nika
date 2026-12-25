@@ -9,7 +9,7 @@ use crate::features::projects::{OsFolders, Projects};
 use crate::features::sessions::Sessions;
 use crate::features::settings::{self, KindsFile, Lists, OsTemplates, SettingsService};
 use crate::shared::clock::Clock;
-use crate::shared::log::HostLog;
+use crate::shared::log::{HostLog, OnWriteFailed, write_failures};
 use crate::{HostConfig, HostError};
 
 /// The features a host's ops are answered by.
@@ -45,7 +45,11 @@ pub(super) fn features(
         config_features(&config.paths, owner.clone(), Arc::clone(clock), log);
     #[cfg(feature = "test-fakes")]
     config::seed(&config.seed_projects, &projects)?;
-    let lists = settings_lists(&config.paths, owner.clone());
+    let lists = settings_lists(
+        &config.paths,
+        owner.clone(),
+        write_failures(Arc::clone(log)),
+    );
     let views = index::views(config, sessions, &projects, &settings, clock, owner, log);
     let reading = reading(ReadingPorts {
         paths: config.paths.clone(),
@@ -72,7 +76,7 @@ pub(super) fn config_features(
     paths: &Paths,
     owner: Owner,
     clock: Arc<dyn Clock>,
-    log: &HostLog,
+    log: &Arc<HostLog>,
 ) -> (Arc<Projects>, Arc<SettingsService>) {
     let store = config::start(paths, owner, Arc::clone(&clock), log);
     let home = home_from_process_env().and_then(|home| home.into_os_string().into_string().ok());
@@ -82,7 +86,7 @@ pub(super) fn config_features(
 }
 
 /// The lists of the Settings page over the files of `paths` that are `owner`'s.
-pub(super) fn settings_lists(paths: &Paths, owner: Owner) -> Arc<Lists> {
+pub(super) fn settings_lists(paths: &Paths, owner: Owner, on_failed: OnWriteFailed) -> Arc<Lists> {
     let templates = OsTemplates::new(paths.templates_dir(), owner.clone());
-    settings::lists(templates, KindsFile::new(paths, owner))
+    settings::lists(templates, KindsFile::new(paths, owner, on_failed))
 }

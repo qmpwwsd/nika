@@ -18,7 +18,7 @@ use std::fmt::{self, Write as _};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nika_kernel::ids::{AgentId, AgentName, ModelId, ProjectKey};
@@ -38,6 +38,51 @@ const OLDER_FILES: [&str; 2] = ["host.log.1", "host.log.2"];
 
 /// The most bytes a log file holds: a line that would take it further goes to a new file.
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
+
+/// A file of nika's own that the host writes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum OwnFile {
+    Config,
+    Kinds,
+    Notice,
+}
+
+impl OwnFile {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Config => "config.json",
+            Self::Kinds => "kinds.json",
+            Self::Notice => "notice.json",
+        }
+    }
+}
+
+/// Told of a file of nika's own that could not be written.
+pub(crate) type OnWriteFailed = Arc<dyn Fn(OwnFile, &FsError) + Send + Sync>;
+
+/// The [`OnWriteFailed`] that writes a line to `log`.
+pub(crate) fn write_failures(log: Arc<HostLog>) -> OnWriteFailed {
+    Arc::new(move |file, error| {
+        let why = why(*error);
+        log.write(LogEvent::WriteFailed { file, why });
+    })
+}
+
+/// The kind of `error` as one word: never a path or a text of the OS.
+const fn why(error: FsError) -> &'static str {
+    match error {
+        FsError::Link => "link",
+        FsError::ForeignOwner => "owner",
+        FsError::NotADir => "not-dir",
+        FsError::NotRegular => "not-regular",
+        FsError::TooLarge => "too-large",
+        FsError::Exists => "exists",
+        FsError::BadName => "bad-name",
+        FsError::LooseMode => "perms",
+        FsError::Escaped => "escaped",
+        FsError::Io(_) => "io",
+    }
+}
 
 /// What the host logs. Every field is an id, a number, an enum or constant text (S22).
 pub(crate) enum LogEvent {
@@ -99,6 +144,8 @@ pub(crate) enum LogEvent {
     ConfigMigrated { dropped: Vec<&'static str> },
     /// Loading `config.json` gave `count` warnings; the line holds none of them.
     ConfigWarnings { count: usize },
+    /// A file of nika's own could not be written: `why` is the kind of the error.
+    WriteFailed { file: OwnFile, why: &'static str },
     /// The list of sessions could not be made. Written for the first failure in a row; the panic's
     /// text is left out, as it could hold a path.
     AgentsTickFailed,
@@ -208,6 +255,14 @@ impl fmt::Display for LogEvent {
                 Ok(())
             }
             Self::ConfigWarnings { count } => write!(f, "config_warnings count={count}"),
+            Self::WriteFailed { file, why } => {
+                write!(
+                    f,
+                    "write_failed file={} why={}",
+                    Word(file.name()),
+                    Word(why)
+                )
+            }
             Self::AgentsTickFailed => f.write_str("agents_tick_failed"),
             Self::HiddenIgnored { why } => write!(f, "hidden_ignored why={}", Word(why)),
             Self::UsageFailed { why } => write!(f, "usage_failed why={}", Word(why)),
@@ -440,6 +495,27 @@ mod tests {
                 "config_warnings count=51",
             ),
             (
+                LogEvent::WriteFailed {
+                    file: OwnFile::Config,
+                    why: "io",
+                },
+                "write_failed file=config.json why=io",
+            ),
+            (
+                LogEvent::WriteFailed {
+                    file: OwnFile::Kinds,
+                    why: "too-large",
+                },
+                "write_failed file=kinds.json why=too-large",
+            ),
+            (
+                LogEvent::WriteFailed {
+                    file: OwnFile::Notice,
+                    why: "link",
+                },
+                "write_failed file=notice.json why=link",
+            ),
+            (
                 LogEvent::HiddenIgnored { why: "shape" },
                 "hidden_ignored why=shape",
             ),
@@ -550,6 +626,25 @@ mod tests {
         ]
     }
 
+    #[test]
+    fn pos_every_kind_of_write_error_has_its_own_word() {
+        let words = [
+            (FsError::Link, "link"),
+            (FsError::ForeignOwner, "owner"),
+            (FsError::NotADir, "not-dir"),
+            (FsError::NotRegular, "not-regular"),
+            (FsError::TooLarge, "too-large"),
+            (FsError::Exists, "exists"),
+            (FsError::BadName, "bad-name"),
+            (FsError::LooseMode, "perms"),
+            (FsError::Escaped, "escaped"),
+            (FsError::Io(io::ErrorKind::PermissionDenied), "io"),
+        ];
+        for (error, word) in words {
+            assert_eq!(why(error), word, "{error:?}");
+        }
+    }
+
     /// `<digits>.<3 digits> <event>( <key>=<value>)*` and a newline (Ruling L1), with names in
     /// snake case and no space inside a value.
     fn is_line(line: &str) -> bool {
@@ -632,6 +727,7 @@ mod tests {
     /// names every field with its type, so a field that could carry text made at run time (a
     /// `String`, a borrowed `str`, a JSON value, a path) does not compile here.
     #[test]
+    #[expect(clippy::too_many_lines, reason = "one arm for each event")]
     fn neg_no_event_has_a_field_for_runtime_text() {
         fn fields(event: LogEvent) {
             match event {
@@ -641,6 +737,9 @@ mod tests {
                 LogEvent::Rebound { what }
                 | LogEvent::HiddenIgnored { why: what }
                 | LogEvent::UsageFailed { why: what } => constant(what),
+                LogEvent::WriteFailed { file, why } => {
+                    let _: (OwnFile, &'static str) = (file, why);
+                }
                 LogEvent::ConnRefused { reason, suppressed } => {
                     let _: (&'static str, u64) = (reason, suppressed);
                 }

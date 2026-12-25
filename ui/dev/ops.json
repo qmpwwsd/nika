@@ -8,6 +8,7 @@
   "host_wire": {
     "settings.get": { "fixture": "settings.json" },
     "settings.set": { "fixture": "settings.json", "args": { "patch": {} } },
+    "notices.seen": { "fixture": null, "reply": {} },
     "models.list": { "fixture": "models.json" },
     "modes.list": { "fixture": "modes.json" },
     "kinds.list": { "fixture": "kinds.json" },
