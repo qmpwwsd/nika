@@ -72,6 +72,8 @@ pub(crate) struct OwnedSession {
     /// Working for the reason it started with, and the last facts of its screen say so. `false`
     /// when the screen is unknown or unavailable.
     pub(crate) needs_you: bool,
+    /// The terminals of the user's attached to the agent now.
+    pub(crate) terminals: u32,
 }
 
 #[cfg(test)]

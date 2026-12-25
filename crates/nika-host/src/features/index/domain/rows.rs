@@ -230,6 +230,7 @@ impl Join<'_> {
             report: self.report(origin),
             subagents,
             subagents_more,
+            terminals: pane.owned.map_or(0, |owned| owned.terminals),
         };
         Row {
             wire,

@@ -18,6 +18,7 @@ fn only(facts: &Facts) -> Row {
 fn at_a_dialog() -> OwnedSession {
     OwnedSession {
         needs_you: true,
+        terminals: 0,
         ..owned(S1)
     }
 }

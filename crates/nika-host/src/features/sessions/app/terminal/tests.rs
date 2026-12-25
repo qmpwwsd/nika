@@ -17,6 +17,7 @@ use crate::shared::caller::Caller;
 
 mod claims;
 mod guards;
+mod pace;
 mod ports;
 mod queues;
 
@@ -28,6 +29,11 @@ fn id(byte: u8) -> AgentId {
 }
 
 pub(in crate::features::sessions::app) fn start(screen: FakeScreen, waits: Waits) -> Arc<Terminal> {
+    // Claims apply at once; the pace has its own tests.
+    let waits = Waits {
+        size_every: Duration::ZERO,
+        ..waits
+    };
     Terminal::start(&id(0x11), Box::new(screen), waits).unwrap()
 }
 

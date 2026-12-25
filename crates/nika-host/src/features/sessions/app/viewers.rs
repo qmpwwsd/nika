@@ -144,7 +144,6 @@ impl Viewer {
     /// # Errors
     ///
     /// [`TermIoError`] as [`Terminal::type_raw`] gives it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "E4.3 T2 types through it"))]
     pub(crate) fn typed(&self, bytes: &[u8]) -> Result<(), TermIoError> {
         if is_claim(bytes) {
             self.terminal.claim_for(self.id, None);
@@ -162,10 +161,6 @@ impl Drop for Viewer {
 /// Whether typed `input` claims the size: false when it is empty or only mouse reports
 /// (`ESC [ < … M` or `m`, `ESC [ M` and three characters) and `ESC [ O` (focus lost). A report
 /// that is cut claims.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "E4.3 T2 types through a viewer")
-)]
 pub(crate) fn is_claim(mut input: &[u8]) -> bool {
     while !input.is_empty() {
         match after_report(input) {

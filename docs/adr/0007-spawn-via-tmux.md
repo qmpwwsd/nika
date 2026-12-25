@@ -1,6 +1,6 @@
 # ADR 0007 — Spawning agents: tmux multi-argument commands + `nika _run-agent`
 
-Date 2026-11-08 · Status accepted
+Date 2026-11-08 · Status accepted · Replaced by 0024 (in 1.0)
 
 ## Context
 The owner's current `spawn.sh` builds a shell string for `tmux split-window`. Names, models and briefs now come from

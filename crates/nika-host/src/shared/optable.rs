@@ -20,14 +20,7 @@ pub(crate) struct OpRule {
     /// The op.
     pub(crate) op: OpName,
     /// Whether the client's process is to be read again before the op runs, rather than taken as
-    /// it was at `hello`. No op asks for it yet.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "E4 and E6 set it for some ops and read it; no op asks for it yet"
-        )
-    )]
+    /// it was at `hello`.
     pub(crate) recheck_peer: bool,
 }
 
@@ -54,11 +47,25 @@ impl OpTable {
     }
 
     /// Adds `op`; an op that was already there is replaced.
-    pub(crate) fn with(mut self, op: OpName, check: ArgCheck, run: Handler) -> Self {
+    pub(crate) fn with(self, op: OpName, check: ArgCheck, run: Handler) -> Self {
         let rule = OpRule {
             op,
             recheck_peer: false,
         };
+        self.add(rule, check, run)
+    }
+
+    /// [`with`](Self::with) for an op whose client's process is read again before it runs.
+    pub(crate) fn with_recheck(self, op: OpName, check: ArgCheck, run: Handler) -> Self {
+        let rule = OpRule {
+            op,
+            recheck_peer: true,
+        };
+        self.add(rule, check, run)
+    }
+
+    fn add(mut self, rule: OpRule, check: ArgCheck, run: Handler) -> Self {
+        let op = rule.op;
         self.entries.retain(|entry| entry.rule.op != op);
         self.entries.push(Entry { rule, check, run });
         self
@@ -124,6 +131,12 @@ mod tests {
     fn neg_an_op_does_not_ask_for_its_client_to_be_read_again() {
         let table = OpTable::new().with(OpName::Shutdown, any_args, answering("s"));
         assert!(!table.get(OpName::Shutdown).unwrap().rule.recheck_peer);
+    }
+
+    #[test]
+    fn pos_an_op_can_ask_for_its_client_to_be_read_again() {
+        let table = OpTable::new().with_recheck(OpName::SessionAttach, any_args, answering("a"));
+        assert!(table.get(OpName::SessionAttach).unwrap().rule.recheck_peer);
     }
 
     #[test]

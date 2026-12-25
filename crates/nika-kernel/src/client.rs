@@ -167,6 +167,13 @@ impl<S: Read + Write> HostClient<S> {
         self.request(op, args)
     }
 
+    /// The stream, for what goes on after a request's answer: an op that takes the connection
+    /// over. Call it only after a complete answer; nothing of the stream is read ahead.
+    #[must_use]
+    pub fn into_stream(self) -> S {
+        self.stream
+    }
+
     /// The id for the next request. After `u32::MAX` it goes back to 1: `checked_add` never
     /// overflows, so a debug build cannot panic here.
     fn take_id(&mut self) -> u32 {
@@ -250,6 +257,20 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Err(self.0.into())
         }
+    }
+
+    #[test]
+    fn pos_into_stream_gives_the_stream_after_the_answer_with_the_rest_unread() {
+        let mut bytes = wire(&[r#"{"id":1,"ok":true,"data":{}}"#]);
+        bytes.extend_from_slice(b"rest");
+        let mut client = client_with(bytes);
+        client.call(OpName::Ping, json!({})).unwrap();
+
+        let mut stream = client.into_stream();
+
+        let mut rest = Vec::new();
+        stream.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"rest");
     }
 
     /// Takes what is written, and resets the connection when read.

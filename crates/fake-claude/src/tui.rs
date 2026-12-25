@@ -20,9 +20,10 @@ pub(crate) enum Tui {
 /// The alternate screen and bracketed paste.
 const ENTER: &str = "\x1b[?1049h\x1b[?2004h";
 
-/// Every kind of sequence that a view drops, between two words.
+/// Sequences between two words: an app view drops them all; an attach keeps the mouse mode `?1003h`.
 const ESCAPES: &str = concat!(
     "before",
+    "\x1b[?1003h",
     "\x1b]52;c;aGVsbG8=\x07",
     "\x1b]1337;SetUserVar=a=Yg==\x07",
     "\x1bPq\x1b\\",
@@ -188,6 +189,7 @@ mod tests {
         let end = drawn.find("after").unwrap();
         let between = &drawn[start..end];
         for sequence in [
+            "\x1b[?1003h",
             "\x1b]52;",
             "\x1b]1337;",
             "\x1bP",

@@ -2,13 +2,15 @@
 
 use std::fs;
 use std::io::Write;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::frame::{FrameError, read_frame, write_frame};
 use nika_kernel::ids::AgentId;
 use nika_kernel::ops::OpName;
 use nika_kernel::stream::{Down, END_EXITED, Up};
+#[cfg(unix)]
+use nika_platform::channel::Conn;
 use nika_screen::Term;
 use nika_screen::screen::Size;
 use serde_json::{Value, from_slice, json, to_vec};
@@ -37,8 +39,13 @@ impl Client {
         cols: u16,
         rows: u16,
     ) -> Result<Self, ErrorBody> {
-        let mut wire = agents.host().app();
-        let data = wire.answer(OpName::SessionView, sized(id, cols, rows))?;
+        let wire = agents.host().app();
+        Self::over(wire, OpName::SessionView, sized(id, cols, rows))
+    }
+
+    /// Takes `wire` over with the stream op `op`; the answer's error when it is refused.
+    pub(super) fn over(mut wire: Wire, op: OpName, args: Value) -> Result<Self, ErrorBody> {
+        let data = wire.answer(op, args)?;
         assert_eq!(data, json!({}));
         // Set now for every read: macOS refuses it once the host has closed the connection. A
         // view that has already ended keeps the limit of the answer's read.
@@ -53,6 +60,12 @@ impl Client {
     pub(super) fn read(&mut self) -> Result<Down, FrameError> {
         let bytes = read_frame(&mut self.wire.conn)?;
         Ok(from_slice(&bytes).expect("a stream frame"))
+    }
+
+    /// The writing side on its own, for a thread that sends while this one reads.
+    #[cfg(unix)]
+    pub(super) fn input(&self) -> Conn {
+        self.wire.conn.try_clone().unwrap()
     }
 
     pub(super) fn send(&mut self, up: &Up) {
@@ -135,7 +148,7 @@ fn pos_s9_a_view_shows_the_screen_and_no_dropped_sequence() {
         text.contains("before") && text.contains("after"),
         "{text:?}"
     );
-    for dropped in ["]52", "]1337", "\x1bP", "[21t"] {
+    for dropped in ["[?1003h", "]52", "]1337", "\x1bP", "[21t"] {
         assert!(!text.contains(dropped), "{dropped:?} in {text:?}");
     }
     let host = terminal.watch(View::App, TermSize::DEFAULT).unwrap();
@@ -272,8 +285,11 @@ fn neg_no_byte_of_a_view_reaches_the_log() {
     }
 }
 
+// This proves the last size only: repaints coalesce, so it holds without a pace too. The pace is
+// proven by `neg_two_views_that_fight_over_the_size_resize_at_the_pace` and the terminal's
+// `tests/pace.rs`.
 #[test]
-fn neg_a_burst_of_size_frames_is_applied_one_at_a_time() {
+fn neg_a_burst_of_size_frames_ends_at_the_last_size_at_the_pace() {
     let mut agents = Agents::start_for(2);
     let (id, terminal) = agents.spawn("fake tui now");
     let (mut client, _) = a_drawn_view(&agents, &id);
@@ -285,13 +301,20 @@ fn neg_a_burst_of_size_frames_is_applied_one_at_a_time() {
 
     let sent = Instant::now();
     client.wire.conn.write_all(&burst).unwrap();
-    while client.repaint() != (99, 24) {}
+    // The size of the drawn view.
+    let mut last = (120, 40);
+    let mut changes = 0_u128;
+    while last != (99, 24) {
+        let size = client.repaint();
+        changes += u128::from(size != last);
+        last = size;
+    }
 
-    // 19 pauses of 50 ms lie between the first and the last of the 20.
+    // One change may come at once and one for each 50 ms after it.
+    let took = sent.elapsed();
     assert!(
-        sent.elapsed() >= Duration::from_millis(950),
-        "{:?}",
-        sent.elapsed()
+        changes <= took.as_millis() / 50 + 2,
+        "{changes} in {took:?}"
     );
     assert_eq!(terminal.size(), TermSize::new(99, 24).unwrap());
     client.send(&Up::Detach);

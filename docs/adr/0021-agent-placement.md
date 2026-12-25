@@ -1,6 +1,6 @@
 # ADR 0021 — Agent placement: an 80 × 15 floor, the parent's window, `agents` windows, and no split into a fitted window
 
-Date 2026-11-20 · Status accepted (nika 0.5.4, P1 and the small-fix round; replaces the owner decision "Spawn gives the window back first" of ADR 0017)
+Date 2026-11-20 · Status accepted (nika 0.5.4, P1 and the small-fix round; replaces the owner decision "Spawn gives the window back first" of ADR 0017) · Dropped in 1.0: there are no panes
 
 ## Context
 - **The squeeze.** `beside` was `split-window -h -t =<session>:`. tmux resolves that to the active pane of the session's current window, so every spawn halved whatever pane was active, and a few agents later each pane was a few columns wide. `under-last` and an explicit `under` had no floor either.

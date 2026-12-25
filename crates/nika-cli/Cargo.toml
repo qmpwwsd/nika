@@ -37,6 +37,12 @@ serde_json.workspace = true
 
 [dev-dependencies]
 nika-platform = { workspace = true, features = ["test-fakes"] }
+# The demo of `nika attach` reads what the test's terminal shows.
+nika-screen.workspace = true
+
+[[test]]
+name = "attach"
+required-features = ["test-fakes"]
 
 [[test]]
 name = "agent_spawn"

@@ -134,6 +134,7 @@ impl Connection {
                 PROTO,
                 identity,
                 limiter_over(Arc::new(SystemClock)),
+                Arc::new(|_| false),
             ),
             table,
             peers,
@@ -397,6 +398,7 @@ fn hello_to_the_hosts_identity(sessions: &Arc<Sessions>, token: &str) -> Pipelin
         PROTO,
         identity,
         limiter_over(Arc::new(SystemClock)),
+        Arc::new(|_| false),
     );
     let mut ctx = RequestCtx::new(info);
     let request = Request::new(1, OpName::Hello.as_str(), hello_with_token(token));

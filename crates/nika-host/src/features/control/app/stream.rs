@@ -1,9 +1,12 @@
 //! The stream of one view: the viewer's screen goes to the client, and the client's frames are
-//! read for a new size. This thread reads and a second one, the pump, sends.
+//! read for a new size and, from an attached terminal, for typed input and `detach`. This thread
+//! reads and a second one, the pump, sends.
 //!
 //! Neither thread outlives the other. A side that ends closes the connection, also on a panic:
 //! a send that waits for a client that does not read, and a read that waits for a frame, both
-//! return at the close.
+//! return at the close. One case differs: a reading side that ends with a reason for the client
+//! (`detached`, `input-blocked`) hands it to the pump, which says it in the `end` frame, and
+//! closes when the client has, or after [`END_WAIT`].
 //!
 //! One exception: a model that hangs in this viewer's own call (`Viewer::next`) keeps the pump,
 //! and with it the connection thread, the viewer and its stream place, until the host ends.
@@ -15,27 +18,28 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nika_kernel::stream::{Down, END_EXITED, END_UNAVAILABLE, Up};
+use nika_kernel::stream::{
+    Down, END_DETACHED, END_EXITED, END_INPUT_BLOCKED, END_UNAVAILABLE, IN_MAX, Up,
+};
 
-use crate::features::sessions::{CHUNK_MAX, EndReason, Next, TermSize, Viewer};
+use crate::features::sessions::{CHUNK_MAX, EndReason, Next, TermIoError, TermSize, View, Viewer};
 use crate::shared::takeover::{Duplex, FrameSink, FrameSource};
 
 /// How often the pump looks whether the reading side has ended.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 
 /// How long a client has to end the view after the `end` frame. On a Windows pipe what the client
-/// has not read is lost at the close, so the close waits.
+/// has not read is lost at the close, so the close waits. It also bounds everything after a
+/// reading side that ended with a reason, a send that is stuck included.
 const END_WAIT: Duration = Duration::from_secs(2);
 
-/// The least time from an applied `size` frame to one of another size.
-const SIZE_EVERY: Duration = Duration::from_millis(50);
-
-/// Streams `viewer` over `duplex` until one side ends it. Both threads are done with `viewer`
-/// when it returns, so the caller may let it go and give up its size claim.
-pub(super) fn run(viewer: &Viewer, duplex: Duplex) {
+/// Streams `viewer`, a view of the kind `view`, over `duplex` until one side ends it. Both
+/// threads are done with `viewer` when it returns, so the caller may let it go and give up its
+/// size claim.
+pub(super) fn run(viewer: &Viewer, view: View, duplex: Duplex) {
     alongside(
         duplex,
-        |input| read(input, viewer),
+        |input| read_client(input, viewer, view),
         |output, ended| pump(viewer, output, ended),
     );
 }
@@ -43,19 +47,20 @@ pub(super) fn run(viewer: &Viewer, duplex: Duplex) {
 /// Runs `sending` on a thread of its own and `reading` on this one, over the two directions of
 /// `duplex`. It returns when both have returned.
 ///
-/// The receiver `sending` gets has nothing while `reading` runs, and is disconnected once it has
-/// ended.
+/// The receiver `sending` gets has nothing while `reading` runs, and is disconnected once the
+/// reading side is done. When `reading` returns a reason, the receiver gets it first, and the
+/// reading side is done when the client has closed, or after [`END_WAIT`].
 pub(crate) fn alongside(
     duplex: Duplex,
-    reading: impl FnOnce(&mut FrameSource),
-    sending: impl FnOnce(&mut FrameSink, &Receiver<()>) + Send,
+    reading: impl FnOnce(&mut FrameSource) -> Option<&'static str>,
+    sending: impl FnOnce(&mut FrameSink, &Receiver<&'static str>) + Send,
 ) {
     let Duplex { input, output } = duplex;
     let (ended_tx, ended_rx) = mpsc::channel();
     thread::scope(|scope| {
         let mut reader = Reader {
             input,
-            _ended: ended_tx,
+            ended: ended_tx,
         };
         let pump = thread::Builder::new()
             .name("nika-host-stream".to_owned())
@@ -64,8 +69,10 @@ pub(crate) fn alongside(
                 sending(&mut closing.0, &ended_rx);
             });
         // Without a second thread there is no stream; dropping `reader` closes the connection.
-        if pump.is_ok() {
-            reading(&mut reader.input);
+        if pump.is_ok()
+            && let Some(reason) = reading(&mut reader.input)
+        {
+            reader.say(reason);
         }
         // Here, or in a panic's unwinding, `reader` closes before the scope joins the pump.
         drop(reader);
@@ -75,7 +82,19 @@ pub(crate) fn alongside(
 /// The reading side: it closes the connection when it goes, so that a send returns.
 struct Reader {
     input: FrameSource,
-    _ended: Sender<()>,
+    ended: Sender<&'static str>,
+}
+
+impl Reader {
+    /// Gives the pump `reason` and reads, and drops, what the client still sends until it has
+    /// closed, for [`END_WAIT`] at most.
+    fn say(&mut self, reason: &'static str) {
+        // A pump that has ended needs no reason.
+        let _ = self.ended.send(reason);
+        // One deadline for the whole wait, the bytes of a frame that trickles in included.
+        let deadline = Instant::now() + END_WAIT;
+        while self.input.next_by(deadline).is_some() {}
+    }
 }
 
 impl Drop for Reader {
@@ -93,32 +112,43 @@ impl Drop for Closing {
     }
 }
 
-/// Reads the client's frames. A `size` frame claims that size; anything else ends the view.
+/// Reads the client's frames until one ends the view or the connection does; gives the reason
+/// the client is to be told, if there is one. A `size` frame claims that size. An attached
+/// terminal's `in` frame is typed, and its `detach` ends it. Anything else ends the view.
 ///
-/// A size equal to the last one applied here claims at once: another view may have set its own in
-/// between. It must not wait, because it causes no repaint: on a quiet agent no send would fail,
-/// and a view whose client has left would last as long as the waits for its queued frames.
-fn read(input: &mut FrameSource, viewer: &Viewer) {
-    let mut applied: Option<(TermSize, Instant)> = None;
+/// Nothing here waits for the pace of the sizes: the terminal keeps it, so what follows a size is
+/// read at once.
+pub(crate) fn read_client(
+    input: &mut FrameSource,
+    viewer: &Viewer,
+    view: View,
+) -> Option<&'static str> {
+    let attached = view == View::Attach;
     while let Some(frame) = input.next() {
-        let Ok(Up::Size { cols, rows }) = serde_json::from_slice(&frame) else {
-            return;
-        };
-        let Some(size) = TermSize::new(cols, rows) else {
-            return;
-        };
-        let other = applied.filter(|&(last, _)| last != size);
-        if let Some(wait) = other.and_then(|(_, at)| SIZE_EVERY.checked_sub(at.elapsed())) {
-            thread::sleep(wait);
+        match serde_json::from_slice(&frame) {
+            Ok(Up::Size { cols, rows }) => viewer.resize(TermSize::new(cols, rows)?),
+            // The next frame is read only when this one has been taken: input keeps its order.
+            Ok(Up::In { data }) if attached && data.len() <= IN_MAX => {
+                if viewer.typed(&data) == Err(TermIoError::Full) {
+                    return Some(END_INPUT_BLOCKED);
+                }
+                // A closed terminal has ended, which the pump says.
+            }
+            Ok(Up::Detach) if attached => return Some(END_DETACHED),
+            _ => return None,
         }
-        viewer.resize(size);
-        applied = Some((size, Instant::now()));
     }
+    None
 }
 
 /// Sends what the viewer shows until the program or the reading side ends.
-fn pump(viewer: &Viewer, output: &mut FrameSink, ended: &Receiver<()>) {
-    while ended.try_recv() == Err(TryRecvError::Empty) {
+pub(crate) fn pump(viewer: &Viewer, output: &mut FrameSink, ended: &Receiver<&'static str>) {
+    loop {
+        match ended.try_recv() {
+            Ok(reason) => return say_end(output, reason, ended),
+            Err(TryRecvError::Disconnected) => return,
+            Err(TryRecvError::Empty) => {}
+        }
         let sent = match viewer.next(LOOK_EVERY) {
             Next::Repaint { size, bytes } => {
                 let repaint = Down::Repaint {
@@ -129,18 +159,21 @@ fn pump(viewer: &Viewer, output: &mut FrameSink, ended: &Receiver<()>) {
             }
             Next::Out(bytes) => outs(&bytes).all(|frame| output.send(&frame)),
             Next::Idle => true,
-            Next::End(reason) => {
-                let reason = end_reason(reason).to_owned();
-                if output.send(&Down::End { reason }) {
-                    // The client's close disconnects `ended`; a client that stays is closed.
-                    let _ = ended.recv_timeout(END_WAIT);
-                }
-                return;
-            }
+            Next::End(reason) => return say_end(output, end_reason(reason), ended),
         };
         if !sent {
             return;
         }
+    }
+}
+
+/// Sends the `end` frame and waits for the reading side to be done, for [`END_WAIT`] at most:
+/// the client's close ends it, and a client that stays is closed.
+fn say_end(output: &mut FrameSink, reason: &str, ended: &Receiver<&'static str>) {
+    let reason = reason.to_owned();
+    if output.send(&Down::End { reason }) {
+        // A reason that arrives now is not said: one `end` frame is all.
+        while ended.recv_timeout(END_WAIT).is_ok() {}
     }
 }
 

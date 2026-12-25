@@ -30,12 +30,15 @@ pub(crate) use domain::start::{OnExit, PtySpawn, SpawnError, Spawned};
 pub(crate) use domain::start::{StartError, Started};
 #[cfg(test)]
 pub(crate) use domain::status::{AgentEvent, AgentState};
+pub(crate) use domain::terminal::TermIoError;
 #[cfg(test)]
 pub(crate) use domain::terminal::TerminalSink;
 #[cfg(test)]
 pub(crate) use domain::terminal::fake::FakeScreens;
 #[cfg(all(test, feature = "test-fakes"))]
-pub(crate) use domain::terminal::fake::{FakeScreen, ScreenRecord};
+pub(crate) use domain::terminal::fake::{
+    FakeInput, FakeResize, FakeScreen, PortRecord, ScreenRecord, read,
+};
 #[cfg(all(test, feature = "test-fakes"))]
 pub(crate) use domain::terminal::{Output, ScreenFacts, ScreenModel, Screens};
 pub(crate) use domain::terminal::{TermSize, View};

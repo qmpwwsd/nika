@@ -9,7 +9,7 @@ use super::{Agents, WAIT};
 use crate::compose::index_tests::Wire;
 
 /// Reads `agents` events until the row of the agent is `wanted`, for [`WAIT`] at most.
-fn pushed(app: &mut Wire, wanted: impl Fn(&SessionRow) -> bool) -> bool {
+pub(super) fn pushed(app: &mut Wire, wanted: impl Fn(&SessionRow) -> bool) -> bool {
     let deadline = Instant::now() + WAIT;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());

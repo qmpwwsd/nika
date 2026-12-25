@@ -86,6 +86,8 @@ pub enum OpName {
     SessionView,
     /// Set the size of an agent's terminal, which needs an open app view.
     SessionResize,
+    /// Attach the user's own terminal to an agent's; the connection then carries its stream.
+    SessionAttach,
 }
 
 impl OpName {
@@ -135,6 +137,7 @@ impl OpName {
             "usage.summary" => Some(Self::UsageSummary),
             "session.view" => Some(Self::SessionView),
             "session.resize" => Some(Self::SessionResize),
+            "session.attach" => Some(Self::SessionAttach),
             _ => None,
         }
     }
@@ -184,6 +187,7 @@ impl OpName {
             Self::UsageSummary => "usage.summary",
             Self::SessionView => "session.view",
             Self::SessionResize => "session.resize",
+            Self::SessionAttach => "session.attach",
         }
     }
 }
@@ -192,7 +196,8 @@ impl OpName {
 mod tests {
     use super::*;
 
-    const ALL: [(OpName, &str); 41] = [
+    const ALL: [(OpName, &str); 42] = [
+        (OpName::SessionAttach, "session.attach"),
         (OpName::SessionView, "session.view"),
         (OpName::SessionResize, "session.resize"),
         (OpName::UsageSummary, "usage.summary"),

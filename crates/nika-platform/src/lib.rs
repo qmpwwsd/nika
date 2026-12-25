@@ -5,6 +5,7 @@
 
 pub mod backup;
 pub mod channel;
+pub mod console;
 pub mod fsrules;
 pub mod hardening;
 pub mod lock;

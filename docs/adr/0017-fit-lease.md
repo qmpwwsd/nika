@@ -1,6 +1,6 @@
 # ADR 0017 — Fit: a lease on the tmux window, zoom and resize only when safe, an exact restore
 
-Date 2026-11-14 · Status accepted (nika 0.5)
+Date 2026-11-14 · Status accepted (nika 0.5) · Dropped in 1.0: there are no panes
 
 ## Context
 The session window mirrors a pane at the pane's own size. Next to Claude in a tmux window there are often other panes, so the

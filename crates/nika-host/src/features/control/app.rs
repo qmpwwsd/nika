@@ -4,40 +4,67 @@ use std::sync::Arc;
 
 use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
 use nika_kernel::ids::AgentId;
+use nika_kernel::proto::AgentRow;
 use serde_json::{Value, json};
 
 use crate::features::sessions::{ClaimError, Sessions, TermSize, VIEWERS_MAX, View, WatchError};
+use crate::shared::caller::Caller;
 use crate::shared::pipeline::{RequestCtx, conflict, refusal};
 
+mod activity;
 mod stream;
 
+pub(crate) use activity::Activity;
+
 #[cfg(all(test, feature = "test-fakes"))]
-pub(crate) use stream::alongside;
+pub(crate) use stream::{alongside, pump, read_client};
 
 /// Reaches the terminals of the agents for the app.
 pub(crate) struct ControlService {
     sessions: Arc<Sessions>,
+    activity: Arc<Activity>,
 }
 
 impl ControlService {
-    /// The use cases over the agents of `sessions`.
-    pub(crate) const fn new(sessions: Arc<Sessions>) -> Self {
-        Self { sessions }
+    /// The use cases over the agents of `sessions`, which tell `activity` of each attach.
+    pub(crate) const fn new(sessions: Arc<Sessions>, activity: Arc<Activity>) -> Self {
+        Self { sessions, activity }
     }
 
-    /// Opens a view of the agent `id` at `size` and hands the connection to it, after the answer.
-    ///
-    /// The order matters: the stream place is taken before the viewer, so that a host with no
-    /// place left changes no size.
+    /// Opens the app's view of the agent `id`, see [`open`](Self::open).
     pub(super) fn view(
         &self,
         ctx: &RequestCtx,
         id: &AgentId,
         size: TermSize,
     ) -> Result<Value, ErrorBody> {
+        self.open(ctx, id, View::App, size)
+    }
+
+    /// Attaches the user's terminal to the agent `id`, see [`open`](Self::open).
+    pub(super) fn attach(
+        &self,
+        ctx: &RequestCtx,
+        id: &AgentId,
+        size: TermSize,
+    ) -> Result<Value, ErrorBody> {
+        self.open(ctx, id, View::Attach, size)
+    }
+
+    /// Opens a `view` of the agent `id` at `size` and hands the connection to it, after the answer.
+    ///
+    /// The order matters: the stream place is taken before the viewer, so that a host with no
+    /// place left changes no size.
+    fn open(
+        &self,
+        ctx: &RequestCtx,
+        id: &AgentId,
+        view: View,
+        size: TermSize,
+    ) -> Result<Value, ErrorBody> {
         let terminal = self.sessions.terminal(id).ok_or_else(|| self.absent(id))?;
         let place = ctx.stream_place()?;
-        let viewer = terminal.watch(View::App, size).map_err(|why| match why {
+        let viewer = terminal.watch(view, size).map_err(|why| match why {
             WatchError::Unavailable => refusal(ErrorCode::Unavailable),
             WatchError::Ended => conflict(ConflictReason::Ended, None),
             WatchError::Full => {
@@ -45,11 +72,30 @@ impl ControlService {
                 conflict(ConflictReason::Limit, Some(detail))
             }
         })?;
-        ctx.take_over(place, move |duplex| stream::run(&viewer, duplex));
+        let badge = (view == View::Attach)
+            .then(|| self.row(id))
+            .flatten()
+            .map(|row| (Arc::clone(&self.activity), row));
+        // Runs once the answer is out, so a connection lost before that tells nothing.
+        ctx.take_over(place, move |duplex| {
+            let _attached = badge.map(|(activity, row)| activity.attached(row));
+            // Declared after it, so dropped before it: the terminal is no longer counted when
+            // the app reads that it detached.
+            let viewer = viewer;
+            stream::run(&viewer, view, duplex);
+        });
         Ok(json!({}))
     }
 
-    /// Claims `size` for the app views of the agent `id`.
+    /// The agent `id` as its items name it.
+    fn row(&self, id: &AgentId) -> Option<AgentRow> {
+        let rows = self.sessions.rows(&Caller::User);
+        rows.into_iter().find(|row| row.id == *id)
+    }
+
+    /// Claims `size` for the app views of the agent `id`. The answer may come up to
+    /// [`Waits::size_every`](crate::features::sessions::Waits) before the size is in force: the
+    /// terminal keeps one pace for all claims.
     pub(super) fn resize(&self, id: &AgentId, size: TermSize) -> Result<Value, ErrorBody> {
         let terminal = self.sessions.terminal(id).ok_or_else(|| self.absent(id))?;
         terminal.claim_app(size).map_err(|why| match why {
