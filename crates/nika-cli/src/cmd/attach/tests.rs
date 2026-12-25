@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::frame::{read_frame, write_frame};
-use nika_kernel::ids::{AgentId, AgentName, ModelId, ProjectKey};
+use nika_kernel::ids::{AgentId, AgentName, AgentToken, ModelId, ProjectKey};
 use nika_kernel::proto::{AgentRow, AgentStatus, Answer, StatusData};
 use nika_kernel::stream::{Down, IN_MAX, Up};
 use nika_platform::channel::{Endpoint, FakeServerCheck, Listener};
@@ -537,6 +537,11 @@ impl FakeHost {
 
     /// Runs `nika attach name` against this host, on a terminal the test fakes.
     fn attach(&self, name: &str, interactive: bool) -> Attached {
+        self.attach_as(name, interactive, None)
+    }
+
+    /// [`FakeHost::attach`] of a command that carries the token of an agent: it runs inside one.
+    fn attach_as(&self, name: &str, interactive: bool, token: Option<&AgentToken>) -> Attached {
         let screen = Sink::default();
         let raw = Arc::new(AtomicBool::new(false));
         let entered = Arc::clone(&raw);
@@ -563,7 +568,7 @@ impl FakeHost {
             start: None,
             start_wait: WAIT,
             reply_wait: WAIT,
-            agent_token: None,
+            agent_token: token,
         };
         let project = ProjectKey::parse(PROJECT).unwrap();
         let outcome = attach(&link, OsStr::new(name), &project, console);
@@ -730,6 +735,20 @@ fn neg_an_ended_agent_of_the_name_is_not_attached() {
         live(&rows, &project, &name),
         Some(AgentId::from_bytes([5; 8]))
     );
+}
+
+#[test]
+fn neg_inside_an_agent_another_agent_is_refused_and_not_said_to_be_missing() {
+    let token = AgentToken::parse(&"ab".repeat(32)).unwrap();
+    // The host shows an agent only its own row.
+    let own = status(vec![row(1, PROJECT, "inner", AgentStatus::Working)]);
+    let host = FakeHost::new(vec![hello(), own], Vec::new());
+
+    let attached = host.attach_as("demo", true, Some(&token));
+
+    let line = "the host refused: attach from your own terminal, not from inside an agent";
+    assert_eq!(attached.refusal(), (line, 3));
+    assert!(!attached.raw && attached.screen.is_empty());
 }
 
 #[test]

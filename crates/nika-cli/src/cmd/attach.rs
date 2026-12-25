@@ -30,6 +30,10 @@ mod pump;
 /// The line for a stdin or a stdout that is no terminal.
 const NO_TERMINAL: &str = "nika attach needs a terminal";
 
+/// The line for an attach that the host does not allow.
+const HOST_REFUSED: &str =
+    "the host refused: attach from your own terminal, not from inside an agent";
+
 /// What the command line gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Args {
@@ -169,19 +173,27 @@ where
             Stop::Said(refusal.to_owned(), exit::REFUSED)
         })?;
     let mut client = connect(link).map_err(Stop::Link)?;
-    let agent = find(&mut client, project, &name)?;
+    // The host shows an agent only itself: inside one, a name it does not see is not a missing
+    // agent, and `session.attach` would be refused.
+    let agent = find(&mut client, project, &name)?.ok_or_else(|| match link.agent_token {
+        Some(_) => Stop::Said(
+            HOST_REFUSED.to_owned(),
+            exit::for_code(ErrorCode::Forbidden),
+        ),
+        None => no_agent(&name),
+    })?;
     let asked = clamp((console.size)());
     let conn = open(client, &agent, asked, &name)?;
     let finish = stream(conn, asked, console)?;
     Ok((finish, name))
 }
 
-/// The id of the running agent `name` of `project`.
+/// The id of the running agent `name` of `project`, of those this caller may see.
 fn find(
     client: &mut HostClient<Conn>,
     project: &ProjectKey,
     name: &AgentName,
-) -> Result<AgentId, Stop> {
+) -> Result<Option<AgentId>, Stop> {
     let unreadable = || {
         let error = ClientError::Protocol("status reply of an unknown shape");
         Stop::Link(Failure::Call(error))
@@ -190,7 +202,7 @@ fn find(
         .call(OpName::Status, json!({}))
         .map_err(|error| Stop::Link(Failure::Call(error)))?;
     let status: StatusData = from_value(data).map_err(|_| unreadable())?;
-    live(&status.agents, project, name).ok_or_else(|| no_agent(name))
+    Ok(live(&status.agents, project, name))
 }
 
 /// The row of `rows` that runs under `name` in `project`.
@@ -252,9 +264,7 @@ fn refused(error: ClientError, name: &AgentName) -> Stop {
 fn refusal_of(body: &ErrorBody, name: &AgentName) -> Option<Stop> {
     let line = match body.code {
         ErrorCode::NotFound => return Some(no_agent(name)),
-        ErrorCode::Forbidden => {
-            "the host refused: attach from your own terminal, not from inside an agent".to_owned()
-        }
+        ErrorCode::Forbidden => HOST_REFUSED.to_owned(),
         ErrorCode::Unavailable => format!(
             "the host cannot show the screen of {}; the agent goes on",
             name.as_str()

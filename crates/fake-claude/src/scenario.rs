@@ -1,6 +1,7 @@
 //! The scripts: which hooks each brief plays, and when, then what fake-claude does next.
 
 use std::io::{self, BufRead};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -34,6 +35,14 @@ pub(crate) enum End {
     /// Run the `nika` beside this program with `status`, write what it printed as one line, then
     /// wait as [`End::Wait`] does: a command inside an agent's tree, with that agent's environment.
     AsksStatus,
+    /// Run the `nika` beside this program with `attach inner`, on this program's own terminal, then
+    /// wait as [`End::Wait`] does: an attach from inside an agent's tree. The agent that gets this
+    /// brief is named `inner`: the host shows an agent only its own row, so only an attach to
+    /// itself reaches the host's `session.attach`.
+    AsksAttach,
+    /// Say `ready`, then after each line of input the size `stty` gives for the terminal
+    /// (`size <rows> <cols>`, or `size unknown`), until `/exit` or the end of the input.
+    SaysSize,
     /// Draw a full screen and read lines until `/exit`.
     Tui(Tui),
 }
@@ -70,6 +79,16 @@ pub(crate) fn plan(brief: &str) -> Plan {
         "fake tui now" => screen(Tui::Plain),
         "fake escapes now" => screen(Tui::Escapes),
         "fake trust-first now" => screen(Tui::TrustFirst),
+        "fake nika-attach now" => Plan {
+            steps: vec![prompt(brief)],
+            end: End::AsksAttach,
+            prints_brief: false,
+        },
+        "fake stty-size now" => Plan {
+            steps: vec![prompt(brief)],
+            end: End::SaysSize,
+            prints_brief: false,
+        },
         "say hello" => waits(hello(brief, "echo hello")),
         "fake canary-secret now" => waits(hello(brief, &crate::canary())),
         "fake background-task now" => waits(vec![prompt(brief), stop(json!([{"id": "b1"}]))]),
@@ -223,7 +242,30 @@ impl Run<'_> {
                 self.wait_for_exit()?;
                 Ok(0)
             }
+            End::AsksAttach => {
+                attach_here()?;
+                self.wait_for_exit()?;
+                Ok(0)
+            }
+            End::SaysSize => {
+                self.say_sizes()?;
+                Ok(0)
+            }
         }
+    }
+
+    /// Plays [`End::SaysSize`].
+    fn say_sizes(&mut self) -> io::Result<()> {
+        self.out.draw(b"ready\r\n");
+        while let Some(line) = self.input_line() {
+            if line == "/exit" {
+                let fields = json!({"reason": "prompt_input_exit"});
+                self.post("SessionEnd", &fields)?;
+                break;
+            }
+            self.out.draw(format!("{}\r\n", stty_size()).as_bytes());
+        }
+        Ok(())
     }
 
     /// Posts `steps`, each at its time.
@@ -295,6 +337,40 @@ fn nika_status() -> String {
     });
     let said = said.map_or_else(|| "failed".to_owned(), |text| Value::from(text).to_string());
     format!("nika-status {said}")
+}
+
+/// How long `nika attach` may run here. A host that refuses it answers long before.
+const ATTACH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Runs `nika attach inner` of the `nika` beside this program, with this program's own standard
+/// input, output and error, and ends it when it takes longer than [`ATTACH_TIMEOUT`].
+fn attach_here() -> io::Result<()> {
+    let nika =
+        std::env::current_exe()?.with_file_name(format!("nika{}", std::env::consts::EXE_SUFFIX));
+    let mut child = Command::new(nika).args(["attach", "inner"]).spawn()?;
+    let start = Instant::now();
+    while child.try_wait()?.is_none() {
+        if start.elapsed() > ATTACH_TIMEOUT {
+            child.kill()?;
+            child.wait()?;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+/// `size <rows> <cols>` as `stty size` says it of standard input, or `size unknown` where it
+/// cannot say (Windows has no `stty`).
+fn stty_size() -> String {
+    let said = Command::new("/bin/stty")
+        .arg("size")
+        .stdin(Stdio::inherit())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok());
+    format!("size {}", said.as_deref().map_or("unknown", str::trim))
 }
 
 /// A reply as one line of compact JSON, `(empty)` for a command hook that printed nothing
@@ -376,6 +452,22 @@ mod tests {
         let events: Vec<_> = plan.steps.iter().map(|s| s.event).collect();
         assert_eq!(events, ["UserPromptSubmit"]);
         assert_eq!(plan.end, End::AsksStatus);
+    }
+
+    #[test]
+    fn pos_nika_attach_posts_the_prompt_and_then_attaches_to_itself() {
+        let plan = plan("fake nika-attach now");
+        let events: Vec<_> = plan.steps.iter().map(|s| s.event).collect();
+        assert_eq!(events, ["UserPromptSubmit"]);
+        assert_eq!(plan.end, End::AsksAttach);
+    }
+
+    #[test]
+    fn pos_stty_size_posts_the_prompt_and_then_says_sizes() {
+        let plan = plan("fake stty-size now");
+        let events: Vec<_> = plan.steps.iter().map(|s| s.event).collect();
+        assert_eq!(events, ["UserPromptSubmit"]);
+        assert_eq!(plan.end, End::SaysSize);
     }
 
     #[test]
@@ -470,6 +562,8 @@ mod tests {
             "fake background-task now ",
             "fake Hold-permission now",
             "fake exit-nonzero  now",
+            "fake nika-attach",
+            "fake stty-size  now",
             "",
         ] {
             assert!(plan(near).prints_brief, "{near:?}");
