@@ -73,6 +73,7 @@ function row(n, key, spec) {
     report: null,
     subagents: [],
     subagents_more: 0,
+    terminals: spec.terminals ?? 0,
   };
 }
 
@@ -103,7 +104,7 @@ function busySnapshot() {
   return snapshot([
     group('a'.repeat(16), 'web-shop', 'web-shop', 1, [
       { name: 'orchestrator', state: 'working', model: 'fable', title: 'Ship the new checkout', age: 0 },
-      { name: 'checkout-form', state: 'working', age: 2 },
+      { name: 'checkout-form', state: 'working', age: 2, terminals: 1 },
       { name: 'payment-review', state: 'attention', model: 'opus', attention: PERMISSION, age: 8 },
       { name: 'cart-bug', state: 'ended', age: 200 },
     ]),

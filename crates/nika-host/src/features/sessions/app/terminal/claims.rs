@@ -261,10 +261,6 @@ impl Terminal {
     }
 
     /// The viewers of [`View::Attach`].
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E4.3 T3 counts the badge with it")
-    )]
     pub(crate) fn attached(&self) -> u32 {
         let program = locked(&self.shared.program);
         let views = program.claims.views.iter();

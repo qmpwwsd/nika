@@ -6,6 +6,6 @@ mod api;
 mod app;
 
 pub(crate) use api::register;
-pub(crate) use app::ControlService;
+pub(crate) use app::{Activity, ControlService};
 #[cfg(all(test, feature = "test-fakes"))]
 pub(crate) use app::{alongside, pump, read_client};

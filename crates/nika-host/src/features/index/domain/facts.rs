@@ -188,6 +188,7 @@ pub(crate) mod builders {
             },
             session: id(session),
             needs_you: false,
+            terminals: 0,
         }
     }
 }

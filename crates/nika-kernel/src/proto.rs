@@ -174,19 +174,60 @@ pub struct Event {
 pub enum Topic {
     /// The list of agents and sessions.
     Agents,
+    /// The terminals that came and went, as an [`ActivityWindow`].
+    Activity,
 }
 
 impl Topic {
     /// Every topic, in the order they are declared.
-    pub const ALL: [Self; 1] = [Self::Agents];
+    pub const ALL: [Self; 2] = [Self::Agents, Self::Activity];
 
     /// The wire name, for example `agents`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Agents => "agents",
+            Self::Activity => "activity",
         }
     }
+}
+
+/// The most items an [`ActivityWindow`] holds.
+pub const ACTIVITY_WINDOW: usize = 50;
+
+/// The latest activity items, oldest first, at most [`ACTIVITY_WINDOW`]. It is the data of an
+/// `activity` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityWindow {
+    /// The items.
+    pub items: Vec<ActivityItem>,
+}
+
+/// One thing that happened to an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityItem {
+    /// Its number: each item is one more than the one before it.
+    pub seq: u64,
+    /// When, Unix milliseconds.
+    pub at: u64,
+    /// What happened.
+    pub kind: ActivityKind,
+    /// The agent.
+    pub agent: AgentId,
+    /// The agent's project.
+    pub project: ProjectKey,
+    /// The agent's name.
+    pub name: AgentName,
+}
+
+/// What happened to an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityKind {
+    /// A terminal of the user's attached.
+    Attached,
+    /// An attached terminal is gone.
+    Detached,
 }
 
 /// What kind of program a client is.

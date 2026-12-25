@@ -148,7 +148,7 @@ fn pos_s9_a_view_shows_the_screen_and_no_dropped_sequence() {
         text.contains("before") && text.contains("after"),
         "{text:?}"
     );
-    for dropped in ["]52", "]1337", "\x1bP", "[21t"] {
+    for dropped in ["[?1003h", "]52", "]1337", "\x1bP", "[21t"] {
         assert!(!text.contains(dropped), "{dropped:?} in {text:?}");
     }
     let host = terminal.watch(View::App, TermSize::DEFAULT).unwrap();

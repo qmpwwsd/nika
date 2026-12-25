@@ -231,7 +231,7 @@ fn claim_and_serve_over(
         .spawner(),
     );
     let channel = hooks.channel();
-    let control = terminal::control(sessions);
+    let control = terminal::control(sessions, &parts.views.bus, &clock);
     let extras = Extras::of_the_host(
         &spawner,
         channel,

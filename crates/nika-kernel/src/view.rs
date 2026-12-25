@@ -158,6 +158,9 @@ pub struct SessionRow {
     pub subagents: Vec<SubagentRow>,
     /// The subagents left out.
     pub subagents_more: u32,
+    /// The terminals of the user's attached to the agent now.
+    #[serde(default)]
+    pub terminals: u32,
 }
 
 /// A model as a row shows it.
@@ -321,7 +324,26 @@ mod tests {
                 last_activity: None,
             }],
             subagents_more: 0,
+            terminals: 0,
         }
+    }
+
+    #[test]
+    fn pos_an_old_row_without_the_field_reads_as_none() {
+        let mut old = serde_json::to_value(row()).unwrap();
+        assert!(old.as_object_mut().unwrap().remove("terminals").is_some());
+
+        let read: SessionRow = serde_json::from_value(old).unwrap();
+
+        assert_eq!(read.terminals, 0);
+    }
+
+    #[test]
+    fn pos_a_row_with_an_unknown_field_still_parses() {
+        let mut newer = serde_json::to_value(row()).unwrap();
+        newer["later"] = 1.into();
+
+        assert!(serde_json::from_value::<SessionRow>(newer).is_ok());
     }
 
     #[test]

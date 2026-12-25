@@ -227,7 +227,7 @@ function checkAgent(agent) {
 
 const SESSION_ROW =
   'session agent state attention unverified name title model context cwd worktree branch version started_at ' +
-  'last_activity last_prompt last_turn bridge_url report subagents subagents_more';
+  'last_activity last_prompt last_turn bridge_url report subagents subagents_more terminals';
 
 function checkRow(row) {
   keys(row, SESSION_ROW, 'SessionRow');
@@ -257,6 +257,7 @@ function checkRow(row) {
   assert.equal(row.report, null);
   assert.deepEqual(row.subagents, []);
   uint(row.subagents_more, 'subagents_more');
+  uint(row.terminals, 'terminals');
 }
 
 function checkSnapshot(snapshot) {

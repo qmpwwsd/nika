@@ -34,7 +34,7 @@ use crate::features::sessions::{
 
 /// The user's command line as the host reads it: the test's own process, which the recheck of
 /// `session.attach` finds running.
-fn this_user() -> PeerFacts {
+pub(super) fn this_user() -> PeerFacts {
     let pid = std::process::id();
     PeerFacts {
         pid,
@@ -52,7 +52,7 @@ fn host_for(attaches: usize) -> Agents {
 }
 
 /// An attach of `id`, drawn until the agent's input box shows.
-fn a_drawn_attach(agents: &Agents, id: &AgentId) -> (Client, Term) {
+pub(super) fn a_drawn_attach(agents: &Agents, id: &AgentId) -> (Client, Term) {
     let wire = Wire::open(&agents.host().endpoint, ClientKind::Cli, false);
     let mut client = Client::over(wire, OpName::SessionAttach, sized(id, 120, 40)).unwrap();
     let mut term = Term::new(Size::DEFAULT);
@@ -319,12 +319,8 @@ fn neg_an_agent_that_reads_nothing_ends_the_attach_and_not_the_agent() {
 fn pos_attach_output_keeps_mouse_modes_and_drops_s9() {
     let mut agents = host_for(1);
     let (id, _) = agents.spawn("fake escapes now");
-    let (mut client, mut term) = a_drawn_attach(&agents, &id);
-
-    // The fake prints a typed line as it got it, so its output holds these.
-    type_in(&mut client, b"\x1b[?1003h\x1b]52;c;aGk=\x07mouse-on\r");
-    let end = client.draw_until(&mut term, |term| shows(term, "you typed: mouse-on"));
-    assert_eq!(end, None);
+    // The fake prints these itself: a Windows console keeps typed sequences for itself.
+    let (client, _) = a_drawn_attach(&agents, &id);
 
     let text = String::from_utf8_lossy(&client.bytes);
     assert!(

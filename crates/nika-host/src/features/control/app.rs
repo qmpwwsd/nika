@@ -4,12 +4,17 @@ use std::sync::Arc;
 
 use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
 use nika_kernel::ids::AgentId;
+use nika_kernel::proto::AgentRow;
 use serde_json::{Value, json};
 
 use crate::features::sessions::{ClaimError, Sessions, TermSize, VIEWERS_MAX, View, WatchError};
+use crate::shared::caller::Caller;
 use crate::shared::pipeline::{RequestCtx, conflict, refusal};
 
+mod activity;
 mod stream;
+
+pub(crate) use activity::Activity;
 
 #[cfg(all(test, feature = "test-fakes"))]
 pub(crate) use stream::{alongside, pump, read_client};
@@ -17,12 +22,13 @@ pub(crate) use stream::{alongside, pump, read_client};
 /// Reaches the terminals of the agents for the app.
 pub(crate) struct ControlService {
     sessions: Arc<Sessions>,
+    activity: Arc<Activity>,
 }
 
 impl ControlService {
-    /// The use cases over the agents of `sessions`.
-    pub(crate) const fn new(sessions: Arc<Sessions>) -> Self {
-        Self { sessions }
+    /// The use cases over the agents of `sessions`, which tell `activity` of each attach.
+    pub(crate) const fn new(sessions: Arc<Sessions>, activity: Arc<Activity>) -> Self {
+        Self { sessions, activity }
     }
 
     /// Opens the app's view of the agent `id`, see [`open`](Self::open).
@@ -66,8 +72,25 @@ impl ControlService {
                 conflict(ConflictReason::Limit, Some(detail))
             }
         })?;
-        ctx.take_over(place, move |duplex| stream::run(&viewer, view, duplex));
+        let badge = (view == View::Attach)
+            .then(|| self.row(id))
+            .flatten()
+            .map(|row| (Arc::clone(&self.activity), row));
+        // Runs once the answer is out, so a connection lost before that tells nothing.
+        ctx.take_over(place, move |duplex| {
+            let _attached = badge.map(|(activity, row)| activity.attached(row));
+            // Declared after it, so dropped before it: the terminal is no longer counted when
+            // the app reads that it detached.
+            let viewer = viewer;
+            stream::run(&viewer, view, duplex);
+        });
         Ok(json!({}))
+    }
+
+    /// The agent `id` as its items name it.
+    fn row(&self, id: &AgentId) -> Option<AgentRow> {
+        let rows = self.sessions.rows(&Caller::User);
+        rows.into_iter().find(|row| row.id == *id)
     }
 
     /// Claims `size` for the app views of the agent `id`. The answer may come up to

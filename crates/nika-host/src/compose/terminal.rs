@@ -4,13 +4,21 @@ use std::sync::Arc;
 
 use nika_platform::procinfo::start_time;
 
-use crate::features::control::ControlService;
+use crate::features::control::{Activity, ControlService};
 use crate::features::sessions::Sessions;
+use crate::shared::clock::Clock;
+use crate::shared::events::EventBus;
 use crate::shared::stages::StillThere;
 
-/// The use cases that reach the terminals of the agents in `sessions`.
-pub(super) fn control(sessions: &Arc<Sessions>) -> Arc<ControlService> {
-    Arc::new(ControlService::new(Arc::clone(sessions)))
+/// The use cases that reach the terminals of the agents in `sessions`; their activity items go
+/// out on `bus`, timed by `clock`.
+pub(super) fn control(
+    sessions: &Arc<Sessions>,
+    bus: &Arc<EventBus>,
+    clock: &Arc<dyn Clock>,
+) -> Arc<ControlService> {
+    let activity = Activity::new(Arc::clone(bus), Arc::clone(clock));
+    Arc::new(ControlService::new(Arc::clone(sessions), activity))
 }
 
 /// Reads a client's process again: true only when one with its id runs and started when the
