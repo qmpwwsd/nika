@@ -222,13 +222,10 @@ test('(+) every route has a page with a title and an icon', () => {
   );
 });
 
-test('(+) each page says it comes later; Notifications names the bell, Settings is empty', () => {
-  for (const name of ROUTES) {
+test('(+) each page says it comes later; Notifications names the bell', () => {
+  // Settings is a page of its own: settings-frame.test.js.
+  for (const name of ROUTES.filter((route) => route !== 'settings')) {
     const el = PAGES[name].render({});
-    if (name === 'settings') {
-      assert.equal(el.textContent, '', name);
-      continue;
-    }
     const text = name === 'notifications' ? 'Open the bell for what needs you.' : LATER;
     assert.equal(el.querySelector('h2').textContent, 'Nothing here yet', name);
     assert.equal(el.querySelector('p').textContent, text, name);

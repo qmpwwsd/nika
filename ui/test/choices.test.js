@@ -40,7 +40,7 @@ const states = (items, name) => items.map((n) => n.getAttribute(name));
 const marks = (el) => el.all((n) => n.className === 'tab-mark').map((n) => n.textContent);
 
 test('(+) the chosen segment and tab carry the 2 px accent line, the others none', () => {
-  const group = segmented({ label: 'View', options: OPTIONS, value: 'b' });
+  const group = segmented({ label: 'View', options: OPTIONS, value: 'b' }).el;
   assert.equal(group.getAttribute('role'), 'radiogroup');
   assert.equal(group.getAttribute('aria-label'), 'View');
   assert.deepEqual(states(radios(group), 'aria-checked'), ['false', 'true', 'false']);
@@ -99,7 +99,8 @@ test('(+) a tab keeps its count and mark apart from its label', () => {
 
 test('(+) arrows, Home and End move in a segmented control and a tab list', () => {
   const seen = [];
-  const group = mount(segmented({ label: 'View', options: OPTIONS, value: 'a', onChange: (v) => seen.push(v) }));
+  const made = segmented({ label: 'View', options: OPTIONS, value: 'a', onChange: (v) => seen.push(v) });
+  const group = mount(made.el);
   const at = (i) => radios(group)[i];
   for (const [from, key, to] of [
     [0, 'ArrowRight', 1],
@@ -139,7 +140,7 @@ test('(+) a vertical tab list moves with Up and Down', () => {
 
 test('(−) other keys and modified arrows are left to the browser', () => {
   let calls = 0;
-  const group = mount(segmented({ label: 'View', options: OPTIONS, value: 'a', onChange: () => calls++ }));
+  const group = mount(segmented({ label: 'View', options: OPTIONS, value: 'a', onChange: () => calls++ }).el);
   for (const [key, extra] of [
     ['a', {}],
     ['ArrowUp', {}],
@@ -155,7 +156,7 @@ test('(−) other keys and modified arrows are left to the browser', () => {
 });
 
 test('(+) only the current tab is a tab stop', () => {
-  const group = segmented({ label: 'View', options: OPTIONS, value: 'b' });
+  const group = segmented({ label: 'View', options: OPTIONS, value: 'b' }).el;
   assert.deepEqual(stops(radios(group)), [-1, 0, -1]);
   radios(group)[2].click();
   assert.deepEqual(stops(radios(group)), [-1, -1, 0]);
@@ -166,7 +167,7 @@ test('(+) only the current tab is a tab stop', () => {
 });
 
 test('(−) a value that is no option leaves one tab stop and none chosen', () => {
-  const group = segmented({ label: 'View', options: OPTIONS, value: 'z' });
+  const group = segmented({ label: 'View', options: OPTIONS, value: 'z' }).el;
   assert.deepEqual(stops(radios(group)), [0, -1, -1]);
   assert.deepEqual(states(radios(group), 'aria-checked'), ['false', 'false', 'false']);
   const list = tablist({ label: 'Pages', tabs: TABS, current: 'z' });
@@ -176,7 +177,7 @@ test('(−) a value that is no option leaves one tab stop and none chosen', () =
 
 test('(+) a click and select() change the choice; select() and a second click call nothing', () => {
   const seen = [];
-  const group = segmented({ label: 'View', options: OPTIONS, value: 'a', onChange: (v) => seen.push(v) });
+  const group = segmented({ label: 'View', options: OPTIONS, value: 'a', onChange: (v) => seen.push(v) }).el;
   radios(group)[1].click();
   radios(group)[1].click();
   assert.deepEqual(seen, ['b']);
@@ -192,7 +193,7 @@ test('(+) a click and select() change the choice; select() and a second click ca
 test('(−) a disabled segmented control does not move', () => {
   let calls = 0;
   const group = mount(
-    segmented({ label: 'View', options: OPTIONS, value: 'a', disabled: true, onChange: () => calls++ }),
+    segmented({ label: 'View', options: OPTIONS, value: 'a', disabled: true, onChange: () => calls++ }).el,
   );
   for (const item of radios(group)) assert.equal(item.getAttribute('aria-disabled'), 'true');
   assert.equal(press(radios(group)[0], 'ArrowRight').prevented, false);

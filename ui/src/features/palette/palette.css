@@ -1,0 +1,78 @@
+/* The command palette: a dialog at the top of the window. The marked option has a border as its line, which
+   forced-colour modes keep; the others have none and make up its 2 px with a margin. */
+
+.palette {
+  width: 40rem;
+  margin-top: var(--sp-8);
+}
+
+/* Esc and the backdrop close it; it has no buttons. */
+.palette .dialog-actions {
+  display: none;
+}
+
+.palette-input {
+  width: 100%;
+}
+
+.palette-list {
+  position: relative;
+  max-height: calc(100vh - 18rem);
+  margin-top: var(--sp-2);
+  overflow: auto;
+}
+
+.palette-option {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  box-sizing: border-box;
+  min-height: 32px;
+  margin-inline-start: 2px;
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-tag);
+  cursor: pointer;
+}
+
+.palette-option:hover {
+  background: var(--surface-hover);
+}
+
+.palette-option[aria-selected="true"] {
+  margin-inline-start: 0;
+  border-inline-start: 2px solid var(--accent);
+  background: var(--surface-selected);
+}
+
+.palette-words {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.palette-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-detail {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-kind {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.palette-note {
+  margin: var(--sp-2) 0 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}

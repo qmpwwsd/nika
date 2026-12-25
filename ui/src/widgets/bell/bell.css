@@ -1,0 +1,152 @@
+/* The bell, its badge and its popover. The popover's own box may scroll when the window is very low; normally only the
+   list does, by its own limit, so the heading and the footer stay. */
+
+.bell-button .btn-face {
+  position: relative;
+}
+
+.bell-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  box-sizing: border-box;
+  min-width: 18px;
+  padding: 0 var(--sp-1);
+  border-radius: var(--r-pill);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: 0.75rem;
+  font-weight: 650;
+  text-align: center;
+}
+
+/* 420 px for the popover with its padding and border. The popover's box is already limited to the window, and its
+   scrollbar takes room from inside it. */
+.bell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  width: calc(420px - var(--sp-4) * 2 - 2px);
+  max-width: 100%;
+}
+
+.bell-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.bell-title {
+  margin: 0;
+}
+
+.bell-line {
+  width: 100%;
+  margin: 0;
+  color: var(--text-muted);
+}
+
+/* The padding keeps the focus ring of a row inside the scroll box. */
+.bell-panel {
+  position: relative;
+  min-height: 3rem;
+  max-height: calc(100vh - 17rem);
+  overflow: auto;
+  padding: var(--sp-1);
+}
+
+.bell-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bell-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 24px;
+  padding: var(--sp-2);
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.bell-row:hover {
+  background: var(--surface-hover);
+}
+
+.bell-top {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.bell-unread {
+  display: inline-flex;
+}
+
+/* The display above would show a hidden mark. */
+.bell-unread[hidden] {
+  display: none;
+}
+
+.bell-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.bell-name,
+.bell-project,
+.bell-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bell-name {
+  flex: 1;
+  font-weight: 550;
+}
+
+.bell-project,
+.bell-time {
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+}
+
+.bell-time {
+  white-space: nowrap;
+}
+
+.bell-empty {
+  margin: var(--sp-3) 0;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.bell-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.bell-foot a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+}

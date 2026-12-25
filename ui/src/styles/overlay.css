@@ -1,0 +1,104 @@
+/* Menus, popovers and tooltips: they float over the page beside their button, inside a dialog too. place.js gives the
+   position. */
+
+.layer {
+  position: fixed;
+  z-index: 10;
+  box-sizing: border-box;
+  width: max-content;
+  margin: 0;
+}
+
+.menu,
+.popover {
+  position: fixed;
+  overflow: auto;
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-menu);
+  background: var(--surface-raised);
+  color: var(--text);
+  text-align: start;
+}
+
+.menu {
+  display: flex;
+  flex-direction: column;
+  min-width: 12rem;
+  padding: var(--sp-1);
+}
+
+.popover {
+  padding: var(--sp-4);
+}
+
+.menu-item {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-2);
+  box-sizing: border-box;
+  max-width: 20rem;
+  min-height: 32px;
+  padding: var(--sp-1) var(--sp-3);
+  border: 0;
+  border-radius: var(--r-tag);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.menu-item:hover {
+  background: var(--surface-hover);
+}
+
+.menu-words {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.menu-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menu-item .why {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.menu-danger {
+  color: var(--status-failed);
+}
+
+/* A muted colour, not opacity: the label keeps its contrast. */
+.menu-item[aria-disabled="true"] {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+/* Above the menus. Its padding is the gap to the element: the pointer crosses it without leaving the tooltip. */
+.tooltip {
+  z-index: 11;
+  padding: 6px 0;
+}
+
+/* At the side the gap is on the left and the right, and the box is only as tall as its words. */
+.tooltip-side {
+  padding: 0 6px;
+}
+
+.tooltip-text {
+  display: block;
+  max-width: 20rem;
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-tag);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}

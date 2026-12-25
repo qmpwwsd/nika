@@ -48,14 +48,22 @@ function remoteRefs(css) {
   return found.map((m) => ({ line: css.slice(0, m.index).split('\n').length }));
 }
 
-/** What `ui/src` may hold: folders and regular .js, .css and .html files, and index.html as the only page. */
+// The bundled fonts, their licences and their list, by their exact names; fonts.test.js checks what they hold.
+const FONT_FILES = new Set(
+  ['inter.woff2', 'jetbrains-mono.ttf', 'LICENSE-Inter.txt', 'LICENSE-JetBrainsMono.txt', 'fonts.json'].map(
+    (name) => `fonts/${name}`,
+  ),
+);
+
+/** What `ui/src` may hold: folders, regular .js, .css and .html files, FONT_FILES, and index.html as the only page. */
 function strays(root) {
   const walk = (dir) =>
     fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((entry) => {
       const name = dir ? `${dir}/${entry.name}` : entry.name;
       if (entry.isDirectory()) return walk(name);
       const page = entry.name.endsWith('.html') && name !== 'index.html';
-      return entry.isFile() && /\.(?:js|css|html)$/.test(entry.name) && !page ? [] : [name];
+      const allowed = (/\.(?:js|css|html)$/.test(entry.name) && !page) || FONT_FILES.has(name);
+      return entry.isFile() && allowed ? [] : [name];
     });
   return walk('').sort();
 }
@@ -66,7 +74,7 @@ test('(+) the scans read the files of ui/src', () => {
   assert.ok(listed('ui/src', '.css').includes('ui/src/styles/index.css'));
 });
 
-test('(+) ui/src holds only regular .js, .css and .html files, and one page', () => {
+test('(+) ui/src holds only regular .js, .css, .html and font files, and one page', () => {
   assert.deepEqual(strays(path.join(REPO, 'ui', 'src')), []);
 });
 
@@ -79,6 +87,14 @@ test('(−) a link, another type and a second page are strays', () => {
   fs.symlinkSync(path.join(root, 'a', 'ok.js'), path.join(root, 'a', 'link.js'));
   fs.symlinkSync(path.join(root, 'a'), path.join(root, 'folder'));
   assert.deepEqual(strays(root), ['a/index.html', 'a/link.js', 'a/x.htm', 'a/x.mjs', 'a/x.svg', 'folder']);
+});
+
+test('(−) a font file is allowed only by its exact name in fonts/', () => {
+  const root = path.join(tmp, 'fonts');
+  for (const dir of ['fonts', 'a']) fs.mkdirSync(path.join(root, dir), { recursive: true });
+  const names = ['fonts/inter.woff2', 'fonts/fonts.json', 'fonts/other.woff2', 'fonts/x.json', 'a/inter.woff2'];
+  for (const name of names) fs.writeFileSync(path.join(root, name), '');
+  assert.deepEqual(strays(root), ['a/inter.woff2', 'fonts/other.woff2', 'fonts/x.json']);
 });
 
 test('(+) no file of ui/src has a DOM sink', () => assert.deepEqual(faultsOf('ui/src', '.js', sinks), []));

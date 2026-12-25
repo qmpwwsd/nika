@@ -3,6 +3,8 @@
 // restore() in after().
 
 export const focus = { el: null };
+/** How many dialogs were shown, which orders the modal ones. */
+let shown = 0;
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 /** Tags that take the tab order without a `tabindex`; `a` only with an href. */
@@ -151,6 +153,17 @@ export class El {
     this.parent = null;
   }
 
+  /** As in the DOM, `node` goes in before this one, and its siblings stay where they are. */
+  before(node) {
+    const added = this.parent.adopt(node);
+    this.parent.kids.splice(this.parent.kids.indexOf(this), 0, added);
+  }
+
+  replaceWith(node) {
+    this.before(node);
+    this.remove();
+  }
+
   get childNodes() {
     return this.kids;
   }
@@ -228,7 +241,10 @@ export class El {
     this.listeners[type].push(fn);
   }
 
-  /** Calls the listeners for `event.type` here and, when `event.bubbles`, on every ancestor until one stops it. */
+  /**
+   * Calls the listeners for `event.type`: the document's capture listeners, then here and, when `event.bubbles`, on
+   * every ancestor and the document, until one stops it.
+   */
   dispatchEvent(event) {
     Object.defineProperty(event, 'target', { value: this, configurable: true });
     let stopped = false;
@@ -237,12 +253,19 @@ export class El {
     };
     event.stopPropagation ??= () => {
       stopped = true;
+      event.stopped = true;
     };
+    const doc = this.isConnected ? globalThis.document : null;
+    const call = (list) => {
+      for (const fn of [...list]) fn(event);
+      return !(stopped || event.cancelBubble);
+    };
+    if (doc?.listening && !call(doc.listening(event.type, true))) return !event.defaultPrevented;
     for (let n = this; n; n = event.bubbles ? n.parent : null) {
       Object.defineProperty(event, 'currentTarget', { value: n, configurable: true });
-      for (const fn of n.listeners[event.type] ?? []) fn(event);
-      if (stopped || event.cancelBubble) break;
+      if (!call(n.listeners[event.type] ?? [])) return !event.defaultPrevented;
     }
+    if (event.bubbles && doc?.listening) call(doc.listening(event.type, false));
     return !event.defaultPrevented;
   }
 
@@ -267,10 +290,22 @@ export class El {
     if (!this.disabled) this.dispatchEvent({ type: 'click', bubbles: true, defaultPrevented: false });
   }
 
+  /** As in a browser, what is outside the last opened modal dialog is inert. */
+  get inert() {
+    const root = globalThis.document?.documentElement;
+    const modals = root?.querySelectorAll('dialog[open]').filter((el) => el.shown) ?? [];
+    const top = modals.sort((a, b) => a.shown - b.shown).at(-1);
+    return Boolean(top) && !top.contains(this);
+  }
+
   focus(opts) {
-    if (this.disabled || !this.isConnected) return;
+    if (this.disabled || !this.isConnected || this.inert) return;
+    const before = focus.el;
     focus.el = this;
     this.focusOpts = opts ?? null;
+    if (before === this) return;
+    if (before?.isConnected) before.dispatchEvent({ type: 'focusout', bubbles: true, relatedTarget: this });
+    this.dispatchEvent({ type: 'focusin', bubbles: true, relatedTarget: before });
   }
 
   /** As in a browser, only a connected dialog opens, and only a closed one. */
@@ -278,6 +313,8 @@ export class El {
     if (!this.isConnected || this.open) throw new Error('InvalidStateError');
     this.open = true;
     this.modal = true;
+    shown += 1;
+    this.shown = shown;
   }
 
   /** Closes an open dialog; its close event comes later, as a task does. */
@@ -325,7 +362,20 @@ export function installDom(extra = {}) {
   const body = new El('body');
   documentElement.append(body);
   globalThis.Node = El;
+  const heard = [];
   globalThis.document = {
+    addEventListener(type, fn, capture = false) {
+      heard.push({ type, fn, capture });
+    },
+    removeEventListener(type, fn, capture = false) {
+      const at = heard.findIndex((one) => one.type === type && one.fn === fn && one.capture === capture);
+      if (at >= 0) heard.splice(at, 1);
+    },
+    listening(type, capture) {
+      return heard.filter((one) => one.type === type && one.capture === capture).map((one) => one.fn);
+    },
+    /** How many listeners of `type`, or of any, are on the document. */
+    count: (type) => heard.filter((one) => !type || one.type === type).length,
     documentElement,
     body,
     createElement: (tag) => new El(tag),

@@ -1,15 +1,17 @@
 // A list of tabs: a move selects, because every panel is ready at once.
 import { h } from '../dom.js';
+import { icon as drawIcon } from '../icon.js';
 import { needLabel } from './button.js';
 import { roving } from './segmented.js';
 
 const present = (value) => value !== null && value !== undefined;
 
-function tabOf({ label, count }) {
+function tabOf({ label, count, icon = null }) {
   needLabel(label);
   return h(
     'button',
     { class: 'tab', type: 'button', role: 'tab' },
+    icon && drawIcon(icon),
     h('span', { class: 'tab-label' }, label),
     // The space keeps label and count apart in the tab's name.
     present(count) && [' ', h('span', { class: 'tab-count' }, count)],
