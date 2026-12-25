@@ -12,6 +12,7 @@ mod filter;
 pub(crate) mod fixture;
 mod footer;
 pub use filter::{Filter, Profile};
+pub mod keys;
 pub mod marks;
 pub mod mode;
 pub mod prompt;
