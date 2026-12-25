@@ -46,6 +46,7 @@ fn missing_guards(source: &str) -> Vec<&'static str> {
         ".on_download(|_,_|false)",
         ".devtools(false)",
         ".incognito(fake)",
+        ".additional_browser_args(guard::WEBVIEW2_ARGS)",
     ]
     .into_iter()
     .filter(|guard| !body.contains(guard))
@@ -78,6 +79,7 @@ fn neg_a_guard_in_a_comment_or_after_build_does_not_count() {
     assert!(missing.contains(&".devtools(false)"));
     assert!(missing.contains(&".incognito(fake)"));
     assert!(missing.contains(&".on_download(|_,_|false)"));
+    assert!(missing.contains(&".additional_browser_args(guard::WEBVIEW2_ARGS)"));
     assert!(code(source).contains("https://a"));
 }
 

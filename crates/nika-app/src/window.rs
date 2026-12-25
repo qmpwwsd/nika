@@ -4,7 +4,7 @@ use tauri::webview::{Color, NewWindowResponse};
 use tauri::{AppHandle, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::commands::WindowAction;
-use crate::nav;
+use crate::{guard, nav};
 
 /// The label of the window the capability names.
 pub(crate) const MAIN: &str = "main";
@@ -23,6 +23,8 @@ pub(crate) fn build<R: Runtime>(app: &AppHandle<R>, fake: bool) -> tauri::Result
         .on_download(|_, _| false)
         .disable_drag_drop_handler()
         .devtools(false)
+        // Read on Windows only.
+        .additional_browser_args(guard::WEBVIEW2_ARGS)
         // The fake window keeps nothing on disk.
         .incognito(fake);
     #[cfg(feature = "test-fakes")]

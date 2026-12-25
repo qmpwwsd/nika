@@ -4,6 +4,7 @@
 mod commands;
 #[cfg(feature = "test-fakes")]
 mod fakes;
+mod guard;
 mod link;
 mod nav;
 mod window;
@@ -14,6 +15,10 @@ compile_error!("test-fakes is for debug builds only");
 use std::io::Write as _;
 use std::process::ExitCode;
 use std::sync::Arc;
+
+// The fake window takes no plugin, and cargo would call the dependency unused.
+#[cfg(feature = "test-fakes")]
+use tauri_plugin_single_instance as _;
 
 /// The commands the page may call. `build.rs` has the same list; a test compares them.
 pub const PAGE_COMMANDS: &[&str] = &["host_call", "open_link", "window", "theme", "pick_folder"];
@@ -27,6 +32,13 @@ pub fn context<R: tauri::Runtime>() -> tauri::Context<R> {
 
 /// Opens the window and runs until it is closed.
 pub fn run() -> ExitCode {
+    // First, before Tauri and before any thread.
+    if let Some(name) = guard::injected(std::env::vars_os().map(|(name, _)| name)) {
+        let _ = writeln!(std::io::stderr(), "nika: refusing to start: {name} is set");
+        return ExitCode::FAILURE;
+    }
+    nika_platform::press_and_hold::disable_press_and_hold();
+
     #[cfg(feature = "test-fakes")]
     let (context, fake) = (fakes::context(), true);
     #[cfg(not(feature = "test-fakes"))]
@@ -37,7 +49,14 @@ pub fn run() -> ExitCode {
         Arc::new(commands::SystemOpener),
         fake,
     );
-    let ran = commands::with_commands(tauri::Builder::default(), shell)
+    let builder = tauri::Builder::default();
+    // The first plugin, so that a second start ends before anything else runs. The fake window has
+    // none: two of them may be open.
+    #[cfg(not(feature = "test-fakes"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+        guard::second_launch(app, &argv, &cwd);
+    }));
+    let ran = commands::with_commands(builder, shell)
         .setup(move |app| {
             window::build(app.handle(), fake)?;
             Ok(())
