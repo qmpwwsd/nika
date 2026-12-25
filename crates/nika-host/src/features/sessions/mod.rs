@@ -18,6 +18,8 @@ pub(crate) use app::{Terminal, Waits};
 pub(crate) use domain::agent::AgentRecord;
 pub(crate) use domain::agent::OwnedSession;
 #[cfg(test)]
+pub(crate) use domain::caps::allowed;
+#[cfg(test)]
 pub(crate) use domain::identity::{AcceptedView, AgentLookup, AgentRoot, ChainResult, PeerFacts};
 pub(crate) use domain::identity::{NoAgents, PeerIdentity};
 #[cfg(test)]

@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn neg_unknown_op_name() {
-        assert_eq!(OpName::parse("session.send"), None);
+        assert_eq!(OpName::parse("session.nope"), None);
         assert_eq!(OpName::parse("Hello"), None);
     }
 

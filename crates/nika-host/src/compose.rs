@@ -376,6 +376,9 @@ mod limits_tests;
 mod log_tests;
 
 #[cfg(test)]
+mod ops_tests;
+
+#[cfg(test)]
 #[cfg(feature = "test-fakes")]
 mod reading_tests;
 
