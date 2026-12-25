@@ -2,14 +2,15 @@
 //! size, each under its own lock.
 
 use std::collections::VecDeque;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::claims::Claims;
 use super::views::Views;
 use super::{Helper, Waits, work};
+use crate::features::sessions::domain::reading::Reading;
 use crate::features::sessions::domain::terminal::{
-    ScreenFacts, ScreenModel, TermInput, TermIoError, TermResize, TermSize,
+    ScreenModel, TermInput, TermIoError, TermResize, TermSize,
 };
 
 /// Where the screen model is.
@@ -50,9 +51,9 @@ pub(super) struct Screen {
     pub(super) fed_at: Instant,
     /// Whether the model was in a frame after its last bytes.
     pub(super) in_frame: bool,
-    /// The last facts read.
-    pub(super) facts: ScreenFacts,
-    /// Since when bytes were parsed that `facts` do not show; `None` while they show all.
+    /// The newest reading; `None` before the first one.
+    pub(super) last: Option<Arc<Reading>>,
+    /// Since when bytes were parsed that `last` does not show; `None` while it shows all.
     pub(super) stale_since: Option<Instant>,
 }
 
@@ -89,6 +90,8 @@ pub(super) struct Typed {
     /// `connect` has been taken: a later one is not.
     pub(super) connected: bool,
     pub(super) ended: bool,
+    /// When the program's input last returned from a write; `None` before the first one.
+    pub(super) written_at: Option<Instant>,
 }
 
 /// The size the terminal shall have, and the port that gives it to the program.
@@ -158,7 +161,7 @@ impl Shared {
             turn: Turn::Anyone,
             fed_at: now,
             in_frame: false,
-            facts: ScreenFacts::default(),
+            last: None,
             stale_since: None,
         };
         Self {
@@ -170,6 +173,7 @@ impl Shared {
                 input: None,
                 connected: false,
                 ended: false,
+                written_at: None,
             }),
             typed_changed: Condvar::new(),
             program: Mutex::new(Program {

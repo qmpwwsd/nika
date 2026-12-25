@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use super::reading::Reading;
+
 #[cfg(test)]
 pub(crate) mod fake;
 
@@ -83,7 +85,7 @@ pub(crate) trait ScreenModel: Send {
     /// Takes the new size.
     fn resize(&mut self, size: TermSize);
     /// What the screen says now.
-    fn facts(&self) -> ScreenFacts;
+    fn reading(&self) -> Reading;
     /// The bytes that draw the screen anew for `view`.
     fn repaint(&self, view: View) -> Vec<u8>;
     /// Whether the program is in the middle of drawing a frame.

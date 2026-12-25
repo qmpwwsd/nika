@@ -43,8 +43,9 @@ use nika_kernel::ids::AgentId;
 
 use self::state::{Shared, locked};
 pub(crate) use self::table::Terminals;
+use crate::features::sessions::domain::reading::Reading;
 use crate::features::sessions::domain::terminal::{
-    ScreenFacts, ScreenModel, TermInput, TermIoError, TermResize, TerminalSink,
+    ScreenModel, TermInput, TermIoError, TermResize, TerminalSink,
 };
 
 mod claims;
@@ -161,32 +162,45 @@ impl Terminal {
         Ok(Arc::new(terminal))
     }
 
-    /// The screen's facts once the output has come to rest and no frame is open, or after the
-    /// longest wait for that. They are never of a size older than a `set_size` that returned
-    /// before this call, nor than a claim that was applied before it. A claim the pace holds back
-    /// counts from the moment it is applied.
+    /// What is on the screen after everything typed so far is written to the program: once the
+    /// output has rested, from the later of the last byte and the last write, and no frame is
+    /// open, or after the longest wait for that. The longest wait counts from the call, or from a
+    /// write that ended later. The reading is never of a size older than a `set_size` that
+    /// returned before this call, nor than a claim that was applied before it. A claim the pace
+    /// holds back counts from the moment it is applied.
     ///
     /// Claims without a pause do not keep it past the longest wait: after that it resizes the
     /// model once more and reads, even if a newer claim has come.
+    ///
+    /// Bytes written after the wait began may not be in the reading: a caller that needs them
+    /// compares the writer's count it took before this call.
     ///
     /// It may call the model on the caller's thread. Cost: a model that hangs in that call keeps
     /// the caller for ever, one thread for one agent whose model hangs, and no limit ends it.
     ///
     /// # Errors
     ///
-    /// [`Unavailable`] when the model panicked or hangs.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "E5's guards read a fresh capture with it")
-    )]
-    pub(crate) fn fresh_facts(&self) -> Result<ScreenFacts, Unavailable> {
-        work::fresh_facts(&self.shared)
+    /// [`Unavailable`] when the model panicked or hangs, or the program has not read its input
+    /// within the hang limit.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by E5.1 T6"))]
+    pub(crate) fn fresh(&self) -> Result<Reading, Unavailable> {
+        work::fresh(&self.shared)
     }
 
-    /// The last facts read, without waiting; `None` when the screen is unavailable.
-    pub(crate) fn last_facts(&self) -> Option<ScreenFacts> {
+    /// The newest reading, without waiting; `None` before the first one and when the screen is
+    /// unavailable.
+    pub(crate) fn last(&self) -> Option<Arc<Reading>> {
         let mut screen = self.shared.screen();
-        (!self.shared.look(&mut screen)).then_some(screen.facts)
+        if self.shared.look(&mut screen) {
+            return None;
+        }
+        screen.last.clone()
+    }
+
+    /// Whether the screen is unavailable for good.
+    #[cfg(test)]
+    pub(in crate::features::sessions::app) fn is_lost(&self) -> bool {
+        self.shared.look(&mut self.shared.screen())
     }
 
     /// Queues `bytes` for the program's input, waiting for room for the hang limit at most.

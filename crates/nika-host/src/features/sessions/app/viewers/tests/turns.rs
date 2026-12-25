@@ -91,12 +91,12 @@ fn neg_a_claim_in_every_resize_does_not_starve_the_parser() {
     let asked = Instant::now();
 
     until("output is parsed for longer than the hang limit", || {
-        terminal.last_facts().is_none()
+        terminal.is_lost()
             || (asked.elapsed() >= 2 * waits.hang && read(&record).fed.len() > PARSE_QUEUE_MAX)
     });
     stop.store(true, Ordering::SeqCst);
 
-    assert!(terminal.last_facts().is_some(), "the screen is lost");
+    assert!(!terminal.is_lost(), "the screen is lost");
     terminal.end();
     feeder.join().unwrap();
 }
@@ -106,7 +106,7 @@ fn neg_a_claim_in_every_resize_does_not_keep_a_reading() {
     let (terminal, _viewer) = claimed_in_every_resize(FakeScreen::default(), never_hangs());
     let asker = Arc::clone(&terminal);
 
-    assert!(in_time(move || asker.fresh_facts()).is_ok());
+    assert!(in_time(move || asker.fresh()).is_ok());
     terminal.end();
 }
 
@@ -164,7 +164,7 @@ fn neg_the_parser_gets_a_feed_between_a_reading_and_a_repaint() {
     let repaint = asks(&viewers[0], WAIT);
     let (done, facts) = mpsc::channel();
     let asker = Arc::clone(&terminal);
-    thread::spawn(move || done.send(asker.fresh_facts()));
+    thread::spawn(move || done.send(asker.fresh()));
     until("both wait for the model", || terminal.readers() == 2);
 
     release.send(()).unwrap();
@@ -172,7 +172,7 @@ fn neg_the_parser_gets_a_feed_between_a_reading_and_a_repaint() {
     let bytes = repainted(repaint.recv_timeout(WAIT).expect("a repaint"));
     let facts = facts.recv_timeout(WAIT).expect("facts").unwrap();
     // Whoever came second saw what the parser fed in between.
-    assert!(bytes.ends_with(b"?") || facts.needs_you);
+    assert!(bytes.ends_with(b"?") || facts.asks());
     terminal.end();
 }
 
@@ -240,13 +240,13 @@ fn neg_claims_without_a_pause_do_not_cost_the_screen() {
     let asked = Instant::now();
 
     until("output is parsed for longer than the hang limit", || {
-        terminal.last_facts().is_none()
+        terminal.is_lost()
             || (asked.elapsed() >= 2 * waits.hang && read(&record).fed.len() > PARSE_QUEUE_MAX)
     });
     stop.store(true, Ordering::SeqCst);
     claimer.join().unwrap();
 
-    assert!(terminal.last_facts().is_some(), "the screen is lost");
+    assert!(!terminal.is_lost(), "the screen is lost");
     assert_eq!(terminal.claim_app(last), Ok(()));
     for answer in answers {
         assert_eq!(answer.recv_timeout(WAIT), Ok(true), "a repaint");
@@ -270,7 +270,7 @@ fn pos_a_reading_returns_under_output_that_never_rests_between_repaints() {
     for _ in 0..2 {
         assert!(matches!(next(&viewer), Next::Repaint { .. } | Next::Out(_)));
         let asker = Arc::clone(&terminal);
-        assert!(in_time(move || asker.fresh_facts()).is_ok());
+        assert!(in_time(move || asker.fresh()).is_ok());
     }
     stop.store(true, Ordering::SeqCst);
     terminal.end();

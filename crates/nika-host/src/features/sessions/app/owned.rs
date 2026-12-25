@@ -40,10 +40,10 @@ impl Sessions {
             .collect()
     }
 
-    /// Whether the last facts of the screen of the agent `id` ask the user something.
+    /// Whether the last reading of the screen of the agent `id` asks the user something.
     fn screen_asks(&self, id: &AgentId) -> bool {
-        let facts = self.terminal(id).and_then(|terminal| terminal.last_facts());
-        facts.is_some_and(|facts| facts.needs_you)
+        let reading = self.terminal(id).and_then(|terminal| terminal.last());
+        reading.is_some_and(|reading| reading.facts().needs_you)
     }
 }
 

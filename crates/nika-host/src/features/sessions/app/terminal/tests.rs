@@ -12,7 +12,7 @@ use crate::features::sessions::app::Sessions;
 use crate::features::sessions::domain::terminal::fake::{
     FakeInput, FakeResize, FakeScreen, PortRecord, read,
 };
-use crate::features::sessions::domain::terminal::{Output, TermSize};
+use crate::features::sessions::domain::terminal::{Output, ScreenFacts, TermSize};
 use crate::shared::caller::Caller;
 
 mod claims;
@@ -20,6 +20,7 @@ mod guards;
 mod pace;
 mod ports;
 mod queues;
+mod reading;
 
 /// The longest any condition is waited for.
 pub(in crate::features::sessions::app) const WAIT: Duration = Duration::from_secs(5);
@@ -69,7 +70,17 @@ pub(in crate::features::sessions::app) fn in_time<T: Send + 'static>(
 
 fn fresh(terminal: &Arc<Terminal>) -> Result<ScreenFacts, Unavailable> {
     let terminal = Arc::clone(terminal);
-    in_time(move || terminal.fresh_facts())
+    in_time(move || facts_of(&terminal))
+}
+
+/// What a fresh reading says of `terminal`.
+fn facts_of(terminal: &Terminal) -> Result<ScreenFacts, Unavailable> {
+    terminal.fresh().map(|reading| reading.facts())
+}
+
+/// What the newest reading says.
+fn last_of(terminal: &Terminal) -> Option<ScreenFacts> {
+    terminal.last().map(|reading| reading.facts())
 }
 
 pub(in crate::features::sessions::app) fn feed(terminal: &Arc<Terminal>, bytes: Vec<u8>) {
@@ -157,7 +168,7 @@ fn pos_an_open_frame_is_waited_for() {
     until("the frame's start is parsed", || read(&record).fed == b"<");
     let (done, answer) = mpsc::channel();
     let asker = Arc::clone(&terminal);
-    thread::spawn(move || done.send(asker.fresh_facts()));
+    thread::spawn(move || done.send(facts_of(&asker)));
 
     // Far longer than the quiet time: the open frame alone holds the answer back.
     assert!(answer.recv_timeout(Duration::from_millis(200)).is_err());
@@ -177,9 +188,7 @@ fn neg_a_panic_makes_only_this_screen_unavailable() {
 
     feed(&terminal, b"boom".to_vec());
 
-    until("the screen is unavailable", || {
-        terminal.last_facts().is_none()
-    });
+    until("the screen is unavailable", || terminal.is_lost());
     assert_eq!(fresh(&terminal), Err(Unavailable));
     feed(&terminal, b"more".to_vec());
     assert_eq!(fresh(&other), Ok(ScreenFacts { needs_you: false }));
@@ -202,7 +211,7 @@ fn neg_a_hang_makes_the_screen_unavailable_and_blocks_nobody() {
     until("the model is in the call", || read(&record).fed == b"stop");
 
     assert_eq!(fresh(&terminal), Err(Unavailable));
-    assert_eq!(terminal.last_facts(), None);
+    assert_eq!(last_of(&terminal), None);
     assert_eq!(sessions.rows(&Caller::User), Vec::new());
     let found = sessions.terminal(&id(0x22)).unwrap();
     assert!(fresh(&found).is_ok());
@@ -234,7 +243,7 @@ fn neg_a_hanging_parser_does_not_stop_the_program() {
     terminal.end();
 
     assert!(asked.elapsed() < Duration::from_secs(1));
-    assert_eq!(terminal.last_facts(), None);
+    assert_eq!(last_of(&terminal), None);
     assert_eq!(read(&record).fed, b"stop");
 }
 
@@ -290,12 +299,10 @@ fn neg_everyone_who_looks_finds_a_hang() {
     type Look = fn(&Terminal);
     let looks: [(&str, Look); 4] = [
         ("feed", |terminal| terminal.feed(b".")),
-        ("fresh_facts", |terminal| {
-            assert_eq!(terminal.fresh_facts(), Err(Unavailable));
+        ("fresh", |terminal| {
+            assert_eq!(terminal.fresh(), Err(Unavailable));
         }),
-        ("last_facts", |terminal| {
-            assert_eq!(terminal.last_facts(), None);
-        }),
+        ("last", |terminal| assert_eq!(terminal.last(), None)),
         ("type_raw", |terminal| {
             assert_eq!(terminal.type_raw(b"x"), Ok(()));
         }),
@@ -334,7 +341,7 @@ fn neg_the_table_does_not_wait_for_a_hanging_model() {
     sessions.add_terminal(id(0x11), Arc::clone(&terminal));
     terminal.feed(b"?");
     let known = Some(ScreenFacts { needs_you: true });
-    until("the facts are known", || terminal.last_facts() == known);
+    until("the facts are known", || last_of(&terminal) == known);
     terminal.feed(b"stop");
     until("the model is in the call", || {
         read(&record).fed.ends_with(b"stop")
@@ -343,7 +350,7 @@ fn neg_the_table_does_not_wait_for_a_hanging_model() {
     let asked = Instant::now();
     let rows = sessions.rows(&Caller::User);
     let found = sessions.terminal(&id(0x11)).unwrap();
-    let facts = found.last_facts();
+    let facts = last_of(&found);
 
     assert!(asked.elapsed() < Duration::from_millis(100));
     assert_eq!((rows, facts), (Vec::new(), known));
@@ -364,9 +371,7 @@ fn neg_hostile_output_reaches_no_log() {
         Box::new(FakeResize::new(&record)),
     );
     terminal.feed(b"CANARY on the screen");
-    until("the screen is unavailable", || {
-        terminal.last_facts().is_none()
-    });
+    until("the screen is unavailable", || terminal.is_lost());
 
     let output = Output {
         attach: b"CANARY".to_vec(),

@@ -56,8 +56,8 @@ impl ScreenModel for Probed {
         self.model.resize(size);
     }
 
-    fn facts(&self) -> crate::features::sessions::ScreenFacts {
-        self.model.facts()
+    fn reading(&self) -> crate::features::sessions::Reading {
+        self.model.reading()
     }
 
     fn repaint(&self, view: View) -> Vec<u8> {
@@ -175,7 +175,7 @@ fn captures(
             println!("{capture} {cols}x{rows}: program ended");
             break;
         }
-        if terminal.fresh_facts().is_err() {
+        if terminal.fresh().is_err() {
             println!("{capture} {cols}x{rows}: screen unavailable");
             break;
         }

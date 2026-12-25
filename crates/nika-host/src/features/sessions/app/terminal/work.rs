@@ -1,12 +1,13 @@
 //! The work of a terminal's two threads and of whoever calls into the screen model.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::state::{Model, Screen, Shared, Turn, Typed, locked};
-use super::{PARSE_QUEUE_MAX, Unavailable};
-use crate::features::sessions::domain::terminal::{ScreenFacts, ScreenModel, TermIoError};
+use super::{PARSE_QUEUE_MAX, Unavailable, Waits};
+use crate::features::sessions::domain::reading::Reading;
+use crate::features::sessions::domain::terminal::{ScreenModel, TermIoError};
 
 /// The most bytes the parser gives the model at once, and the writer the program.
 const CHUNK: usize = 16 * 1024;
@@ -93,17 +94,17 @@ pub(super) fn queue_output(shared: &Shared, bytes: &[u8]) {
     }
 }
 
-/// Reads the facts from the model and keeps them.
-fn read_facts<'a>(
+/// Reads the screen from the model and keeps the reading.
+fn read_screen<'a>(
     shared: &'a Shared,
     screen: MutexGuard<'a, Screen>,
-) -> (MutexGuard<'a, Screen>, Option<ScreenFacts>) {
-    let (mut screen, facts) = lend(shared, screen, |model| model.facts());
-    if let Some(facts) = facts {
-        screen.facts = facts;
+) -> (MutexGuard<'a, Screen>, Option<Arc<Reading>>) {
+    let (mut screen, reading) = lend(shared, screen, |model| Arc::new(model.reading()));
+    if let Some(reading) = &reading {
+        screen.last = Some(Arc::clone(reading));
         screen.stale_since = None;
     }
-    (screen, facts)
+    (screen, reading)
 }
 
 /// Gives the model the wanted size when it has another. Its facts do not show the new one until
@@ -129,23 +130,65 @@ pub(super) fn resize_model<'a>(
     screen
 }
 
-/// Waits for quiet output outside a frame, for `quiet_max` at most, and reads the facts. A due
-/// resize comes first: no facts of the old size are given.
-pub(super) fn fresh_facts(shared: &Shared) -> Result<ScreenFacts, Unavailable> {
-    let waits = shared.waits;
+/// Waits until everything typed is written, then for quiet output outside a frame, for
+/// `quiet_max` at most, and reads the screen. A due resize comes first: no reading of the old
+/// size is given.
+pub(super) fn fresh(shared: &Shared) -> Result<Reading, Unavailable> {
     let asked = Instant::now();
+    let written = last_write(shared)?;
+    // A claim that comes while this waits moves neither instant.
+    let from = written.map_or(asked, |at| at.max(asked));
+    let reading = rested_reading(shared, from, written).ok_or(Unavailable)?;
+    Ok((*reading).clone())
+}
+
+/// When the last write returned, once nothing typed waits any more; `None` when nothing was
+/// written. A program that does not read for the hang limit gives no reading, and keeps its
+/// screen.
+fn last_write(shared: &Shared) -> Result<Option<Instant>, Unavailable> {
+    let pending = |typed: &mut Typed| !typed.ended && !typed.queue.is_empty();
+    let waited =
+        shared
+            .typed_changed
+            .wait_timeout_while(shared.typed(), shared.waits.hang, pending);
+    let (typed, limit) = waited.unwrap_or_else(PoisonError::into_inner);
+    if limit.timed_out() {
+        return Err(Unavailable);
+    }
+    Ok(typed.written_at)
+}
+
+/// How long to wait for a change of the screen before the next look.
+fn next_look(waits: Waits, late: bool, from: Instant, quiet_left: Duration) -> Duration {
+    let until_late = waits.quiet_max.saturating_sub(from.elapsed());
+    let limit = match (late, quiet_left.is_zero()) {
+        (true, _) => waits.hang,
+        (false, true) => until_late,
+        (false, false) => quiet_left.min(until_late),
+    };
+    limit.min(waits.hang)
+}
+
+/// The reading, at the latest `quiet_max` after `from`. `None` when the screen is unavailable.
+fn rested_reading(
+    shared: &Shared,
+    from: Instant,
+    written: Option<Instant>,
+) -> Option<Arc<Reading>> {
+    let waits = shared.waits;
     let mut screen = shared.screen();
     let mut next = false;
     // Its own resize once it is late has every size claimed before the call: a newer claim does
     // not hold the reading back.
     let mut resized_late = false;
-    let facts = loop {
+    let reading = loop {
         if shared.look(&mut screen) {
             break None;
         }
-        let late = asked.elapsed() >= waits.quiet_max;
+        let late = from.elapsed() >= waits.quiet_max;
         let home = matches!(screen.model, Model::Home(_)) && !screen.parser_first();
-        let quiet_left = waits.quiet.saturating_sub(screen.fed_at.elapsed());
+        let last_byte = written.map_or(screen.fed_at, |at| at.max(screen.fed_at));
+        let quiet_left = waits.quiet.saturating_sub(last_byte.elapsed());
         let rested = screen.queue.is_empty() && quiet_left.is_zero() && !screen.in_frame;
         // The parser may not have come to it yet, or may have ended: the reading resizes.
         if home && screen.resize_due && !resized_late {
@@ -158,35 +201,25 @@ pub(super) fn fresh_facts(shared: &Shared) -> Result<ScreenFacts, Unavailable> {
             continue;
         }
         if home && (late || rested) {
-            let (back, facts) = read_facts(shared, screen);
+            let (back, reading) = read_screen(shared, screen);
             screen = back;
             if next {
                 screen.turn = Turn::Parser;
             }
-            break facts;
+            break reading;
         }
         if late && !next {
             // The parser gives way, or output that never rests would keep the model from us.
             next = true;
             screen.readers += 1;
         }
-        let limit = if late {
-            waits.hang
-        } else {
-            let until_late = waits.quiet_max.saturating_sub(asked.elapsed());
-            if quiet_left.is_zero() {
-                until_late
-            } else {
-                quiet_left.min(until_late)
-            }
-        };
-        screen = shared.screen_wait(screen, limit.min(waits.hang));
+        screen = shared.screen_wait(screen, next_look(waits, late, from, quiet_left));
     };
     if next {
         screen.readers -= 1;
         shared.screen_changed.notify_all();
     }
-    facts.ok_or(Unavailable)
+    reading
 }
 
 /// What the parser thread does next.
@@ -266,7 +299,7 @@ pub(super) fn parse(shared: &Shared) {
     while !shared.look(&mut screen) {
         screen = match next_step(shared, &screen) {
             Step::Resize => resize_model(shared, screen),
-            Step::Facts => read_facts(shared, screen).0,
+            Step::Facts => read_screen(shared, screen).0,
             Step::Feed => feed_model(shared, screen),
             Step::End => return,
             Step::Wait(limit) => shared.screen_wait(screen, limit),
@@ -300,6 +333,7 @@ pub(super) fn write(shared: &Shared) {
         let mut written = Err(TermIoError::Closed);
         guarded(|| written = port.write(&chunk));
         let mut typed = shared.typed();
+        typed.written_at = Some(Instant::now());
         match written {
             Ok(()) => {
                 let done = chunk.len().min(typed.queue.len());

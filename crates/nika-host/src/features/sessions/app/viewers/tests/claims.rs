@@ -146,7 +146,7 @@ fn pos_an_equal_size_resizes_nothing() {
 
 fn fresh_facts_of(terminal: &Arc<Terminal>) -> bool {
     let terminal = Arc::clone(terminal);
-    in_time(move || terminal.fresh_facts().is_ok())
+    in_time(move || terminal.fresh().is_ok())
 }
 
 #[test]

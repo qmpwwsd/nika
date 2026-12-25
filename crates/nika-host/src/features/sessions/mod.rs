@@ -22,6 +22,8 @@ pub(crate) use domain::caps::allowed;
 #[cfg(test)]
 pub(crate) use domain::identity::{AcceptedView, AgentLookup, AgentRoot, ChainResult, PeerFacts};
 pub(crate) use domain::identity::{NoAgents, PeerIdentity};
+#[cfg(all(test, feature = "test-fakes"))]
+pub(crate) use domain::reading::Reading;
 #[cfg(test)]
 pub(crate) use domain::runtime::LaunchPlan;
 pub(crate) use domain::runtime::{
@@ -42,7 +44,7 @@ pub(crate) use domain::terminal::fake::{
     FakeInput, FakeResize, FakeScreen, PortRecord, ScreenRecord, read,
 };
 #[cfg(all(test, feature = "test-fakes"))]
-pub(crate) use domain::terminal::{Output, ScreenFacts, ScreenModel, Screens};
+pub(crate) use domain::terminal::{Output, ScreenModel, Screens};
 pub(crate) use domain::terminal::{TermSize, View};
 pub(crate) use infra::claude::ClaudeRuntime;
 #[cfg(test)]

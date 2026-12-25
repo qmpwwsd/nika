@@ -77,7 +77,8 @@ fn neg_a_blocked_write_does_not_hold_up_the_reader() {
     feed(&terminal, b"after".to_vec());
 
     until("the model has it", || read(&seen).fed == b"after");
-    assert!(fresh(&terminal).is_ok());
+    // The screen is read on; only a fresh reading waits for the write (D-54).
+    until("the screen is read", || terminal.last().is_some());
     let asked = Instant::now();
     terminal.end();
     assert!(asked.elapsed() < Duration::from_millis(100));
@@ -152,7 +153,7 @@ fn pos_both_threads_end_with_the_terminal() {
     until("the input is dropped", || read(&record).input_dropped);
     until("both threads end", || shared.strong_count() == 1);
     assert_eq!(read(&seen).fed, b"last words?");
-    assert_eq!(terminal.last_facts(), Some(ScreenFacts { needs_you: true }));
+    assert_eq!(last_of(&terminal), Some(ScreenFacts { needs_you: true }));
     drop(terminal);
     all_gone(&seen, &record, &shared);
 }
@@ -211,7 +212,7 @@ fn neg_an_end_from_the_parser_thread_neither_hangs_nor_panics() {
     terminal.feed(b"x");
 
     until("both threads end", || shared.strong_count() == 1);
-    assert!(terminal.last_facts().is_some());
+    assert!(terminal.last().is_some());
     drop(terminal);
     all_gone(&seen, &record, &shared);
 }

@@ -54,6 +54,19 @@ fn neg_hostile_code_points_become_a_space() {
 }
 
 #[test]
+fn neg_the_old_format_characters_are_dropped() {
+    for c in '\u{206a}'..='\u{206f}' {
+        assert!(is_unsafe(c), "{c:?}");
+        let s = format!("a{c}b");
+        assert_eq!(
+            clean_block(&s, CLEAN_BLOCK_MAX).as_deref(),
+            Some("a b"),
+            "{c:?}"
+        );
+    }
+}
+
+#[test]
 fn neg_blank_gives_none() {
     for s in ["", "   ", "\n\t\n", "\u{0}\u{1b}"] {
         assert_eq!(clean_block(s, CLEAN_BLOCK_MAX), None);

@@ -2,15 +2,13 @@
 //! first; its output is what the screen is drawn from and what the app filter filters again, so
 //! both views are of the same screen (D-40b).
 
-use nika_screen::confirm::confirm_shown;
-use nika_screen::dialog::dialog;
-use nika_screen::prompt::permission_prompt;
 use nika_screen::screen::Size;
 use nika_screen::{Filter, Profile, Term};
 
-use crate::features::sessions::domain::terminal::{
-    Output, ScreenFacts, ScreenModel, Screens, TermSize, View,
-};
+use crate::features::sessions::domain::reading::Reading;
+use crate::features::sessions::domain::terminal::{Output, ScreenModel, Screens, TermSize, View};
+
+mod reading;
 
 /// One agent's screen.
 pub(crate) struct VtScreen {
@@ -34,13 +32,8 @@ impl ScreenModel for VtScreen {
         }
     }
 
-    fn facts(&self) -> ScreenFacts {
-        let screen = self.term.screen();
-        ScreenFacts {
-            needs_you: confirm_shown(&screen)
-                || permission_prompt(&screen).is_some()
-                || dialog(&screen).is_some(),
-        }
+    fn reading(&self) -> Reading {
+        reading::read(&self.term)
     }
 
     fn repaint(&self, view: View) -> Vec<u8> {
@@ -80,21 +73,22 @@ mod tests {
     use nika_screen::{Filter, Profile, Term};
 
     use super::{VtScreen, VtScreens};
+    use crate::features::sessions::domain::reading::Ask;
     use crate::features::sessions::domain::terminal::{ScreenModel, Screens};
 
-    const QUESTION: &str = "Do you want to proceed?";
+    pub(super) const QUESTION: &str = "Do you want to proceed?";
 
     /// One state of the machine that the readers must give back.
     #[derive(Clone, Copy, Debug)]
-    struct State {
-        mode: ModeLine,
-        vim: Vim,
-        busy: bool,
-        draft: &'static str,
-        asks: bool,
+    pub(super) struct State {
+        pub(super) mode: ModeLine,
+        pub(super) vim: Vim,
+        pub(super) busy: bool,
+        pub(super) draft: &'static str,
+        pub(super) asks: bool,
     }
 
-    fn states() -> Vec<State> {
+    pub(super) fn states() -> Vec<State> {
         use ModeLine::{AcceptEdits, Auto, Bypass, Manual, Plan, Unreadable};
         let mut states = Vec::new();
         for mode in [Manual, AcceptEdits, Plan, Auto, Bypass, Unreadable] {
@@ -134,7 +128,7 @@ mod tests {
     }
 
     /// The footer the readers must see. A prompt replaces the mode line.
-    fn expected_footer(state: State) -> Footer {
+    pub(super) fn expected_footer(state: State) -> Footer {
         let mode = match state.mode {
             _ if state.asks => return Footer::Unknown,
             ModeLine::Manual => Mode::Manual,
@@ -149,12 +143,12 @@ mod tests {
 
     /// Whether a turn shows: by the footer's hint, which needs an empty box outside vim insert
     /// mode, or by the spinner, which is read only above a box with a mode line.
-    fn expected_turn(state: State) -> bool {
+    pub(super) fn expected_turn(state: State) -> bool {
         let hinted = state.draft.is_empty() && state.vim != Vim::Insert;
         state.busy && !state.asks && (hinted || state.mode != ModeLine::Unreadable)
     }
 
-    fn drawn_by(setup: Setup) -> VtScreen {
+    pub(super) fn drawn_by(setup: Setup) -> VtScreen {
         let mut screen = VtScreen {
             attach: Filter::new(Profile::Attach),
             app: Filter::new(Profile::App),
@@ -230,7 +224,7 @@ mod tests {
     fn needs_you(rows: &[&str]) -> bool {
         let mut screen = VtScreens.open();
         screen.feed(rows.join("\r\n").as_bytes());
-        screen.facts().needs_you
+        screen.reading().asks()
     }
 
     /// As wide as the screen a new agent has.
@@ -254,7 +248,7 @@ mod tests {
         // The current tab is told by its colours alone.
         let tab = "\x1b[38;5;16;48;5;153m \u{2610} Color \x1b[0m";
         let rule = rule();
-        assert!(needs_you(&[
+        let rows = [
             &rule,
             tab,
             "",
@@ -267,7 +261,14 @@ mod tests {
             "  4. Chat about this",
             "",
             "Enter to select \u{b7} \u{2191}/\u{2193} to navigate \u{b7} Esc to cancel",
-        ]));
+        ];
+        let mut screen = VtScreens.open();
+        screen.feed(rows.join("\r\n").as_bytes());
+        let read = Ask::Dialog {
+            notes_open: false,
+            bypass: false,
+        };
+        assert_eq!(screen.reading().ask, Some(read), "read, not only seen");
     }
 
     #[test]

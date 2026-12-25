@@ -275,8 +275,8 @@ fn pos_a_trust_dialog_before_any_hook_is_seen() {
     let needs = |wanted| {
         wait_for(WAIT, || {
             terminal
-                .last_facts()
-                .is_some_and(|facts| facts.needs_you == wanted)
+                .last()
+                .is_some_and(|reading| reading.asks() == wanted)
         })
     };
 
