@@ -58,6 +58,19 @@
   padding: var(--sp-4) var(--sp-2) var(--sp-1);
 }
 
+/* The button of the keyboard shortcuts, at the foot. Its icon stands under the icons of the links: in from the edge
+   by the padding of the scrolling part and the border of a link; the button's face holds the rest. */
+.side-shortcuts {
+  align-self: flex-start;
+  margin-bottom: var(--sp-2);
+  margin-inline-start: calc(var(--sp-2) + 2px);
+}
+
+.side-rail .side-shortcuts {
+  align-self: center;
+  margin-inline-start: 0;
+}
+
 .side-rail .side-head,
 .side-rail .side-tools,
 .side-rail .side-section-head {

@@ -73,6 +73,8 @@ test('(+) /dev/ is ui/dev and everything else ui/src, with its type', async () =
     ['/dev/dev.css', ['dev', 'dev.css'], /^text\/css/],
     ['/app/boot.js', ['src', 'app', 'boot.js'], /^text\/javascript/],
     ['/styles/index.css', ['src', 'styles', 'index.css'], /^text\/css/],
+    ['/fonts/inter.woff2', ['src', 'fonts', 'inter.woff2'], /^font\/woff2$/],
+    ['/fonts/jetbrains-mono.ttf', ['src', 'fonts', 'jetbrains-mono.ttf'], /^font\/ttf$/],
   ];
   for (const [target, parts, type] of cases) {
     const answer = await get(target, { host: `localhost:${port}` });

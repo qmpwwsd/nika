@@ -103,7 +103,7 @@ test('(+) the states of the sessions are drawn on the pages that show sessions a
     ['#/projects', 'Add your first project'],
     ['#/agents', 'Add your first project'],
     ['#/reports', 'Nothing here yet'],
-    ['#/settings', null],
+    ['#/settings', 'General'],
   ]) {
     await start({ scenario: 'empty', hash });
     assert.equal(heading(), shown, hash);
@@ -118,7 +118,7 @@ test('(+) loading: everywhere while connecting, on the session pages once online
   running.splice(0)[0].stop();
   document.body.replaceChildren(h('div', { id: 'app' }));
   const { win } = await start({ scenario: 'loading', hash: '#/settings' });
-  assert.equal(heading(), null);
+  assert.equal(heading(), 'Loading');
   win.open('#/agents');
   assert.equal(heading(), 'Loading');
 });

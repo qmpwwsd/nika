@@ -14,7 +14,7 @@ function ends(agents) {
 
 // `words` gives the children of the paragraph; `action` is a label or null, or comes from the detail.
 const STATES = Object.freeze({
-  loading: { title: 'Loading', words: () => ['Reading your sessions.'] },
+  loading: { title: 'Loading', words: ({ text }) => [text ?? 'Reading your sessions.'] },
   empty: { title: 'Nothing here yet', words: ({ text }) => [text], action: ({ action }) => action },
   error: {
     title: 'Could not load this page',

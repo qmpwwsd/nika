@@ -1,6 +1,6 @@
 // The buttons of the sidebar and what the user chose with them.
 import { button, disable, h, setChildren } from '../../shared/index.js';
-import { addProject, attempt, onChange } from './parts.js';
+import { addProject, attempt, nameTip, onChange } from './parts.js';
 
 const NOT_SAVED = 'Could not save the setting. It is back as it was.';
 const BUSY = 'Working…';
@@ -57,16 +57,17 @@ export function createPrefs({ save, say }) {
 }
 
 /**
- * A place for an icon button whose words change. `draw({ label, icon, why })` puts a new button there; with `why` it
- * cannot be used, and a press says the reason.
+ * A place for an icon button whose words change. `draw({ label, icon, why, rail })` puts a new button there; with
+ * `why` it cannot be used, and a press says the reason.
  */
 export function createSlot({ say, onPress }) {
   const el = h('span', { class: 'side-slot' });
-  const draw = onChange(({ label, icon, why }) => {
+  const draw = onChange(({ label, icon, why, rail }) => {
     const held = el.contains(document.activeElement);
     const off = why !== null;
     const made = button({ label, icon, iconOnly: true, kind: 'quiet', disabled: off, why, onClick: onPress });
     if (off) made.addEventListener('click', () => say(why));
+    nameTip(made, label, rail);
     setChildren(el, made);
     if (held) made.focus();
   });

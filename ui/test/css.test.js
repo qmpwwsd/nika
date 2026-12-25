@@ -158,7 +158,7 @@ test('(+) index.css imports every other sheet, by a relative path', () => {
     [...imported].sort(),
     SHEETS.map(({ file }) => file).filter((file) => file !== 'styles/index.css'),
   );
-  assert.equal(imported[0], 'styles/tokens.css');
+  assert.deepEqual(imported.slice(0, 2), ['styles/fonts.css', 'styles/tokens.css']);
 });
 
 test('(+) every var() of every sheet is defined', () => {
@@ -191,7 +191,8 @@ test('(−) every way to write a colour is found, and no token or keyword', () =
 test('(+) reduced motion covers every animation and transition', () => {
   const reduced = RULES.filter((rule) => rule.at.includes(REDUCED));
   assert.equal(reduced.length, 1);
-  assert.equal(reduced[0].selector, '*, *::before, *::after');
+  // A `*` does not reach the backdrop of a dialog, so it is named.
+  assert.equal(reduced[0].selector, '*, *::before, *::after, ::backdrop');
   assert.deepEqual(reduced[0].decls, STILL);
   // Nothing else may be important, or it would win over the rule above.
   const important = declarations(RULES).filter((d) => !d.at.includes(REDUCED) && d.value.includes('!important'));
@@ -279,10 +280,15 @@ test('(+) a @keyframes block is read, its steps as rules under it', () => {
   assert.equal(coloursIn(rulesOf('@keyframes a { to { color: red; } }')).length, 1);
 });
 
+test('(+) @font-face is read as declarations, with no block inside', () => {
+  assert.deepEqual(parseSheet('@font-face { x: y; }').rules, [{ at: [], selector: '@font-face', decls: [['x', 'y']] }]);
+  assert.throws(() => parseSheet('@font-face { a { x: y; } }'), /unreadable block/);
+});
+
 test('(−) every other at-rule is refused', () => {
-  for (const css of ['@supports (x: y) { a { x: y; } }', '@font-face { x: y; }', '@keyframesx a { to { x: y; } }']) {
-    assert.throws(() => parseSheet(css), /unknown at-rule/, css);
-  }
+  const others = ['@supports (x: y) { a { x: y; } }', '@keyframesx a { to { x: y; } }'];
+  others.push('@font-facex { x: y; }', '@font-face x { x: y; }', '@font-feature-values x { x: y; }');
+  for (const css of others) assert.throws(() => parseSheet(css), /unknown at-rule/, css);
 });
 
 test('(−) comment marks inside strings hide no rule', () => {

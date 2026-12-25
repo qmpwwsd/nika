@@ -25,12 +25,74 @@ const SHELL_STATE = {
 };
 
 const refuse = (code, reason) => Promise.reject(reason ? { code, reason } : { code });
+const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** Lays `patch` one level deep over `target`: a group is merged, any other value replaces. */
+function lay(target, patch) {
+  for (const [key, value] of Object.entries(patch)) {
+    target[key] = typeof value === 'object' && value !== null ? { ...target[key], ...value } : value;
+  }
+}
+
+const within = (low, high) => (value) => Number.isInteger(value) && value >= low && value <= high;
+const oneOf =
+  (...names) =>
+  (value) =>
+    names.includes(value);
+
+/** The values the host checks, in the order of its keys, with its words: copies of `schema.rs`. */
+const VALUES = [
+  [
+    'remoteControl',
+    'prefix',
+    (value) => typeof value === 'string' && /^([a-z0-9][a-z0-9-]{0,19})?$/.test(value),
+    'must be empty or a prefix of a-z, 0-9 and -',
+  ],
+  ['limits', 'maxAgents', within(1, 8), 'must be an integer from 1 to 8'],
+  ['compaction', 'pct', within(20, 95), 'must be an integer from 20 to 95'],
+  ['attachments', 'keepDays', within(1, 30), 'must be an integer from 1 to 30'],
+  ['terminal', 'engine', oneOf('xterm', 'ghostty'), 'must be xterm or ghostty'],
+  [
+    'terminal',
+    'theme',
+    oneOf(
+      'nika',
+      'catppuccin-latte',
+      'catppuccin-frappe',
+      'catppuccin-macchiato',
+      'catppuccin-mocha',
+      'tokyo-night-night',
+      'tokyo-night-storm',
+      'tokyo-night-moon',
+      'tokyo-night-day',
+    ),
+    'unknown theme',
+  ],
+];
+
+/** Why the host would refuse `patch` over the settings `doc`, or null. */
+function faultOf(patch, doc) {
+  if (!isObject(patch)) return { code: 'invalid' };
+  const invalid = (field, why) => ({ code: 'invalid', detail: { field, why } });
+  const groups = Object.entries(patch);
+  if (groups.some(([key]) => key === 'defaults' || !Object.hasOwn(doc, key))) {
+    return invalid('patch', 'unknown or read-only key');
+  }
+  for (const [key, value] of groups) {
+    if (!isObject(doc[key])) continue;
+    if (!isObject(value)) return invalid(key, 'must be an object');
+    if (Object.keys(value).some((sub) => !Object.hasOwn(doc[key], sub))) return invalid(key, 'unknown key');
+  }
+  const bad = VALUES.find(([group, key, holds]) => patch[group]?.[key] !== undefined && !holds(patch[group][key]));
+  return bad ? invalid(`${bad[0]}.${bad[1]}`, bad[3]) : null;
+}
 
 export function createFakeHost({ fixtures, ops, now = Date.now, scenario = 'busy', awaits = false }) {
   const listeners = new Map();
   let current = SCENARIOS.includes(scenario) ? scenario : 'busy';
   let seq = 0;
   const saved = {};
+  let nextFault = null;
   const link = () => LINKS[current] ?? ONLINE;
 
   const read = (name) =>
@@ -44,17 +106,24 @@ export function createFakeHost({ fixtures, ops, now = Date.now, scenario = 'busy
     return list && !list[op].event ? list[op] : null;
   }
 
-  /** Lays `patch` one level deep over `target`: a group is merged, any other value replaces. */
-  function lay(target, patch) {
-    for (const [key, value] of Object.entries(patch)) {
-      target[key] = typeof value === 'object' && value !== null ? { ...target[key], ...value } : value;
-    }
+  /** The settings view of the fixtures, with the keys the host lacks when `awaits`. */
+  function known(view) {
+    if (awaits) lay(view.settings, read('settings-awaits.json'));
+    return view;
   }
 
   function settings(view) {
-    if (awaits) lay(view.settings, read('settings-awaits.json'));
-    lay(view.settings, saved);
+    lay(known(view).settings, saved);
     return view;
+  }
+
+  /** `settings.set`: all of the patch is remembered, or none of it. */
+  function save(patch, entry) {
+    const fault = nextFault ?? faultOf(patch, known(read(entry.fixture)).settings);
+    nextFault = null;
+    if (fault) return Promise.reject(fault);
+    lay(saved, patch);
+    return Promise.resolve(settings(read(entry.fixture)));
   }
 
   function hostCall(op, args) {
@@ -66,7 +135,7 @@ export function createFakeHost({ fixtures, ops, now = Date.now, scenario = 'busy
     if (op === 'subscribe') return Promise.resolve({ topics: args?.topics ?? [] });
     if (op === 'snapshot.get') return Promise.resolve(read(SNAPSHOTS[current] ?? entry.fixture));
     // What was saved is remembered for the reads that follow.
-    if (op === 'settings.set') lay(saved, args?.patch ?? {});
+    if (op === 'settings.set') return save(args?.patch, entry);
     const answer = read(entry.fixture);
     return Promise.resolve(op.startsWith('settings.') ? settings(answer) : answer);
   }
@@ -107,5 +176,10 @@ export function createFakeHost({ fixtures, ops, now = Date.now, scenario = 'busy
     tellLink();
   }
 
-  return { invoke, listen, push, scenario: change };
+  /** For a test: the next `settings.set` is refused with `error` and saves nothing. */
+  function refuseNextSave(error) {
+    nextFault = error;
+  }
+
+  return { invoke, listen, push, scenario: change, refuseNextSave };
 }

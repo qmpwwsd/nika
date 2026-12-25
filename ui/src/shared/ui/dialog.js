@@ -7,27 +7,52 @@ let dialogs = 0;
 
 const matchesAny = (el, selectors) => selectors.some((selector) => el.matches(selector));
 
-/** A control focus may start on: in the tab order and not destructive. */
-function startsHere(el) {
-  if (!matchesAny(el, CONTROLS) || matchesAny(el, DESTRUCTIVE)) return false;
-  return !el.disabled && el.getAttribute('tabindex') !== '-1';
+const inTabOrder = (el) => matchesAny(el, CONTROLS) && !el.disabled && el.getAttribute('tabindex') !== '-1';
+
+/** The controls under `node` in the tab order, in document order; a hidden part has none. */
+export function tabbable(node) {
+  return [...node.children]
+    .filter((child) => !child.hidden)
+    .flatMap((child) => (inTabOrder(child) ? [child, ...tabbable(child)] : tabbable(child)));
 }
 
-/** The first control under `node` to start on, in document order; a hidden part has none. */
-function firstControl(node) {
-  for (const child of node.children) {
-    if (child.hidden) continue;
-    const found = startsHere(child) ? child : firstControl(child);
-    if (found) return found;
+// Who opened each dialog, menu and popover. The entry outlives the box, so an opener that went with its box still
+// leads back to what opened the box.
+const owners = new WeakMap();
+
+/** Remembers that `opener` opened the box `el`. */
+export function ownLayer(el, opener) {
+  el.setAttribute('data-layer', '');
+  owners.set(el, opener);
+}
+
+/** Where a box beside `el` goes: into the open dialog that holds `el`, since that one lies above the body. */
+export const layerHost = (doc, el) => el.closest('dialog[open]') ?? doc.body;
+
+function takesFocus(doc, el) {
+  if (!el.isConnected || el.closest('[hidden]')) return false;
+  el.focus();
+  // A disabled or unseen element takes no focus.
+  return doc.activeElement === el;
+}
+
+/** The dialog on top: the last one opened, since each is appended to the body. */
+export const topDialog = (doc) => [...doc.body.querySelectorAll('dialog[open]')].at(-1) ?? null;
+
+/**
+ * Gives the focus back: to `opener`; if it is gone or hidden, to what opened the dialog, menu or popover it was in,
+ * and so on; else to the title of the dialog on top; with no dialog, to the page's h1.
+ */
+export function returnFocus({ doc, opener }) {
+  for (let el = opener; el; el = owners.get(el.closest('[data-layer]'))) {
+    if (takesFocus(doc, el)) return;
   }
-  return null;
-}
-
-function focusBack(doc, opener) {
-  if (opener?.isConnected) {
-    opener.focus();
-    // A disabled or hidden element takes no focus.
-    if (doc.activeElement === opener) return;
+  // A modal dialog leaves the rest of the page unable to take the focus.
+  const dialog = topDialog(doc);
+  if (dialog) {
+    // A dialog that already holds the focus keeps it where it is.
+    if (!dialog.contains(doc.activeElement)) dialog.querySelector('.dialog-title')?.focus();
+    return;
   }
   const heading = doc.documentElement.querySelector('h1');
   // A heading takes focus only with a tabindex.
@@ -86,14 +111,18 @@ export function openDialog({ doc, title, body = null, actions = [], opener = nul
     for (const [type, listener] of Object.entries(listeners)) el.removeEventListener(type, listener);
     // Somebody else took it away: focus is theirs.
     if (!el.isConnected) return;
+    // Another dialog that is open holds the focus: it keeps it.
+    const other = doc.activeElement?.closest('dialog[open]');
+    const taken = Boolean(other) && other !== el && other.isConnected;
     if (el.open) el.close();
     el.remove();
-    focusBack(doc, opener);
+    if (!taken) returnFocus({ doc, opener });
   }
 
   for (const [type, listener] of Object.entries(listeners)) el.addEventListener(type, listener);
+  if (opener) ownLayer(el, opener);
   doc.body.append(el);
   el.showModal();
-  (firstControl(box) ?? heading).focus();
+  (tabbable(box).find((control) => !matchesAny(control, DESTRUCTIVE)) ?? heading).focus();
   return { el, close };
 }

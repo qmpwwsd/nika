@@ -4,6 +4,10 @@
 *.ico binary
 *.icns binary
 *.woff2 binary
+*.ttf binary
 *.gz binary
 *.zip binary
 *.pdf binary
+
+# Upstream licence texts, kept byte for byte.
+ui/src/fonts/LICENSE-*.txt -whitespace

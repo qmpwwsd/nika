@@ -13,8 +13,8 @@ function initialOf(name) {
 }
 
 /** One project: `{ key, name, status, live, needsYou, current }`. */
-function row({ key, name: given, status, live, needsYou, current }) {
-  // The whole name: the sheet cuts it, and the title shows all of it, with the state.
+function row({ key, name: given, status, live, needsYou, current }, rail) {
+  // The whole name: the sheet cuts it, and the title (in the rail, the tooltip) shows all of it, with the state.
   const name = safeText(given, Number.POSITIVE_INFINITY);
   const label = [name, statusWord(status), needsYou > 0 && needs(needsYou), `${live} live`].filter(Boolean).join(', ');
   const mark = Object.hasOwn(MARK_ICONS, status) && icon(MARK_ICONS[status], { size: 14 });
@@ -23,7 +23,10 @@ function row({ key, name: given, status, live, needsYou, current }) {
     {
       class: 'side-project',
       href: routeHref('projects', key),
-      title: label,
+      // Never both, or two boxes would show.
+      title: rail ? null : label,
+      'data-tip': rail ? label : null,
+      'data-tip-side': rail ? 'right' : null,
       'aria-label': label,
       'aria-current': current ? 'true' : null,
     },
@@ -35,24 +38,31 @@ function row({ key, name: given, status, live, needsYou, current }) {
   return h('li', null, link);
 }
 
-function listOf(rows) {
+function listOf(rows, rail) {
   if (rows === null) {
     const skeleton = [1, 2, 3].map(() => h('li', { class: 'side-skeleton', 'aria-hidden': 'true' }));
     return h('ul', { class: 'side-projects', 'aria-busy': 'true' }, skeleton);
   }
   if (rows === 'unreadable') return h('p', { class: 'side-none', text: 'The projects could not be read.' });
   if (rows.length === 0) return h('p', { class: 'side-none', text: 'No projects yet.' });
-  return h('ul', { class: 'side-projects' }, rows.map(row));
+  return h(
+    'ul',
+    { class: 'side-projects' },
+    rows.map((one) => row(one, rail)),
+  );
 }
 
-/** `{ title, body, draw(rows) }`; `rows` is null while there is no snapshot, 'unreadable' when it could not be read. */
+/**
+ * `{ title, body, draw({ rows, rail }) }`; `rows` is null while there is no snapshot, 'unreadable' when it could not
+ * be read.
+ */
 export function createProjects() {
   const title = h('h2', { class: 'side-title', tabindex: '-1', text: 'Projects' });
   const body = h('div', null);
-  const draw = onChange((rows) => {
+  const draw = onChange(({ rows, rail }) => {
     const held = document.activeElement;
     const href = held && body.contains(held) ? held.getAttribute('href') : null;
-    setChildren(body, listOf(rows));
+    setChildren(body, listOf(rows, rail));
     if (href === null) return;
     const same = [...body.querySelectorAll('a')].find((link) => link.getAttribute('href') === href);
     (same ?? title).focus();
