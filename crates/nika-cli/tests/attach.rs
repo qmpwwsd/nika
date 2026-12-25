@@ -22,12 +22,15 @@ use std::thread;
 use std::time::Duration;
 
 use common::{DEADLINE, HostProcess, Sandbox, TestResult, wait_until};
-use nika_kernel::proto::AgentStatus;
+use nika_kernel::ops::OpName;
+use nika_kernel::proto::{AgentStatus, ClientKind, HelloArgs, PROTO};
+use nika_kernel::view::Snapshot;
+use nika_platform::procinfo::own_exe_realpath;
 use nika_platform::pty::{PtyChild, PtyCommand, PtyResizer, PtySize, spawn_pty};
 use nika_screen::Term;
 use nika_screen::screen::Size;
 use project::{project, rows, spawn, spawned_id};
-use serde_json::json;
+use serde_json::{from_value, json};
 
 /// Far above any wait here, so the host does not idle out during a test.
 const NEVER_IDLE_MS: u64 = 60_000;
@@ -85,7 +88,12 @@ impl World {
     fn new() -> TestResult<Self> {
         let sandbox = Sandbox::new()?;
         let (folder, key) = project(&sandbox, "project")?;
-        let config = json!({"idle_ms": NEVER_IDLE_MS, "projects": [[key, folder]]});
+        // This test binary stands in for the app: only the app is shown the list of sessions.
+        let config = json!({
+            "idle_ms": NEVER_IDLE_MS,
+            "projects": [[key, folder]],
+            "app_exe": own_exe_realpath()?,
+        });
         let mut host = sandbox.host(&config.to_string())?;
         sandbox.wait_for(&mut host)?;
         Ok(Self {
@@ -104,6 +112,22 @@ impl World {
     /// `nika attach <name>` in a new terminal of `size`.
     fn attach(&self, name: &str, size: PtySize) -> TestResult<Terminal> {
         Terminal::start(&self.sandbox.nika(&["attach", name]), &self.folder, size)
+    }
+
+    /// How many terminals the host tells the app are attached to the agent `name`.
+    fn terminals(&self, name: &str) -> TestResult<Option<u32>> {
+        let mut client = self.sandbox.record()?.ok_or("no host.json")?.connect()?;
+        client.hello(&HelloArgs {
+            proto: PROTO,
+            client: ClientKind::App,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            agent_token: None,
+        })?;
+        let snapshot: Snapshot = from_value(client.call(OpName::SnapshotGet, json!({}))?)?;
+        let mut rows = snapshot.groups.iter().flat_map(|group| &group.sessions);
+        Ok(rows
+            .find(|row| row.agent.as_ref().is_some_and(|a| a.name.as_str() == name))
+            .map(|row| row.terminals))
     }
 }
 
@@ -400,6 +424,8 @@ fn neg_attach_inside_an_agent_is_refused() -> TestResult {
 
     terminal.shows(&["the host refused"])?;
 
+    // The test's own terminal, and not the agent's attempt.
+    wait_until(DEADLINE, || Ok(world.terminals("inner")? == Some(1)))?;
     Ok(())
 }
 
