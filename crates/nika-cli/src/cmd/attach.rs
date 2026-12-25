@@ -25,6 +25,7 @@ use self::pump::{Ends, Finish, clamp};
 use crate::cmd::link::{Failure, Link, connect, limit_holds, with_local_link};
 use crate::{exit, out};
 
+mod alt;
 mod pump;
 
 /// The line for a stdin or a stdout that is no terminal.

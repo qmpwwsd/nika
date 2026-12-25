@@ -19,6 +19,8 @@ use nika_kernel::stream::{
     Down, END_DETACHED, END_EXITED, END_INPUT_BLOCKED, END_UNAVAILABLE, IN_MAX, Up,
 };
 
+use super::alt::AltScreen;
+
 /// The most a detach waits for the host's `end`.
 pub(crate) const DETACH_WAIT: Duration = Duration::from_millis(500);
 
@@ -36,10 +38,15 @@ const DETACH_KEY: u8 = 0x1D;
 
 /// What puts the user's terminal back, whatever the agent's program switched on: the scroll
 /// region, the charsets, the colours, the cursor, the key, mouse and paste modes and the main
-/// screen. The user's scrollback stays.
+/// screen. The user's scrollback stays. [`LEAVE_ALT`] at its end is left out when the terminal
+/// is on the main screen already.
 pub(crate) const RESTORE: &str = "\x1b[r\x1b(B\x1b)B\x1b[0m\x1b[0 q\x1b[?1l\x1b>\x1b[?1000l\
                                   \x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\
                                   \x1b[?2004l\x1b[?2026l\x1b[?25h\x1b[?1049l";
+
+/// The leave of the alternate screen. tmux and xterm also move the cursor to the saved place for
+/// it, so a second one would put the closing line over what the program printed after its own.
+const LEAVE_ALT: &str = "\x1b[?1049l";
 
 /// The user's side: what is typed, where the output goes and how large the terminal is.
 pub(crate) struct Ends<I, O> {
@@ -124,13 +131,33 @@ impl Shared {
 }
 
 /// The terminal's output; it gets [`RESTORE`] when this is dropped, a panic included.
-struct Restoring<O: Write>(O);
+struct Restoring<O: Write> {
+    out: O,
+    /// Read from what was written only: output that a detach drops never switched anything.
+    alt: AltScreen,
+}
+
+impl<O: Write> Write for Restoring<O> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let written = self.out.write(buf)?;
+        self.alt.read(buf.get(..written).unwrap_or(buf));
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
 
 impl<O: Write> Drop for Restoring<O> {
     fn drop(&mut self) {
+        let restore = match RESTORE.strip_suffix(LEAVE_ALT) {
+            Some(kept) if self.alt.left() => kept,
+            _ => RESTORE,
+        };
         // A terminal that cannot be written cannot be put back.
-        let _ = self.0.write_all(RESTORE.as_bytes());
-        let _ = self.0.flush();
+        let _ = self.out.write_all(restore.as_bytes());
+        let _ = self.out.flush();
     }
 }
 
@@ -151,7 +178,10 @@ where
         size,
     } = ends;
     let shared = Arc::new(Shared::default());
-    let mut output = Restoring(output);
+    let mut output = Restoring {
+        out: output,
+        alt: AltScreen::default(),
+    };
     let (typing, sending, receiving) = (
         Arc::clone(&shared),
         Arc::clone(&shared),
@@ -160,7 +190,7 @@ where
     thread::spawn(move || read_input(&typing, input));
     thread::spawn(move || send_up(&sending, up, size));
     thread::spawn(move || read_down(&receiving, down));
-    write_output(&shared, &mut output.0)
+    write_output(&shared, &mut output)
 }
 
 /// Queues what is typed, until the detach key, the input's end or a queue that is full.

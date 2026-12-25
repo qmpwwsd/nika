@@ -334,6 +334,67 @@ fn pos_every_end_restores_the_terminal() {
     restored(&left.screen.bytes());
 }
 
+/// What the terminal got when the agent printed `pieces`, one frame each, and ended.
+fn ended_after(pieces: &[&str]) -> String {
+    let rig = rig();
+    for piece in pieces {
+        rig.down.send(frame(&out(piece.as_bytes()))).unwrap();
+    }
+    rig.down.send(frame(&end("exited"))).unwrap();
+    assert_eq!(rig.done.recv_timeout(WAIT), Ok(Finish::Exited));
+    String::from_utf8(rig.screen.bytes()).unwrap()
+}
+
+/// Whether the terminal was put back with a leave of the alternate screen, or without one.
+fn leaves(pieces: &[&str]) -> bool {
+    let screen = ended_after(pieces);
+    let rest = screen.strip_prefix(&pieces.concat()).unwrap();
+    let kept = RESTORE.strip_suffix("\x1b[?1049l").unwrap();
+    assert!(rest == RESTORE || rest == kept, "{rest:?}");
+    rest == RESTORE
+}
+
+#[test]
+fn neg_an_agent_that_left_the_alternate_screen_is_not_left_twice() {
+    assert!(!leaves(&[
+        "\x1b[?1049h",
+        "\x1b[?1049lResume with: demo\r\n"
+    ]));
+    // The repaint of an inline agent says it too.
+    assert!(!leaves(&["\x1b[?1049l\x1b[rhi"]));
+}
+
+#[test]
+fn pos_an_agent_on_the_alternate_screen_is_left() {
+    assert!(leaves(&["\x1b[?1049l", "\x1b[?1049hhi"]));
+    // Nothing is known: no switch at all, or only other modes.
+    assert!(leaves(&["hi"]));
+    assert!(leaves(&["\x1b[?25l\x1b[1049l\x1b[?10490l"]));
+}
+
+#[test]
+fn neg_a_switch_cut_between_two_reads_is_read_whole() {
+    assert!(!leaves(&["\x1b[?1049h\x1b", "[?10", "49", "l"]));
+    assert!(leaves(&["\x1b[?1049l\x1b[?104", "9h"]));
+}
+
+#[test]
+fn neg_a_switch_in_a_list_of_modes_is_read() {
+    assert!(!leaves(&["\x1b[?1049h", "\x1b[?1049;25l"]));
+    assert!(leaves(&["\x1b[?1049l", "\x1b[?25;;1049h"]));
+}
+
+#[test]
+fn pos_a_detach_on_the_alternate_screen_leaves_it() {
+    let rig = rig();
+    rig.down.send(frame(&out(b"\x1b[?1049hhi"))).unwrap();
+    until(|| rig.screen.bytes().ends_with(b"hi"));
+    rig.input.send(b"\x1d".to_vec()).unwrap();
+
+    assert_eq!(rig.done.recv_timeout(WAIT), Ok(Finish::Detached));
+    restored(&rig.screen.bytes());
+}
+
 #[test]
 fn neg_a_frame_that_does_not_parse_is_a_lost_connection() {
     let rig = rig();
