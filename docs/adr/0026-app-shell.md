@@ -72,13 +72,15 @@ This ADR describes `nika-app` as built in epic E7, up to E7.3 Task 4. Linux and 
 
 ## Residuals
 
-- **One instance, macOS.** The second start connects to a socket in `/tmp` named after the bundle id. Another user who
-  creates it first, writable by all, receives the second start's arguments and folder. The first app reads one
-  connection at a time with no size limit or timeout, so one open connection (same user or root, with the usual umask)
-  blocks every later second start, which still exits 0, and a large write grows its memory. A foreign socket that
-  cannot be removed from the sticky `/tmp` leaves the app without the lock; that includes a second macOS user while the
-  first runs nika. Two starts at the same moment can both take the lock. nika ignores the arguments and folder it
-  receives.
+- **One instance, macOS.** The plugin listens on a socket in `/tmp` named after the bundle id, and a second start sends
+  its arguments and folder there. Before nika registers the plugin it looks at that path, without following a link:
+  only nothing, or a socket of the user's own, lets it register. Anything else, a second macOS user's running nika
+  included, leaves the app without the lock, unlogged: two windows can open, and nothing is sent. What stays open:
+  someone who swaps the path between the look and the plugin's connect still receives the arguments and folder, and
+  that start ends without a window. The first app reads one connection at a time with no size limit or timeout, so one
+  open connection (same user or root, with the usual umask) blocks every later second start, which still exits 0, and
+  a large write grows its memory. Two starts at the same moment can both take the lock. nika ignores the arguments and
+  folder it receives.
 - **One instance, Linux.** A session bus name. A process of the same user can take it first or call its method; a hung
   first app can leave a second start waiting with no window; without a bus there is no lock.
 - **One instance, Windows.** A mutex per logon session. A process in the session can create it first, so the app exits

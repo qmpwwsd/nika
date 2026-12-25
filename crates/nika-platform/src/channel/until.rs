@@ -8,7 +8,7 @@ use super::Conn;
 /// Reads or writes a connection that has until `deadline` in all, however slowly its bytes come
 /// or go: each call gets only the time that is left, and after it every call is `TimedOut`.
 ///
-/// The connection keeps the last time limit that was set, so who uses it afterwards sets his own.
+/// The connection keeps the last time limit that was set, so who uses it afterwards sets their own.
 #[derive(Debug)]
 pub struct Until<'a> {
     /// The connection that is read and written.

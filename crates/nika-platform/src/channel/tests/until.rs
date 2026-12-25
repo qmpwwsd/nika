@@ -26,6 +26,10 @@ fn pos_bytes_pass_both_ways_before_the_deadline() {
     let mut got = [0_u8; 4];
     far.read_exact(&mut got).unwrap();
     assert_eq!(&got, b"ping");
+    far.write_all(b"pong").unwrap();
+    far.flush().unwrap();
+    near.read_exact(&mut got).unwrap();
+    assert_eq!(&got, b"pong");
 }
 
 #[test]

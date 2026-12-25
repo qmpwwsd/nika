@@ -5,6 +5,8 @@ mod commands;
 #[cfg(feature = "test-fakes")]
 mod fakes;
 mod guard;
+#[cfg(any(not(feature = "test-fakes"), test))]
+mod instance;
 mod link;
 mod nav;
 mod pick;
@@ -67,11 +69,15 @@ pub fn run() -> ExitCode {
     let shell = commands::Shell::new(link.clone(), opener, dialog, fake);
     let builder = tauri::Builder::default();
     // The first plugin, so that a second start ends before anything else runs. The fake window has
-    // none: two of them may be open.
+    // none: two of them may be open. Nor has an app whose socket path holds something foreign.
     #[cfg(not(feature = "test-fakes"))]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-        guard::second_launch(app, &argv, &cwd);
-    }));
+    let builder = if instance::may_lock(&context.config().identifier) {
+        builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            guard::second_launch(app, &argv, &cwd);
+        }))
+    } else {
+        builder
+    };
     // Used from Rust only: the capability gives the page no command of it.
     #[cfg(not(feature = "test-fakes"))]
     let builder = builder.plugin(tauri_plugin_dialog::init());

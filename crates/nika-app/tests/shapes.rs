@@ -129,6 +129,23 @@ fn names_between<'a>(text: &'a str, start: &str, end: &str) -> Vec<&'a str> {
 }
 
 #[test]
+fn pos_the_ci_step_reads_the_tree_with_every_feature_for_each_target() {
+    let workflow = read(".github/workflows/ci.yml");
+    assert_eq!(
+        names_between(&workflow, "for target in ", "; do"),
+        [
+            "aarch64-apple-darwin",
+            "x86_64-apple-darwin",
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-pc-windows-msvc",
+        ]
+    );
+    let command = "cargo tree --locked --workspace --all-features --prefix none -e normal,build --target \"$target\"";
+    assert!(workflow.contains(command));
+}
+
+#[test]
 fn pos_the_ci_step_looks_for_the_network_crates_of_the_architecture_test() {
     let test = read("crates/nika-host/tests/architecture/supply_chain.rs");
     let constant = names_between(&test, "const NETWORK_CRATES: &[&str] = &[", "];");
