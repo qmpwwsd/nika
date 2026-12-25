@@ -28,7 +28,7 @@ fn neg_a_second_connect_changes_nothing_and_drops_what_it_brought() {
     // Dropped before `connect` returned.
     assert!(read(&second).input_dropped);
     assert!(read(&second).resize_dropped);
-    terminal.type_raw(b"x").unwrap();
+    terminal.person_typed(b"x").unwrap();
     set_size(&terminal, size(80, 24));
     until("the first input has it", || read(&first).written == b"x");
     assert_eq!(read(&first).sizes, [TermSize::DEFAULT, size(80, 24)]);

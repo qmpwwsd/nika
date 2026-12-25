@@ -338,10 +338,15 @@ pub(super) fn write(shared: &Shared) {
             Ok(()) => {
                 let done = chunk.len().min(typed.queue.len());
                 drop(typed.queue.drain(..done));
+                typed.left(done);
             }
             // A program that does not read loses the rest of the queue; what was already written
             // of an input stays with the program. What comes next is tried again.
-            Err(TermIoError::Full) => typed.queue = std::collections::VecDeque::new(),
+            Err(TermIoError::Full) => {
+                typed.queue = std::collections::VecDeque::new();
+                // A part may have reached the program: the gap begins now.
+                typed.left(usize::MAX);
+            }
             Err(TermIoError::Closed) => {
                 typed.ended = true;
                 typed.queue = std::collections::VecDeque::new();

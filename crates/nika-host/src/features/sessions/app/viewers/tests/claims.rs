@@ -19,7 +19,7 @@ fn claim_app(terminal: &Arc<Terminal>, size: TermSize) -> Result<(), ClaimError>
 }
 
 fn typed(viewer: &Viewer, bytes: &[u8]) {
-    viewer.typed(bytes).unwrap();
+    viewer.type_from_view(bytes).unwrap();
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn neg_typing_after_the_end_is_refused() {
 
     terminal.end();
 
-    assert_eq!(viewer.typed(b"x"), Err(TermIoError::Closed));
+    assert_eq!(viewer.type_from_view(b"x"), Err(TermIoError::Closed));
 }
 
 #[test]

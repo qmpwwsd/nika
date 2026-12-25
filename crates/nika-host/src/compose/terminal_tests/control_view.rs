@@ -15,7 +15,7 @@ use nika_screen::Term;
 use nika_screen::screen::Size;
 use serde_json::{Value, from_slice, json, to_vec};
 
-use super::{Agents, WAIT, shows, wait_for, watch_until};
+use super::{Agents, WAIT, shows, type_as_person, wait_for, watch_until};
 use crate::compose::index_tests::Wire;
 use crate::features::sessions::{CHUNK_MAX, TermSize, View};
 
@@ -169,7 +169,7 @@ fn pos_a_view_ends_with_the_agent() {
     let (id, terminal) = agents.spawn("fake tui now");
     let (mut client, mut term) = a_drawn_view(&agents, &id);
 
-    terminal.type_raw(b"/exit\r").unwrap();
+    type_as_person(&terminal, b"/exit\r").unwrap();
     let end = client.draw_until(&mut term, |_| false);
 
     assert_eq!(end.as_deref(), Some(END_EXITED));
@@ -188,7 +188,7 @@ fn neg_an_in_frame_ends_an_app_view_and_types_nothing() {
 
     assert!(client.is_closed(), "the view stayed");
     // What the frame held would be on the screen before this marker.
-    terminal.type_raw(b"marker\r").unwrap();
+    type_as_person(&terminal, b"marker\r").unwrap();
     let viewer = terminal.watch(View::Attach, TermSize::DEFAULT).unwrap();
     let mut term = Term::new(Size::DEFAULT);
     let (marked, _) = watch_until(&viewer, &mut term, |term| shows(term, "you typed: marker"));
@@ -236,7 +236,7 @@ fn neg_a_view_of_an_ended_or_unknown_agent_is_refused() {
     let refused = Client::open(&agents, &unknown, 120, 40).err().unwrap();
     assert_eq!(refused.code, ErrorCode::NotFound);
 
-    terminal.type_raw(b"/exit\r").unwrap();
+    type_as_person(&terminal, b"/exit\r").unwrap();
     let sessions = &agents.host().sessions;
     assert!(wait_for(WAIT, || sessions.terminal(&id).is_none()));
 
@@ -255,7 +255,7 @@ fn neg_no_byte_of_a_view_reaches_the_log() {
     let mut agents = Agents::start_for(3);
     let (id, terminal) = agents.spawn("fake tui now");
     let (mut client, mut term) = a_drawn_view(&agents, &id);
-    terminal.type_raw(b"canary-line-7319\r").unwrap();
+    type_as_person(&terminal, b"canary-line-7319\r").unwrap();
     let end = client.draw_until(&mut term, |term| shows(term, "you typed: canary-line-7319"));
     assert_eq!(end, None);
     client.send(&Up::Size { cols: 90, rows: 30 });
@@ -265,7 +265,7 @@ fn neg_no_byte_of_a_view_reaches_the_log() {
     });
     assert!(client.is_closed());
     let (mut client, mut term) = a_drawn_view(&agents, &id);
-    terminal.type_raw(b"/exit\r").unwrap();
+    type_as_person(&terminal, b"/exit\r").unwrap();
     assert!(client.draw_until(&mut term, |_| false).is_some());
     assert!(client.is_closed());
 

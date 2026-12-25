@@ -10,11 +10,13 @@ use nika_kernel::ids::AgentId;
 use super::Terminal;
 use super::state::locked;
 use crate::features::sessions::app::Sessions;
+use crate::features::sessions::app::writer::GuardedWriter;
+use crate::shared::clock::Clock;
 
-/// The terminals of the agents, by id.
+/// The terminals of the agents, by id, each with its one writer.
 #[derive(Default)]
 pub(crate) struct Terminals {
-    by_id: Mutex<HashMap<AgentId, Arc<Terminal>>>,
+    by_id: Mutex<HashMap<AgentId, Arc<GuardedWriter>>>,
 }
 
 impl fmt::Debug for Terminals {
@@ -27,6 +29,11 @@ impl fmt::Debug for Terminals {
 impl Sessions {
     /// The terminal of the agent `id`.
     pub(crate) fn terminal(&self, id: &AgentId) -> Option<Arc<Terminal>> {
+        self.writer(id).map(|writer| Arc::clone(writer.terminal()))
+    }
+
+    /// The writer of the agent `id`.
+    pub(crate) fn writer(&self, id: &AgentId) -> Option<Arc<GuardedWriter>> {
         locked(&self.terminals.by_id).get(id).cloned()
     }
 
@@ -36,8 +43,9 @@ impl Sessions {
     }
 
     /// Files the terminal of the agent `id`.
-    pub(crate) fn add_terminal(&self, id: AgentId, terminal: Arc<Terminal>) {
-        let replaced = locked(&self.terminals.by_id).insert(id, terminal);
+    pub(crate) fn add_terminal(&self, id: AgentId, terminal: Arc<Terminal>, clock: Arc<dyn Clock>) {
+        let writer = Arc::new(GuardedWriter::new(terminal, clock));
+        let replaced = locked(&self.terminals.by_id).insert(id, writer);
         drop(replaced);
     }
 

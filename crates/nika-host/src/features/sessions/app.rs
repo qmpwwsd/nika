@@ -23,6 +23,11 @@ mod stages;
 mod start;
 mod terminal;
 mod viewers;
+#[cfg_attr(
+    not(all(test, feature = "test-fakes")),
+    expect(dead_code, reason = "used by E5.1 T7")
+)]
+mod writer;
 
 pub(crate) use stages::{Caps, Identity, Rate};
 pub(crate) use start::{StartLog, StartPorts};

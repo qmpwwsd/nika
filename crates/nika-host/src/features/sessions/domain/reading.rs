@@ -116,7 +116,7 @@ pub(crate) struct Reading {
 
 impl Reading {
     /// Whether Claude waits for a message: a readable footer, no turn, nothing asked and a box.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by E5.1 T6"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by E5.1 T10"))]
     pub(crate) fn idle(&self) -> bool {
         self.footer != FooterRead::Unknown
             && !self.busy
@@ -130,7 +130,7 @@ impl Reading {
     }
 
     /// Whether the box of a message holds exactly `text` and no text of Claude.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by E5.1 T6"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by E5.1 T10"))]
     pub(crate) fn box_reads(&self, text: &str) -> bool {
         self.input.as_ref().is_some_and(|input| {
             !input.shell

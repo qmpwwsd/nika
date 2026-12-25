@@ -20,6 +20,7 @@ mod rules;
 mod scan;
 mod supply_chain;
 mod supply_chain_tests;
+mod typing_tests;
 
 /// The root of the real workspace.
 pub(crate) fn workspace_root() -> PathBuf {

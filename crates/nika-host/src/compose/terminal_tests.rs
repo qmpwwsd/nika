@@ -32,12 +32,17 @@ use serde_json::{Value, json};
 
 use super::index_tests::{Host, Wire, app_facts};
 use crate::features::sessions::{
-    EndReason, FakeScreen, Next, PeerFacts, Screens, TermSize, Terminal, View, Viewer, VtScreens,
-    screen_contract,
+    EndReason, FakeScreen, Next, PeerFacts, Screens, TermIoError, TermSize, Terminal, View, Viewer,
+    VtScreens, screen_contract,
 };
 
 /// The longest a test waits for something that must happen.
 const WAIT: Duration = Duration::from_secs(5);
+
+/// Types `bytes` as a person in a view of the terminal does.
+fn type_as_person(terminal: &Terminal, bytes: &[u8]) -> Result<(), TermIoError> {
+    terminal.person_typed(bytes)
+}
 
 /// The file name of a program.
 fn program_name(name: &str) -> String {
@@ -281,7 +286,7 @@ fn pos_a_trust_dialog_before_any_hook_is_seen() {
     };
 
     assert!(needs(true), "the dialog was not seen");
-    terminal.type_raw(b"\r").unwrap();
+    type_as_person(&terminal, b"\r").unwrap();
     assert!(needs(false), "the dialog stayed");
 }
 
@@ -293,13 +298,13 @@ fn pos_viewers_end_with_the_agent() {
     let mut term = Term::new(Size::DEFAULT);
     let (drawn, _) = watch_until(&viewer, &mut term, |term| shows(term, "accept edits on"));
     assert!(drawn);
-    terminal.type_raw(b"canary-line-7319\r").unwrap();
+    type_as_person(&terminal, b"canary-line-7319\r").unwrap();
     let (echoed, _) = watch_until(&viewer, &mut term, |term| {
         shows(term, "you typed: canary-line-7319")
     });
     assert!(echoed, "rows: {:?}", term.screen().texts());
 
-    terminal.type_raw(b"/exit\r").unwrap();
+    type_as_person(&terminal, b"/exit\r").unwrap();
     let (_, end) = watch_until(&viewer, &mut term, |_| false);
 
     assert_eq!(end, Some(EndReason::Exited));
@@ -328,7 +333,7 @@ fn neg_a_program_that_ends_while_a_write_waits_is_ended_at_once() {
     let mut line = vec![b'x'; 63];
     line.push(b'\r');
     let typed = line.repeat(200 * 1024 / line.len());
-    terminal.type_raw(&typed).unwrap();
+    type_as_person(&terminal, &typed).unwrap();
     thread::sleep(Duration::from_millis(500));
     // ConPTY may take input that nobody reads, so only Unix can say that a write waits.
     #[cfg(unix)]

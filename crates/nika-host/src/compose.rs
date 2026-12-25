@@ -389,6 +389,8 @@ mod seed_tests;
 #[cfg(test)]
 #[cfg(feature = "test-fakes")]
 mod terminal_probe;
+#[cfg(all(test, feature = "test-fakes"))]
+pub(crate) mod test_screens;
 
 #[cfg(test)]
 #[cfg(feature = "test-fakes")]

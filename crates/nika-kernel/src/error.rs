@@ -91,6 +91,14 @@ pub enum ConflictReason {
     Ended,
     /// No app view of the agent is open.
     NoView,
+    /// Another op holds the agent's lock.
+    BusySwitching,
+    /// The screen or the terminal's input changed since the reading.
+    ScreenChanged,
+    /// A rating can still be undone, so nika sends no Escape.
+    SurveyUndo,
+    /// The footer cannot be read, and the window mentions bypass or there is no box.
+    ScreenUnclear,
 }
 
 impl ConflictReason {
@@ -120,6 +128,10 @@ impl ConflictReason {
             Self::FileRefused => "file-refused",
             Self::Ended => "ended",
             Self::NoView => "no-view",
+            Self::BusySwitching => "busy-switching",
+            Self::ScreenChanged => "screen-changed",
+            Self::SurveyUndo => "survey-undo",
+            Self::ScreenUnclear => "screen-unclear",
         }
     }
 }
@@ -154,7 +166,11 @@ mod tests {
         (ErrorCode::Internal, "internal"),
     ];
 
-    const REASONS: [(ConflictReason, &str); 22] = [
+    const REASONS: [(ConflictReason, &str); 26] = [
+        (ConflictReason::BusySwitching, "busy-switching"),
+        (ConflictReason::ScreenChanged, "screen-changed"),
+        (ConflictReason::SurveyUndo, "survey-undo"),
+        (ConflictReason::ScreenUnclear, "screen-unclear"),
         (ConflictReason::Ended, "ended"),
         (ConflictReason::NoView, "no-view"),
         (ConflictReason::ConfigFull, "config-full"),

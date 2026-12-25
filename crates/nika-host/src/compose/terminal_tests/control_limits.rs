@@ -12,7 +12,7 @@ use nika_kernel::stream::Up;
 use serde_json::{Value, json};
 
 use super::control_view::{Client, a_drawn_view, sized};
-use super::{Agents, WAIT, wait_for, watch_until};
+use super::{Agents, WAIT, type_as_person, wait_for, watch_until};
 use crate::compose::index_tests::{Wire, agent_facts, app_facts, user_facts};
 use crate::features::sessions::{PeerFacts, TermSize, Terminal, View};
 
@@ -244,7 +244,7 @@ fn neg_a_client_that_stays_loses_its_place_after_the_end() {
     let refused = Client::open(&agents, &third, 120, 40).err().unwrap();
     limit(&refused, "streams", 16);
 
-    terminal.type_raw(b"/exit\r").unwrap();
+    type_as_person(&terminal, b"/exit\r").unwrap();
 
     // These clients neither read nor close; the host takes their places back all the same.
     let mut taken = Vec::new();
@@ -295,7 +295,7 @@ fn neg_a_client_that_does_not_read_leaves_at_once() {
     for n in 0..100 {
         line.truncate(500);
         line.extend(format!("-{n}\r").bytes());
-        terminal.type_raw(&line).unwrap();
+        type_as_person(&terminal, &line).unwrap();
     }
     let mut term = nika_screen::Term::new(nika_screen::screen::Size::DEFAULT);
     // Only the setup, and slow on a loaded host in a debug build: several `WAIT`s.

@@ -140,7 +140,7 @@ impl Sessions {
     ) -> Result<Spawned, SpawnError> {
         let terminal = Terminal::start(id, ports.screens.open(), Waits::default());
         let terminal = terminal.map_err(|_| SpawnError)?;
-        self.add_terminal(id.clone(), Arc::clone(&terminal));
+        self.add_terminal(id.clone(), Arc::clone(&terminal), Arc::clone(&ports.clock));
         let sink = Arc::clone(&terminal) as Arc<dyn TerminalSink>;
         let spawned = ports.pty.spawn(plan, id.clone(), sink, on_exit);
         if spawned.is_err() {

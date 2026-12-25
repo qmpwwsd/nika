@@ -37,12 +37,13 @@ use std::fmt;
 use std::io;
 use std::sync::{Arc, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use nika_kernel::ids::AgentId;
 
-use self::state::{Shared, locked};
+use self::state::{Shared, Typed, locked};
 pub(crate) use self::table::Terminals;
+use super::writer::{Gate, Permit, Stamp};
 use crate::features::sessions::domain::reading::Reading;
 use crate::features::sessions::domain::terminal::{
     ScreenModel, TermInput, TermIoError, TermResize, TerminalSink,
@@ -103,6 +104,8 @@ fn std_thread(name: String, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
 /// One agent's terminal.
 pub(crate) struct Terminal {
     shared: Arc<Shared>,
+    /// Kept by the writer: what has gone through its gate.
+    gate: Gate,
 }
 
 impl fmt::Debug for Terminal {
@@ -149,6 +152,7 @@ impl Terminal {
         // Dropped on an error, which ends the thread that runs already.
         let terminal = Self {
             shared: Arc::clone(&shared),
+            gate: Gate::default(),
         };
         let parser = Arc::clone(&shared);
         starter(
@@ -182,7 +186,6 @@ impl Terminal {
     ///
     /// [`Unavailable`] when the model panicked or hangs, or the program has not read its input
     /// within the hang limit.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by E5.1 T6"))]
     pub(crate) fn fresh(&self) -> Result<Reading, Unavailable> {
         work::fresh(&self.shared)
     }
@@ -203,38 +206,84 @@ impl Terminal {
         self.shared.look(&mut self.shared.screen())
     }
 
-    /// Queues `bytes` for the program's input, waiting for room for the hang limit at most.
+    /// Queues `bytes` for the program's input as one, at once. Only the writer can make the
+    /// `permit`, so every byte passes its gate.
     ///
     /// # Errors
     ///
-    /// [`TermIoError::Closed`] after the end; [`TermIoError::Full`] when the program does not
-    /// read.
-    pub(crate) fn type_raw(&self, bytes: &[u8]) -> Result<(), TermIoError> {
+    /// [`TermIoError::Closed`] after the end; [`TermIoError::Full`] when there is no room now.
+    pub(crate) fn type_raw(&self, _permit: &Permit, bytes: &[u8]) -> Result<(), TermIoError> {
         // Whoever looks finds a hang; typing goes on without a screen.
         self.shared.look(&mut self.shared.screen());
-        let deadline = Instant::now() + self.shared.waits.hang;
         let mut typed = self.shared.typed();
-        loop {
-            if typed.ended {
-                return Err(TermIoError::Closed);
-            }
-            if typed.queue.len().saturating_add(bytes.len()) <= INPUT_QUEUE_MAX {
-                typed.queue.extend(bytes);
-                self.shared.typed_changed.notify_all();
-                return Ok(());
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            // Longer than the whole queue never fits.
-            if left.is_zero() || bytes.len() > INPUT_QUEUE_MAX {
-                return Err(TermIoError::Full);
-            }
-            let waited = self.shared.typed_changed.wait_timeout(typed, left);
-            typed = waited.unwrap_or_else(PoisonError::into_inner).0;
+        if typed.ended {
+            return Err(TermIoError::Closed);
+        }
+        if typed.queue.len().saturating_add(bytes.len()) > INPUT_QUEUE_MAX {
+            return Err(TermIoError::Full);
+        }
+        typed.queue.extend(bytes);
+        self.shared.typed_changed.notify_all();
+        Ok(())
+    }
+
+    /// Stamps `stamp` once everything that is queued now has left the queue. The caller holds
+    /// the gate, so the last queued byte is the one it means.
+    pub(super) fn mark(&self, stamp: &Arc<Stamp>) {
+        let mut typed = self.shared.typed();
+        let queued = typed.queue.len();
+        if queued == 0 {
+            stamp.written();
+        } else {
+            typed.marks.push((queued, Arc::clone(stamp)));
         }
     }
 
+    /// Waits until the input queue has room for `bytes` more, for `limit` at most. More than
+    /// the whole queue never fits.
+    ///
+    /// # Errors
+    ///
+    /// [`TermIoError::Closed`] after the end; [`TermIoError::Full`] when the room did not come.
+    pub(crate) fn wait_room(&self, bytes: usize, limit: Duration) -> Result<(), TermIoError> {
+        let full = |typed: &mut Typed| {
+            !typed.ended && typed.queue.len().saturating_add(bytes) > INPUT_QUEUE_MAX
+        };
+        let typed = self.shared.typed();
+        if !typed.ended && bytes > INPUT_QUEUE_MAX {
+            return Err(TermIoError::Full);
+        }
+        let changed = &self.shared.typed_changed;
+        let waited = changed.wait_timeout_while(typed, limit, full);
+        let (typed, waited) = waited.unwrap_or_else(PoisonError::into_inner);
+        if typed.ended {
+            Err(TermIoError::Closed)
+        } else if waited.timed_out() {
+            Err(TermIoError::Full)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Whether the terminal has ended.
+    pub(crate) fn ended(&self) -> bool {
+        // One lock at a time.
+        let input_ended = self.shared.typed().ended;
+        input_ended || self.shared.screen().ended
+    }
+
+    /// The hang limit of this terminal's waits.
+    pub(super) fn hang(&self) -> Duration {
+        self.shared.waits.hang
+    }
+
+    /// The gate of the writer: every queued byte passes it.
+    pub(super) const fn gate(&self) -> &Gate {
+        &self.gate
+    }
+
     /// The typed bytes that are not written yet.
-    #[cfg(all(test, unix, feature = "test-fakes"))]
+    #[cfg(all(test, feature = "test-fakes"))]
     pub(crate) fn unwritten(&self) -> usize {
         self.shared.typed().queue.len()
     }

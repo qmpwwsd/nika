@@ -48,7 +48,7 @@ fn unread_input(waits: Waits) -> (Arc<Terminal>, mpsc::Sender<()>) {
 #[test]
 fn pos_a_reading_after_typed_bytes_waits_until_they_are_written() {
     let (terminal, release) = unread_input(patient(Duration::ZERO));
-    terminal.type_raw(b"abc").unwrap();
+    terminal.person_typed(b"abc").unwrap();
 
     let answer = ask(&terminal);
 
@@ -62,7 +62,7 @@ fn pos_a_reading_after_typed_bytes_waits_until_they_are_written() {
 fn pos_a_reading_counts_its_quiet_from_the_write() {
     let quiet = Duration::from_millis(200);
     let (terminal, release) = unread_input(patient(quiet));
-    terminal.type_raw(b"abc").unwrap();
+    terminal.person_typed(b"abc").unwrap();
     let answer = ask(&terminal);
     // The output has rested for longer than the quiet time before the write returns.
     thread::sleep(Duration::from_millis(250));
@@ -86,7 +86,7 @@ fn pos_a_write_longer_than_the_longest_wait_still_gets_its_quiet_time() {
         ..Waits::default()
     };
     let (terminal, release) = unread_input(waits);
-    terminal.type_raw(b"abc").unwrap();
+    terminal.person_typed(b"abc").unwrap();
     let answer = ask(&terminal);
     thread::sleep(Duration::from_millis(500));
 
@@ -110,7 +110,7 @@ fn neg_a_program_that_does_not_read_gives_unavailable_and_keeps_the_screen() {
         ..Waits::default()
     };
     let (terminal, release) = unread_input(waits);
-    terminal.type_raw(b"abc").unwrap();
+    terminal.person_typed(b"abc").unwrap();
 
     assert_eq!(ask(&terminal).recv_timeout(WAIT).unwrap(), Err(Unavailable));
 

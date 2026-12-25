@@ -14,6 +14,7 @@ use crate::features::sessions::domain::terminal::fake::{
 };
 use crate::features::sessions::domain::terminal::{Output, ScreenFacts, TermSize};
 use crate::shared::caller::Caller;
+use crate::shared::clock::SystemClock;
 
 mod claims;
 mod guards;
@@ -204,8 +205,8 @@ fn neg_a_hang_makes_the_screen_unavailable_and_blocks_nobody() {
     let terminal = start(screen, short_hang());
     let sessions = Sessions::new();
     let other = Terminal::start(&id(0x22), Box::<FakeScreen>::default(), Waits::default()).unwrap();
-    sessions.add_terminal(id(0x11), Arc::clone(&terminal));
-    sessions.add_terminal(id(0x22), Arc::clone(&other));
+    sessions.add_terminal(id(0x11), Arc::clone(&terminal), Arc::new(SystemClock));
+    sessions.add_terminal(id(0x22), Arc::clone(&other), Arc::new(SystemClock));
 
     feed(&terminal, b"stop".to_vec());
     until("the model is in the call", || read(&record).fed == b"stop");
@@ -303,8 +304,8 @@ fn neg_everyone_who_looks_finds_a_hang() {
             assert_eq!(terminal.fresh(), Err(Unavailable));
         }),
         ("last", |terminal| assert_eq!(terminal.last(), None)),
-        ("type_raw", |terminal| {
-            assert_eq!(terminal.type_raw(b"x"), Ok(()));
+        ("person_typed", |terminal| {
+            assert_eq!(terminal.person_typed(b"x"), Ok(()));
         }),
     ];
     for (name, look) in looks {
@@ -338,7 +339,7 @@ fn neg_the_table_does_not_wait_for_a_hanging_model() {
     let record = screen.record();
     let terminal = start(screen, Waits::default());
     let sessions = Sessions::new();
-    sessions.add_terminal(id(0x11), Arc::clone(&terminal));
+    sessions.add_terminal(id(0x11), Arc::clone(&terminal), Arc::new(SystemClock));
     terminal.feed(b"?");
     let known = Some(ScreenFacts { needs_you: true });
     until("the facts are known", || last_of(&terminal) == known);
@@ -364,7 +365,7 @@ fn neg_hostile_output_reaches_no_log() {
     let screen = FakeScreen::default().panic_on(b"CANARY");
     let terminal = start(screen, Waits::default());
     let record = Arc::new(Mutex::new(PortRecord::default()));
-    terminal.type_raw(b"CANARY typed").unwrap();
+    terminal.person_typed(b"CANARY typed").unwrap();
     let waiting = format!("{terminal:?}");
     terminal.connect(
         Box::new(FakeInput::new(&record)),

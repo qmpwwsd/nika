@@ -13,6 +13,7 @@ use crate::features::sessions::domain::status::{AgentEvent, AgentState};
 use crate::features::sessions::domain::terminal::TerminalSink;
 use crate::features::sessions::domain::terminal::fake::FakeScreen;
 use crate::shared::caller::AgentRole;
+use crate::shared::clock::SystemClock;
 
 /// The longest a test waits for something that must happen.
 const WAIT: Duration = Duration::from_secs(5);
@@ -51,7 +52,7 @@ fn terminal(sessions: &Sessions, screen: FakeScreen) -> Arc<Terminal> {
         ..Waits::default()
     };
     let terminal = Terminal::start(&id(), Box::new(screen), waits).unwrap();
-    sessions.add_terminal(id(), Arc::clone(&terminal));
+    sessions.add_terminal(id(), Arc::clone(&terminal), Arc::new(SystemClock));
     terminal
 }
 

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use super::claims::Claims;
 use super::views::Views;
 use super::{Helper, Waits, work};
+use crate::features::sessions::app::writer::Stamp;
 use crate::features::sessions::domain::reading::Reading;
 use crate::features::sessions::domain::terminal::{
     ScreenModel, TermInput, TermIoError, TermResize, TermSize,
@@ -87,11 +88,28 @@ pub(super) struct Typed {
     pub(super) queue: VecDeque<u8>,
     /// The program's input, until the writer thread takes it.
     pub(super) input: Option<Box<dyn TermInput>>,
+    /// Escapes whose gap waits for their write: each with the bytes of the queue up to it.
+    pub(super) marks: Vec<(usize, Arc<Stamp>)>,
     /// `connect` has been taken: a later one is not.
     pub(super) connected: bool,
     pub(super) ended: bool,
     /// When the program's input last returned from a write; `None` before the first one.
     pub(super) written_at: Option<Instant>,
+}
+
+impl Typed {
+    /// `done` bytes have left the front of the queue: the marks among them are stamped.
+    pub(super) fn left(&mut self, done: usize) {
+        self.marks.retain_mut(|(upto, stamp)| {
+            let gone = *upto <= done;
+            if gone {
+                stamp.written();
+            } else {
+                *upto -= done;
+            }
+            !gone
+        });
+    }
 }
 
 /// The size the terminal shall have, and the port that gives it to the program.
@@ -174,6 +192,7 @@ impl Shared {
                 connected: false,
                 ended: false,
                 written_at: None,
+                marks: Vec::new(),
             }),
             typed_changed: Condvar::new(),
             program: Mutex::new(Program {

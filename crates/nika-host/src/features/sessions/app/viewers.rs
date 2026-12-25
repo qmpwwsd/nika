@@ -143,12 +143,12 @@ impl Viewer {
     ///
     /// # Errors
     ///
-    /// [`TermIoError`] as [`Terminal::type_raw`] gives it.
-    pub(crate) fn typed(&self, bytes: &[u8]) -> Result<(), TermIoError> {
+    /// [`TermIoError`] as [`Terminal::person_typed`] gives it.
+    pub(crate) fn type_from_view(&self, bytes: &[u8]) -> Result<(), TermIoError> {
         if is_claim(bytes) {
             self.terminal.claim_for(self.id, None);
         }
-        self.terminal.type_raw(bytes)
+        self.terminal.person_typed(bytes)
     }
 }
 

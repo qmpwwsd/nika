@@ -116,10 +116,10 @@ fn neg_a_write_that_panics_closes_the_input_and_not_the_screen() {
     let input = FakeInput::new(&record).on_write(|_| panic!("the write broke"));
     terminal.connect(Box::new(input), Box::new(FakeResize::new(&record)));
 
-    assert_eq!(terminal.type_raw(b"x"), Ok(()));
+    assert_eq!(terminal.person_typed(b"x"), Ok(()));
 
     until("the input is closed", || {
-        terminal.type_raw(b"y") == Err(TermIoError::Closed)
+        terminal.person_typed(b"y") == Err(TermIoError::Closed)
     });
     until("the input is dropped", || read(&record).input_dropped);
     assert!(fresh(&terminal).is_ok());
@@ -177,10 +177,10 @@ fn neg_an_input_that_has_closed_refuses_what_is_typed() {
     let input = FakeInput::new(&record).refusing(TermIoError::Closed);
     terminal.connect(Box::new(input), Box::new(FakeResize::new(&record)));
 
-    assert_eq!(terminal.type_raw(b"x"), Ok(()));
+    assert_eq!(terminal.person_typed(b"x"), Ok(()));
 
     until("typing is refused", || {
-        terminal.type_raw(b"y") == Err(TermIoError::Closed)
+        terminal.person_typed(b"y") == Err(TermIoError::Closed)
     });
     until("the input is dropped", || read(&record).input_dropped);
     terminal.end();

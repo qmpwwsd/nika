@@ -5,7 +5,9 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Mutex, OnceLock, Weak};
 
 use super::*;
+use crate::features::sessions::app::writer::{GuardedWriter, Permit};
 use crate::features::sessions::domain::terminal::fake::ScreenRecord;
+use crate::shared::clock::SystemClock;
 
 fn ports() -> Arc<Mutex<PortRecord>> {
     Arc::default()
@@ -41,7 +43,7 @@ fn neg_typing_after_the_end_fails() {
 
     end(&terminal);
 
-    assert_eq!(terminal.type_raw(b"x"), Err(TermIoError::Closed));
+    assert_eq!(terminal.person_typed(b"x"), Err(TermIoError::Closed));
     until("the input is dropped", || read(&record).input_dropped);
 }
 
@@ -49,10 +51,10 @@ fn neg_typing_after_the_end_fails() {
 fn pos_typed_bytes_reach_the_program_in_order_even_from_before_it_started() {
     let terminal = start(FakeScreen::default(), Waits::default());
     let record = ports();
-    terminal.type_raw(b"first ").unwrap();
+    terminal.person_typed(b"first ").unwrap();
 
     connect_fakes(&terminal, &record);
-    terminal.type_raw(b"second").unwrap();
+    terminal.person_typed(b"second").unwrap();
 
     until("both are written", || {
         read(&record).written == b"first second"
@@ -72,7 +74,7 @@ fn neg_a_blocked_write_does_not_hold_up_the_reader() {
     });
     connect(&terminal, input, FakeResize::new(&record));
 
-    assert_eq!(terminal.type_raw(b"x"), Ok(()));
+    assert_eq!(terminal.person_typed(b"x"), Ok(()));
     until("the write is in progress", || read(&record).written == b"x");
     feed(&terminal, b"after".to_vec());
 
@@ -99,14 +101,23 @@ fn neg_input_that_nobody_reads_is_refused() {
     let asker = Arc::clone(&terminal);
     let refused = in_time(move || {
         let block = vec![b'x'; 65_536];
-        (0..16).find_map(|_| asker.type_raw(&block).err())
+        let permit = Permit::for_test();
+        (0..16).find_map(|_| asker.type_raw(&permit, &block).err())
     });
 
     assert_eq!(refused, Some(TermIoError::Full));
     assert!(terminal.shared.typed().queue.len() <= INPUT_QUEUE_MAX);
-    let too_long = vec![b'x'; INPUT_QUEUE_MAX + 1];
-    assert_eq!(terminal.type_raw(&too_long), Err(TermIoError::Full));
+    let waiter = Arc::clone(&terminal);
+    let room = in_time(move || waiter.wait_room(65_536, Duration::from_millis(50)));
+    assert_eq!(room, Err(TermIoError::Full));
+    assert_eq!(terminal.wait_room(0, Duration::ZERO), Ok(()));
+    // Longer than the whole queue never fits, and is not waited for.
+    let began = Instant::now();
+    let never = terminal.wait_room(INPUT_QUEUE_MAX + 1, WAIT);
+    assert_eq!(never, Err(TermIoError::Full));
+    assert!(began.elapsed() < WAIT);
     end(&terminal);
+    assert_eq!(terminal.wait_room(1, WAIT), Err(TermIoError::Closed));
     drop(release);
 }
 
@@ -121,7 +132,7 @@ fn neg_a_full_write_drops_all_that_waits_and_not_one_chunk() {
             let _ = gate.recv();
         });
     connect(&terminal, input, FakeResize::new(&record));
-    assert_eq!(terminal.type_raw(&vec![b'a'; 40_000]), Ok(()));
+    assert_eq!(terminal.person_typed(&vec![b'a'; 40_000]), Ok(()));
     until("the first chunk is being written", || {
         !read(&record).written.is_empty()
     });
@@ -129,7 +140,7 @@ fn neg_a_full_write_drops_all_that_waits_and_not_one_chunk() {
 
     drop(release);
     until("nothing waits", || terminal.shared.typed().queue.is_empty());
-    assert_eq!(terminal.type_raw(b"next"), Ok(()));
+    assert_eq!(terminal.person_typed(b"next"), Ok(()));
     until("what came after is written", || {
         read(&record).written.ends_with(b"next")
     });
@@ -232,10 +243,10 @@ fn neg_an_end_from_the_writer_thread_neither_hangs_nor_panics() {
     connect(&terminal, input, FakeResize::new(&record));
     let shared = Arc::downgrade(&terminal.shared);
 
-    terminal.type_raw(b"x").unwrap();
+    terminal.person_typed(b"x").unwrap();
 
     until("both threads end", || shared.strong_count() == 1);
-    assert_eq!(terminal.type_raw(b"x"), Err(TermIoError::Closed));
+    assert_eq!(terminal.person_typed(b"x"), Err(TermIoError::Closed));
     drop(terminal);
     all_gone(&seen, &record, &shared);
 }
@@ -321,7 +332,7 @@ fn pos_the_table_gives_a_terminal_until_it_is_dropped() {
     let seen = screen.record();
     let terminal = start(screen, Waits::default());
     let shared = Arc::downgrade(&terminal.shared);
-    sessions.add_terminal(id(0x11), terminal);
+    sessions.add_terminal(id(0x11), terminal, Arc::new(SystemClock));
 
     assert!(sessions.terminal(&id(0x11)).is_some());
     assert!(sessions.terminal(&id(0x22)).is_none());
@@ -330,4 +341,26 @@ fn pos_the_table_gives_a_terminal_until_it_is_dropped() {
     assert!(sessions.terminal(&id(0x11)).is_none());
     until("the screen is dropped", || read(&seen).dropped);
     until("both threads end", || shared.strong_count() == 0);
+}
+
+/// Nothing is connected, so the queue stays and each Escape leaves a mark in it.
+#[test]
+fn pos_what_leaves_the_queue_brings_the_later_marks_forward() {
+    let terminal = start(FakeScreen::default(), Waits::default());
+    // The writer gives the gate its clock; without one no Escape is marked.
+    let _writer = GuardedWriter::new(Arc::clone(&terminal), Arc::new(SystemClock));
+    terminal.person_typed(b"ab\x1b").unwrap();
+    terminal.person_typed(b"cd\x1b").unwrap();
+    let marks = || {
+        let typed = terminal.shared.typed();
+        typed.marks.iter().map(|mark| mark.0).collect::<Vec<_>>()
+    };
+    assert_eq!(marks(), [3, 6]);
+
+    terminal.shared.typed().left(4);
+    assert_eq!(marks(), [2]);
+    terminal.shared.typed().left(2);
+
+    assert!(marks().is_empty(), "{:?}", marks());
+    end(&terminal);
 }
