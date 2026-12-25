@@ -3,7 +3,7 @@
 These tables cover the 1.0 host: the local channel (ADR 0023) and hook delivery (ADR 0025) as built at the end of
 epic E1, files and config (ADR 0028) as built at the end of epic E2, with `skills.apply` as built in E3.2, and what
 nika reads of Claude's files as built at the end of epic E3, and terminals and screens (ADR 0024) as built at the end
-of epic E4.
+of epic E4, and the app's shell (ADR 0026) as built in epic E7.
 `docs/security.md` stays the table of 0.x.
 
 ## Trust model
@@ -114,6 +114,19 @@ The host's terminals, screen models and streams (ADR 0024), as built at the end 
 | TS-6 | A viewer that does not read, or reads very slowly, fills the host's memory or delays the others. | Each viewer has a queue of 256 KiB that is emptied and replaced by a repaint; a write to a client has a limit of 30 s; 8 viewers for a terminal, 16 streams for the host. | `neg_a_viewer_that_falls_behind_gets_a_repaint_and_not_half_a_sequence`, `neg_a_slow_viewer_does_not_delay_another`, `neg_a_peer_that_reads_one_byte_at_a_time_does_not_stretch_the_write_limit`, `neg_a_stream_frame_cut_by_its_limit_ends_the_stream` |
 | TS-7 | An agent that does not read its input holds an attach and the typed bytes. | After 2 s with the 256 KiB input queue full the attach ends, not the agent; a longer input frame than the limit ends the attach and types nothing. | `neg_an_agent_that_reads_nothing_ends_the_attach_and_not_the_agent`, `neg_an_input_frame_over_the_limit_ends_the_attach_and_types_nothing` |
 | TS-8 | S22: typed text or screen text lands in a log. | The host and the CLI never log it, and the types that hold it print only lengths. | `neg_typed_text_reaches_no_log`, `neg_no_byte_of_a_view_reaches_the_log`, `neg_hostile_output_reaches_no_log`, `neg_screen_bytes_reach_no_debug_text` |
+
+## The app's shell
+
+What the window's page can make the shell do (ADR 0026), as built in epic E7.
+
+| # | Threat | Mitigation | Tests |
+|---|---|---|---|
+| SH-1 | S18: a page script has the shell ask the host for something only the shell or the user may. | A table with a row for every operation; `hello`, `shutdown`, `hook.deliver`, `projects.add` and the stream operations are refused before the link is used. | `pos_every_op_has_the_row_of_the_table`, `neg_the_page_cannot_say_hello_shut_down_or_deliver_a_hook`, `neg_the_page_cannot_add_a_project_by_path`, `neg_the_page_cannot_take_the_call_connection`, `neg_an_unknown_op_is_unsupported` |
+| SH-2 | S18: a page script adds a folder the user did not choose. | The path comes from the native dialog only, is checked in the shell and is sent by the shell; the page has no command of the dialog plugin. A script can still open the dialog; the user chooses or closes it. | `pos_a_picked_folder_is_added_by_the_shell`, `neg_a_file_or_a_gone_folder_is_refused`, `neg_pick_folder_from_another_window_or_origin`, `neg_the_page_has_no_command_of_the_dialog_plugin`, `neg_a_second_pick_while_one_is_open` |
+| SH-3 | A flood of calls or a huge request fills the shell's memory or threads. | A request over the frame limit is refused before a thread is started; at most 16 calls in flight, counted until their threads end. | `neg_args_that_are_no_object_or_too_big_are_invalid`, `neg_sixteen_calls_that_timed_out_still_count_until_their_threads_end` |
+| SH-4 | Another window or origin calls a command. | One capability for window `main`, no remote one; only the app's page loads. | `neg_another_window_is_refused`, `neg_another_origin_is_refused`, `neg_other_addresses_do_not_load`, `pos_the_capability_lists_exactly_seven_permissions`, `neg_no_plugin_command_but_listen_and_unlisten` |
+| SH-5 | S17: injected loader variables or webview arguments at launch. | The app refuses to start with them, sets its own WebView2 arguments and has no devtools. Module path variables of GTK and GIO are not refused (ADR 0026). | `neg_each_loader_variable_is_found`, `neg_the_app_refuses_injected_variables`, `pos_the_webview2_arguments_keep_the_disabled_features_and_no_autoplay`, `neg_no_devtools_feature` |
+| SH-6 | S18: a second launch steers the running app. | It only brings the window forward; its arguments and folder are not used. The residuals of the one-instance lock on each system are in ADR 0026. | `neg_a_second_launch_opens_and_loads_nothing_and_sends_no_event`, `neg_a_second_launch_without_a_window_does_nothing` |
 
 ## Claude's files and the usage totals
 

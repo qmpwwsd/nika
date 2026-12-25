@@ -30,7 +30,6 @@ pub(crate) trait HostLink: Send + Sync {
     fn call(&self, op: &str, args: Value) -> Result<Value, ErrorBody>;
 
     /// Where the link stands.
-    #[allow(dead_code, reason = "called from Task 4")]
     fn state(&self) -> LinkState;
 
     /// Ends a host of another protocol major, with its agents, and starts this install's.

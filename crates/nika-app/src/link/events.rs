@@ -2,7 +2,7 @@
 //! that reads what the host sends.
 
 use std::sync::Weak;
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,13 +11,13 @@ use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::frame::{FrameError, read_frame, write_frame};
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{Answer, ClientKind, Event, HelloArgs, PROTO, Proto, Request};
-use nika_platform::channel::{Conn, ConnectError};
+use nika_platform::channel::{Conn, ConnectError, Until};
 use serde_json::{Value, json};
 
 use super::live::LiveLink;
 use super::road::{Road, RoadError};
 use super::state::PageEvent;
-use crate::commands::{HOST_LIMIT, refusal};
+use crate::commands::{HOST_LIMIT, TIMEOUT_REASON, refusal};
 
 /// Why a try to reach the host made no link.
 pub(super) enum Miss {
@@ -38,20 +38,27 @@ pub(super) enum Failed {
 /// How long a host has to answer.
 const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 
+/// How long the writing of a request may take, in all.
+const WRITE_LIMIT: Duration = Duration::from_secs(10);
+
 /// How long a host that was told to shut down has to end.
 const END_WAIT: Duration = Duration::from_secs(5);
 
 /// How long an operation waits for its connection.
-const TAKE_WAIT: Duration = Duration::from_secs(15);
+const TAKE_WAIT: Duration = Duration::from_secs(9);
 
-// An operation that is still sent is sent, and answered, before the page stops waiting for it.
-const _: () = assert!(TAKE_WAIT.as_secs() + ANSWER_LIMIT.as_secs() < HOST_LIMIT.as_secs());
+// An operation that is still sent is written, and answered, before the page stops waiting for it.
+const _: () = assert!(
+    TAKE_WAIT.as_secs() + WRITE_LIMIT.as_secs() + ANSWER_LIMIT.as_secs() < HOST_LIMIT.as_secs()
+);
 
 /// The time limits of a link.
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
     /// How long the host has to answer.
     pub(super) answer: Duration,
+    /// How long the writing of a request may take, in all.
+    pub(super) write: Duration,
     /// How long an operation waits for its connection.
     pub(super) take: Duration,
     /// How long a host that was told to shut down has to end.
@@ -62,13 +69,14 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             answer: ANSWER_LIMIT,
+            write: WRITE_LIMIT,
             take: TAKE_WAIT,
             end: END_WAIT,
         }
     }
 }
 
-/// The word for a connection that ended or did not answer in time.
+/// The word for a connection that ended, or that did not greet in time.
 const CLOSED: &str = "closed";
 
 pub(super) fn closed() -> ErrorBody {
@@ -112,7 +120,8 @@ pub(super) fn greet(
         .map_err(|error| Miss::Offline(error.reason()))?;
     let closer = conn.try_clone().map_err(lost)?;
     conn.set_read_timeout(Some(limit)).map_err(lost)?;
-    conn.set_write_timeout(Some(limit)).map_err(lost)?;
+    conn.set_write_timeout(Some(limit.min(WRITE_LIMIT)))
+        .map_err(lost)?;
     let mut client = HostClient::new(conn);
     let hello = HelloArgs {
         proto,
@@ -200,27 +209,37 @@ pub(super) fn split(greeted: Greeted, events: bool) -> Result<(Side, Reading, Co
 }
 
 impl Side {
-    /// Sends `op` and waits at most `limit` for its answer.
+    /// Sends `op` and waits for its answer: the writing of the request and the wait each have
+    /// their time in `limits`.
     pub(super) fn ask(
         &mut self,
         op: OpName,
         args: Value,
-        limit: Duration,
+        limits: &Limits,
     ) -> Result<Value, Failed> {
         let id = self.next_id;
         self.next_id = id.checked_add(1).unwrap_or(1);
         let request = serde_json::to_vec(&Request::new(id, op.as_str(), args))
             .map_err(|_| Failed::Broken(internal()))?;
-        write_frame(&mut self.conn, &request).map_err(|error| match error {
+        // In all: a limit of one write would start again with each piece the host takes.
+        let mut limited = Until {
+            conn: &mut self.conn,
+            deadline: Instant::now() + limits.write,
+        };
+        write_frame(&mut limited, &request).map_err(|error| match error {
             // Refused before a byte was written: the connection is still in step.
             FrameError::TooLarge(_) => Failed::Refused(internal()),
             _ => Failed::Broken(closed()),
         })?;
-        match self.answers.recv_timeout(limit) {
+        match self.answers.recv_timeout(limits.answer) {
             Ok(Some(Answer::Ok { id: of, data })) if of == id => Ok(data),
             Ok(Some(Answer::Err { id: of, err })) if of == id => Err(Failed::Refused(err)),
             Ok(_) => Err(Failed::Broken(internal())),
-            Err(_) => Err(Failed::Broken(closed())),
+            Err(RecvTimeoutError::Timeout) => Err(Failed::Broken(refusal(
+                ErrorCode::Unavailable,
+                Some(TIMEOUT_REASON),
+            ))),
+            Err(RecvTimeoutError::Disconnected) => Err(Failed::Broken(closed())),
         }
     }
 }

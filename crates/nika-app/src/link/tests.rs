@@ -15,6 +15,7 @@ use super::events::Limits;
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
 use nika_kernel::frame::MAX_FRAME_BYTES;
+use nika_kernel::ops::OpName;
 use nika_kernel::view::Snapshot;
 use nika_platform::channel::{ChannelError, ConnectError, ServerCheckError};
 use nika_platform::host_place::PlaceError;
@@ -25,6 +26,7 @@ use super::HostLink;
 use super::live::LiveLink;
 use super::road::{Road, RoadError, connect_beside};
 use super::state::{LinkState, PageEvent};
+use crate::policy::{PageMay, page_may};
 use host::HostRoad;
 use peer::{DEADLINE, Do, Peer, PeerRoad, lock, wait_for, well};
 
@@ -168,6 +170,21 @@ fn pos_events_come_over_the_second_connection_as_the_host_sent_them() {
 }
 
 #[test]
+fn pos_subscribe_goes_over_the_second_connection() {
+    let peer = Peer::start(well);
+    let rig = Rig::online(PeerRoad::to(&peer));
+    let ops = ["subscribe", "unsubscribe", "status"];
+    for op in ops {
+        let row = OpName::parse(op).map(page_may);
+        assert_eq!(row, Some(PageMay::Ask), "{op}");
+        assert!(rig.call(op).is_ok(), "{op}");
+    }
+    let asked = peer.asked();
+    let conn_of = |op: &str| asked.iter().find(|a| a.op == op).map(|a| a.conn);
+    assert_eq!(ops.map(conn_of), [Some(1), Some(1), Some(0)]);
+}
+
+#[test]
 fn pos_a_page_that_listens_late_still_learns_the_state() {
     let peer = Peer::start(well);
     let rig = Rig::online(PeerRoad::to(&peer));
@@ -263,7 +280,7 @@ fn neg_a_silent_host_does_not_hang_a_call() {
     rig.open_online();
     // One call on each of the two connections.
     for (op, calls) in [("status", 0), ("unsubscribe", 2)] {
-        assert_eq!(rig.call(op), unavailable("closed"), "{op}");
+        assert_eq!(rig.call(op), unavailable("timeout"), "{op}");
         rig.link_is("connecting", None, None);
         rig.link_is("online", None, None);
         assert_eq!(rig.call("ping"), Ok(json!({})), "{op}");

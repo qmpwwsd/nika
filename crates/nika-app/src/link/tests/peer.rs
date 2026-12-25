@@ -1,7 +1,7 @@
 //! A scripted peer: a real listener that answers as the test says, and the road that leads to it.
 
 use std::collections::VecDeque;
-use std::io::Write as _;
+use std::io::{self, Read, Write as _};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -94,6 +94,14 @@ pub(super) struct Peer {
 
 impl Peer {
     pub(super) fn start(script: impl Fn(&Asked) -> Do + Send + Sync + 'static) -> Arc<Self> {
+        Self::slow(Duration::ZERO, script)
+    }
+
+    /// A peer that takes only a little at a time, and waits `pause` before each take.
+    pub(super) fn slow(
+        pause: Duration,
+        script: impl Fn(&Asked) -> Do + Send + Sync + 'static,
+    ) -> Arc<Self> {
         let temp = TempDir::new().unwrap();
         let endpoint = if cfg!(windows) {
             let name = temp.path().file_name().unwrap().to_string_lossy();
@@ -117,7 +125,7 @@ impl Peer {
                 let conn = accepted.conn;
                 lock(&for_accept.conns).push(Some(conn.try_clone().unwrap()));
                 let (shared, script) = (Arc::clone(&for_accept), Arc::clone(&script));
-                let serve = thread::spawn(move || serve(&shared, number, conn, &*script));
+                let serve = thread::spawn(move || serve(&shared, number, conn, pause, &*script));
                 lock(&for_accept.threads).push(serve);
                 number += 1;
             }
@@ -170,8 +178,34 @@ impl Drop for Peer {
     }
 }
 
-fn serve(shared: &Shared, number: usize, mut conn: Conn, script: &dyn Fn(&Asked) -> Do) {
-    while let Ok(frame) = read_frame(&mut conn) {
+/// Reads at most a little at a time, after a pause; with no pause, as the connection does.
+struct Paced<'a> {
+    conn: &'a mut Conn,
+    pause: Duration,
+}
+
+impl Read for Paced<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pause.is_zero() {
+            return self.conn.read(buf);
+        }
+        thread::sleep(self.pause);
+        let most = buf.len().min(2048);
+        self.conn.read(&mut buf[..most])
+    }
+}
+
+fn serve(
+    shared: &Shared,
+    number: usize,
+    mut conn: Conn,
+    pause: Duration,
+    script: &dyn Fn(&Asked) -> Do,
+) {
+    while let Ok(frame) = read_frame(&mut Paced {
+        conn: &mut conn,
+        pause,
+    }) {
         let request: Request = serde_json::from_slice(&frame).unwrap();
         let asked = Asked {
             conn: number,

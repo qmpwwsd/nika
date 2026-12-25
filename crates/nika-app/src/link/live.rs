@@ -308,7 +308,7 @@ impl HostLink for LiveLink {
             _ => CALLS,
         };
         let (number, mut side) = self.take(op == OpName::Ping, slot)?;
-        match side.ask(op, args, self.limits.answer) {
+        match side.ask(op, args, &self.limits) {
             Ok(data) => {
                 self.put_back(number, slot, side);
                 Ok(data)

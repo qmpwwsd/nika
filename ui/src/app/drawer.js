@@ -93,11 +93,12 @@ export function createDrawer({ doc, pages, main, say, ctx, retry }) {
   let body = null;
   let heading = null;
   let spoken = '';
+  let saidAt = '';
   let stopped = false;
   const speak = (text) => {
     say.textContent = text;
   };
-  const act = (state) => () => attempt(speak, () => ACTIONS[state]?.({ ...ctx, retry }));
+  const act = (state) => () => attempt(speak, () => ACTIONS[state]?.({ ...ctx, say: speak, retry }));
 
   /** Draws the title and the page or state under it, after the banner that is there. */
   function drawBody(route, view, detail) {
@@ -128,8 +129,11 @@ export function createDrawer({ doc, pages, main, say, ctx, retry }) {
       over = next;
     }
     const title = lostTitle(view, detail);
-    if (changed || title !== spoken) speak(title);
+    // New data on the same address leaves the answer of an action said.
+    const at = `${route.page}/${route.id ?? ''}`;
+    if (title !== spoken || (changed && (title !== '' || at !== saidAt))) speak(title);
     spoken = title;
+    saidAt = at;
     // Focus stays where it is, unless what held it is gone.
     if (inside && !held.isConnected) heading.focus();
     return changed ? heading : null;

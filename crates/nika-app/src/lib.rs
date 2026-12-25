@@ -7,6 +7,8 @@ mod fakes;
 mod guard;
 mod link;
 mod nav;
+mod pick;
+mod policy;
 mod window;
 
 #[cfg(all(feature = "test-fakes", not(debug_assertions)))]
@@ -16,7 +18,9 @@ use std::io::Write as _;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-// The fake window takes no plugin, and cargo would call the dependency unused.
+// The fake window takes no plugin, and cargo would call the dependencies unused.
+#[cfg(feature = "test-fakes")]
+use tauri_plugin_dialog as _;
 #[cfg(feature = "test-fakes")]
 use tauri_plugin_single_instance as _;
 
@@ -54,7 +58,13 @@ pub fn run() -> ExitCode {
     #[cfg(feature = "test-fakes")]
     let link = Arc::new(link::NoHost);
 
-    let shell = commands::Shell::new(link.clone(), Arc::new(commands::SystemOpener), fake);
+    #[cfg(not(feature = "test-fakes"))]
+    let dialog = Arc::new(pick::SystemDialog(Arc::clone(&app_of)));
+    #[cfg(feature = "test-fakes")]
+    let dialog = Arc::new(pick::NoDialog);
+
+    let opener = Arc::new(commands::SystemOpener);
+    let shell = commands::Shell::new(link.clone(), opener, dialog, fake);
     let builder = tauri::Builder::default();
     // The first plugin, so that a second start ends before anything else runs. The fake window has
     // none: two of them may be open.
@@ -62,6 +72,9 @@ pub fn run() -> ExitCode {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
         guard::second_launch(app, &argv, &cwd);
     }));
+    // Used from Rust only: the capability gives the page no command of it.
+    #[cfg(not(feature = "test-fakes"))]
+    let builder = builder.plugin(tauri_plugin_dialog::init());
     let ran = commands::with_commands(builder, shell)
         .setup(move |app| {
             window::build(app.handle(), fake)?;

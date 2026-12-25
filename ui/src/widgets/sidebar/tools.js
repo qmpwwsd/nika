@@ -79,7 +79,7 @@ export function addButton({ bridge, say }) {
   const label = 'Add a project';
   const onClick = (event) => {
     const ready = disable(event.currentTarget, { label, why: BUSY });
-    attempt(say, () => addProject({ bridge })).then(ready);
+    attempt(say, () => addProject({ bridge, say })).then(ready);
   };
   return button({ label, icon: 'plus', iconOnly: true, kind: 'quiet', size: 'sm', onClick });
 }

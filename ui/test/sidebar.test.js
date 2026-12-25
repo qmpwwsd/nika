@@ -642,6 +642,102 @@ test('(−) a refused folder picker is said', async () => {
   assert.equal(isOff(tool('Add a project')), false);
 });
 
+test('(+) + adds a project and says its name', async () => {
+  for (const [added, words] of [
+    [true, 'Added tide.'],
+    [false, 'tide is already in the list.'],
+  ]) {
+    const answer = { project: { key: TIDE, name: 'tide', dir: '/demo/tide' }, added };
+    const command = (name, real) => (name === 'pick_folder' ? Promise.resolve(answer) : real());
+    await start({ command });
+    tool('Add a project').click();
+    await settle();
+    assert.equal(said(), words);
+  }
+});
+
+const FULL = 'The project list is full. Remove a project first.';
+const UNREACHABLE = 'The host is not reachable. Try again.';
+const NOT_WRITTEN = 'nika cannot change its settings file. Check it in Settings.';
+const GENERIC = 'That did not work. Try again.';
+
+/** The code and reason of each refusal of the picker, and what the page says to it. */
+const REFUSALS = [
+  ['not_found', undefined, 'That folder is not there.'],
+  ['invalid', undefined, 'nika cannot use that folder. Choose another one.'],
+  ['conflict', 'limit', FULL],
+  ['conflict', 'config-full', "nika's settings file is full. The folder was not added."],
+  ['conflict', 'dialog-open', 'A folder window is already open.'],
+  ['conflict', undefined, GENERIC],
+  ['unavailable', 'no-program', UNREACHABLE],
+  ['unavailable', 'not-running', UNREACHABLE],
+  ['unavailable', 'not-nika', UNREACHABLE],
+  ['unavailable', 'setup', UNREACHABLE],
+  ['unavailable', 'closed', UNREACHABLE],
+  ['unavailable', 'connecting', UNREACHABLE],
+  ['unavailable', 'busy', 'nika is busy. Try again in a moment.'],
+  ['unavailable', undefined, NOT_WRITTEN],
+  ['unavailable', 'something-else', GENERIC],
+  ['unavailable', 'timeout', 'No answer yet. Look in the list before you try again.'],
+  ['unsupported', 'proto', GENERIC],
+];
+
+test('(−) a refused folder says why and changes nothing', async () => {
+  for (const [code, reason, words] of REFUSALS) {
+    const command = (name, real) => (name === 'pick_folder' ? Promise.reject({ code, reason }) : real());
+    await start({ command });
+    const before = names(rows());
+    tool('Add a project').click();
+    await settle();
+    assert.equal(said(), words, `${code} ${reason}`);
+    assert.deepEqual(names(rows()), before);
+    assert.equal(isOff(tool('Add a project')), false);
+  }
+});
+
+test('(+) the first-run button says the added name, and why a folder is refused', async () => {
+  const added = { project: { key: TIDE, name: 'tide', dir: '/demo/tide' }, added: true };
+  for (const [outcome, words] of [
+    [() => Promise.resolve(added), 'Added tide.'],
+    [() => Promise.reject({ code: 'conflict', reason: 'limit' }), FULL],
+    [() => Promise.reject({ code: 'internal' }), GENERIC],
+    [() => Promise.resolve(null), ''],
+  ]) {
+    const command = (name, real) => (name === 'pick_folder' ? outcome() : real());
+    await start({ scenario: 'empty', command });
+    const first = part('main')
+      .querySelectorAll('button')
+      .find((el) => el.textContent.includes('Add a project'));
+    first.click();
+    await settle();
+    assert.equal(said(), words);
+  }
+});
+
+test('(+) the first run keeps the added name said, whenever the new list comes', async () => {
+  const added = { project: { key: TIDE, name: 'tide', dir: '/demo/tide' }, added: true };
+  const listed = { ev: 'agents', seq: 99, data: snapshotOf(groupOf('tide', TIDE)) };
+  for (const listFirst of [true, false]) {
+    let push;
+    const command = (name, real) => {
+      if (name !== 'pick_folder') return real();
+      if (listFirst) push(listed);
+      return Promise.resolve(added);
+    };
+    const { host } = await start({ scenario: 'empty', command });
+    push = host.push;
+    part('main')
+      .querySelectorAll('button')
+      .find((el) => el.textContent.includes('Add a project'))
+      .click();
+    await settle();
+    if (!listFirst) push(listed);
+    await settle();
+    assert.equal(rows().length, 1);
+    assert.equal(said(), 'Added tide.', `list first: ${listFirst}`);
+  }
+});
+
 test('(−) after stop the window and a late save change nothing', async () => {
   const { answer, waiting } = heldSaves();
   const { app, win } = await start({ answer });

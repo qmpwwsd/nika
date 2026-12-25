@@ -15,7 +15,7 @@ use nika_kernel::ids::AgentToken;
 use nika_kernel::ops::OpName;
 use nika_kernel::proc::ProcStart;
 use nika_kernel::proto::{AgentStatus, Answer, ClientKind, HelloArgs, PROTO, Request};
-use nika_platform::channel::{Conn, Endpoint, Listener};
+use nika_platform::channel::{Conn, Endpoint, Listener, Until};
 #[cfg(unix)]
 use nika_platform::private_fs::ensure_private_dir;
 use nika_platform::procinfo::own_exe_realpath;
@@ -32,7 +32,6 @@ use super::tests::{log_events, no_other_host, temp_config};
 use super::*;
 use crate::features::hooks::{HookCall, HookReply, Parker};
 use crate::features::sessions::{Caller, FakePeerIdentity, Identity, OsPeerIdentity, PeerFacts};
-use crate::shared::deadline::Until;
 use crate::shared::server::WRITE_LIMIT;
 
 fn current_user() -> Owner {

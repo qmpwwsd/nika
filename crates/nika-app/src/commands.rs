@@ -7,16 +7,20 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use nika_kernel::error::{ErrorBody, ErrorCode};
+use nika_kernel::ops::OpName;
+use nika_kernel::proto::PROTO_REASON;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 #[cfg(any(not(feature = "test-fakes"), test))]
 use tauri::{Emitter, EventTarget};
 use tauri::{Runtime, State, Theme, WebviewWindow};
 
-use crate::link::HostLink;
 #[cfg(any(not(feature = "test-fakes"), test))]
 use crate::link::PageEvent;
+use crate::link::{HostLink, LinkState};
 use crate::nav;
+use crate::pick::{self, FolderDialog};
+use crate::policy::{self, CALLS_AT_ONCE, Slots};
 #[cfg(any(not(feature = "test-fakes"), test))]
 use crate::window::MAIN;
 use crate::window::next_zoom;
@@ -24,6 +28,9 @@ use crate::window::next_zoom;
 /// How long `host_call` waits for the host. A call that never ends would block the page's later
 /// saves.
 pub(crate) const HOST_LIMIT: Duration = Duration::from_secs(30);
+
+/// The page's word for an answer that did not come in time.
+pub(crate) const TIMEOUT_REASON: &str = "timeout";
 
 /// Opens a link outside the app.
 pub(crate) trait Opener: Send + Sync {
@@ -44,18 +51,30 @@ impl Opener for SystemOpener {
 pub(crate) struct Shell {
     pub(crate) link: Arc<dyn HostLink>,
     pub(crate) opener: Arc<dyn Opener>,
+    pub(crate) dialog: Arc<dyn FolderDialog>,
     pub(crate) fake: bool,
     pub(crate) limit: Duration,
+    calls: Slots,
+    dialogs: Slots,
     zoom: Mutex<f64>,
 }
 
 impl Shell {
-    pub(crate) fn new(link: Arc<dyn HostLink>, opener: Arc<dyn Opener>, fake: bool) -> Self {
+    pub(crate) fn new(
+        link: Arc<dyn HostLink>,
+        opener: Arc<dyn Opener>,
+        dialog: Arc<dyn FolderDialog>,
+        fake: bool,
+    ) -> Self {
         Self {
             link,
             opener,
+            dialog,
             fake,
             limit: HOST_LIMIT,
+            calls: Slots::new(CALLS_AT_ONCE),
+            // One folder dialog at a time.
+            dialogs: Slots::new(1),
             zoom: Mutex::new(1.0),
         }
     }
@@ -103,17 +122,35 @@ async fn bounded(
             .map_err(internal)?;
         match rx.recv_timeout(limit) {
             Ok(answer) => answer,
-            Err(RecvTimeoutError::Timeout) => Err(refusal(ErrorCode::Unavailable, Some("timeout"))),
+            Err(RecvTimeoutError::Timeout) => {
+                Err(refusal(ErrorCode::Unavailable, Some(TIMEOUT_REASON)))
+            }
             Err(error @ RecvTimeoutError::Disconnected) => Err(internal(error)),
         }
     });
     waited.await.map_err(internal)?
 }
 
+/// Asks the host, when a place for one more call is free.
+async fn ask(shell: &Shell, op: String, args: Value) -> Result<Value, ErrorBody> {
+    let slot = shell
+        .calls
+        .claim()
+        .ok_or_else(|| refusal(ErrorCode::Unavailable, Some("busy")))?;
+    let link = Arc::clone(&shell.link);
+    bounded(shell.limit, move || {
+        // Held until the work ends, not until the page stops waiting.
+        let _slot = slot;
+        link.call(&op, args)
+    })
+    .await
+}
+
 #[tauri::command(async)]
 async fn host_call(shell: State<'_, Shell>, op: String, args: Value) -> Result<Value, ErrorBody> {
-    let link = Arc::clone(&shell.link);
-    bounded(shell.limit, move || link.call(&op, args)).await
+    // Before a thread is started for it.
+    let args = policy::checked(&op, args)?;
+    ask(&shell, op, args).await
 }
 
 #[tauri::command(async)]
@@ -227,10 +264,40 @@ fn theme<R: Runtime>(webview: WebviewWindow<R>, theme: PageTheme) -> Result<(), 
     webview.set_theme(theme).map_err(internal)
 }
 
-/// The folder dialog comes with the host; until then there is nothing to pick a folder for.
-#[tauri::command]
-fn pick_folder() -> Result<(), ErrorBody> {
-    Err(refusal(ErrorCode::Unavailable, Some("no-host")))
+/// Refuses as a call would when the host cannot be asked, so that no dialog opens in vain.
+fn online(link: &dyn HostLink) -> Result<(), ErrorBody> {
+    match link.state() {
+        LinkState::Online => Ok(()),
+        LinkState::Offline { reason } => Err(refusal(ErrorCode::Unavailable, Some(reason))),
+        LinkState::Connecting => Err(refusal(ErrorCode::Unavailable, Some("connecting"))),
+        LinkState::Mismatch { .. } => Err(refusal(ErrorCode::Unsupported, Some(PROTO_REASON))),
+    }
+}
+
+/// Lets the user pick a project folder and adds it: the answer of `projects.add`, or null when
+/// nothing was chosen. The path never comes from the page; the page gets the host's row of the
+/// project, with the folder as it is shown.
+#[tauri::command(async)]
+async fn pick_folder(shell: State<'_, Shell>) -> Result<Option<Value>, ErrorBody> {
+    online(&*shell.link)?;
+    let open = shell
+        .dialogs
+        .claim()
+        .ok_or_else(|| refusal(ErrorCode::Conflict, Some("dialog-open")))?;
+    let dialog = Arc::clone(&shell.dialog);
+    // On a thread of its own: it waits for the user, with no limit, no lock and no call slot.
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let picked = dialog.pick();
+        drop(open);
+        picked.map(|path| pick::project_path(&path))
+    })
+    .await
+    .map_err(internal)?;
+    let Some(path) = picked.transpose()? else {
+        return Ok(None);
+    };
+    let op = OpName::ProjectsAdd.as_str().to_owned();
+    ask(&shell, op, json!({ "path": path })).await.map(Some)
 }
 
 #[cfg(test)]

@@ -26,8 +26,11 @@ use crate::user::Owner;
 mod check;
 #[cfg(unix)]
 mod unix;
+mod until;
 #[cfg(windows)]
 mod windows;
+
+pub use self::until::Until;
 
 #[cfg(any(test, feature = "test-fakes"))]
 pub use self::check::FakeServerCheck;
