@@ -1,5 +1,4 @@
-//! What only a test build has: `_host --test-config <json>`, and on Windows a pipe name for each
-//! state folder.
+//! What only a test build has: `_host --test-config <json>`.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -8,8 +7,6 @@ use std::time::Duration;
 use nika_host::Transport;
 use nika_kernel::ids::ProjectKey;
 use nika_kernel::proto::Proto;
-#[cfg(windows)]
-use nika_platform::paths::{Paths, pipe_base_name};
 use serde::Deserialize;
 
 use crate::args::Timing;
@@ -50,13 +47,6 @@ struct TestConfig {
     projects: Option<Vec<(ProjectKey, PathBuf)>>,
     /// `h1` (the default: Claude posts its hooks to the host's port) or `h2`.
     transport: Option<TransportName>,
-}
-
-/// The base name of the pipe in a test build: one for each state folder. The release name is one
-/// for the whole user, so tests that run beside each other (or beside a real host) would meet.
-#[cfg(windows)]
-pub(crate) fn pipe_base(paths: &Paths) -> String {
-    pipe_base_name(&format!("test:{}", paths.state.display()))
 }
 
 /// Reads what follows `_host`: exactly `--test-config` and its JSON.

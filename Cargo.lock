@@ -1966,6 +1966,7 @@ dependencies = [
  "getrandom 0.4.4",
  "libc",
  "nika-kernel",
+ "objc2-foundation",
  "portable-pty",
  "sha2 0.11.3",
  "windows 0.101.0",

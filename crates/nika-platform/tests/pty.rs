@@ -697,7 +697,19 @@ fn pos_child_sees_exactly_the_given_args_env_and_cwd() {
         .iter()
         .map(|(name, value)| format!("{}={}", name.escape_debug(), value.escape_debug()))
         .collect();
-    assert_eq!(lines("env:"), expected_env, "{}", drain.report());
+    // Foundation, which `press-and-hold` links into this test binary on macOS, adds this name to
+    // the environment of its own process when it loads. nika does not pass it on: it is not in
+    // the list the child is given.
+    let foundation = "__CF_USER_TEXT_ENCODING";
+    assert!(cmd.env.iter().all(|(name, _)| name != foundation));
+    let mut seen_env = lines("env:");
+    if cfg!(all(target_os = "macos", feature = "press-and-hold")) {
+        seen_env.retain(|line| {
+            line.split_once('=')
+                .is_none_or(|(name, _)| name != foundation)
+        });
+    }
+    assert_eq!(seen_env, expected_env, "{}", drain.report());
     let cwd = lines("cwd:");
     assert_eq!(
         fs::canonicalize(&cwd[0]).unwrap(),

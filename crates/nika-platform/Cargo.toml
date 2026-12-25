@@ -11,6 +11,9 @@ workspace = true
 
 [features]
 test-fakes = []
+# Only the desktop app turns this on: it links Foundation on macOS, which the `nika` program (the
+# host, and `nika hook` on every hook) must not load.
+press-and-hold = ["dep:objc2-foundation"]
 
 # tests/hardening.rs takes its folders from `testing`, which only `test-fakes` builds.
 [[test]]
@@ -39,6 +42,10 @@ sha2.workspace = true
 # tests/hardening.rs calls pidfd_open, pidfd_getfd and geteuid.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+# press_and_hold.rs sets one default in the process's own argument domain.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { workspace = true, optional = true }
 
 # private_fs/windows.rs and user.rs read owners and set the user-only DACL (Win32_Security,
 # Win32_Security_Authorization), replace files with write-through and read file ids
