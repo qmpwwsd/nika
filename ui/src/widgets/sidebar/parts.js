@@ -1,6 +1,8 @@
 // What the parts of the sidebar share: drawing only what changed, the words of a count, and saying a refusal.
+import { BUSY_WORDS, UNREAD_WORDS, unanswered, unread } from '../../shared/index.js';
 
 const FAILED = 'That did not work. Try again.';
+const UNANSWERED = 'No answer yet. It is not known whether that worked.';
 
 /** A `draw(view)` that calls `fn` only when `view` is not the one drawn last. */
 export function onChange(fn) {
@@ -41,7 +43,7 @@ const BY_REASON = new Map([
   ['conflict limit', 'The project list is full. Remove a project first.'],
   ['conflict config-full', "nika's settings file is full. The folder was not added."],
   ['conflict dialog-open', 'A folder window is already open.'],
-  ['unavailable busy', 'nika is busy. Try again in a moment.'],
+  ['unavailable busy', BUSY_WORDS],
   ['unavailable timeout', 'No answer yet. Look in the list before you try again.'],
   ['unavailable ', 'nika cannot change its settings file. Check it in Settings.'],
   ...LINK_REASONS.map((reason) => [`unavailable ${reason}`, UNREACHABLE]),
@@ -60,7 +62,7 @@ export function addProject({ bridge, say }) {
     (error) => {
       const words = BY_CODE.get(error?.code) ?? BY_REASON.get(`${error?.code} ${error?.reason ?? ''}`);
       if (!words) throw error;
-      say(words);
+      say(words, { seen: true });
     },
   );
 }
@@ -68,5 +70,7 @@ export function addProject({ bridge, say }) {
 /** Runs `run`, an action the user asked for, and says so through `say` when it is refused. */
 export function attempt(say, run) {
   say('');
-  return new Promise((resolve) => resolve(run())).catch(() => say(FAILED));
+  // A refused press is seen, not only spoken.
+  const words = (error) => (unread(error) ? UNREAD_WORDS : unanswered(error) ? UNANSWERED : FAILED);
+  return new Promise((resolve) => resolve(run())).catch((error) => say(words(error), { seen: true }));
 }

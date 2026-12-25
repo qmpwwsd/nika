@@ -7,6 +7,9 @@ export function snapshotState(snapshot) {
   return snapshot.groups.some((group) => group.kind === 'project') ? 'ready' : 'first-run';
 }
 
+/** Whether what `state` holds of the sessions is only what was last known. */
+export const lastKnown = ({ link, behind }) => link.state !== 'online' || Boolean(behind);
+
 /** The state of the page that `store` holds. A link that is only connecting is judged by the snapshot it left. */
 export function frameState(store) {
   const { link, snapshot } = store.get();

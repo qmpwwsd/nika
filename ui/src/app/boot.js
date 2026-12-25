@@ -10,6 +10,8 @@ const initialState = (route) => ({
   route,
   link: { state: 'connecting', reason: null, agents: null },
   snapshot: null,
+  // Why the snapshot may be old although the link is there: 'waiting' for a new one, 'missed', or null.
+  behind: null,
   seq: -1,
   settings: null,
   warnings: null,
@@ -67,11 +69,12 @@ export async function boot({ bridge, doc, win, storage = null, fake = null, acti
   store.subscribe((state, prev) => {
     if (state.settings !== prev.settings) draft.rebase(state.settings);
   });
-  const unguard = guardLeaving({ doc, router, draft });
+  const unguard = guardLeaving({ doc, win, router, draft });
   const ctx = { store, bridge, router, clock, theme, inbox, draft, win, sections, ...hostCalls(feed) };
+  // Before the frame, so a page it draws for a new route reads that route from the store.
+  router.subscribe((route) => store.set({ route }));
   const frame = createFrame({ doc, win, ctx, retry: feed.readSnapshot, fake, actions });
   const untip = attachTooltips({ doc, win });
-  router.subscribe((route) => store.set({ route }));
   const unfollow = followTheme({ doc, store, draft, theme });
   await feed.ready;
   feed.readShell();

@@ -1,4 +1,5 @@
 // The top bar over the content: search, the count pills and a place for the bell.
+import { lastKnown } from '../../entities/host/index.js';
 import { badge, counts } from '../../entities/session/index.js';
 import { button, h, routeHref } from '../../shared/index.js';
 
@@ -16,10 +17,15 @@ const PILLS = {
   },
 };
 
-/** What a pill shows and what it is called, or null. The shown numbers stop at "99+", the name holds them. */
+/**
+ * What a pill shows and what it is called, or null. The shown numbers stop at "99+"; the name starts with the shown
+ * words (speech control goes by them) and then holds the whole number.
+ */
 function viewOf(kind, total) {
   const text = total && PILLS[kind](total, badge);
-  return text ? { text, name: PILLS[kind](total, String) } : null;
+  if (!text) return null;
+  const count = kind === 'needs' ? total.needsYou : total.working;
+  return { text, name: text === PILLS[kind](total, String) ? text : `${text}, ${count} in all` };
 }
 
 /** The pill of `kind` in a place that stays, so the pills keep their order. `draw(view, stale)` changes it in place. */
@@ -67,10 +73,10 @@ export function createTopbar({ store, onSearch = null, searchHint = null, bell =
   const el = h('header', null, search, h('div', { class: 'topbar-pills' }, needs.slot, working.slot), bell);
   let drawn;
   function draw() {
-    const { snapshot, link } = store.get();
-    const total = counts(snapshot);
+    const state = store.get();
+    const total = counts(state.snapshot);
     const views = [viewOf('needs', total), viewOf('working', total)];
-    const stale = link.state !== 'online';
+    const stale = lastKnown(state);
     const key = JSON.stringify([views, stale]);
     if (key === drawn) return;
     drawn = key;

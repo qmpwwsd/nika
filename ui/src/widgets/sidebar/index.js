@@ -77,7 +77,7 @@ export function createSidebar({ store, bridge, prefs, say, win, onShortcuts = nu
   const host = createHostBox();
   const shown = () => (narrow.matches ? 'rail' : prefs.of(store.get().settings?.ui).sidebar);
   function toggle() {
-    if (narrow.matches) say(TOO_NARROW);
+    if (narrow.matches) say(TOO_NARROW, { seen: true });
     else prefs.choose('sidebar', shown() === 'rail' ? 'full' : 'rail');
   }
   const rail = createSlot({ say, onPress: toggle });

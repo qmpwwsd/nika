@@ -15,6 +15,7 @@ import { createBell } from '../widgets/bell/index.js';
 import { attempt, createPrefs, createSidebar } from '../widgets/sidebar/index.js';
 import { createTopbar } from '../widgets/topbar/index.js';
 import { createDrawer } from './drawer.js';
+import { createSpeaker } from './speaker.js';
 
 /** The page of each route, in the order of the routes. */
 export const PAGES = Object.freeze({
@@ -60,7 +61,9 @@ function paletteOf({ doc, ctx, actions }) {
   return {
     // A key press names no opener: the focus goes back to what had it.
     open(opener = doc.activeElement) {
-      shown = openPalette({ doc, store, router, actions: actions(), opener });
+      // An unsaved theme of the draft is the one on screen.
+      const theme = ctx.draft.get('ui.theme');
+      shown = openPalette({ doc, store, router, actions: actions(), opener, shown: theme });
     },
     close: () => shown?.close(),
   };
@@ -70,11 +73,8 @@ function paletteOf({ doc, ctx, actions }) {
  * The top bar and the sidebar, with the one place for the choices the host has not saved yet: the sidebar shows them
  * and `main` takes its width from them. The keys run the same actions; `more` are further ones.
  */
-function createChrome({ doc, ctx, win, main, say, more }) {
+function createChrome({ doc, ctx, win, main, speak, more }) {
   const { store } = ctx;
-  const speak = (text) => {
-    say.textContent = text;
-  };
   const prefs = createPrefs({ save: ctx.saveSettings, say: speak });
   const palette = paletteOf({ doc, ctx, actions: () => actions });
   const base = actionsOf({ doc, win, ctx, speak, toggle: () => sidebar.toggle() });
@@ -121,11 +121,13 @@ export function createFrame({ doc, win, ctx, retry, fake = null, actions = {} })
   const main = h('main', { id: 'main', tabindex: '-1' });
   // A button, not a link: the address is the page's route.
   const skip = h('button', { type: 'button', class: 'skip', text: 'Skip to content', onclick: () => main.focus() });
-  const say = h('div', { id: 'say', class: 'visually-hidden', role: 'status', 'aria-live': 'polite' });
+  // Not atomic: of its two places only the new words are read.
+  const say = h('div', { id: 'say', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'false' });
+  const speak = createSpeaker({ doc, region: say });
   const ribbon = fake && h('div', { class: 'ribbon' }, h('span', { text: fake.label }), fake.controls);
   const suffix = fake ? ` (${fake.label.toLowerCase()})` : '';
-  const drawer = createDrawer({ doc, pages: PAGES, main, say, ctx, retry });
-  const chrome = createChrome({ doc, ctx, win, main, say, more: actions });
+  const drawer = createDrawer({ doc, pages: PAGES, main, speak, ctx, retry });
+  const chrome = createChrome({ doc, ctx, win, main, speak, more: actions });
 
   /** Draws `route` and names it in the title; returns the new heading. */
   function show(route) {
@@ -142,7 +144,10 @@ export function createFrame({ doc, win, ctx, retry, fake = null, actions = {} })
     main.scrollTop = 0;
     win.scrollTo(0, 0);
   });
-  store.subscribe(() => drawer.draw(router.current()));
+  // A new route is drawn by the router's listener alone, which then gives its heading the focus.
+  store.subscribe((state, prev) => {
+    if (state.route === prev.route) drawer.draw(router.current());
+  });
   return {
     stop() {
       chrome.stop();

@@ -7,14 +7,20 @@ const RANK = ['attention', 'failed', 'working', 'waiting', 'ended'];
 /** How many sessions of `group` have each status. */
 function tally(group) {
   const found = { attention: 0, failed: 0, working: 0, waiting: 0, ended: 0 };
-  for (const row of group.sessions) found[stateView(row).status] += 1;
+  // An agent that no file of Claude's shows yet runs: it keeps the look of `unseen` and counts as live.
+  found.unseen = 0;
+  for (const row of group.sessions) {
+    const { status } = stateView(row);
+    found[status] += 1;
+    if (status === 'ended' && row.state === 'unseen') found.unseen += 1;
+  }
   return found;
 }
 
 /**
  * The counts of `snapshot`, or null without one. Sessions of every group count; `projects` and `workingProjects` count
  * the groups of kind `project`, the second those with a working session. `groups` maps a group's key to its highest
- * `status`, its `live` sessions (attention, working, waiting) and its `needsYou`.
+ * `status`, its `live` sessions (attention, working, waiting, not seen yet) and its `needsYou`.
  */
 export function counts(snapshot) {
   if (!snapshot) return null;
@@ -30,7 +36,7 @@ export function counts(snapshot) {
     }
     total.groups.set(group.key, {
       status: RANK.find((status) => found[status] > 0) ?? 'ended',
-      live: found.attention + found.working + found.waiting,
+      live: found.attention + found.working + found.waiting + found.unseen,
       needsYou: found.attention,
     });
   }

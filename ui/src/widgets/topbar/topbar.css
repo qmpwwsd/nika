@@ -11,9 +11,11 @@
   border-bottom: 1px solid var(--border);
 }
 
+/* It shrinks before anything takes a second line. */
 .topbar-search {
-  flex: 0 1 380px;
-  min-width: 0;
+  flex: 1 1 0;
+  max-width: 380px;
+  min-width: 6rem;
 }
 
 .topbar-search .btn-face {

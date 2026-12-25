@@ -220,7 +220,8 @@ test('(+) Start sends a ping and a refusal is said', async () => {
     sent.filter((what) => what === 'ping'),
     ['ping'],
   );
-  assert.equal(said(), FAILED);
+  // Behind the title of the lost link, which stays.
+  assert.equal(said(), `nika's host is not running${FAILED}`);
   assert.equal(button().getAttribute('aria-disabled'), null);
 });
 
@@ -234,7 +235,7 @@ test("(+) the banner's button sends the same action and a refusal is said", asyn
     sent.filter((what) => what === 'ping'),
     ['ping'],
   );
-  assert.equal(said(), FAILED);
+  assert.equal(said(), `nika's host is not running${FAILED}`);
 });
 
 test('(+) Restart asks the shell; a refusal is said', async () => {
@@ -242,7 +243,7 @@ test('(+) Restart asks the shell; a refusal is said', async () => {
   button().click();
   await settle();
   assert.ok(sent.includes('restart-host'));
-  assert.equal(said(), FAILED);
+  assert.equal(said(), `nika was updated${FAILED}`);
 });
 
 test('(+) Add a project opens the folder picker', async () => {
@@ -278,7 +279,7 @@ test('(−) Try again with a refused or misshapen answer keeps the state', async
   next = () => Promise.reject({ code: 'internal' });
   button().click();
   await settle();
-  assert.equal(said(), FAILED);
+  assert.equal(said(), `Live updates are not arriving${FAILED}`);
   assert.equal(app.store.get().snapshot, kept);
 });
 

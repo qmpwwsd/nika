@@ -341,7 +341,7 @@ test('(+) a lost link keeps the items, and the bell says last known when the pil
   assert.match(pill(), /, last known$/);
   assert.equal(line(), '2 unread · 2 need you · last known');
   assert.equal(rows().length, 2);
-  link('online');
+  await settle(link('online')); // last known until the new snapshot is there
   assert.equal(bell().getAttribute('aria-label'), 'Notifications, 2 unread');
   assert.doesNotMatch(pill(), /last known/);
   assert.equal(line(), '2 unread · 2 need you');

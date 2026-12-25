@@ -5,7 +5,8 @@ import { h, setChildren } from '../shared/index.js';
 import { banner, pageState, stateText } from '../widgets/page-state/index.js';
 import { addProject, attempt } from '../widgets/sidebar/index.js';
 
-const BANNER_ICONS = { offline: 'power', mismatch: 'refresh' };
+const BANNER_ICONS = { offline: 'power', mismatch: 'refresh', stale: 'alert' };
+const BROKEN = 'Something in nika went wrong while drawing it.';
 const KINDS = { 'first-run': 'no-projects' };
 
 /** What the button of each state does. */
@@ -23,10 +24,14 @@ const ACTIONS = {
  */
 function viewOf(store, page) {
   const state = frameState(store);
-  const { link, snapshot, failed } = store.get();
+  const { link, snapshot, settings, failed, behind } = store.get();
   const down = state === 'offline' || state === 'mismatch';
-  const over = down && snapshot ? state : null;
-  const under = over ? snapshotState(snapshot) : state;
+  // Old data is the sessions, or what a page without them shows: the settings, and what a save of them said.
+  const old = Boolean(snapshot) || (!page.sessions && settings !== null);
+  // Over a link that is there, data that stopped coming is said too.
+  const missed = behind === 'missed' && link.state === 'online' && snapshot ? 'stale' : null;
+  const over = down && old ? state : missed;
+  const under = over ? (snapshot ? snapshotState(snapshot) : 'ready') : state;
   // Without any data a lost or a first link concerns every page.
   const everywhere = (down && !over) || (under === 'loading' && link.state === 'connecting');
   const shown = under !== 'ready' && (everywhere || page.sessions) ? under : 'ready';
@@ -37,28 +42,39 @@ function viewOf(store, page) {
 /** The words of the banner or state `kind` that names the number of agents or a lost link. */
 const wordsOf = (kind, detail) => (kind ? stateText(kind, detail).words.join('') : '');
 
-function bannerOf(view, detail, act) {
+function bannerOf(view, detail, act, busy) {
   if (!view.banner) return null;
   const { title, words, action } = stateText(view.banner, detail);
   return banner({
     kind: 'warn',
     icon: BANNER_ICONS[view.banner],
     text: `${title}. ${words.join('')}`,
-    action: { label: action, onClick: act(view.banner), busy: false },
+    action: action && { label: action, onClick: act(view.banner), busy: busy(view.banner) },
   });
 }
 
 /** `{ el, stop }` of the page, or of the state in its place. */
-function bodyOf(view, page, { ctx, detail, act }) {
+function bodyOf(view, page, { ctx, detail, act, busy }) {
   if (view.shown !== 'ready') {
     const state = pageState(KINDS[view.shown] ?? view.shown, {
       detail: { ...detail, code: view.code },
       onAction: act(view.shown),
+      busy: busy(view.shown),
     });
     return { el: state, stop: null };
   }
   const made = page.render(ctx);
   return made instanceof Node ? { el: made, stop: null } : made;
+}
+
+/** `bodyOf`, or the error state with `again` as its button when drawing the page throws. */
+function safeBodyOf(view, page, given, again) {
+  try {
+    return bodyOf(view, page, given);
+  } catch (error) {
+    globalThis.reportError?.(error);
+    return { el: pageState('error', { detail: { text: BROKEN }, onAction: again }), stop: null };
+  }
 }
 
 /** What the banner and the body are made of: each is drawn anew only when its key changes. */
@@ -84,10 +100,25 @@ function swapBanner(over, next, heading) {
 }
 
 /**
- * Draws into `main` and says into `say`. `draw(route)` returns the new heading, or null when the page under the title
- * stays; `stop()` ends the page.
+ * What the buttons of the states run. `act(state)` is the press; `busy(state)` is the promise of one that still runs,
+ * or false, so a button drawn anew meanwhile stays busy.
  */
-export function createDrawer({ doc, pages, main, say, ctx, retry }) {
+function createActions({ ctx, retry, speak }) {
+  const running = new Map();
+  const act = (state) => () => {
+    const done = attempt(speak, () => ACTIONS[state]?.({ ...ctx, say: speak, retry }));
+    running.set(state, done);
+    done.then(() => running.delete(state));
+    return done;
+  };
+  return { act, busy: (state) => running.get(state) ?? false };
+}
+
+/**
+ * Draws into `main` and speaks with `speak` (see createSpeaker). `draw(route)` returns the new heading, or null when
+ * the page under the title stays; `stop()` ends the page.
+ */
+export function createDrawer({ doc, pages, main, speak, ctx, retry }) {
   let drawn = { banner: null, body: null };
   let over = null;
   let body = null;
@@ -95,17 +126,19 @@ export function createDrawer({ doc, pages, main, say, ctx, retry }) {
   let spoken = '';
   let saidAt = '';
   let stopped = false;
-  const speak = (text) => {
-    say.textContent = text;
-  };
-  const act = (state) => () => attempt(speak, () => ACTIONS[state]?.({ ...ctx, say: speak, retry }));
+  const { act, busy } = createActions({ ctx, retry, speak });
 
   /** Draws the title and the page or state under it, after the banner that is there. */
   function drawBody(route, view, detail) {
     const page = pages[route.page];
     body?.stop?.();
+    // Gone before the next one is made: a page that throws must not be stopped twice.
+    body = null;
     heading = h('h1', { tabindex: '-1', text: page.title });
-    body = bodyOf(view, page, { ctx: { ...ctx, say: speak }, detail, act });
+    body = safeBodyOf(view, page, { ctx: { ...ctx, say: speak }, detail, act, busy }, () => {
+      drawn = { ...drawn, body: null };
+      draw(route);
+    });
     setChildren(main, over, heading, body.el);
   }
 
@@ -119,7 +152,7 @@ export function createDrawer({ doc, pages, main, say, ctx, retry }) {
     if (!changed && keys.banner === drawn.banner) return null;
     const held = doc.activeElement;
     const inside = Boolean(held) && main.contains(held);
-    const next = keys.banner === drawn.banner ? over : bannerOf(view, detail, act);
+    const next = keys.banner === drawn.banner ? over : bannerOf(view, detail, act, busy);
     drawn = keys;
     if (changed) {
       over = next;
@@ -131,7 +164,9 @@ export function createDrawer({ doc, pages, main, say, ctx, retry }) {
     const title = lostTitle(view, detail);
     // New data on the same address leaves the answer of an action said.
     const at = `${route.page}/${route.id ?? ''}`;
-    if (title !== spoken || (changed && (title !== '' || at !== saidAt))) speak(title);
+    // Another page takes the answer of the last one away; a lost link is said when it changes, not on each page.
+    if (changed && at !== saidAt) speak('');
+    if (title !== spoken) speak.state(title);
     spoken = title;
     saidAt = at;
     // Focus stays where it is, unless what held it is gone.

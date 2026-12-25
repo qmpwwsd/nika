@@ -1,6 +1,7 @@
 // Keeps the store up to date with the shell's events and the host's answers. Whatever comes from the shell or the host
 // is checked for its shape first; anything else changes nothing.
-import { HostError, parseRoute } from '../shared/index.js';
+import { HostError, parseRoute, routeHref, unanswered } from '../shared/index.js';
+import { createQueue } from './queue.js';
 
 const LINK_STATES = ['connecting', 'online', 'offline', 'mismatch'];
 
@@ -11,10 +12,14 @@ const listOf = (value, fits) => Array.isArray(value) && value.every(fits);
 const orNull = (value, fits) => value === null || fits(value);
 
 const isAgent = (agent) => isObject(agent) && isString(agent.status);
-const isSession = (session) => isObject(session) && isString(session.state) && orNull(session.agent, isAgent);
+// A row without an id would count for the pill and not for the bell.
+const isSession = (row) =>
+  isObject(row) && isString(row.state) && isString(row.session) && row.session !== '' && orNull(row.agent, isAgent);
+// The key is part of the address of the project's page.
+const isKey = (key) => isString(key) && parseRoute(routeHref('projects', key)).known;
 
 const isGroup = (group) =>
-  isObject(group) && [group.key, group.kind, group.name].every(isString) && listOf(group.sessions, isSession);
+  isObject(group) && isKey(group.key) && [group.kind, group.name].every(isString) && listOf(group.sessions, isSession);
 
 const isSnapshot = (value) =>
   isObject(value) &&
@@ -77,6 +82,12 @@ function createFailures(store) {
  * for each agents event taken: an answer asked for before is old.
  */
 function createReads({ bridge, store, failures, life }) {
+  /** A snapshot that did not come: the one that is shown, if there is one, stays old. */
+  function missed(op, error) {
+    failures.refused(op, error);
+    if (store.get().snapshot !== null) store.set({ behind: 'missed' });
+  }
+
   /** Reads the snapshot once. An answer older than the link or an agents event changes nothing. */
   function readSnapshot() {
     const mine = life.generation;
@@ -85,46 +96,109 @@ function createReads({ bridge, store, failures, life }) {
     return bridge.call('snapshot.get').then(
       (snapshot) => {
         if (!current()) return;
-        if (isSnapshot(snapshot)) store.set(failures.answered('snapshot.get', { snapshot }));
-        else failures.refused('snapshot.get');
+        if (!isSnapshot(snapshot)) return missed('snapshot.get');
+        const behind = life.deaf ? 'missed' : null;
+        store.set(failures.answered('snapshot.get', { snapshot, behind }));
       },
       (error) => {
-        if (current()) failures.refused('snapshot.get', error);
+        if (current()) missed('snapshot.get', error);
         throw error;
       },
     );
   }
 
-  /** Reads `op` once; a refusal rejects, and one of another link changes nothing. */
+  /**
+   * Reads `op` once, true when its answer was stored; a refusal rejects, and one of another link changes
+   * nothing. The settings are read in their turn among the saves.
+   */
   function read(op) {
     const mine = life.generation;
     const current = () => !life.stopped && mine === life.generation;
-    return bridge.call(op).then(
-      (answer) => {
-        if (!current()) return;
-        const patch = isObject(answer) ? READS[op](answer) : null;
-        if (patch) store.set(failures.answered(op, patch));
-        else failures.refused(op);
-      },
-      (error) => {
-        if (current()) failures.refused(op, error);
-        throw error;
-      },
-    );
+    const ask = () => {
+      if (!current()) return Promise.resolve();
+      return bridge.call(op).then(
+        (answer) => {
+          if (!current()) return;
+          const patch = isObject(answer) ? READS[op](answer) : null;
+          if (!patch) return failures.refused(op);
+          store.set(failures.answered(op, patch));
+          return true;
+        },
+        (error) => {
+          if (current()) failures.refused(op, error);
+          throw error;
+        },
+      );
+    };
+    return op === 'settings.get' ? life.settings.run(ask) : ask();
   }
 
   async function load() {
-    life.generation += 1;
+    renew(life);
     const mine = life.generation;
     failures.clear();
+    store.set({ behind: 'waiting' });
     // A refused subscribe leaves the events out; the reads go on.
-    await bridge.call('subscribe', { topics: ['agents'] }).catch(() => {});
+    const deaf = await bridge.call('subscribe', { topics: ['agents'] }).then(
+      () => false,
+      () => true,
+    );
     if (life.stopped || mine !== life.generation) return;
+    life.deaf = deaf;
+    if (deaf) store.set({ behind: 'missed' });
     readSnapshot().catch(() => {});
     for (const op of Object.keys(READS)) read(op).catch(() => {});
   }
 
   return { readSnapshot, read, load };
+}
+
+/** What was asked for over the link until now is old, and nothing new waits for it. */
+function renew(life) {
+  life.generation += 1;
+  life.deaf = false;
+  life.settings.reset();
+}
+
+/**
+ * Saves the settings, in their turn among the reads of them. A save that nobody answered may still have been made, so
+ * they are read again.
+ */
+function createSaves({ bridge, store, life, read }) {
+  const reread = () => {
+    if (!life.stopped) read('settings.get').catch(() => {});
+  };
+
+  /** A save the host of another link made: it counts once the settings of the host there is now are read. */
+  async function readBack() {
+    const stored = await read('settings.get').catch(() => false);
+    if (!stored && !life.stopped) throw new HostError('unavailable', 'unread');
+  }
+
+  /** Saves `patch` and stores the settings the host answers with. A refusal, or another shape, rejects. */
+  return function saveSettings(patch) {
+    const mine = life.generation;
+    const old = () => mine !== life.generation;
+    const send = async () => {
+      // A save that waited is never sent to another host than the one it was meant for.
+      if (old()) throw new HostError('unavailable', 'closed');
+      const answer = await bridge.call('settings.set', { patch });
+      if (life.stopped) return;
+      // The host of another link has saved it; what the page holds comes from the host there is now.
+      if (old()) return 'elsewhere';
+      const saved = isObject(answer) ? READS['settings.get'](answer) : null;
+      if (!saved) throw new HostError('internal');
+      store.set(saved);
+    };
+    return life.settings.run(send).then(
+      // Outside the queued call: the read takes its own turn in that queue.
+      (where) => (where === 'elsewhere' ? readBack() : undefined),
+      (error) => {
+        if (unanswered(error)) reread();
+        throw error;
+      },
+    );
+  };
 }
 
 /** Takes a changed link: one that comes online reads again, one that goes makes what was asked for old. */
@@ -138,24 +212,30 @@ function followLink({ store, life, load }, { state, reason, agents }) {
     store.set(next);
     load();
   } else {
-    life.generation += 1;
+    renew(life);
     // The next host numbers its events from the start.
-    store.set({ ...next, seq: -1 });
+    store.set({ ...next, seq: -1, behind: 'waiting' });
   }
 }
 
 /** Keeps `store` up to date, until `stop`. */
 export function createFeed({ bridge, store, router }) {
-  const life = { generation: 0, events: 0, stopped: false };
+  // `deaf`: the host refused to send the events of this link.
+  const life = { generation: 0, events: 0, stopped: false, deaf: false, settings: createQueue() };
   const failures = createFailures(store);
   const { readSnapshot, read, load } = createReads({ bridge, store, failures, life });
 
   const handlers = {
     agents(data, seq) {
       const { link: now, seq: last } = store.get();
-      if (now.state !== 'online' || seq <= last || !isSnapshot(data)) return;
+      if (now.state !== 'online' || seq <= last) return;
+      if (!isSnapshot(data)) {
+        globalThis.reportError?.(new Error('agents event: unknown shape'));
+        store.set({ behind: 'missed' });
+        return;
+      }
       life.events += 1;
-      store.set(failures.answered('snapshot.get', { snapshot: data, seq }));
+      store.set(failures.answered('snapshot.get', { snapshot: data, seq, behind: null }));
     },
     'shell.link'(data) {
       if (isLink(data)) followLink({ store, life, load }, data);
@@ -173,14 +253,7 @@ export function createFeed({ bridge, store, router }) {
     ready: off.ready,
     readSnapshot,
     readSettings: () => read('settings.get'),
-    /** Saves `patch` and stores the settings the host answers with. A refusal, or another shape, rejects. */
-    async saveSettings(patch) {
-      const answer = await bridge.call('settings.set', { patch });
-      if (life.stopped) return;
-      const saved = isObject(answer) ? READS['settings.get'](answer) : null;
-      if (!saved) throw new HostError('internal');
-      store.set(saved);
-    },
+    saveSettings: createSaves({ bridge, store, life, read }),
     /** Settles once the shell's state is stored, or the shell refused. */
     readShell() {
       return bridge.window('state').then(
