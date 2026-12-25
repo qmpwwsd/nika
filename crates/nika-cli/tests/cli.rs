@@ -38,7 +38,8 @@ const SETTLE: Duration = Duration::from_millis(500);
 
 /// The one line of a usage error.
 const USAGE_LINE: &str = "nika: usage: nika <status [--json] | spawn <name> <model> <brief> | \
-                          projects <list [--json] | add <dir> | remove <key>> | help | --version>\n";
+                          attach <name> | projects <list [--json] | add <dir> | remove <key>> | \
+                          help | --version>\n";
 
 /// What `nika` says when the process that answers is not this nika, and what it adds.
 const NOT_THIS_NIKA: &str = "is not this nika";
@@ -149,6 +150,18 @@ fn pos_help_lists_the_e1_commands() -> TestResult {
     assert!(!ran.stdout.contains("_host"), "{:?}", ran.stdout);
     assert_eq!(ran.stderr, "");
     assert!(!sandbox.state_dir().exists(), "help starts nothing");
+    Ok(())
+}
+
+/// The command gets no terminal: its stdin is null and its output goes to files.
+#[test]
+fn neg_attach_without_a_terminal_is_refused_and_starts_nothing() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let ran = run(&sandbox, &["attach", "demo"])?;
+    assert_eq!(ran.code, Some(3), "stderr: {}", ran.stderr);
+    assert_eq!(ran.stdout, "");
+    assert_eq!(ran.stderr, "nika attach needs a terminal\n");
+    assert!(!sandbox.state_dir().exists(), "nothing was started");
     Ok(())
 }
 

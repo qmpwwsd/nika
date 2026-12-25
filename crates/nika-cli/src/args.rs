@@ -1,5 +1,5 @@
-//! The command line: `status`, `spawn`, `projects`, `help` and `--version` for people, and `_host`
-//! and `hook`, which the other parts of nika start.
+//! The command line: `status`, `spawn`, `attach`, `projects`, `help` and `--version` for people,
+//! and `_host` and `hook`, which the other parts of nika start.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -11,7 +11,7 @@ use nika_kernel::ids::ProjectKey;
 use nika_kernel::proto::{PROTO, Proto};
 
 use crate::cmd::projects::ProjectsCmd;
-use crate::cmd::spawn;
+use crate::cmd::{attach, spawn};
 
 /// How long the host stays up with no connection open.
 const IDLE_EXIT: Duration = Duration::from_secs(60);
@@ -66,6 +66,8 @@ pub(crate) enum Command {
     Status { json: bool },
     /// Start an agent.
     Spawn(spawn::Args),
+    /// Show a running agent in this terminal and type to it.
+    Attach(attach::Args),
     /// List, add or remove projects.
     Projects(ProjectsCmd),
     /// Be the host.
@@ -92,6 +94,10 @@ pub(crate) fn parse(args: &[OsString]) -> Option<Command> {
                 model: model.clone(),
                 brief: brief.clone(),
             })),
+            _ => None,
+        },
+        "attach" => match rest {
+            [name] => Some(Command::Attach(attach::Args { name: name.clone() })),
             _ => None,
         },
         "projects" => projects(rest).map(Command::Projects),
@@ -190,6 +196,15 @@ mod tests {
     }
 
     #[test]
+    fn pos_attach_takes_a_name() {
+        let command = Command::Attach(attach::Args {
+            name: "demo".into(),
+        });
+
+        assert_eq!(parse(&words(&["attach", "demo"])), Some(command));
+    }
+
+    #[test]
     fn pos_projects_lists_adds_and_removes() {
         for (args, command) in [
             (&["list"][..], ProjectsCmd::List { json: false }),
@@ -218,6 +233,8 @@ mod tests {
             &["spawn"],
             &["spawn", "a", "b"],
             &["spawn", "a", "b", "c", "d"],
+            &["attach"],
+            &["attach", "a", "b"],
             &["projects"],
             &["projects", "add"],
             &["projects", "add", "a", "b"],

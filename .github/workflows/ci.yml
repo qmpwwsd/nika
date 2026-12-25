@@ -164,7 +164,11 @@ jobs:
           done
       - name: Demo (fake-claude, H1 and H2)
         working-directory: .
-        run: cargo test -p nika-cli --all-features --locked --test demo -- --nocapture
+        # bash on every OS, so that the first command's failure fails the step on Windows too.
+        shell: bash
+        run: |
+          cargo test -p nika-cli --all-features --locked --test demo -- --nocapture
+          cargo test -p nika-cli --all-features --locked --test attach -- --nocapture
       - name: A release build refuses --test-config
         shell: bash
         working-directory: .
