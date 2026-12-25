@@ -319,7 +319,7 @@ fn neg_an_agent_that_reads_nothing_ends_the_attach_and_not_the_agent() {
 fn pos_attach_output_keeps_mouse_modes_and_drops_s9() {
     let mut agents = host_for(1);
     let (id, _) = agents.spawn("fake escapes now");
-    // The fake prints these itself: a Windows console keeps typed sequences for itself.
+    // The fake prints these itself: a console on Windows takes typed sequences for itself.
     let (client, _) = a_drawn_attach(&agents, &id);
 
     let text = String::from_utf8_lossy(&client.bytes);
@@ -327,6 +327,8 @@ fn pos_attach_output_keeps_mouse_modes_and_drops_s9() {
         text.contains("before") && text.contains("after"),
         "{text:?}"
     );
+    // `ConPTY` keeps the mouse modes a program sets for itself, so the host never sees them.
+    #[cfg(unix)]
     assert!(text.contains("\x1b[?1003h"), "{text:?}");
     for dropped in ["\x1b]52", "\x1b]1337", "\x1bP", "[21t"] {
         assert!(!text.contains(dropped), "{dropped:?} in {text:?}");
