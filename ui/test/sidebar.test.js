@@ -269,7 +269,7 @@ test('(+) the host box says each link state in words', async () => {
   const state = () => [box().textContent, box().querySelector('.side-dot').className];
   assert.deepEqual(state(), ['Host running · 1.0.0', 'side-dot side-dot-working']);
   const cases = [
-    ['offline', 'Host not running', 'ended'],
+    ['offline', 'Host not reachable', 'ended'],
     ['mismatch', 'Host is an older version', 'waiting'],
     ['connecting', 'Connecting…', 'waiting'],
   ];

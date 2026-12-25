@@ -40,7 +40,7 @@ fn missing_guards(source: &str) -> Vec<&'static str> {
         .split_once("fnbuild<")
         .and_then(|(_, rest)| rest.split_once("builder.build()}"))
         .map_or("", |(body, _)| body);
-    [
+    let mut missing: Vec<&'static str> = [
         ".on_navigation(nav::own_page)",
         ".on_new_window(|_,_|NewWindowResponse::Deny)",
         ".on_download(|_,_|false)",
@@ -55,7 +55,13 @@ fn missing_guards(source: &str) -> Vec<&'static str> {
         let call = guard[1..].split_inclusive('(').next().unwrap_or_default();
         !body.contains(guard) || body.matches(call).count() != 1
     })
-    .collect()
+    .collect();
+    // A second builder would make a window that has none of them.
+    let builder = "WebviewWindowBuilder::new(";
+    if body.matches(builder).count() != 1 {
+        missing.push(builder);
+    }
+    missing
 }
 
 #[test]
@@ -66,6 +72,26 @@ fn pos_the_one_instance_plugin_is_registered_only_after_the_look() {
     let gated =
         format!("ifinstance::may_lock(&context.config().identifier){{builder.plugin({init}");
     assert!(lib.contains(&gated));
+}
+
+/// Another process's words reach the closure, so it uses none of them.
+#[test]
+fn neg_a_second_launch_only_shows_the_window() {
+    let lib = code(&read("src/lib.rs"));
+    let only = "tauri_plugin_single_instance::init(|app,_argv,_cwd|{window::show(app);}))";
+    assert!(lib.contains(only));
+}
+
+/// On Linux a dialog reads its message as a format, so a project named `%n` must not reach it
+/// as written.
+#[test]
+fn neg_every_dialog_message_goes_through_the_format_guard() {
+    let system = code(&read("src/life/system.rs"));
+    let guard = "fnmessage(text:&str)->String{dialog_text(text,cfg!(target_os=\"linux\"))}";
+    assert!(system.contains(guard));
+    let shown = system.matches(".message(").count();
+    assert!(shown > 0);
+    assert_eq!(system.matches(".message(message(text))").count(), shown);
 }
 
 /// The names in `dir`, folders among them, sorted.
@@ -118,6 +144,16 @@ fn neg_a_second_call_of_a_guard_does_not_count() {
         );
         assert_eq!(missing_guards(&source).len(), 1, "{again}");
     }
+}
+
+/// A second builder would make a window that has none of the guards.
+#[test]
+fn neg_a_second_window_builder_does_not_count() {
+    let source = read("src/window.rs").replace(
+        "builder.build()",
+        "let builder = WebviewWindowBuilder::new(app, MAIN, page); builder.build()",
+    );
+    assert_eq!(missing_guards(&source), ["WebviewWindowBuilder::new("]);
 }
 
 /// Tauri takes every file of the folder as a capability, so a second one would widen access.

@@ -10,7 +10,7 @@ const BROKEN = 'Something in nika went wrong while drawing it.';
 const KINDS = { 'first-run': 'no-projects' };
 
 const UNKNOWN_SEEN = 'No answer yet. It is not known whether it was marked as read.';
-const NOT_RUNNING_SEEN = "nika's host is not running. It will show again.";
+const UNREACHABLE_SEEN = "nika's host is not reachable. It will show again.";
 const NOT_MARKED = 'nika could not mark it as read. It will show again.';
 const LINK_REASONS = ['no-host', 'no-program', 'not-running', 'not-nika', 'setup', 'connecting'];
 
@@ -19,7 +19,7 @@ function seenWords(error) {
   if (unanswered(error)) return UNKNOWN_SEEN;
   if (error?.code !== 'unavailable') return null;
   if (error.reason === 'busy') return BUSY_WORDS;
-  return LINK_REASONS.includes(error.reason) ? NOT_RUNNING_SEEN : NOT_MARKED;
+  return LINK_REASONS.includes(error.reason) ? UNREACHABLE_SEEN : NOT_MARKED;
 }
 
 /** Tells the host that the notes were shown; the banner stays unless it answers. */

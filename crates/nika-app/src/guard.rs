@@ -1,12 +1,6 @@
-//! What the app checks before it starts, and what a second start does.
+//! What the app checks before it starts.
 
 use std::ffi::{OsStr, OsString};
-
-#[cfg(any(not(feature = "test-fakes"), test))]
-use tauri::{AppHandle, Manager as _, Runtime, WebviewWindow};
-
-#[cfg(any(not(feature = "test-fakes"), test))]
-use crate::window::MAIN;
 
 /// The arguments of `WebView2`. wry drops its own defaults when an app gives arguments. These
 /// repeat its `--disable-features` default and leave out
@@ -43,55 +37,9 @@ fn loader_variable(name: &OsStr) -> Option<&'static str> {
     }
 }
 
-/// What a second start does: the window that is open comes to the front. The arguments and the
-/// folder of the second start are another process's words, so neither is used.
-#[cfg(any(not(feature = "test-fakes"), test))]
-pub(crate) fn second_launch<R: Runtime>(app: &AppHandle<R>, _argv: &[String], _cwd: &str) {
-    if let Some(window) = app.get_webview_window(MAIN) {
-        bring_forward(&window);
-    }
-}
-
-/// What it takes to put a window in front of the user.
-#[cfg(any(not(feature = "test-fakes"), test))]
-trait Front {
-    fn unminimize(&self);
-    fn show(&self);
-    fn focus(&self);
-}
-
-/// A window that cannot do one of these still does the others.
-#[cfg(any(not(feature = "test-fakes"), test))]
-impl<R: Runtime> Front for WebviewWindow<R> {
-    fn unminimize(&self) {
-        let _ = WebviewWindow::unminimize(self);
-    }
-
-    fn show(&self) {
-        let _ = WebviewWindow::show(self);
-    }
-
-    fn focus(&self) {
-        let _ = self.set_focus();
-    }
-}
-
-#[cfg(any(not(feature = "test-fakes"), test))]
-fn bring_forward(window: &impl Front) {
-    window.unminimize();
-    window.show();
-    window.focus();
-}
-
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
     use std::ffi::OsString;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use tauri::Listener as _;
-    use tauri::test::{mock_builder, mock_context, noop_assets};
 
     use super::*;
 
@@ -163,66 +111,6 @@ mod tests {
             "WEBVIEW",
         ];
         assert_eq!(injected(names.map(OsString::from).into_iter()), None);
-    }
-
-    #[derive(Default)]
-    struct Recorder(RefCell<Vec<&'static str>>);
-
-    impl Front for Recorder {
-        fn unminimize(&self) {
-            self.0.borrow_mut().push("unminimize");
-        }
-        fn show(&self) {
-            self.0.borrow_mut().push("show");
-        }
-        fn focus(&self) {
-            self.0.borrow_mut().push("focus");
-        }
-    }
-
-    /// Tauri's mock window always says it is visible and its `show` does nothing, so the calls
-    /// are counted here.
-    #[test]
-    fn pos_a_window_is_brought_back_shown_and_focused() {
-        let window = Recorder::default();
-        bring_forward(&window);
-        assert_eq!(*window.0.borrow(), ["unminimize", "show", "focus"]);
-    }
-
-    #[test]
-    fn neg_a_second_launch_opens_and_loads_nothing_and_sends_no_event() {
-        let app = mock_builder().build(mock_context(noop_assets()));
-        let Ok(app) = app else {
-            unreachable!("the mock app builds")
-        };
-        let window = crate::window::build(app.handle(), false, true);
-        let Ok(window) = window else {
-            unreachable!("the mock window builds")
-        };
-        let events = Arc::new(AtomicUsize::new(0));
-        let heard = Arc::clone(&events);
-        app.listen_any("host_event", move |_| {
-            heard.fetch_add(1, Ordering::SeqCst);
-        });
-        let before = window.url().map(|url| url.to_string()).ok();
-
-        let argv = ["nika-app", "--x", "https://example.com"].map(str::to_owned);
-        second_launch(app.handle(), &argv, "/x");
-
-        assert!(app.get_webview_window(crate::window::MAIN).is_some());
-        assert_eq!(app.webview_windows().len(), 1);
-        assert_eq!(window.url().map(|url| url.to_string()).ok(), before);
-        assert_eq!(events.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn neg_a_second_launch_without_a_window_does_nothing() {
-        let app = mock_builder().build(mock_context(noop_assets()));
-        let Ok(app) = app else {
-            unreachable!("the mock app builds")
-        };
-        second_launch(app.handle(), &[], "");
-        assert!(app.webview_windows().is_empty());
     }
 
     #[test]

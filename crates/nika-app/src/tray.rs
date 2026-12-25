@@ -142,7 +142,7 @@ fn offline(line: &str) -> TrayView {
 pub(crate) fn tray_view(link: &LinkState, snapshot: Option<&Snapshot>) -> TrayView {
     match link {
         LinkState::Connecting => return offline("Connecting…"),
-        LinkState::Offline { .. } => return offline("Host not running"),
+        LinkState::Offline { .. } => return offline("Host not reachable"),
         LinkState::Mismatch { .. } => return offline("nika was updated"),
         LinkState::Online => {}
     }

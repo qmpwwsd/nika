@@ -76,7 +76,7 @@ fn pos_each_link_state_has_a_line() {
     };
     let mismatch = LinkState::Mismatch { agents: 1 };
     let cases = [
-        (&offline, "Host not running"),
+        (&offline, "Host not reachable"),
         (&LinkState::Connecting, "Connecting…"),
         (&mismatch, "nika was updated"),
     ];
@@ -257,7 +257,7 @@ fn neg_other_events_and_garbage_change_nothing() {
     assert_eq!(heard.hear("terminal.data", &json!({})), Next::Nothing);
     assert_eq!(heard.view(), before);
     heard.hear("shell.link", &json!({ "state": 7 }));
-    assert_eq!(heard.view().line, "Host not running");
+    assert_eq!(heard.view().line, "Host not reachable");
 }
 
 #[test]

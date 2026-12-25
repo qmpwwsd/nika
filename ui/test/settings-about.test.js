@@ -85,7 +85,7 @@ test('(+) Host says the link in the words of the sidebar', () => {
     assert.equal(shownIn(rowOf(made, 'Host')), linkWords(state), state);
   }
   assert.equal(linkWords('online'), 'Host running');
-  assert.equal(linkWords('offline'), 'Host not running');
+  assert.equal(linkWords('offline'), 'Host not reachable');
 });
 
 /** Every file of `dir` below the source of the page that ends in `.js`. */

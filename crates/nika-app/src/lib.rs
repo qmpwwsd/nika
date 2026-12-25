@@ -57,10 +57,10 @@ fn plugins(
     // The first plugin, so that a second start ends before anything else runs. The fake window has
     // none: two of them may be open. Nor has an app whose socket path holds something foreign.
     let builder = if instance::may_lock(&context.config().identifier) {
-        builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+        // The arguments and the folder of a second start are another process's words: unused.
+        builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // Also the Dock icon, and no hide that was still waiting.
             window::show(app);
-            guard::second_launch(app, &argv, &cwd);
         }))
     } else {
         builder

@@ -138,7 +138,7 @@ test('(+) the mismatch banner names the agents and sends one restart-host, with 
   assert.equal(part('dialog'), null);
 });
 
-test('(+) a save while offline says the host is not running and keeps the edits', async () => {
+test('(+) a save while offline says the host is not reachable and keeps the edits', async () => {
   for (const reason of ['not-running', 'not-nika', 'no-program', 'setup']) {
     reset();
     const answer = (op, _args, real) =>
@@ -147,7 +147,7 @@ test('(+) a save while offline says the host is not running and keeps the edits'
     app.draft.set('ui.theme', 'dark');
     pressable('Save').click();
     await settle();
-    assert.equal(part('.set-alert').textContent, "nika's host is not running. Your changes are still here.", reason);
+    assert.equal(part('.set-alert').textContent, "nika's host is not reachable. Your changes are still here.", reason);
     assert.deepEqual(app.draft.changed(), ['ui.theme'], reason);
   }
 });
@@ -206,7 +206,7 @@ test('(−) a refused notices.seen keeps the banner and says it will show again'
   const refused = (error) => (op, _args, real) => (op === 'notices.seen' ? Promise.reject(error) : real());
   const CASES = [
     [{ code: 'unavailable' }, 'nika could not mark it as read. It will show again.'],
-    [{ code: 'unavailable', reason: 'not-running' }, "nika's host is not running. It will show again."],
+    [{ code: 'unavailable', reason: 'not-running' }, "nika's host is not reachable. It will show again."],
     [{ code: 'unavailable', reason: 'closed' }, 'No answer yet. It is not known whether it was marked as read.'],
     [{ code: 'internal' }, 'That did not work. Try again.'],
   ];

@@ -179,7 +179,7 @@ for (const [reason, words] of [
   ['busy', `${BUSY} ${KEPT}`],
   [undefined, `nika could not write config.json. ${KEPT}`],
   ['no-host', `nika's host is not connected. ${KEPT}`],
-  ['not-running', `nika's host is not running. ${KEPT}`],
+  ['not-running', `nika's host is not reachable. ${KEPT}`],
   ['something-else', 'Could not save (unavailable).'],
 ]) {
   test(`(−) the bar's words for unavailable "${reason}"`, async () => {

@@ -3,7 +3,8 @@
 # 1. The fakes app (the page of ui/dev over its own fake host, no code path to a host) writes a line when the page's
 #    script has set the title.
 # 2. The real app and the real `nika` beside it: the app starts the host, and the host ends by itself after the app.
-# Exit 0 only when both hold. Every folder the app or the host reads is a throwaway one.
+# Exit 0 only when both hold. HOME and nika's and Claude's folders are throwaway ones. Not Claude's temp folder: the host
+# also looks at the machine's /tmp/claude-<uid>.
 # Needs: cargo, xvfb-run (xvfb, xauth), dbus-run-session (dbus-x11), timeout, and the Tauri build dependencies.
 # NIKA_SMOKE_NO_SANDBOX=1 turns the WebKit sandbox off: only for a container without user namespaces, never in CI.
 set -euo pipefail
@@ -65,7 +66,8 @@ for built in "$APP_BIN" "$HOST_BIN"; do
   [[ -x $built ]] || { echo "ui-smoke: $built was not built" >&2; exit 1; }
 done
 
-# Throwaway HOME and dirs: the app and the host never see the real ones.
+# Throwaway HOME and dirs, so the app and the host do not see the real ones. The host still looks at the machine's
+# Claude temp folder (/tmp/claude-<uid>): no variable moves it.
 mkdir -m 700 "$WORK/home" "$WORK/nika-config" "$WORK/state" "$WORK/claude" "$WORK/run" "$WORK/config" \
   "$WORK/data" "$WORK/cache" "$WORK/tmp"
 export HOME="$WORK/home" NIKA_CONFIG_DIR="$WORK/nika-config" XDG_STATE_HOME="$WORK/state" \
