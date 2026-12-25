@@ -5,10 +5,10 @@
 use std::ffi::OsString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use nika_kernel::error::ConflictReason;
-use nika_kernel::ids::{Brief, HookToken, ModelId, SessionId};
+use nika_kernel::ids::{AgentToken, Brief, HookToken, ModelId, SessionId};
 use nika_kernel::proc::ProcStart;
 use nika_kernel::proto::AgentStatus;
 

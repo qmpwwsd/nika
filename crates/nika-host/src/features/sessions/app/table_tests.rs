@@ -1,16 +1,21 @@
 //! Tests of the agent table: what `Sessions` keeps, who sees which row and which token finds which
 //! agent. Ids, tokens and session ids are synthetic values made at run time.
 
+use std::sync::Arc;
 use std::thread;
 
-use nika_kernel::ids::{HookToken, ModelId, SessionId};
+use nika_kernel::error::ErrorCode;
+use nika_kernel::ids::{AgentToken, HookToken, ModelId, SessionId};
+use nika_kernel::ops::OpName;
 use nika_kernel::proto::{AgentStatus, Request};
 use serde_json::json;
 
 use super::*;
-use crate::features::sessions::domain::identity::ChainResult;
+use crate::features::sessions::domain::identity::{
+    AcceptedView, ChainResult, PeerFacts, PeerIdentity,
+};
 use crate::features::sessions::domain::status::StatusReason;
-use crate::shared::pipeline::ConnInfo;
+use crate::shared::pipeline::{ConnInfo, RequestCtx, Stage, StageResult, refusal};
 
 const PROJECT: &str = "2222222222222222";
 const OTHER_PROJECT: &str = "3333333333333333";
