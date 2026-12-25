@@ -1,5 +1,6 @@
 //! The live link against a real host, and against a scripted peer for what a real one never does.
 
+mod gone;
 mod host;
 mod peer;
 mod restart;

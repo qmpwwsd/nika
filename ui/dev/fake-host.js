@@ -19,6 +19,7 @@ const SHELL_STATE = {
   version: '1.0.0',
   fake: true,
   login_item: null,
+  login_error: false,
   zoom: 1,
   config_dir: '~/.config/nika',
   state_dir: '~/.local/state/nika',

@@ -20,6 +20,7 @@ const APPROVED: &[&str] = &[
     "sha2",
     "tauri",
     "tauri-build",
+    "tauri-plugin-autostart",
     "tauri-plugin-dialog",
     "tauri-plugin-single-instance",
     "unicode-width",

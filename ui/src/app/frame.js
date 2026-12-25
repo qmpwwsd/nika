@@ -48,6 +48,7 @@ function actionsOf({ doc, win, ctx, speak, toggle }) {
     'zoom-out': tell('zoom-out'),
     'zoom-reset': tell('zoom-reset'),
     close: tell('close'),
+    quit: tell('quit'),
     // A key press names no opener: the focus goes back to what had it.
     shortcuts: (opener = doc.activeElement) => openShortcuts({ doc, store, router, opener }),
   };

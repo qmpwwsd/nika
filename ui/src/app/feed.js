@@ -150,6 +150,13 @@ export function createFeed({ bridge, store, router }) {
   const failures = createFailures(store);
   const { readSnapshot, read, load } = createReads({ bridge, store, failures, life });
 
+  /** Reads the window's state. A refusal is the caller's. */
+  function readShell() {
+    return bridge.window('state').then((shell) => {
+      if (!life.stopped && isShell(shell)) store.set({ shell });
+    });
+  }
+
   const handlers = {
     agents(data, seq) {
       const { link: now, seq: last } = store.get();
@@ -162,6 +169,10 @@ export function createFeed({ bridge, store, router }) {
     },
     'shell.go'({ href }) {
       if (parseRoute(href).known) router.go(href);
+    },
+    // The tray changed something the window's state holds.
+    'shell.state'() {
+      readShell().catch(() => {});
     },
   };
 
@@ -182,14 +193,7 @@ export function createFeed({ bridge, store, router }) {
       store.set(saved);
     },
     /** Settles once the shell's state is stored, or the shell refused. */
-    readShell() {
-      return bridge.window('state').then(
-        (shell) => {
-          if (!life.stopped && isShell(shell)) store.set({ shell });
-        },
-        () => {},
-      );
-    },
+    readShell,
     stop() {
       life.stopped = true;
       off();

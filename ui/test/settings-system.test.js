@@ -148,15 +148,31 @@ function withShell(value) {
     },
   };
   let next = value;
+  let broken = false;
   const ctx = {
     bridge,
     readShell: async () => {
       calls.push('read');
+      if (broken) throw new Error('unavailable');
       made.store.set({ shell: shell(next) });
     },
   };
   const made = draw(general, { state: { shell: shell(value) }, ctx });
-  return { made, calls, answer: () => answer, holds: (item) => (next = item) };
+  // The page was left and drawn again: a new row over the same store.
+  const again = () => {
+    const rows = general.render({ draft: made.draft, store: made.store, ...ctx }).rows;
+    const row = rows.find((one) => one.el.querySelector('.set-title').textContent === 'Start at login');
+    document.body.replaceChildren(row.el);
+    return { rows: [row] };
+  };
+  return {
+    made,
+    calls,
+    again,
+    answer: () => answer,
+    holds: (item) => (next = item),
+    breaks: () => (broken = true),
+  };
 }
 
 test('(−) Start at login without a shell answer is disabled and says why', () => {
@@ -168,6 +184,14 @@ test('(−) Start at login without a shell answer is disabled and says why', () 
     knob(made).click();
     assert.equal(knob(made).getAttribute('aria-checked'), 'false');
   }
+});
+
+test('(−) a login entry that could not be read is told as such', () => {
+  const made = draw(general, { state: { shell: { ...shell(null), login_error: true } } });
+  assert.equal(knob(made).getAttribute('aria-disabled'), 'true');
+  assert.equal(reason(made), 'Could not read the login entry.');
+  made.store.set({ shell: { ...shell(true), login_error: false } });
+  assert.equal(reason(made), null);
 });
 
 test('(+) through boot, Start at login asks the shell, reads its state again and follows it', async () => {
@@ -240,4 +264,62 @@ test('(−) without the keys of a newer host the rows are off and say so', () =>
   const row = rowOf(made, 'Density');
   assert.equal(radio(row, 'Compact').getAttribute('aria-disabled'), 'true');
   assert.equal(row.el.querySelector('.why').textContent, 'Needs a newer nika host.');
+});
+
+test('(+) the answer of a change that worked shows, also when reading the state again is refused', async () => {
+  let failRead = false;
+  const answers = async (action, real) => {
+    if (action === 'state') {
+      if (failRead) throw new Error('unavailable');
+      return { ...(await real()), login_item: false };
+    }
+    failRead = true;
+    return shell(true);
+  };
+  await start({ hash: '#/settings/general', sections: SECTIONS, shell: answers });
+  const row = () => parts('.set-row').find((el) => el.querySelector('.set-title').textContent === 'Start at login');
+  row().querySelector('[role="switch"]').click();
+  await settle();
+  assert.equal(row().querySelector('[role="switch"]').getAttribute('aria-checked'), 'true');
+  assert.equal(row().querySelector('.set-problem'), null);
+});
+
+test('(−) a change with no state in its answer and a refused read says so', async () => {
+  const { made, answer, breaks } = withShell(false);
+  breaks();
+  knob(made).click();
+  answer().resolve(null);
+  await settle();
+  assert.equal(login(made).el.querySelector('.set-problem').textContent, 'Could not read the new state.');
+  assert.equal(knob(made).getAttribute('aria-disabled'), null);
+});
+
+test('(−) leaving the page and coming back while a change is out makes no second call', async () => {
+  const { made, calls, answer, holds, again } = withShell(false);
+  knob(made).click();
+  const back = again();
+  assert.equal(knob(back).getAttribute('aria-disabled'), 'true');
+  assert.equal(knob(back).getAttribute('aria-checked'), 'true');
+  knob(back).click();
+  assert.deepEqual(calls, ['login-item-on']);
+  holds(true);
+  answer().resolve(null);
+  await settle();
+  assert.equal(knob(back).getAttribute('aria-disabled'), null);
+  assert.equal(knob(back).getAttribute('aria-checked'), 'true');
+});
+
+test('(+) a change made in the tray shows on the page', async () => {
+  let on = false;
+  const answers = async (_action, real) => ({ ...(await real()), login_item: on });
+  const { host } = await start({ hash: '#/settings/general', sections: SECTIONS, shell: answers });
+  const toggle = () =>
+    parts('.set-row')
+      .find((el) => el.querySelector('.set-title').textContent === 'Start at login')
+      .querySelector('[role="switch"]');
+  assert.equal(toggle().getAttribute('aria-checked'), 'false');
+  on = true;
+  host.push({ ev: 'shell.state', data: {} });
+  await settle();
+  assert.equal(toggle().getAttribute('aria-checked'), 'true');
 });

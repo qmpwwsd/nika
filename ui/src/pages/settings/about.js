@@ -9,8 +9,8 @@ const FAILED = 'Could not copy this.';
 const COPIED_MS = 4000;
 const DOCTOR_WHY = 'Comes in a later version.';
 
-/** A Copy button for the text of `shown`, the words of how it went, and `stop()`. */
-function copier(title, shown) {
+/** A Copy button for what `text()` gives, the words of how it went, and `stop()`. */
+function copier(title, text) {
   const said = h('span', { class: 'set-said', role: 'status' });
   let timer = null;
   let stopped = false;
@@ -20,7 +20,7 @@ function copier(title, shown) {
     said.textContent = '';
     let words = COPIED;
     try {
-      await navigator.clipboard.writeText(shown.textContent);
+      await navigator.clipboard.writeText(text());
     } catch {
       words = FAILED;
     }
@@ -48,7 +48,8 @@ function copier(title, shown) {
 /** A row that shows what `read(state)` gives, with Copy when `copy`; without a value there is nothing to copy. */
 function valueRow({ title, read, copy = false, store }) {
   const shown = h('span', { class: 'set-value' });
-  const copying = copy ? copier(title, shown) : null;
+  // The copy is the text as the shell gave it; the row shows it cleaned.
+  const copying = copy ? copier(title, () => read(store.get())) : null;
   const made = row({ title, control: h('div', { class: 'set-text' }, shown, copying?.el, copying?.said) });
 
   function draw() {

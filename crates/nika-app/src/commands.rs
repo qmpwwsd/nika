@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 #[cfg(any(not(feature = "test-fakes"), test))]
 use tauri::{Emitter, EventTarget};
-use tauri::{Runtime, State, Theme, WebviewWindow};
+use tauri::{Manager, Runtime, State, Theme, WebviewWindow};
 
+use crate::life::{self, Desk};
 #[cfg(any(not(feature = "test-fakes"), test))]
 use crate::link::PageEvent;
 use crate::link::{HostLink, LinkState};
@@ -57,6 +58,9 @@ pub(crate) struct Shell {
     calls: Slots,
     dialogs: Slots,
     zoom: Mutex<f64>,
+    pub(crate) desk: Desk,
+    /// One question to the user at a time.
+    pub(crate) questions: Slots,
 }
 
 impl Shell {
@@ -76,7 +80,16 @@ impl Shell {
             // One folder dialog at a time.
             dialogs: Slots::new(1),
             zoom: Mutex::new(1.0),
+            desk: Desk::default(),
+            questions: Slots::new(1),
         }
+    }
+
+    /// Gives the shell the dialog, the login entry, the exit and the folders.
+    #[cfg(any(not(feature = "test-fakes"), test))]
+    pub(crate) fn with_desk(mut self, desk: Desk) -> Self {
+        self.desk = desk;
+        self
     }
 }
 
@@ -172,6 +185,11 @@ pub(crate) enum WindowAction {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    Quit,
+    QuitAndEnd,
+    RestartHost,
+    LoginItemOn,
+    LoginItemOff,
 }
 
 /// What the page is told about its shell.
@@ -180,6 +198,8 @@ pub(crate) struct ShellState {
     version: &'static str,
     fake: bool,
     login_item: Option<bool>,
+    /// The login entry is there to be asked, and it could not be read.
+    login_error: bool,
     zoom: f64,
     config_dir: Option<String>,
     state_dir: Option<String>,
@@ -200,44 +220,69 @@ pub(crate) fn page_of<R: Runtime>(
     })
 }
 
+/// Runs a question to the user on a thread that may wait: never the main one.
+async fn asked<R: Runtime>(
+    webview: &WebviewWindow<R>,
+    question: fn(&Shell) -> Result<(), ErrorBody>,
+) -> Result<(), ErrorBody> {
+    let app = webview.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || question(&app.state::<Shell>()))
+        .await
+        .map_err(internal)?
+}
+
+/// What `action` does to the window; the zoom after it.
+fn arrange<R: Runtime>(
+    webview: &WebviewWindow<R>,
+    shell: &Shell,
+    action: WindowAction,
+) -> Result<f64, ErrorBody> {
+    let mut zoom = shell.zoom.lock().unwrap_or_else(PoisonError::into_inner);
+    let next = next_zoom(*zoom, action);
+    match action {
+        WindowAction::Minimize => webview.minimize().map_err(internal)?,
+        WindowAction::Close => webview.close().map_err(internal)?,
+        WindowAction::ZoomIn | WindowAction::ZoomOut | WindowAction::ZoomReset => {
+            webview.set_zoom(next).map_err(internal)?;
+        }
+        _ => {}
+    }
+    *zoom = next;
+    Ok(next)
+}
+
 // Off the main thread, so that what it tells the page is queued behind what the link has sent: a
 // send from the main thread is run at once. What it asks of the window is only posted to the main
 // thread, so nothing waits for that thread while the zoom is locked.
 #[tauri::command(async)]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "a command takes its arguments by value"
-)]
-fn window<R: Runtime>(
+async fn window<R: Runtime>(
     webview: WebviewWindow<R>,
     shell: State<'_, Shell>,
     action: WindowAction,
 ) -> Result<ShellState, ErrorBody> {
-    let zoom = {
-        let mut zoom = shell.zoom.lock().unwrap_or_else(PoisonError::into_inner);
-        let next = next_zoom(*zoom, action);
-        match action {
-            WindowAction::State => {}
-            WindowAction::Minimize => webview.minimize().map_err(internal)?,
-            WindowAction::Close => webview.close().map_err(internal)?,
-            WindowAction::ZoomIn | WindowAction::ZoomOut | WindowAction::ZoomReset => {
-                webview.set_zoom(next).map_err(internal)?;
-            }
-        }
-        *zoom = next;
-        next
-    };
-    // The page stays "connecting" until it hears the link, and it may listen late.
-    if matches!(action, WindowAction::State) {
-        shell.link.tell();
+    let zoom = arrange(&webview, &shell, action)?;
+    match action {
+        WindowAction::Quit => (shell.desk.quit)(),
+        WindowAction::QuitAndEnd => asked(&webview, life::end_then_quit).await?,
+        WindowAction::RestartHost => asked(&webview, life::ask_restart).await?,
+        WindowAction::LoginItemOn => shell.desk.login.set(true)?,
+        WindowAction::LoginItemOff => shell.desk.login.set(false)?,
+        // The page stays "connecting" until it hears the link, and it may listen late.
+        WindowAction::State => shell.link.tell(),
+        _ => {}
     }
+    let (login_item, login_error) = match shell.desk.login.enabled() {
+        Ok(on) => (on, false),
+        Err(_) => (None, true),
+    };
     Ok(ShellState {
         version: env!("CARGO_PKG_VERSION"),
         fake: shell.fake,
-        login_item: None,
+        login_item,
+        login_error,
         zoom,
-        config_dir: None,
-        state_dir: None,
+        config_dir: shell.desk.config_dir.clone(),
+        state_dir: shell.desk.state_dir.clone(),
     })
 }
 

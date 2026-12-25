@@ -85,6 +85,7 @@ const KEYS = {
     ['zoom-out', '-', CTRL],
     ['zoom-reset', '0', CTRL],
     ['close', 'w', CTRL],
+    ['quit', 'q', CTRL],
     ['shortcuts', '?', SHIFT],
     ['shortcuts', '/', CTRL],
   ],
@@ -109,11 +110,16 @@ test('(+) the list holds the table', () => {
     'Window: Show or hide the sidebar',
     'Window: Zoom in, zoom out, normal size',
     'Window: Close the window',
+    'Window: Quit nika',
     'Help: Keyboard shortcuts',
   ]);
   const close = SHORTCUTS.find(({ action }) => action === 'close');
   assert.equal(close.keys.mac.native, true);
   assert.deepEqual([...close.keys.mac], [['Meta', 'W']]);
+  const quit = SHORTCUTS.find(({ action }) => action === 'quit');
+  assert.equal(quit.keys.mac.native, true);
+  assert.deepEqual([...quit.keys.mac], [['Meta', 'Q']]);
+  assert.deepEqual([...quit.keys.other], [['Control', 'Q']]);
 });
 
 test('(−) the other platform’s modifier, an extra modifier and other keys match nothing', () => {
@@ -204,9 +210,9 @@ test('(−) copy, cut, paste, undo and select all are never taken', () => {
   }
 });
 
-const ALLOWED_IN_DIALOG = ['zoom-in', 'zoom-out', 'zoom-reset', 'close'];
+const ALLOWED_IN_DIALOG = ['zoom-in', 'zoom-out', 'zoom-reset', 'close', 'quit'];
 
-test('(−) with a dialog open only zoom and close work', () => {
+test('(−) with a dialog open only zoom, close and quit work', () => {
   for (const [platform, rows] of Object.entries(KEYS)) {
     for (const [action, key, ...mods] of rows) {
       const wanted = ALLOWED_IN_DIALOG.includes(action) ? action : null;

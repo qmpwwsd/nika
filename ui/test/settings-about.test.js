@@ -135,6 +135,16 @@ test('(+) Copy writes exactly the text shown and says so for 4 s', async () => {
   assert.deepEqual(written.at(-1), '~/w/state');
 });
 
+test('(−) Copy gives the path as the shell said it, the row shows it cleaned', async () => {
+  const written = clipboard();
+  const raw = '~/w\u202e/config';
+  const made = drawn({ link: { state: 'online' }, shell: { ...SHELL, config_dir: raw } });
+  const row = rowOf(made, 'Settings folder');
+  assert.equal(shownIn(row).includes('\u202e'), false);
+  await press(row);
+  assert.deepEqual(written, [raw]);
+});
+
 test('(−) a refused copy, or no clipboard, says so', async () => {
   clipboard(() => Promise.reject(new Error('denied')));
   const made = drawn();
