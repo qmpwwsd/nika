@@ -140,8 +140,9 @@ impl Terminal {
         Self::start_with(id, model, waits, &std_thread)
     }
 
-    /// [`start`](Self::start) with `starter` starting the threads: a test's, which cannot.
-    fn start_with(
+    /// [`start`](Self::start) with `starter` starting the threads: a test's, which cannot, or
+    /// leaves the parser out.
+    pub(in crate::features::sessions::app) fn start_with(
         id: &AgentId,
         model: Box<dyn ScreenModel>,
         waits: Waits,
@@ -198,6 +199,22 @@ impl Terminal {
             return None;
         }
         screen.last.clone()
+    }
+
+    /// [`last`](Self::last) and, in the same look, whether it shows all the output that has
+    /// arrived: none is queued, in the model, parsed and not read or in an open frame, and no
+    /// resize is due.
+    pub(super) fn newest(&self) -> Option<(Arc<Reading>, bool)> {
+        let mut screen = self.shared.screen();
+        if self.shared.look(&mut screen) {
+            return None;
+        }
+        let shows_all = matches!(screen.model, state::Model::Home(_))
+            && screen.queue.is_empty()
+            && screen.stale_since.is_none()
+            && !screen.in_frame
+            && !screen.resize_due;
+        Some((screen.last.clone()?, shows_all))
     }
 
     /// Whether the screen is unavailable for good.
@@ -286,6 +303,14 @@ impl Terminal {
     #[cfg(all(test, feature = "test-fakes"))]
     pub(crate) fn unwritten(&self) -> usize {
         self.shared.typed().queue.len()
+    }
+
+    /// Whether all output is parsed and the newest reading does not show it yet.
+    #[cfg(all(test, feature = "test-fakes"))]
+    pub(crate) fn is_unread(&self) -> bool {
+        let screen = self.shared.screen();
+        let home = matches!(screen.model, state::Model::Home(_));
+        home && screen.queue.is_empty() && screen.stale_since.is_some()
     }
 
     /// The threads of this terminal that still run.

@@ -44,7 +44,8 @@ impl fmt::Debug for KeysAsk {
 }
 
 impl ControlService {
-    /// Types `ask` into the agent `id` and answers with the number of writes.
+    /// Types `ask` into the agent `id` and answers with the number of writes: `sent` means
+    /// queued for the terminal, not written to the program.
     ///
     /// The first refused write stops the rest, and the error says how many went out.
     pub(crate) fn keys(&self, id: &AgentId, ask: KeysAsk) -> Result<Value, ErrorBody> {

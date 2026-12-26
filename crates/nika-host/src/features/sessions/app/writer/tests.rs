@@ -15,9 +15,12 @@ use crate::features::sessions::app::terminal::tests::until;
 use crate::features::sessions::app::terminal::{Terminal, Waits};
 use crate::features::sessions::domain::reading::Reading;
 use crate::features::sessions::domain::terminal::fake::{FakeResize, PortRecord, read};
-use crate::features::sessions::domain::terminal::{TermInput, TermIoError, TerminalSink};
+use crate::features::sessions::domain::terminal::{
+    Output, ScreenModel, TermInput, TermIoError, TermSize, TerminalSink, View,
+};
 use crate::shared::clock::FakeClock;
 
+mod behind;
 mod gate;
 mod locks;
 mod timing;
@@ -48,6 +51,14 @@ impl Shut {
         *read(&self.shut) = shut;
         self.opened.notify_all();
     }
+
+    /// Returns once it is open, or after [`WAIT`].
+    pub(super) fn pass(&self) {
+        let waited = self
+            .opened
+            .wait_timeout_while(read(&self.shut), WAIT, |shut| *shut);
+        drop(waited);
+    }
 }
 
 /// The machine as the program: it takes a write and draws.
@@ -60,11 +71,7 @@ struct Program {
 
 impl TermInput for Program {
     fn write(&mut self, bytes: &[u8]) -> Result<(), TermIoError> {
-        let waited = self
-            .shut
-            .opened
-            .wait_timeout_while(read(&self.shut.shut), WAIT, |shut| *shut);
-        drop(waited);
+        self.shut.pass();
         if let Some(refusal) = self.refusal {
             return Err(refusal);
         }
@@ -103,8 +110,19 @@ impl Rig {
         waits: Waits,
         refusal: Option<TermIoError>,
     ) -> Self {
+        Self::over(vt_screen(), setup, quirks, waits, refusal)
+    }
+
+    /// [`build`](Self::build) with `screen` as the terminal's model.
+    pub(super) fn over(
+        screen: Box<dyn ScreenModel>,
+        setup: Setup,
+        quirks: Vec<Quirk>,
+        waits: Waits,
+        refusal: Option<TermIoError>,
+    ) -> Self {
         let id = AgentId::from_bytes([0x11; 8]);
-        let terminal = Terminal::start(&id, vt_screen(), waits).unwrap();
+        let terminal = Terminal::start(&id, screen, waits).unwrap();
         let machine = Arc::new(Mutex::new(Machine::new(setup, quirks)));
         let shut = Arc::new(Shut::default());
         let program = Program {

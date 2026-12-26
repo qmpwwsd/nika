@@ -56,6 +56,8 @@ fn invalid_args() -> Vec<Value> {
         json!({"paste": 5}),
         json!({"paste": ["a"]}),
         json!({"paste": "x".repeat(16385)}),
+        // Dropped without the limit's own check, the paste would leave Enter alone.
+        json!({"paste": "x".repeat(16385), "keys": ["Enter"]}),
         json!({"paste": "\u{65e5}".repeat(5462)}),
         json!({"keys": "Enter"}),
         json!({"keys": {}}),

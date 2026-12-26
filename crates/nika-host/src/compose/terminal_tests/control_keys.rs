@@ -40,7 +40,7 @@ fn pos_the_app_types_into_an_agent_and_no_log_holds_the_text() {
 }
 
 #[test]
-fn neg_an_agent_may_not_type() {
+fn neg_the_command_line_may_not_type() {
     let mut clients = vec![crate::compose::index_tests::app_facts()];
     clients.push(crate::compose::index_tests::user_facts());
     let mut agents = Agents::start_as(clients);

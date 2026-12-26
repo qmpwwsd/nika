@@ -5,8 +5,9 @@
 //! interrupt, comes between a check and its write. A person's bytes pass the same gate, with no
 //! check but the end.
 //!
-//! Nothing waits under the gate: the gap after an Escape and a full input queue are waited for
-//! outside it, and then every check is made again. The gate is the outermost lock: under it the
+//! Nothing waits under the gate: the gap after an Escape, a full input queue and, for a stroke
+//! that could answer something, output that no reading shows yet are waited for outside it, and
+//! then every check is made again. The gate is the outermost lock: under it the
 //! locks of the terminal and the interrupt slot are taken for a moment each, and code that holds
 //! one of them never takes the gate.
 //!
@@ -14,9 +15,11 @@
 //! agent then answers `busy-switching` or `stopping` until it ends. It fails closed.
 //!
 //! A stroke of nika's own rests on a reading, and its stamp is the number of writes the gate had
-//! let through before the screen was read: any write since, a person's included, refuses it.
+//! let through before the screen was read: any write since, a person's included, refuses it. A
+//! stroke that could answer something also goes out only while the newest reading shows all the
+//! output that has arrived; what is still on its way to nika is not seen.
 
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -37,6 +40,7 @@ use crate::shared::clock::Clock;
 mod gap;
 mod hands;
 mod lock;
+mod look;
 mod rate;
 
 /// How old a reading may be when its stroke goes out.
@@ -140,6 +144,8 @@ enum Hand {
 /// What one pass of the gate came to.
 enum Passed {
     Sent,
+    /// Output has arrived that the newest reading does not show.
+    Behind,
     /// An Escape is too near.
     Gap(Gap),
     /// The input queue has no room.
@@ -246,27 +252,6 @@ impl GuardedWriter {
         (!ended).then_some(()).ok_or(why(ConflictReason::Ended))
     }
 
-    /// Reads the screen, with the stamp taken BEFORE: a write after it may not be on the screen.
-    fn take(&self) -> Result<Taken, Refused> {
-        self.alive()?;
-        let stamp = self.terminal.gate().seen().seq;
-        #[cfg(test)]
-        self.hooks.fire_stamped();
-        let reading = self.terminal.fresh();
-        // An agent that ended meanwhile says so, whatever its screen did.
-        self.alive()?;
-        let reading = reading.map_err(|_| Refused::Unavailable)?;
-        if reading.vim.is_some() {
-            self.learned(Editor::Vim);
-        }
-        Ok(Taken {
-            reading,
-            stamp,
-            at: self.clock.now(),
-            from: Arc::downgrade(&self.terminal),
-        })
-    }
-
     /// Sends `stroke` through the gate, waiting outside it for what only needs time.
     fn pass(&self, hand: Hand, on: Option<&Taken>, stroke: Stroke<'_>) -> Result<(), Refused> {
         let bytes = stroke.bytes().ok_or(Refused::Unavailable)?;
@@ -276,6 +261,7 @@ impl GuardedWriter {
         loop {
             match self.gate(hand, on, stroke, &bytes)? {
                 Passed::Sent => return Ok(()),
+                Passed::Behind => self.catch_up()?,
                 Passed::Gap(Gap::Left(left)) => thread::sleep(left.min(LOOK)),
                 Passed::Gap(Gap::Unwritten) => {
                     let since = *unwritten_since.get_or_insert_with(Instant::now);
@@ -323,7 +309,9 @@ impl GuardedWriter {
         }
         let escape = matches!(stroke, Stroke::Key(NamedKey::Escape));
         if let Some(on) = on {
-            self.unchanged(&seen, on, now)?;
+            if !self.unchanged(&seen, on, stroke, now)? {
+                return Ok(Passed::Behind);
+            }
             if escape && left_of(seen.undo_from, now, UNDO_HOLD).is_some() {
                 return Err(why(ConflictReason::SurveyUndo));
             }
@@ -352,21 +340,6 @@ impl GuardedWriter {
     fn interrupted(&self, seen: &Seen, now: Instant) -> bool {
         let near = seen.interrupt_escape.as_ref();
         self.locks.interrupting() || near.is_some_and(|escape| escape.gap(now).is_some())
-    }
-
-    /// Whether the screen is still the one `on` was read from.
-    fn unchanged(&self, seen: &Seen, on: &Taken, now: Instant) -> Result<(), Refused> {
-        let changed = why(ConflictReason::ScreenChanged);
-        let ours = Weak::as_ptr(&on.from) == Arc::as_ptr(&self.terminal);
-        let old = now.saturating_duration_since(on.at) > READING_AGE;
-        if !ours || on.stamp != seen.seq || old {
-            return Err(changed);
-        }
-        let last = self.terminal.last().ok_or(Refused::Unavailable)?;
-        if last.sig != on.sig {
-            return Err(changed);
-        }
-        Ok(())
     }
 }
 

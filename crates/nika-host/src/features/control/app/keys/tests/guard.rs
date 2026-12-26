@@ -267,3 +267,33 @@ fn neg_an_unreadable_screen_refuses_enter() {
     assert_eq!(terminal.unwritten(), 0);
     terminal.end();
 }
+
+#[test]
+fn neg_requests_that_wait_for_the_lock_have_counted() {
+    let agent = Agent::idle();
+    let writer = agent.service.sessions.writer(&agent.id).unwrap();
+    let held = writer.hold(Wait::No).unwrap();
+    let (done, answers) = mpsc::channel();
+    for _ in 0..21 {
+        let (service, id) = (Arc::clone(&agent.service), agent.id.clone());
+        let done = done.clone();
+        thread::spawn(move || done.send(service.keys(&id, keys(&[NamedKey::Up]))));
+    }
+
+    // The 21st, whichever it is, does not wait for the lock.
+    let first = answers.recv_timeout(WAIT).expect("one answers at once");
+
+    assert_eq!(refusal(first).0, "rate_limited");
+    let since = Instant::now();
+    let mut left = 20;
+    while left > 0 {
+        assert!(since.elapsed() < WAIT, "{left} still wait");
+        agent.rig.advance(5000);
+        if let Ok(answer) = answers.recv_timeout(Duration::from_millis(20)) {
+            assert_eq!(refusal(answer).0, "busy-switching");
+            left -= 1;
+        }
+    }
+    drop(held);
+    assert_eq!(agent.rig.log(), Vec::<Vec<u8>>::new());
+}
