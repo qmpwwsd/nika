@@ -11,7 +11,8 @@ use std::fmt;
 
 use nika_kernel::error::ConflictReason;
 pub(crate) use nika_screen::keys::{
-    CHUNK_CHARS, KEYS_MAX, NamedKey, PASTE_MAX, bracketed, chunks, paste_text, typed_text,
+    CHUNK_CHARS, InputPiece, KEYS_MAX, LiveInput, NamedKey, PASTE_MAX, TEXT_MAX, bracketed, chunks,
+    classify, paste_text, typed_text,
 };
 
 use super::reading::{Ask, FooterRead, Reading};

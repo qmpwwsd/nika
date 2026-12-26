@@ -14,6 +14,7 @@ use crate::shared::caller::Caller;
 use crate::shared::pipeline::{RequestCtx, conflict, refusal};
 
 mod activity;
+mod input;
 mod keys;
 mod stream;
 

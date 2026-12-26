@@ -9,6 +9,8 @@ use super::*;
 use crate::features::sessions::app::terminal::tests::start;
 use crate::features::sessions::domain::terminal::fake::FakeScreen;
 
+mod ending;
+
 const ENTER: Stroke<'static> = Stroke::Key(NamedKey::Enter);
 const BEGIN_FRAME: &[u8] = b"\x1b[?2026h";
 const END_FRAME: &[u8] = b"\x1b[?2026l";
@@ -245,21 +247,54 @@ fn neg_a_frame_that_stays_open_refuses_the_enter_when_the_reading_is_old() {
     assert_eq!(rig.sent(), b"");
 }
 
-/// A terminal with no parser thread: only a reading resizes the model.
-#[test]
-fn neg_a_resize_that_is_due_is_done_and_read_before_the_key() {
-    let screen = FakeScreen::default();
-    let record = screen.record();
-    let id = AgentId::from_bytes([0x44; 8]);
+/// A terminal with no parser thread, its writer and the writer's clock.
+fn unparsed(screen: FakeScreen) -> (Arc<Terminal>, Arc<GuardedWriter>, Arc<FakeClock>) {
     let no_parser = |name: String, body: Box<dyn FnOnce() + Send>| {
         if !name.starts_with("term-parse") {
             thread::spawn(body);
         }
         Ok(())
     };
+    let id = AgentId::from_bytes([0x44; 8]);
     let terminal =
         Terminal::start_with(&id, Box::new(screen), Waits::default(), &no_parser).unwrap();
-    let writer = GuardedWriter::new(Arc::clone(&terminal), Arc::new(FakeClock::new()));
+    let clock = Arc::new(FakeClock::new());
+    let writer = GuardedWriter::new(Arc::clone(&terminal), Arc::clone(&clock) as Arc<dyn Clock>);
+    (terminal, Arc::new(writer), clock)
+}
+
+/// The output stays in the queue: no other condition holds the Enter back.
+#[test]
+fn neg_output_that_no_parser_takes_gets_no_enter() {
+    let (terminal, writer, clock) = unparsed(FakeScreen::default());
+    let (read_done, was_read) = mpsc::channel();
+    let (go, may_send) = mpsc::channel();
+    let answer = later(&writer, move |writer| {
+        let held = writer.hold(Wait::No)?;
+        let on = held.read()?;
+        read_done.send(()).unwrap();
+        may_send.recv_timeout(WAIT).unwrap();
+        held.send(on, ENTER)
+    });
+    was_read.recv_timeout(WAIT).unwrap();
+
+    terminal.feed(b"Do you want to proceed?");
+    go.send(()).unwrap();
+    assert!(answer.recv_timeout(NOT_YET * 3).is_err(), "it waits");
+    clock.advance(Duration::from_millis(1001));
+
+    let answer = answer.recv_timeout(WAIT).unwrap();
+    assert_eq!(answer, refused(ConflictReason::ScreenChanged));
+    assert_eq!(terminal.unwritten(), 0);
+    terminal.end();
+}
+
+/// A terminal with no parser thread: only a reading resizes the model.
+#[test]
+fn neg_a_resize_that_is_due_is_done_and_read_before_the_key() {
+    let screen = FakeScreen::default();
+    let record = screen.record();
+    let (terminal, writer, _) = unparsed(screen);
     let held = writer.hold(Wait::No).unwrap();
     let on = held.read().unwrap();
     let size = TermSize::new(80, 24).unwrap();

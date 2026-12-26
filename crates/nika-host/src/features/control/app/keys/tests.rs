@@ -17,19 +17,20 @@ use crate::shared::clock::Clock;
 use crate::shared::events::EventBus;
 
 mod guard;
+pub(in crate::features::control::app) mod wait;
 
 /// The longest a test waits for something that must happen.
 const WAIT: Duration = Duration::from_secs(5);
 
 /// A rig, and the service whose one agent has the rig's terminal.
-struct Agent {
-    rig: Rig,
-    service: Arc<ControlService>,
-    id: AgentId,
+pub(in super::super) struct Agent {
+    pub(in super::super) rig: Rig,
+    pub(in super::super) service: Arc<ControlService>,
+    pub(in super::super) id: AgentId,
 }
 
 impl Agent {
-    fn over(rig: Rig) -> Self {
+    pub(in super::super) fn over(rig: Rig) -> Self {
         let sessions = Arc::new(Sessions::new());
         let id = AgentId::from_bytes([0x33; 8]);
         let clock: Arc<dyn Clock> = rig.clock.clone();
@@ -39,15 +40,15 @@ impl Agent {
         Self { rig, service, id }
     }
 
-    fn idle() -> Self {
+    pub(in super::super) fn idle() -> Self {
         Self::over(Rig::idle())
     }
 
-    fn with(setup: Setup) -> Self {
+    pub(in super::super) fn with(setup: Setup) -> Self {
         Self::over(Rig::new(setup))
     }
 
-    fn keys(&self, ask: KeysAsk) -> Result<Value, ErrorBody> {
+    pub(in super::super) fn keys(&self, ask: KeysAsk) -> Result<Value, ErrorBody> {
         self.service.keys(&self.id, ask)
     }
 
@@ -82,7 +83,7 @@ fn keys(keys: &[NamedKey]) -> KeysAsk {
 }
 
 /// The reason of a refusal, or its code, and how many parts went out before it.
-fn refusal(answer: Result<Value, ErrorBody>) -> (String, Value) {
+pub(in super::super) fn refusal(answer: Result<Value, ErrorBody>) -> (String, Value) {
     let error = answer.expect_err("a refusal");
     let code = error.code.as_str().to_owned();
     let sent = error.detail.map_or(Value::Null, |d| d["sent"].clone());
@@ -296,9 +297,9 @@ fn neg_a_lock_that_stays_held_answers_busy_switching_after_5_s() {
 
     let answer = agent.later(keys(&[NamedKey::Up]));
 
-    assert!(answer.recv_timeout(Duration::from_millis(100)).is_err());
-    agent.rig.advance(5000);
-    let refused = refusal(answer.recv_timeout(WAIT).unwrap());
+    let (answer, moved) = wait::on_the_test_clock(&agent.rig, &answer);
+    assert!(moved >= 5000, "{moved}");
+    let refused = refusal(answer);
     assert_eq!(refused, ("busy-switching".to_owned(), json!(0)));
     drop(held);
     assert_eq!(agent.rig.log(), Vec::<Vec<u8>>::new());

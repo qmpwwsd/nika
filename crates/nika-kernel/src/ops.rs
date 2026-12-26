@@ -90,6 +90,8 @@ pub enum OpName {
     SessionAttach,
     /// Send the user's own keys, text and pastes to an agent.
     SessionKeys,
+    /// Type what a person types live into an agent's terminal view.
+    SessionInput,
 }
 
 impl OpName {
@@ -141,6 +143,7 @@ impl OpName {
             "session.resize" => Some(Self::SessionResize),
             "session.attach" => Some(Self::SessionAttach),
             "session.keys" => Some(Self::SessionKeys),
+            "session.input" => Some(Self::SessionInput),
             _ => None,
         }
     }
@@ -192,6 +195,7 @@ impl OpName {
             Self::SessionResize => "session.resize",
             Self::SessionAttach => "session.attach",
             Self::SessionKeys => "session.keys",
+            Self::SessionInput => "session.input",
         }
     }
 }
@@ -200,7 +204,8 @@ impl OpName {
 mod tests {
     use super::*;
 
-    const ALL: [(OpName, &str); 43] = [
+    const ALL: [(OpName, &str); 44] = [
+        (OpName::SessionInput, "session.input"),
         (OpName::SessionKeys, "session.keys"),
         (OpName::SessionAttach, "session.attach"),
         (OpName::SessionView, "session.view"),

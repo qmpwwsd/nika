@@ -36,7 +36,8 @@ pub(crate) const fn allowed(caller: &Caller, op: OpName) -> bool {
         // kinds, is shown the list of sessions, and reads and changes the commands, histories,
         // pictures, reports, plugins, skills and the hidden list (E3.2), and reads the usage
         // totals (E3.3). E6 opens `history.page` and `report.get` to orchestrators; until then no
-        // other caller gets these. It alone types for the user (`session.keys`, E5.1).
+        // other caller gets these. It alone types for the user (`session.keys` and
+        // `session.input`, E5.1).
         OpName::Shutdown
         | OpName::SettingsGet
         | OpName::SettingsSet
@@ -68,6 +69,7 @@ pub(crate) const fn allowed(caller: &Caller, op: OpName) -> bool {
         | OpName::SessionView
         | OpName::SessionResize
         | OpName::SessionKeys
+        | OpName::SessionInput
         | OpName::UsageSummary => matches!(caller, Caller::VerifiedApp),
     }
 }
@@ -128,10 +130,11 @@ mod tests {
         OpName::GroupUnhide,
     ];
 
-    const SESSION_OPS: [OpName; 3] = [
+    const SESSION_OPS: [OpName; 4] = [
         OpName::SessionView,
         OpName::SessionResize,
         OpName::SessionKeys,
+        OpName::SessionInput,
     ];
 
     const ATTACH_OPS: [OpName; 1] = [OpName::SessionAttach];
@@ -368,9 +371,9 @@ mod tests {
             .chain(SESSION_OPS)
             .chain(ATTACH_OPS)
             .collect();
-        assert_eq!(ops.len(), 43);
+        assert_eq!(ops.len(), 44);
         let cells: Vec<(Caller, OpName)> = yes().into_iter().chain(no()).collect();
-        assert_eq!(cells.len(), 301);
+        assert_eq!(cells.len(), 308);
         for caller in &callers {
             for &op in &ops {
                 let listed = cells.iter().filter(|(c, o)| c == caller && *o == op);

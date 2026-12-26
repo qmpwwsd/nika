@@ -53,25 +53,25 @@ impl ControlService {
         let mut sent = 0;
         match type_all(&writer, ask, &mut sent) {
             Ok(()) => Ok(json!({ "sent": sent })),
-            Err(why) => Err(ErrorBody {
-                detail: Some(json!({ "sent": sent })),
-                ..refused(why)
-            }),
+            Err(why) => Err(stopped(why, sent)),
         }
+    }
+}
+
+/// The error of a request that stopped after `sent` writes.
+pub(super) fn stopped(why: Refused, sent: u32) -> ErrorBody {
+    ErrorBody {
+        detail: Some(json!({ "sent": sent })),
+        ..refused(why)
     }
 }
 
 /// Counts the request, takes the lock and sends each part of `ask`, adding each write to `sent`.
 fn type_all(writer: &GuardedWriter, ask: KeysAsk, sent: &mut u32) -> Result<(), Refused> {
     writer.count_request()?;
-    let held = writer.hold(Wait::UpTo(LOCK_WAIT))?;
-    let text = ask.text.as_deref().map_or_else(Vec::new, chunks);
-    for (turn, chunk) in text.into_iter().enumerate() {
-        if turn > 0 {
-            thread::sleep(CHUNK_GAP);
-        }
-        press(&held, Stroke::Text(chunk))?;
-        *sent += 1;
+    let held = lock(writer)?;
+    if let Some(text) = &ask.text {
+        type_text(&held, text, sent)?;
     }
     if let Some(text) = &ask.paste {
         paste(&held, text)?;
@@ -84,8 +84,25 @@ fn type_all(writer: &GuardedWriter, ask: KeysAsk, sent: &mut u32) -> Result<(), 
     Ok(())
 }
 
+/// The agent's lock, waited for as long as a request may.
+pub(super) fn lock(writer: &GuardedWriter) -> Result<Held<'_>, Refused> {
+    writer.hold(Wait::UpTo(LOCK_WAIT))
+}
+
+/// Sends `text` in chunks, a pause between two of them.
+pub(super) fn type_text(held: &Held<'_>, text: &str, sent: &mut u32) -> Result<(), Refused> {
+    for (turn, chunk) in chunks(text).into_iter().enumerate() {
+        if turn > 0 {
+            thread::sleep(CHUNK_GAP);
+        }
+        press(held, Stroke::Text(chunk))?;
+        *sent += 1;
+    }
+    Ok(())
+}
+
 /// Sends `stroke` as the user's own, or after a fresh reading when it could answer something.
-fn press(held: &Held<'_>, stroke: Stroke<'_>) -> Result<(), Refused> {
+pub(super) fn press(held: &Held<'_>, stroke: Stroke<'_>) -> Result<(), Refused> {
     match OwnStroke::of(stroke) {
         Some(own) => held.send_own(own),
         None => held.send(held.read()?, stroke),
@@ -93,7 +110,7 @@ fn press(held: &Held<'_>, stroke: Stroke<'_>) -> Result<(), Refused> {
 }
 
 /// Sends `text` as a paste: bracketed when Claude takes that, else only a single line, as it is.
-fn paste(held: &Held<'_>, text: &str) -> Result<(), Refused> {
+pub(super) fn paste(held: &Held<'_>, text: &str) -> Result<(), Refused> {
     let on = held.read()?;
     let stroke = match (on.paste_mode, text.contains(['\n', '\t'])) {
         (true, _) => Stroke::Paste(text),
@@ -106,4 +123,4 @@ fn paste(held: &Held<'_>, text: &str) -> Result<(), Refused> {
 // Two attributes: clippy knows test code by `cfg(test)` alone.
 #[cfg(test)]
 #[cfg(feature = "test-fakes")]
-mod tests;
+pub(super) mod tests;

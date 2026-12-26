@@ -1,6 +1,7 @@
 //! The `control` feature: what a client does with a running agent. `session.view` streams the
 //! agent's terminal to the app and `session.resize` claims its size; `session.attach` streams it,
-//! with input, to the user's own terminal. `session.keys` types what the user sends from the app.
+//! with input, to the user's own terminal. `session.keys` types what the user sends from the app,
+//! and `session.input` what a person types live into the app's view.
 
 mod api;
 mod app;

@@ -1,6 +1,7 @@
-//! `session.keys` on the wire: checks its arguments, before anything counts or is sent, and maps
-//! them to the [`ControlService`](crate::features::control::app::ControlService). No error
-//! quotes anything of the request.
+//! `session.keys` and `session.input` on the wire: checks their arguments, before anything counts
+//! or is sent, and maps them to the
+//! [`ControlService`](crate::features::control::app::ControlService). No error quotes anything of
+//! the request.
 
 use std::sync::Arc;
 
@@ -15,35 +16,82 @@ use crate::features::sessions::{KEYS_MAX, NamedKey, PASTE_MAX, paste_text, typed
 use crate::shared::optable::OpTable;
 use crate::shared::pipeline::invalid_field;
 
-/// Adds `session.keys` to `table`.
+/// The most bytes of `session.input`'s data: the longest paste and its two marks.
+const DATA_MAX: usize = PASTE_MAX + 12;
+
+/// Adds `session.keys` and `session.input` to `table`.
 pub(super) fn register(table: OpTable, service: &Arc<ControlService>) -> OpTable {
-    let service = Arc::clone(service);
-    table.with(
-        OpName::SessionKeys,
-        check,
-        Box::new(move |ctx| {
-            let (id, ask) = keys_args(args(ctx)?)?;
-            service.keys(&id, ask)
-        }),
-    )
+    let for_keys = Arc::clone(service);
+    let for_input = Arc::clone(service);
+    table
+        .with(
+            OpName::SessionKeys,
+            check,
+            Box::new(move |ctx| {
+                let (id, ask) = keys_args(args(ctx)?)?;
+                for_keys.keys(&id, ask)
+            }),
+        )
+        .with(
+            OpName::SessionInput,
+            check_input,
+            Box::new(move |ctx| {
+                let (id, data) = input_args(args(ctx)?)?;
+                for_input.input(&id, data)
+            }),
+        )
 }
 
 fn check(args: &Value) -> Result<(), ErrorBody> {
     keys_args(args).map(drop)
 }
 
-/// The agent and what to type, from `args`.
-fn keys_args(args: &Value) -> Result<(AgentId, KeysAsk), ErrorBody> {
-    let fields = ["agent", "keys", "text", "paste"];
-    let object = args
-        .as_object()
+fn check_input(args: &Value) -> Result<(), ErrorBody> {
+    input_args(args).map(drop)
+}
+
+/// The agent and the typed data, from `args`. What the data holds is the service's to check.
+fn input_args(args: &Value) -> Result<(AgentId, &str), ErrorBody> {
+    let object = only(
+        args,
+        &["agent", "data"],
+        "must be an object of agent and data",
+    )?;
+    let id = agent(object)?;
+    let why = "must be a string of 1 byte to 16 KiB and 12 bytes";
+    let data = object
+        .get("data")
+        .and_then(Value::as_str)
+        .filter(|data| (1..=DATA_MAX).contains(&data.len()))
+        .ok_or_else(|| invalid_field("data", why))?;
+    Ok((id, data))
+}
+
+/// `args` as an object with no field outside `fields`.
+fn only<'a>(
+    args: &'a Value,
+    fields: &[&str],
+    why: &'static str,
+) -> Result<&'a Map<String, Value>, ErrorBody> {
+    args.as_object()
         .filter(|o| o.keys().all(|key| fields.contains(&key.as_str())))
-        .ok_or_else(|| invalid_field("args", "must be an object of agent, keys, text and paste"))?;
-    let id = object
+        .ok_or_else(|| invalid_field("args", why))
+}
+
+fn agent(object: &Map<String, Value>) -> Result<AgentId, ErrorBody> {
+    object
         .get("agent")
         .and_then(Value::as_str)
         .and_then(|text| AgentId::parse(text).ok())
-        .ok_or_else(|| invalid_field("agent", "must be an agent id"))?;
+        .ok_or_else(|| invalid_field("agent", "must be an agent id"))
+}
+
+/// The agent and what to type, from `args`.
+fn keys_args(args: &Value) -> Result<(AgentId, KeysAsk), ErrorBody> {
+    let fields = ["agent", "keys", "text", "paste"];
+    let why = "must be an object of agent, keys, text and paste";
+    let object = only(args, &fields, why)?;
+    let id = agent(object)?;
     let (text, paste) = (string(object, "text")?, string(object, "paste")?);
     if text.is_some() && paste.is_some() {
         return Err(invalid_field("paste", "must not go with a text"));

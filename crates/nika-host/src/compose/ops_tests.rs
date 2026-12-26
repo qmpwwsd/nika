@@ -38,6 +38,7 @@ const SERVED: &[(&str, &str, bool)] = &[
     ("projects.settings.set", "AU", false),
     ("report.get", "A", false),
     ("session.attach", "U", true),
+    ("session.input", "A", false),
     ("session.keys", "A", false),
     ("session.remove", "A", false),
     ("session.resize", "A", false),

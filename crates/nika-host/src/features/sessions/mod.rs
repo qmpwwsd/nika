@@ -24,7 +24,8 @@ pub(crate) use domain::caps::allowed;
 pub(crate) use domain::identity::{AcceptedView, AgentLookup, AgentRoot, ChainResult, PeerFacts};
 pub(crate) use domain::identity::{NoAgents, PeerIdentity};
 pub(crate) use domain::press::{
-    KEYS_MAX, NamedKey, PASTE_MAX, Stroke, chunks, paste_text, typed_text,
+    InputPiece, KEYS_MAX, LiveInput, NamedKey, PASTE_MAX, Stroke, TEXT_MAX, chunks, classify,
+    paste_text, typed_text,
 };
 #[cfg(all(test, feature = "test-fakes"))]
 pub(crate) use domain::reading::Reading;

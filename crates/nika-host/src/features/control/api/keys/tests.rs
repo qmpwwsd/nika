@@ -142,6 +142,37 @@ fn pos_the_most_that_is_allowed_is_taken_and_null_or_empty_counts_as_absent() {
     }
 }
 
+#[test]
+fn neg_wrong_input_arguments_are_invalid() {
+    let most = "x".repeat(16 * 1024 + 12);
+    for args in [
+        json!({}),
+        json!({"agent": AGENT}),
+        json!({"data": "a"}),
+        json!({"agent": "no", "data": "a"}),
+        json!({"agent": AGENT, "data": ""}),
+        json!({"agent": AGENT, "data": null}),
+        json!({"agent": AGENT, "data": 5}),
+        json!({"agent": AGENT, "data": ["a"]}),
+        json!({"agent": AGENT, "data": format!("{most}x")}),
+        json!({"agent": AGENT, "data": "\u{65e5}".repeat(5466)}),
+        json!({"agent": AGENT, "data": "a", "keys": []}),
+        json!("x"),
+    ] {
+        let error = input_args(&args).map(|_| ()).expect_err("refused");
+        assert_eq!(error.code, ErrorCode::Invalid);
+        assert_eq!(check_input(&args), Err(error));
+    }
+
+    for data in ["a", most.as_str()] {
+        let args = json!({"agent": AGENT, "data": data});
+        assert_eq!(
+            input_args(&args).map(|(_, data)| data.len()),
+            Ok(data.len())
+        );
+    }
+}
+
 /// CRLF and CR become LF, and every other control but tab goes, so no paste ends itself.
 #[test]
 fn neg_a_paste_cannot_forge_its_end_mark() {
