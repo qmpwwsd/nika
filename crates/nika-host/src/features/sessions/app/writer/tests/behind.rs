@@ -375,16 +375,16 @@ fn pos_a_spinner_that_has_just_arrived_lets_the_enter_go_once() {
 fn pos_a_plain_key_and_a_persons_bytes_do_not_wait_for_the_screen() {
     let stuck = Stuck::new();
     let held = stuck.rig.held();
-    let on = held.read().unwrap();
     stuck.stop();
     stuck.rig.show(NOTHING);
     stuck.wait_inside();
     stuck.rig.show(NOTHING);
     let sent = Instant::now();
 
-    held.send(on, Stroke::Key(NamedKey::Up)).unwrap();
-    let own = OwnStroke::of(Stroke::Key(NamedKey::Down)).unwrap();
-    held.send_own(own).unwrap();
+    for key in [NamedKey::Up, NamedKey::Down] {
+        held.send_own(OwnStroke::of(Stroke::Key(key)).unwrap())
+            .unwrap();
+    }
     stuck.rig.terminal.person_typed(b"x").unwrap();
 
     // The parser is still in its call: nothing has waited for it.

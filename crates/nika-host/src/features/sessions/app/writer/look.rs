@@ -7,7 +7,7 @@ use std::time::Instant;
 use nika_kernel::error::ConflictReason;
 
 use super::{GuardedWriter, Hand, READING_AGE, Seen, Taken, why};
-use crate::features::sessions::domain::press::{NamedKey, Stroke, needs_reading};
+use crate::features::sessions::domain::press::Stroke;
 use crate::features::sessions::domain::refused::Refused;
 
 impl GuardedWriter {
@@ -34,9 +34,9 @@ impl GuardedWriter {
         })
     }
 
-    /// Whether the screen is still the one `on` was read from. `false`: `stroke` could answer
-    /// something, or decline it as an Escape does, and output has arrived that no reading shows
-    /// yet.
+    /// Whether the screen is still the one `on` was read from. `false`: it may be, and output has
+    /// arrived that no reading shows yet. Every stroke sent on a reading waits for that output, a
+    /// plain one too: it can answer a question, or change a text nobody has seen.
     pub(super) fn unchanged(
         &self,
         seen: &Seen,
@@ -59,8 +59,7 @@ impl GuardedWriter {
         if last.sig != on.sig || paste_lost || turn_over {
             return Err(changed);
         }
-        let escape = matches!(stroke, Stroke::Key(NamedKey::Escape));
-        Ok(shows_all || !(escape || needs_reading(&stroke)))
+        Ok(shows_all)
     }
 
     /// Reads, outside the gate, what has arrived. The stroke still rests on the caller's reading:

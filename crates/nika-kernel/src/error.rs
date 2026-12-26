@@ -105,6 +105,12 @@ pub enum ConflictReason {
     NotBusy,
     /// The screen does not show which mode the input editor is in.
     ModeUnknown,
+    /// The input box holds text, so nika types no command over it.
+    InputNotEmpty,
+    /// The input box cannot be read.
+    InputUnreadable,
+    /// The typed command did not read back.
+    NotAtPrompt,
 }
 
 impl ConflictReason {
@@ -141,6 +147,9 @@ impl ConflictReason {
             Self::PasteMode => "paste-mode",
             Self::NotBusy => "not-busy",
             Self::ModeUnknown => "mode-unknown",
+            Self::InputNotEmpty => "input-not-empty",
+            Self::InputUnreadable => "input-unreadable",
+            Self::NotAtPrompt => "not-at-prompt",
         }
     }
 }
@@ -175,7 +184,10 @@ mod tests {
         (ErrorCode::Internal, "internal"),
     ];
 
-    const REASONS: [(ConflictReason, &str); 29] = [
+    const REASONS: [(ConflictReason, &str); 32] = [
+        (ConflictReason::InputNotEmpty, "input-not-empty"),
+        (ConflictReason::InputUnreadable, "input-unreadable"),
+        (ConflictReason::NotAtPrompt, "not-at-prompt"),
         (ConflictReason::NotBusy, "not-busy"),
         (ConflictReason::ModeUnknown, "mode-unknown"),
         (ConflictReason::PasteMode, "paste-mode"),

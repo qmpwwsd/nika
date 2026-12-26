@@ -6,8 +6,8 @@
 //! check but the end.
 //!
 //! Nothing waits under the gate: the gap after an Escape, a full input queue and, for a stroke
-//! that could answer or decline something, output that no reading shows yet are waited for outside
-//! it, and then every check is made again. The gate is the outermost lock: under it the
+//! sent on a reading, output that no reading shows yet are waited for outside it, and then every
+//! check is made again. The gate is the outermost lock: under it the
 //! locks of the terminal and the interrupt slot are taken for a moment each, and code that holds
 //! one of them never takes the gate.
 //!
@@ -15,10 +15,10 @@
 //! agent then answers `busy-switching` or `stopping` until it ends. It fails closed.
 //!
 //! A stroke of nika's own rests on a reading, and its stamp is the number of writes the gate had
-//! let through before the screen was read: any write since, a person's included, refuses it. A
-//! stroke that could answer something, and an Escape, which declines a question, also go out only
-//! while the newest reading shows all the output that has arrived; what is still on its way to
-//! nika is not seen. A person's own Escape rests on no reading and does not wait.
+//! let through before the screen was read: any write since, a person's included, refuses it. It
+//! also goes out only while the newest reading shows all the output that has arrived; what is
+//! still on its way to nika is not seen. A person's own keys that need no reading, and their
+//! Escape, rest on no reading and do not wait.
 //!
 //! The Escape of an interrupt ends the typing it interrupts: the gate counts these Escapes, and
 //! one more than the holder of the lock knows of refuses all that this holder still sends. The
@@ -42,6 +42,7 @@ use crate::features::sessions::domain::refused::Refused;
 use crate::features::sessions::domain::terminal::TermIoError;
 use crate::shared::clock::Clock;
 
+mod command;
 mod gap;
 mod hands;
 mod lock;
