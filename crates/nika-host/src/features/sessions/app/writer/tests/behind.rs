@@ -51,14 +51,14 @@ impl ScreenModel for Slow {
 }
 
 /// An idle rig and what stops its parser.
-struct Stuck {
-    rig: Rig,
-    parser: Arc<Shut>,
+pub(super) struct Stuck {
+    pub(super) rig: Rig,
+    pub(super) parser: Arc<Shut>,
     inside: Arc<AtomicBool>,
 }
 
 impl Stuck {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let parser = Arc::new(Shut::default());
         let inside = Arc::new(AtomicBool::new(false));
         let screen = Slow {
@@ -81,17 +81,17 @@ impl Stuck {
     }
 
     /// From now on the parser stays in its next `feed`.
-    fn stop(&self) {
+    pub(super) fn stop(&self) {
         self.parser.set(true);
         self.inside.store(false, Ordering::SeqCst);
     }
 
-    fn wait_inside(&self) {
+    pub(super) fn wait_inside(&self) {
         until("the model is fed", || self.inside.load(Ordering::SeqCst));
     }
 }
 
-fn prompt(rig: &Rig) {
+pub(super) fn prompt(rig: &Rig) {
     rig.act(Act::Scene(Scene::Prompt {
         question: "Enable bypass permissions?".to_owned(),
         options: vec!["Yes".to_owned(), "No".to_owned()],

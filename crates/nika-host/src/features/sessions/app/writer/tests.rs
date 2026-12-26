@@ -1,6 +1,7 @@
 //! The rig of the writer's tests: a real terminal over the real screen model, whose program is
 //! the key-driven machine of `fake-claude`. Time is the test clock.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -22,7 +23,9 @@ use crate::shared::clock::FakeClock;
 
 mod behind;
 mod gate;
+mod interrupts;
 mod locks;
+mod models;
 mod timing;
 
 /// How long a call is watched that must not return.
@@ -184,6 +187,24 @@ impl Rig {
 
     pub(super) fn sent(&self) -> Vec<u8> {
         self.log().concat()
+    }
+
+    /// Runs `call` with the number of the reading, from 1, right after each reading that a stroke
+    /// of `writer` may rest on. What it returns happens on the screen before the stroke.
+    pub(crate) fn after_readings(
+        &self,
+        writer: &GuardedWriter,
+        call: impl Fn(usize) -> Option<Act> + Send + Sync + 'static,
+    ) {
+        let (terminal, machine) = (Arc::downgrade(&self.terminal), Arc::clone(&self.machine));
+        let readings = AtomicUsize::new(0);
+        writer.hooks.taken(move || {
+            let act = call(readings.fetch_add(1, Ordering::SeqCst) + 1);
+            if let (Some(act), Some(terminal)) = (act, terminal.upgrade()) {
+                let drawn = read(&machine).act(act);
+                terminal.feed(&drawn);
+            }
+        });
     }
 
     /// A permission prompt in the place of the box, once the screen shows it.

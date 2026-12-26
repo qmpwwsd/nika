@@ -42,6 +42,7 @@ const SERVED: &[(&str, &str, bool)] = &[
     ("session.keys", "A", false),
     ("session.remove", "A", false),
     ("session.resize", "A", false),
+    ("session.stop", "AU", true),
     ("session.unhide", "A", false),
     ("session.view", "A", false),
     ("settings.get", "A", false),

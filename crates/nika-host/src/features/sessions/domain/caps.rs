@@ -15,9 +15,10 @@ pub(crate) const fn allowed(caller: &Caller, op: OpName) -> bool {
     match op {
         // Every caller: `hello` is how a connection begins.
         OpName::Hello => true,
-        // The app and the command line. No agent caller may spawn until E6 adds nesting; the
-        // projects come from the app's picker or the command line.
+        // The app and the command line. No agent caller may spawn, or stop an agent, until E6 adds
+        // nesting; the projects come from the app's picker or the command line.
         OpName::Ping
+        | OpName::SessionStop
         | OpName::AgentSpawn
         | OpName::ProjectsList
         | OpName::ProjectsAdd
@@ -139,6 +140,9 @@ mod tests {
 
     const ATTACH_OPS: [OpName; 1] = [OpName::SessionAttach];
 
+    /// What the app and the command line do with a running agent.
+    const CONTROL_OPS: [OpName; 1] = [OpName::SessionStop];
+
     /// One cell for each of `callers` with each of `ops`.
     fn rows(callers: &[Caller], ops: &[OpName]) -> Vec<(Caller, OpName)> {
         callers
@@ -182,6 +186,7 @@ mod tests {
         cells.extend(rows(&[VerifiedApp], &READ_OPS));
         cells.extend(rows(&[VerifiedApp], &SESSION_OPS));
         cells.extend(rows(&[User], &ATTACH_OPS));
+        cells.extend(rows(&[VerifiedApp, User], &CONTROL_OPS));
         cells
     }
 
@@ -207,6 +212,7 @@ mod tests {
         cells.extend(rows(&agents, &SESSION_OPS));
         cells.extend(rows(&[VerifiedApp], &ATTACH_OPS));
         cells.extend(rows(&agents, &ATTACH_OPS));
+        cells.extend(rows(&agents, &CONTROL_OPS));
         cells
     }
 
@@ -370,10 +376,11 @@ mod tests {
             .chain(READ_OPS)
             .chain(SESSION_OPS)
             .chain(ATTACH_OPS)
+            .chain(CONTROL_OPS)
             .collect();
-        assert_eq!(ops.len(), 44);
+        assert_eq!(ops.len(), 45);
         let cells: Vec<(Caller, OpName)> = yes().into_iter().chain(no()).collect();
-        assert_eq!(cells.len(), 308);
+        assert_eq!(cells.len(), 315);
         for caller in &callers {
             for &op in &ops {
                 let listed = cells.iter().filter(|(c, o)| c == caller && *o == op);

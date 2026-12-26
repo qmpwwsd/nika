@@ -101,6 +101,10 @@ pub enum ConflictReason {
     ScreenUnclear,
     /// A paste of several lines while Claude has no bracketed paste.
     PasteMode,
+    /// Claude works on nothing that could be interrupted.
+    NotBusy,
+    /// The screen does not show which mode the input editor is in.
+    ModeUnknown,
 }
 
 impl ConflictReason {
@@ -135,6 +139,8 @@ impl ConflictReason {
             Self::SurveyUndo => "survey-undo",
             Self::ScreenUnclear => "screen-unclear",
             Self::PasteMode => "paste-mode",
+            Self::NotBusy => "not-busy",
+            Self::ModeUnknown => "mode-unknown",
         }
     }
 }
@@ -169,7 +175,9 @@ mod tests {
         (ErrorCode::Internal, "internal"),
     ];
 
-    const REASONS: [(ConflictReason, &str); 27] = [
+    const REASONS: [(ConflictReason, &str); 29] = [
+        (ConflictReason::NotBusy, "not-busy"),
+        (ConflictReason::ModeUnknown, "mode-unknown"),
         (ConflictReason::PasteMode, "paste-mode"),
         (ConflictReason::BusySwitching, "busy-switching"),
         (ConflictReason::ScreenChanged, "screen-changed"),

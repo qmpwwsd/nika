@@ -68,7 +68,7 @@ fn input_args(args: &Value) -> Result<(AgentId, &str), ErrorBody> {
 }
 
 /// `args` as an object with no field outside `fields`.
-fn only<'a>(
+pub(super) fn only<'a>(
     args: &'a Value,
     fields: &[&str],
     why: &'static str,
@@ -78,7 +78,8 @@ fn only<'a>(
         .ok_or_else(|| invalid_field("args", why))
 }
 
-fn agent(object: &Map<String, Value>) -> Result<AgentId, ErrorBody> {
+/// The field `agent` of `object`.
+pub(super) fn agent(object: &Map<String, Value>) -> Result<AgentId, ErrorBody> {
     object
         .get("agent")
         .and_then(Value::as_str)

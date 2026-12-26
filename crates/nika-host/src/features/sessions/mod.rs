@@ -12,7 +12,7 @@ pub(crate) use crate::shared::caller::AgentRole;
 pub(crate) use crate::shared::caller::Caller;
 pub(crate) use app::{CHUNK_MAX, ClaimError, EndReason, Next, VIEWERS_MAX, Viewer, WatchError};
 pub(crate) use app::{Caps, Identity, Rate, Sessions, StartLog, StartPorts};
-pub(crate) use app::{GuardedWriter, Hands, Held, OwnStroke, Wait};
+pub(crate) use app::{GuardedWriter, Hands, Held, Interrupt, OwnStroke, Wait};
 #[cfg(all(test, feature = "test-fakes"))]
 pub(crate) use app::{Rig, Terminal, Waits};
 #[cfg(test)]
@@ -27,8 +27,7 @@ pub(crate) use domain::press::{
     InputPiece, KEYS_MAX, LiveInput, NamedKey, PASTE_MAX, Stroke, TEXT_MAX, chunks, classify,
     paste_text, typed_text,
 };
-#[cfg(all(test, feature = "test-fakes"))]
-pub(crate) use domain::reading::Reading;
+pub(crate) use domain::reading::{Ask, FooterRead, Reading, VimRead};
 pub(crate) use domain::refused::Refused;
 #[cfg(test)]
 pub(crate) use domain::runtime::LaunchPlan;

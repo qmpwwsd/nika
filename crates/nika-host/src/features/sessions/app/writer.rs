@@ -6,8 +6,8 @@
 //! check but the end.
 //!
 //! Nothing waits under the gate: the gap after an Escape, a full input queue and, for a stroke
-//! that could answer something, output that no reading shows yet are waited for outside it, and
-//! then every check is made again. The gate is the outermost lock: under it the
+//! that could answer or decline something, output that no reading shows yet are waited for outside
+//! it, and then every check is made again. The gate is the outermost lock: under it the
 //! locks of the terminal and the interrupt slot are taken for a moment each, and code that holds
 //! one of them never takes the gate.
 //!
@@ -16,8 +16,13 @@
 //!
 //! A stroke of nika's own rests on a reading, and its stamp is the number of writes the gate had
 //! let through before the screen was read: any write since, a person's included, refuses it. A
-//! stroke that could answer something also goes out only while the newest reading shows all the
-//! output that has arrived; what is still on its way to nika is not seen.
+//! stroke that could answer something, and an Escape, which declines a question, also go out only
+//! while the newest reading shows all the output that has arrived; what is still on its way to
+//! nika is not seen. A person's own Escape rests on no reading and does not wait.
+//!
+//! The Escape of an interrupt ends the typing it interrupts: the gate counts these Escapes, and
+//! one more than the holder of the lock knows of refuses all that this holder still sends. The
+//! Escape that ends a turn goes out only while the newest reading shows a turn.
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
@@ -84,6 +89,8 @@ struct Seen {
     escape: Option<Arc<Stamp>>,
     /// The last Escape of an interrupt.
     interrupt_escape: Option<Arc<Stamp>>,
+    /// How many Escapes interrupts have sent.
+    interrupts: u64,
     /// Since when nika sends no Escape of its own.
     undo_from: Option<Instant>,
 }
@@ -136,9 +143,12 @@ impl Terminal {
 /// Who sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hand {
-    Held,
+    /// The holder of the lock, who knows of this many Escapes of interrupts.
+    Held { interrupts: u64 },
+    /// An interrupt, with a stroke that needs no turn.
     Interrupt,
-    Own,
+    /// An interrupt that ends the running turn. It waits for unread output until this moment.
+    Turn { until: Instant },
 }
 
 /// What one pass of the gate came to.
@@ -202,10 +212,17 @@ impl GuardedWriter {
     pub(crate) fn hold(&self, wait: Wait) -> Result<Held<'_>, Refused> {
         let ended = || self.terminal.ended();
         let lock = self.locks.take(wait, self.clock.as_ref(), ended);
+        let lock = lock.map_err(why)?;
         Ok(Held {
             writer: self,
-            _lock: lock.map_err(why)?,
+            interrupts: self.interrupts(),
+            _lock: lock,
         })
+    }
+
+    /// How many Escapes interrupts have sent.
+    fn interrupts(&self) -> u64 {
+        self.terminal.gate().seen().interrupts
     }
 
     /// Takes the interrupt slot.
@@ -216,9 +233,12 @@ impl GuardedWriter {
     pub(crate) fn interrupt(&self) -> Result<Interrupt<'_>, Refused> {
         self.alive()?;
         let slot = self.locks.interrupt();
+        let slot = slot.ok_or(why(ConflictReason::Stopping))?;
         Ok(Interrupt {
             writer: self,
-            _slot: slot.ok_or(why(ConflictReason::Stopping))?,
+            // With the slot taken: from now on only this interrupt adds to the count.
+            before: self.interrupts(),
+            _slot: slot,
         })
     }
 
@@ -261,7 +281,12 @@ impl GuardedWriter {
         loop {
             match self.gate(hand, on, stroke, &bytes)? {
                 Passed::Sent => return Ok(()),
-                Passed::Behind => self.catch_up()?,
+                Passed::Behind => {
+                    if matches!(hand, Hand::Turn { until } if self.clock.now() >= until) {
+                        return Err(why(ConflictReason::ScreenChanged));
+                    }
+                    self.catch_up()?;
+                }
                 Passed::Gap(Gap::Left(left)) => thread::sleep(left.min(LOOK)),
                 Passed::Gap(Gap::Unwritten) => {
                     let since = *unwritten_since.get_or_insert_with(Instant::now);
@@ -301,7 +326,7 @@ impl GuardedWriter {
         let mut seen = self.terminal.gate().seen();
         let now = self.clock.now();
         self.alive()?;
-        if hand != Hand::Interrupt && self.interrupted(&seen, now) {
+        if self.interrupted(hand, &seen, now) {
             return Err(why(ConflictReason::NotIdle));
         }
         if let Some(gap) = seen.escape.as_ref().and_then(|escape| escape.gap(now)) {
@@ -309,7 +334,7 @@ impl GuardedWriter {
         }
         let escape = matches!(stroke, Stroke::Key(NamedKey::Escape));
         if let Some(on) = on {
-            if !self.unchanged(&seen, on, stroke, now)? {
+            if !self.unchanged(&seen, hand, on, stroke, now)? {
                 return Ok(Passed::Behind);
             }
             if escape && left_of(seen.undo_from, now, UNDO_HOLD).is_some() {
@@ -328,18 +353,25 @@ impl GuardedWriter {
         if escape {
             let stamp = Stamp::new(Arc::clone(&self.clock));
             self.terminal.mark(&stamp);
-            if hand == Hand::Interrupt {
+            if !matches!(hand, Hand::Held { .. }) {
                 seen.interrupt_escape = Some(Arc::clone(&stamp));
+                seen.interrupts += 1;
             }
             seen.escape = Some(stamp);
         }
         Ok(Passed::Sent)
     }
 
-    /// Whether an interrupt runs, or its Escape is still near.
-    fn interrupted(&self, seen: &Seen, now: Instant) -> bool {
+    /// Whether an interrupt stands against `hand`: one runs, its Escape is still near, or one has
+    /// come since the holder took the lock.
+    fn interrupted(&self, hand: Hand, seen: &Seen, now: Instant) -> bool {
+        let Hand::Held { interrupts } = hand else {
+            return false;
+        };
         let near = seen.interrupt_escape.as_ref();
-        self.locks.interrupting() || near.is_some_and(|escape| escape.gap(now).is_some())
+        interrupts != seen.interrupts
+            || self.locks.interrupting()
+            || near.is_some_and(|escape| escape.gap(now).is_some())
     }
 }
 

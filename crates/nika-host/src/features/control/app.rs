@@ -16,6 +16,7 @@ use crate::shared::pipeline::{RequestCtx, conflict, refusal};
 mod activity;
 mod input;
 mod keys;
+mod stop;
 mod stream;
 
 pub(crate) use activity::Activity;

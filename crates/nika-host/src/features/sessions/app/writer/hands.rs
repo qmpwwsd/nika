@@ -3,12 +3,12 @@
 
 use std::ops::Deref;
 use std::sync::Weak;
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{ptr, thread};
 
 use super::lock::{Lock, Slot};
 use super::{GuardedWriter, Hand, Terminal};
-use crate::features::sessions::domain::press::{Stroke, needs_reading};
+use crate::features::sessions::domain::press::{NamedKey, Stroke, needs_reading};
 use crate::features::sessions::domain::reading::Reading;
 use crate::features::sessions::domain::refused::Refused;
 
@@ -54,15 +54,20 @@ impl<'a> OwnStroke<'a> {
     }
 }
 
-/// The one lock of a writer, until it drops.
+/// The one lock of a writer, until it drops. It sends nothing more once an interrupt has sent its
+/// Escape: the user stopped what this holder types.
 pub(crate) struct Held<'a> {
     pub(super) writer: &'a GuardedWriter,
+    /// The Escapes of interrupts when the lock was taken.
+    pub(super) interrupts: u64,
     pub(super) _lock: Lock<'a>,
 }
 
 /// The interrupt slot of a writer, until it drops: it needs no lock.
 pub(crate) struct Interrupt<'a> {
     pub(super) writer: &'a GuardedWriter,
+    /// The Escapes of the interrupts before it.
+    pub(super) before: u64,
     pub(super) _slot: Slot<'a>,
 }
 
@@ -112,7 +117,7 @@ impl Hands for Held<'_> {
     }
 
     fn send(&self, on: Taken, stroke: Stroke<'_>) -> Result<(), Refused> {
-        self.writer.pass(Hand::Held, Some(&on), stroke)
+        self.writer.pass(self.hand(), Some(&on), stroke)
     }
 }
 
@@ -126,6 +131,31 @@ impl Hands for Interrupt<'_> {
     }
 }
 
+impl Interrupt<'_> {
+    /// The time on the writer's clock.
+    pub(crate) fn now(&self) -> Instant {
+        self.writer.clock.now()
+    }
+
+    /// Sends the Escape that ends the running turn, which `on` shows. Unlike an Escape through
+    /// [`send`](Hands::send), it goes out only while the newest reading shows a turn too.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`]; then nothing was sent. `screen-changed` also when the turn is over, and when
+    /// at `until` output still arrives that no reading shows.
+    #[expect(clippy::needless_pass_by_value, reason = "a reading is for one stroke")]
+    pub(crate) fn end_turn(&self, on: Taken, until: Instant) -> Result<(), Refused> {
+        let escape = Stroke::Key(NamedKey::Escape);
+        self.writer.pass(Hand::Turn { until }, Some(&on), escape)
+    }
+
+    /// How many Escapes this interrupt has sent.
+    fn escapes(&self) -> u64 {
+        self.writer.interrupts() - self.before
+    }
+}
+
 impl Held<'_> {
     /// Sends a person's own key, with no reading.
     ///
@@ -133,6 +163,26 @@ impl Held<'_> {
     ///
     /// [`Refused`]; then nothing was sent.
     pub(crate) fn send_own(&self, stroke: OwnStroke<'_>) -> Result<(), Refused> {
-        self.writer.pass(Hand::Own, None, stroke.0)
+        self.writer.pass(self.hand(), None, stroke.0)
+    }
+
+    /// Types on after `interrupt`, which the holder of this lock sent itself: End interrupts the
+    /// turn and then types. For that use only; without it an interrupt ends the holder's typing.
+    ///
+    /// It takes over the Escapes of `interrupt` alone. After an interrupt of someone else since
+    /// the lock was taken, or with an `interrupt` of another writer, it changes nothing, and the
+    /// holder stays refused.
+    pub(crate) fn type_on_after(&mut self, interrupt: &Interrupt<'_>) {
+        let ours = ptr::eq(self.writer, interrupt.writer);
+        // Fewer than before it: the holder does not know of someone else's.
+        if ours && self.interrupts >= interrupt.before {
+            self.interrupts = interrupt.before + interrupt.escapes();
+        }
+    }
+
+    const fn hand(&self) -> Hand {
+        Hand::Held {
+            interrupts: self.interrupts,
+        }
     }
 }

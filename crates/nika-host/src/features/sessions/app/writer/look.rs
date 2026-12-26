@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use nika_kernel::error::ConflictReason;
 
-use super::{GuardedWriter, READING_AGE, Seen, Taken, why};
-use crate::features::sessions::domain::press::{Stroke, needs_reading};
+use super::{GuardedWriter, Hand, READING_AGE, Seen, Taken, why};
+use crate::features::sessions::domain::press::{NamedKey, Stroke, needs_reading};
 use crate::features::sessions::domain::refused::Refused;
 
 impl GuardedWriter {
@@ -21,6 +21,8 @@ impl GuardedWriter {
         // An agent that ended meanwhile says so, whatever its screen did.
         self.alive()?;
         let reading = reading.map_err(|_| Refused::Unavailable)?;
+        #[cfg(test)]
+        self.hooks.fire_taken();
         if reading.vim.is_some() {
             self.learned(super::Editor::Vim);
         }
@@ -33,10 +35,12 @@ impl GuardedWriter {
     }
 
     /// Whether the screen is still the one `on` was read from. `false`: `stroke` could answer
-    /// something, and output has arrived that no reading shows yet.
+    /// something, or decline it as an Escape does, and output has arrived that no reading shows
+    /// yet.
     pub(super) fn unchanged(
         &self,
         seen: &Seen,
+        hand: Hand,
         on: &Taken,
         stroke: Stroke<'_>,
         now: Instant,
@@ -50,10 +54,13 @@ impl GuardedWriter {
         let (last, shows_all) = self.terminal.newest().ok_or(Refused::Unavailable)?;
         // `sig` leaves out the paste mode, and without it the marks of a paste are not read.
         let paste_lost = matches!(stroke, Stroke::Paste(_)) && !last.paste_mode;
-        if last.sig != on.sig || paste_lost {
+        // Nor does it say whether a turn runs, and what ends a turn needs one.
+        let turn_over = matches!(hand, Hand::Turn { .. }) && !last.busy;
+        if last.sig != on.sig || paste_lost || turn_over {
             return Err(changed);
         }
-        Ok(shows_all || !needs_reading(&stroke))
+        let escape = matches!(stroke, Stroke::Key(NamedKey::Escape));
+        Ok(shows_all || !(escape || needs_reading(&stroke)))
     }
 
     /// Reads, outside the gate, what has arrived. The stroke still rests on the caller's reading:

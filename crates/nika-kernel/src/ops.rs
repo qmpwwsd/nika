@@ -92,6 +92,8 @@ pub enum OpName {
     SessionKeys,
     /// Type what a person types live into an agent's terminal view.
     SessionInput,
+    /// Interrupt the turn an agent is working on.
+    SessionStop,
 }
 
 impl OpName {
@@ -144,6 +146,7 @@ impl OpName {
             "session.attach" => Some(Self::SessionAttach),
             "session.keys" => Some(Self::SessionKeys),
             "session.input" => Some(Self::SessionInput),
+            "session.stop" => Some(Self::SessionStop),
             _ => None,
         }
     }
@@ -196,6 +199,7 @@ impl OpName {
             Self::SessionAttach => "session.attach",
             Self::SessionKeys => "session.keys",
             Self::SessionInput => "session.input",
+            Self::SessionStop => "session.stop",
         }
     }
 }
@@ -204,7 +208,8 @@ impl OpName {
 mod tests {
     use super::*;
 
-    const ALL: [(OpName, &str); 44] = [
+    const ALL: [(OpName, &str); 45] = [
+        (OpName::SessionStop, "session.stop"),
         (OpName::SessionInput, "session.input"),
         (OpName::SessionKeys, "session.keys"),
         (OpName::SessionAttach, "session.attach"),
