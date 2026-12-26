@@ -64,7 +64,7 @@ pub struct Paths {
 }
 
 /// Why a path could not be computed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathsError {
     /// A default needs the home folder and the environment has none.
     NoHome,

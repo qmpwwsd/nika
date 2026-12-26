@@ -258,8 +258,7 @@ test('(+) the text sizes and the hidden text of the base sheet', () => {
   assert.deepEqual(text, ['0.875rem', '1.45', 'var(--font-ui)']);
   assert.deepEqual(base('h1'), { 'font-size': '1.625rem', 'font-weight': '650' });
   assert.deepEqual(base('h2'), { 'font-size': '1.0625rem', 'font-weight': '650' });
-  // The frame's live region and the plan's helper class are one rule.
-  assert.equal(base('.sr-only').position, 'absolute');
+  // What a screen reader alone reads.
   assert.equal(base('.visually-hidden').position, 'absolute');
 });
 

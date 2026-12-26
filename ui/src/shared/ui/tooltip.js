@@ -25,6 +25,13 @@ function createTip({ doc, win }) {
   let timer = null;
   let undescribe = null;
 
+  /** Hides it until the pointer or the focus leaves its element and comes back. */
+  function dismiss() {
+    const { anchor } = state;
+    hide();
+    state.anchor = anchor;
+  }
+
   function hide() {
     if (timer !== null) win.clearTimeout(timer);
     timer = null;
@@ -63,7 +70,7 @@ function createTip({ doc, win }) {
 
   const holds = (node) => Boolean(node) && Boolean(state.anchor?.contains(node) || state.box?.contains(node));
 
-  return { state, hide, show, wait, holds };
+  return { state, hide, dismiss, show, wait, holds };
 }
 
 /** What the pointer, the focus and the keys do to the tooltip, as `[type, listener]` of the document. */
@@ -98,7 +105,7 @@ function listenersOf(tip) {
     // The key goes on: a tooltip alone does not stop Esc from closing a dialog.
     keydown(event) {
       pointed = false;
-      if (event.key === 'Escape') tip.hide();
+      if (event.key === 'Escape') tip.dismiss();
     },
   });
 }
@@ -108,8 +115,13 @@ export function attachTooltips({ doc, win }) {
   const tip = createTip({ doc, win });
   const listeners = listenersOf(tip);
   const watcher = new win.MutationObserver(() => {
-    const { anchor } = tip.state;
-    if (anchor && !(anchor.isConnected && anchor.hasAttribute('data-tip'))) tip.hide();
+    const { anchor, box } = tip.state;
+    if (!anchor) return;
+    if (!(anchor.isConnected && anchor.hasAttribute('data-tip'))) return tip.hide();
+    const words = box?.querySelector('.tooltip-text');
+    const now = anchor.getAttribute('data-tip');
+    // Only when they differ: writing them is a change that the watcher hears of too.
+    if (words && words.textContent !== now) words.textContent = now;
   });
   for (const [type, listener] of listeners) doc.addEventListener(type, listener, true);
   win.addEventListener('resize', tip.hide);

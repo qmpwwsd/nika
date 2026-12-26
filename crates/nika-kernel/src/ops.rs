@@ -30,6 +30,8 @@ pub enum OpName {
     SettingsGet,
     /// Change the settings.
     SettingsSet,
+    /// Say that the notices of a migration have been shown.
+    NoticesSeen,
     /// List the models.
     ModelsList,
     /// List the permission modes.
@@ -115,6 +117,7 @@ impl OpName {
             "projects.settings.set" => Some(Self::ProjectsSettingsSet),
             "settings.get" => Some(Self::SettingsGet),
             "settings.set" => Some(Self::SettingsSet),
+            "notices.seen" => Some(Self::NoticesSeen),
             "models.list" => Some(Self::ModelsList),
             "modes.list" => Some(Self::ModesList),
             "templates.list" => Some(Self::TemplatesList),
@@ -168,6 +171,7 @@ impl OpName {
             Self::ProjectsSettingsSet => "projects.settings.set",
             Self::SettingsGet => "settings.get",
             Self::SettingsSet => "settings.set",
+            Self::NoticesSeen => "notices.seen",
             Self::ModelsList => "models.list",
             Self::ModesList => "modes.list",
             Self::TemplatesList => "templates.list",
@@ -208,10 +212,11 @@ impl OpName {
 mod tests {
     use super::*;
 
-    const ALL: [(OpName, &str); 45] = [
+    const ALL: [(OpName, &str); 46] = [
         (OpName::SessionStop, "session.stop"),
         (OpName::SessionInput, "session.input"),
         (OpName::SessionKeys, "session.keys"),
+        (OpName::NoticesSeen, "notices.seen"),
         (OpName::SessionAttach, "session.attach"),
         (OpName::SessionView, "session.view"),
         (OpName::SessionResize, "session.resize"),

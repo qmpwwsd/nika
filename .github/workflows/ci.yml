@@ -134,7 +134,8 @@ jobs:
             echo "it failed for another reason"
             exit 1
           fi
-      # Owner R-43: the lock names HTTP crates that Tauri lists for phones only. No target that ships may build one.
+      # Owner R-43: the lock names HTTP crates that Tauri lists for phones only. No target that ships may build one, with
+      # any feature of the workspace (all features include the default ones).
       - name: No HTTP or TLS crate in a shipped build
         if: runner.os == 'macOS'
         shell: bash
@@ -145,8 +146,8 @@ jobs:
             rustls rustls-webpki rustls-native-certs webpki-roots native-tls tokio-rustls tokio-native-tls
             openssl openssl-sys boring boring-sys
           '
-          for target in aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
-            if ! tree=$(cargo tree --locked --workspace --prefix none -e normal,build --target "$target"); then
+          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+            if ! tree=$(cargo tree --locked --workspace --all-features --prefix none -e normal,build --target "$target"); then
               echo "$target: the dependency tree cannot be read"
               exit 1
             fi
@@ -356,5 +357,6 @@ jobs:
             cargo-gui-${{ runner.os }}-${{ runner.arch }}-
             cargo-${{ runner.os }}-${{ runner.arch }}-
       - run: bash scripts/gui-smoke.sh
-      # The 1.0 window on fake data: its page's script runs.
+      # The 1.0 window on fake data (its page's script runs), then the real app: it starts the host, and the host ends
+      # by itself after it.
       - run: bash scripts/ui-smoke.sh

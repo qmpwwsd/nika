@@ -28,6 +28,7 @@ const SERVED: &[(&str, &str, bool)] = &[
     ("kinds.save", "A", false),
     ("models.list", "A", false),
     ("modes.list", "A", false),
+    ("notices.seen", "A", false),
     ("ping", "AU", false),
     ("plugins.info", "A", false),
     ("plugins.list", "A", false),

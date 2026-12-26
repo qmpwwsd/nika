@@ -115,7 +115,8 @@ const LIST_OPS: [OpName; 5] = [
 #[test]
 fn pos_a_table_with_the_lists_has_their_ops_and_one_without_has_none() {
     let temp = TempDir::new().unwrap();
-    let lists = settings_lists(&temp_paths(&temp), current_owner().unwrap());
+    let owner = current_owner().unwrap();
+    let lists = settings_lists(&temp_paths(&temp), owner, Arc::new(|_, _| {}));
     let sessions = Arc::new(Sessions::new());
 
     let with = op_table(

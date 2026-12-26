@@ -14,6 +14,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::features::settings::domain::kinds::{KINDS_FILE_MAX, Kind, kinds_from};
+use crate::shared::log::{OnWriteFailed, OwnFile};
 use crate::shared::own_file::write_own_file;
 use crate::shared::pipeline::refusal;
 
@@ -51,11 +52,13 @@ pub(crate) struct KindsFile {
     owner: Owner,
     /// Held by a save from its load to its write.
     lock: Mutex<()>,
+    on_failed: OnWriteFailed,
 }
 
 impl KindsFile {
-    pub(crate) fn new(paths: &Paths, owner: Owner) -> Self {
+    pub(crate) fn new(paths: &Paths, owner: Owner, on_failed: OnWriteFailed) -> Self {
         Self {
+            on_failed,
             path: paths.kinds_file(),
             config_dir: paths.config.clone(),
             owner,
@@ -103,8 +106,10 @@ impl KindsFile {
         let mut bytes =
             serde_json::to_vec_pretty(&on_disk).map_err(|_| refusal(ErrorCode::Internal))?;
         bytes.push(b'\n');
-        write_own_file(&self.config_dir, FILE_NAME, &bytes, &self.owner)
-            .map_err(|_| refusal(ErrorCode::Unavailable))
+        write_own_file(&self.config_dir, FILE_NAME, &bytes, &self.owner).map_err(|error| {
+            (self.on_failed)(OwnFile::Kinds, &error);
+            refusal(ErrorCode::Unavailable)
+        })
     }
 }
 

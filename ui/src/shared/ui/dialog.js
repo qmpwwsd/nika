@@ -91,6 +91,8 @@ export function openDialog({ doc, title, body = null, actions = [], opener = nul
     heading,
     h('div', { class: 'dialog-body', id: bodyId }, body),
     h('div', { class: 'dialog-actions' }, actions),
+    // Where the page speaks while the dialog is open.
+    h('div', { class: 'dialog-say', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'false' }),
   );
   const el = h('dialog', { class: 'dialog', 'aria-labelledby': id, 'aria-describedby': bodyId }, box);
   let done = false;

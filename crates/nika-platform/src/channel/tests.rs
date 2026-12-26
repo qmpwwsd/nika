@@ -9,6 +9,11 @@
 //! Sockets live in a private folder inside the test's own `TempDir`; pipes get a name of the form
 //! `\\.\pipe\nika-test-<16 hex>`. No test touches nika's real folders or its real pipe name.
 
+#[cfg(unix)]
+mod shutdown;
+mod until;
+#[cfg(unix)]
+mod waits;
 #[cfg(windows)]
 mod windows;
 

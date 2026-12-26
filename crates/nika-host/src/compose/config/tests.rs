@@ -82,6 +82,7 @@ impl Setup {
             &self.paths,
             current_owner().unwrap(),
             Arc::new(FakeClock::new()),
+            Arc::new(|_, _| {}),
         )
     }
 
@@ -107,9 +108,16 @@ fn dropped_by(state: FileState) -> Vec<&'static str> {
     }
 }
 
+/// The backup folders of the migrations of `paths`: everything there but the notice.
+fn sets_of(paths: &Paths) -> Vec<String> {
+    let mut names = names_in(&paths.migration_dir());
+    names.retain(|name| name != "notice.json");
+    names
+}
+
 /// The copy the one migration of `paths` made.
 fn copy_of(paths: &Paths) -> PathBuf {
-    let sets = names_in(&paths.migration_dir());
+    let sets = sets_of(paths);
     assert_eq!(sets.len(), 1, "{sets:?}");
     paths.migration_dir().join(&sets[0]).join("config.json")
 }
@@ -176,15 +184,32 @@ fn pos_migration_carries_over_the_values_that_are_not_the_defaults() {
 
     assert_eq!(l.warnings, Vec::<String>::new());
     let v2 = s.value();
+    // Version 2 also has keys that no 0.x file had: each group is the defaults under what the
+    // file carried, so a key that only the migration adds is noticed.
+    let defaults = default_settings();
     for (key, value) in groups.as_object().unwrap() {
-        assert_eq!(&v2[key], value, "{key}");
+        let mut want = defaults[key].clone();
+        for (inner, carried) in value.as_object().unwrap() {
+            want[inner] = carried.clone();
+        }
+        assert_eq!(v2[key], want, "{key}");
     }
+}
+
+/// The settings of a host that finds no `config.json`.
+fn default_settings() -> Value {
+    let tmp = TempDir::new().unwrap();
+    let paths = temp_paths(&tmp);
+    let log = Arc::new(HostLog::open(&paths).unwrap());
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new());
+    let (_, settings) = config_features(&paths, current_owner().unwrap(), clock, &log);
+    serde_json::to_value(settings.get().settings).unwrap()
 }
 
 #[test]
 fn pos_the_settings_and_the_projects_of_a_host_share_the_store_that_migrated() {
     let s = Setup::new(&old_config());
-    let log = HostLog::open(&s.paths).unwrap();
+    let log = Arc::new(HostLog::open(&s.paths).unwrap());
     let clock: Arc<dyn Clock> = Arc::new(FakeClock::new());
 
     let (projects, settings) = config_features(&s.paths, current_owner().unwrap(), clock, &log);
@@ -233,9 +258,28 @@ fn neg_a_second_start_migrates_nothing() {
     let l = again.load();
 
     assert_eq!(l.state, FileState::Read);
-    assert_eq!(again.notices(), [] as [&str; 0]);
+    // Nothing is migrated, and the first migration is still to be shown.
+    assert_eq!(again.notices(), [MIGRATION_NOTICE]);
     assert_eq!(fs::read(s.paths.config_file()).unwrap(), after);
-    assert_eq!(names_in(&s.paths.migration_dir()).len(), 1);
+    assert_eq!(sets_of(&s.paths).len(), 1);
+}
+
+#[test]
+fn neg_a_later_host_does_not_log_the_warnings_of_the_notice() {
+    // A lossy file: the migration has a warning to keep.
+    let s = Setup::new(&json!({"limits": {"maxAgents": 99}}));
+    let log = Arc::new(HostLog::open(&s.paths).unwrap());
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new());
+    let owner = current_owner().unwrap();
+    let count = || {
+        let text = fs::read_to_string(s.paths.state.join("logs/host.log")).unwrap();
+        text.matches("config_warnings").count()
+    };
+    let first = start(&s.paths, owner.clone(), Arc::clone(&clock), &log);
+    assert_eq!(count(), 1);
+    let second = start(&s.paths, owner, clock, &log);
+    assert_eq!(second.load().warnings, first.load().warnings);
+    assert_eq!(count(), 1);
 }
 
 #[test]

@@ -39,14 +39,14 @@ use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
 use nika_kernel::frame::read_frame;
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{Answer, PROTO_REASON};
-use nika_platform::channel::{Accepted, ChannelError, Conn, Listener};
+use nika_platform::channel::{Accepted, ChannelError, Conn, Listener, Until};
 use nika_platform::user::Owner;
 use serde::Serialize;
 use serde_json::{Value, from_slice, json};
 
 use crate::DEFAULT_CONN_IDLE;
 use crate::shared::caller::{AcceptedView, Caller, ChainResult, PeerFacts};
-use crate::shared::deadline::{Until, send_within};
+use crate::shared::deadline::send_within;
 use crate::shared::events::{EventBus, Mailbox};
 use crate::shared::limiter::CallerKey;
 use crate::shared::optable::OpTable;

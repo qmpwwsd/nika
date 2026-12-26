@@ -85,7 +85,7 @@ test('(+) Host says the link in the words of the sidebar', () => {
     assert.equal(shownIn(rowOf(made, 'Host')), linkWords(state), state);
   }
   assert.equal(linkWords('online'), 'Host running');
-  assert.equal(linkWords('offline'), 'Host not running');
+  assert.equal(linkWords('offline'), 'Host not reachable');
 });
 
 /** Every file of `dir` below the source of the page that ends in `.js`. */
@@ -133,6 +133,16 @@ test('(+) Copy writes exactly the text shown and says so for 4 s', async () => {
   assert.equal(saidOf(row), '');
   await press(rowOf(made, 'State folder'));
   assert.deepEqual(written.at(-1), '~/w/state');
+});
+
+test('(−) Copy gives the path as the shell said it, the row shows it cleaned', async () => {
+  const written = clipboard();
+  const raw = '~/w\u202e/config';
+  const made = drawn({ link: { state: 'online' }, shell: { ...SHELL, config_dir: raw } });
+  const row = rowOf(made, 'Settings folder');
+  assert.equal(shownIn(row).includes('\u202e'), false);
+  await press(row);
+  assert.deepEqual(written, [raw]);
 });
 
 test('(−) a refused copy, or no clipboard, says so', async () => {

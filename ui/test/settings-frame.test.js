@@ -170,7 +170,7 @@ test('(−) a key the host lacks is disabled and says why', async () => {
   assert.match(lacking.textContent, /Needs a newer nika host\./);
 });
 
-test('(+) warnings and notices are shown once each, as text, above the panel', async () => {
+test('(+) warnings are shown once each, as text, above the panel; notices are not repeated here', async () => {
   const answer = (op, _args, real) =>
     op === 'settings.get'
       ? real().then((found) => ({
@@ -183,7 +183,7 @@ test('(+) warnings and notices are shown once each, as text, above the panel', a
   const notes = parts('.set-note');
   assert.deepEqual(
     notes.map((note) => note.textContent),
-    ['Warning <b>bold</b>', 'Warning ab', 'Note A note'],
+    ['Warning <b>bold</b>', 'Warning ab'],
   );
   assert.ok(notes.every((note) => note.querySelector('svg')));
   assert.equal(part('.set-main').children[0], part('.set-notes'));
@@ -333,7 +333,9 @@ test('(−) leaving Settings stops the page: the draft moves nothing', async () 
   win.open('#/reports');
   app.draft.set('ui.theme', 'dark');
   assert.equal(left.hidden, true);
-  assert.equal(left.querySelector('.set-bar-count').textContent, '0 unsaved changes');
+  // A running bar would have written the count of the draft here.
+  app.draft.set('limits.maxAgents', 3);
+  assert.equal(left.querySelector('.set-bar-count').textContent, '');
 });
 
 /** Wraps `source.subscribe` so that each later subscription counts how often it was stopped. */

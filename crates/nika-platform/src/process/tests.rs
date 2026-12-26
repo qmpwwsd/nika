@@ -25,6 +25,16 @@ const REPORT_NAME: &str = "child-report.txt";
 /// The last line of a complete report.
 const END: &str = "end";
 
+/// Foundation, which `press-and-hold` links into this test binary on macOS, adds this name to the
+/// environment of its own process when it loads. nika does not pass it on: it is not on the list
+/// a child is given.
+const FOUNDATION_NAME: &str = "__CF_USER_TEXT_ENCODING";
+
+/// Whether `name` is one the child gave itself.
+fn added_by_the_child(name: &str) -> bool {
+    cfg!(all(target_os = "macos", feature = "press-and-hold")) && name == FOUNDATION_NAME
+}
+
 /// The detached child's entry point. Started by [`run_helper`] only.
 #[test]
 #[ignore = "helper process of the process tests, started by them through spawn_detached"]
@@ -278,8 +288,10 @@ fn neg_host_env_keep_holds_no_secret_and_no_repeat() {
 #[test]
 fn pos_detached_child_gets_only_the_kept_env() {
     let report = run_helper(HOST_ENV_KEEP);
+    // nika hands the child no name of the framework's.
+    assert!(!has_name(HOST_ENV_KEEP, FOUNDATION_NAME));
     // Everything the child has is on the list.
-    for name in &report.env {
+    for name in report.env.iter().filter(|name| !added_by_the_child(name)) {
         assert!(has_name(HOST_ENV_KEEP, name), "{name} is not on the list");
     }
     // PATH is on the list and set where the tests run, so the child has it.
@@ -288,7 +300,7 @@ fn pos_detached_child_gets_only_the_kept_env() {
     // for every test run), and the child has none of them.
     let stray: Vec<String> = std::env::vars_os()
         .map(|(name, _)| name.to_string_lossy().into_owned())
-        .filter(|name| !has_name(HOST_ENV_KEEP, name))
+        .filter(|name| !has_name(HOST_ENV_KEEP, name) && !added_by_the_child(name))
         .collect();
     assert!(!stray.is_empty(), "the test process has no unlisted name");
     for name in &stray {
@@ -313,7 +325,8 @@ fn neg_detached_child_gets_no_name_that_is_not_set_here() {
     let report = run_helper(&keep);
     assert!(has_name(&report.env, "PATH"), "{:?}", report.env);
     assert!(!has_name(&report.env, "NIKA_TEST_NAME_THAT_IS_NOT_SET"));
-    for name in &report.env {
+    assert!(!has_name(&keep, FOUNDATION_NAME));
+    for name in report.env.iter().filter(|name| !added_by_the_child(name)) {
         assert!(has_name(&keep, name), "{name} is not on the list");
     }
 }

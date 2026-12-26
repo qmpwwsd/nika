@@ -281,7 +281,10 @@ fn pos_a_partial_patch_merges_one_level_deep_and_is_saved() {
 
     assert_eq!(
         dir.doc()["ui"],
-        json!({"theme": "dark", "singleKeyShortcuts": true, "sidebar": "rail"})
+        json!({
+            "theme": "dark", "singleKeyShortcuts": true, "sidebar": "rail",
+            "pageWidth": "compact", "density": "comfortable", "sessionView": "split",
+        })
     );
 }
 

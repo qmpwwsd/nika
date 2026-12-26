@@ -207,6 +207,30 @@ test('(−) with auto-compact off the other rows are disabled and keep their val
   assert.equal(window.el.querySelector('.why'), null);
 });
 
+test('(−) switching auto-compact off keeps the unsaved edits of its rows', () => {
+  const made = draw(compact);
+  const pct = rowOf(made, 'Compact at');
+  const window = rowOf(made, 'Context window');
+  step(pct, '+').click();
+  choose(window, 'model');
+  rowOf(made, 'Auto-compact').el.querySelector('[role="switch"]').click();
+  assert.equal(spin(pct).textContent, '85 %');
+  assert.equal(selectOf(window).value, 'model');
+  assert.deepEqual(made.draft.patch(), { compaction: { enabled: false, pct: 85, window: 'model' } });
+});
+
+test('(+) an unsaved choice stays when a newer document brings another saved one', () => {
+  const made = draw(integrations, { patch: { attachments: { keepDays: 2 } } });
+  const days = rowOf(made, 'Keep attachments');
+  choose(days, '30');
+  const settings = document_({ attachments: { keepDays: 3 } });
+  made.draft.rebase(settings);
+  made.store.set({ settings });
+  assert.deepEqual(optionsOf(days), ['3 days (saved)', ...DAYS]);
+  assert.equal(selectOf(days).value, '30');
+  assert.deepEqual(made.draft.patch(), { attachments: { keepDays: 30 } });
+});
+
 test('(−) a host without the notifications says so on both rows', () => {
   const made = draw(notifications, { patch: { notifications: undefined } });
   assert.equal(made.rows.length, 2);
@@ -245,7 +269,7 @@ test('(+) nine terminal themes, with the ids of the host and their names', () =>
   const found = row.el.querySelectorAll('option').map((el) => [el.getAttribute('value'), el.textContent]);
   assert.deepEqual(found, THEMES);
   const rust = fs.readFileSync(
-    new URL('../../crates/nika-host/src/features/settings/domain/schema.rs', import.meta.url),
+    new URL('../../crates/nika-host/src/features/settings/domain/choices.rs', import.meta.url),
     'utf8',
   );
   const [, block] = /TerminalTheme \{([^}]*)\}/.exec(rust);

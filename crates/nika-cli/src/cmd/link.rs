@@ -11,7 +11,6 @@
 
 use std::ffi::OsString;
 use std::io::{self, ErrorKind};
-use std::path::PathBuf;
 use std::time::Duration;
 
 use nika_kernel::client::{ClientError, HostClient};
@@ -20,19 +19,13 @@ use nika_kernel::frame::FrameError;
 use nika_kernel::ids::AgentToken;
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{ClientKind, HelloArgs, HelloReply, PROTO, check_major};
-#[cfg(windows)]
-use nika_platform::channel::resolve_pipe_name;
 use nika_platform::channel::{
-    Conn, ConnectError, Endpoint, ServerCheck, ServerCheckError, SiblingExeCheck, connect_checked,
-    connect_or_start,
+    Conn, ConnectError, Endpoint, ServerCheck, ServerCheckError, connect_checked, connect_or_start,
 };
-use nika_platform::paths::Paths;
-use nika_platform::process::{HOST_ENV_KEEP, spawn_detached};
-use nika_platform::procinfo::own_exe_realpath;
-use nika_platform::user::{Owner, current_owner};
+use nika_platform::host_place::HostPlace;
+use nika_platform::user::Owner;
 use serde_json::json;
 
-use crate::cmd::host::endpoint_for;
 use crate::{exit, out};
 
 /// How long a host that was just started has to answer.
@@ -127,47 +120,6 @@ impl Failure {
     }
 }
 
-/// The host of this environment's folders: where it listens and what says it is the host.
-pub(crate) struct HostPlace {
-    /// This program, which is what a host here runs.
-    own: PathBuf,
-    paths: Paths,
-    /// The user a host here runs for.
-    pub(crate) me: Owner,
-    /// Where the host listens when nothing else holds that name.
-    base: Endpoint,
-    /// The check a host passes before anything is sent to it.
-    pub(crate) check: SiblingExeCheck,
-}
-
-impl HostPlace {
-    /// Reads the folders and the user of this process. Starts and connects to nothing.
-    ///
-    /// # Errors
-    ///
-    /// A line of fixed words and an error kind, for what cannot be read.
-    pub(crate) fn of_this_environment() -> Result<Self, String> {
-        let own = own_exe_realpath()
-            .map_err(|e| format!("cannot read the path of this program: {}", e.kind()))?;
-        let paths = Paths::from_process_env().map_err(|e| e.to_string())?;
-        let me = current_owner().map_err(|e| format!("cannot read who you are: {}", e.kind()))?;
-        let base = endpoint_for(&paths).map_err(|e| e.to_string())?;
-        let check = SiblingExeCheck::new(own.clone());
-        Ok(Self {
-            own,
-            paths,
-            me,
-            base,
-            check,
-        })
-    }
-
-    /// Where the host listens now.
-    pub(crate) fn endpoint(&self) -> Endpoint {
-        recorded(&self.base, &self.paths, &self.me)
-    }
-}
-
 /// The agent token that `var` holds: `None` when the variable is not set.
 ///
 /// # Errors
@@ -191,38 +143,22 @@ pub(crate) fn agent_token(
 pub(crate) fn with_local_link<T>(
     ask: impl FnOnce(&Link<'_>) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
-    let place = HostPlace::of_this_environment().map_err(Failure::Setup)?;
+    let place = HostPlace::of_this_program().map_err(|e| Failure::Setup(e.to_string()))?;
     let resolve = || place.endpoint();
-    let start = || spawn_detached(&place.own, &["_host"], HOST_ENV_KEEP);
+    let start = || place.start();
     // Any value counts, a broken one too.
     let in_agent = std::env::var_os(AGENT_TOKEN_VAR).is_some();
     let token = agent_token(&|name| std::env::var_os(name))?;
     ask(&Link {
-        base: &place.base,
+        base: place.base(),
         resolve: &resolve,
-        me: &place.me,
-        check: &place.check,
+        me: place.me(),
+        check: place.check(),
         start: (!in_agent).then_some(&start as &dyn Fn() -> io::Result<()>),
         start_wait: START_WAIT,
         reply_wait: REPLY_WAIT,
         agent_token: token.as_ref(),
     })
-}
-
-/// Where the host listens now: the pipe it recorded, when it had to take another name than
-/// `base` (S19).
-#[cfg(windows)]
-fn recorded(base: &Endpoint, paths: &Paths, me: &Owner) -> Endpoint {
-    match base {
-        Endpoint::Pipe(name) => Endpoint::Pipe(resolve_pipe_name(name, &paths.run, me)),
-        Endpoint::Unix(_) => base.clone(),
-    }
-}
-
-/// Where the host listens: only a Windows pipe can have another name than `base`.
-#[cfg(not(windows))]
-fn recorded(base: &Endpoint, _paths: &Paths, _me: &Owner) -> Endpoint {
-    base.clone()
 }
 
 /// A client that has said hello to a host of this command's major protocol.
@@ -345,6 +281,8 @@ fn restart_line(agents: Option<u32>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use nika_kernel::error::{ErrorBody, ErrorCode};
 
     use super::*;

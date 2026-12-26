@@ -14,10 +14,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nika_kernel::frame::{FrameError, read_frame};
-use nika_platform::channel::Conn;
+use nika_platform::channel::{Conn, Until};
 use serde::Serialize;
 
-use crate::shared::deadline::{Until, send_within};
+use crate::shared::deadline::send_within;
 use crate::shared::pipeline::{ConnInfo, Deferred};
 
 /// How long writing one frame of a stream may take in all. It is long: a terminal that is stopped

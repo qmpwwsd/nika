@@ -194,14 +194,9 @@ test('(−) a read that is refused leaves its part empty and the others loaded',
 
 test('(−) an answer of a wrong shape changes nothing', async () => {
   const good = snapshotOf('snapshot-empty.json');
-  const wrong = [42, null, 'x', [], {}, { ...good, groups: {} }, { ...good, groups: [null] }];
-  const group = { key: 'general', kind: 'general', name: 'x', sessions: [] };
-  wrong.push({ ...good, groups: [{ ...group, sessions: undefined }] }, { ...good, more: '1' });
-  wrong.push({ ...good, sessions_readable: 1 }, { ...good, groups: [{ ...group, sessions: [1] }] });
-  wrong.push({ ...good, groups: [{ ...group, kind: undefined }] }, { ...good, groups: [{ ...group, kind: 1 }] });
-  const sessions = [{ agent: null }, { state: 1, agent: null }, { state: 'working' }, { state: 'working', agent: 1 }];
-  sessions.push({ state: 'working', agent: {} }, { state: 'working', agent: { status: 1 } });
-  wrong.push(...sessions.map((session) => ({ ...good, groups: [{ ...group, sessions: [session] }] })));
+  // A bad group or row alone does not refuse a snapshot: it is left out (link-states.test.js).
+  const wrong = [42, null, 'x', [], {}, { ...good, groups: {} }];
+  wrong.push({ ...good, more: '1' }, { ...good, sessions_readable: 1 });
   wrong.push({ settings: [], warnings: [], notices: [] }, { settings: {}, warnings: [1], notices: [] });
   wrong.push({ models: [{}] }, { modes: [1] });
   for (const value of wrong) {
@@ -222,7 +217,6 @@ test('(−) an event of a wrong shape, or of a name the page does not know, chan
   const events = [
     ['agents', { groups: 'x' }],
     ['agents', {}],
-    ['shell.link', { state: 'gone', reason: null, agents: null }],
     ['shell.link', { state: 'offline', reason: 3, agents: null }],
     ['shell.link', { state: 'offline', reason: null, agents: -1 }],
     ['shell.link', {}],
@@ -234,7 +228,7 @@ test('(−) an event of a wrong shape, or of a name the page does not know, chan
   ];
   for (const [ev, data] of events) host.push({ ev, seq: 100, data });
   await settle();
-  assert.equal(state(), kept);
+  assert.deepEqual(state(), { ...kept, behind: 'missed' }); // only: the data may be old
   assert.equal(win.location.hash, '#/settings');
   assert.equal(state().route.page, 'settings');
   assert.deepEqual(seen.ops, LOAD);

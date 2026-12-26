@@ -11,11 +11,15 @@ use nika_kernel::ids::{
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
+use crate::features::settings::domain::choices::{
+    AfterRestart, Density, Engine, Host, Notifications, PageWidth, SessionView, Sidebar,
+    TerminalTheme, Theme,
+};
 use crate::shared::fields;
 use crate::shared::pipeline::invalid_field;
 
 /// The top-level keys of the settings, in the order they are written.
-pub(crate) const SETTINGS_KEYS: [&str; 10] = [
+pub(crate) const SETTINGS_KEYS: [&str; 12] = [
     "models",
     "remoteControl",
     "permissionMode",
@@ -26,67 +30,11 @@ pub(crate) const SETTINGS_KEYS: [&str; 10] = [
     "compaction",
     "attachments",
     "terminal",
+    "host",
+    "notifications",
 ];
 
 const NOT_A_BOOL: &str = "must be true or false";
-
-/// A closed choice of the settings: its wire names, read and written.
-macro_rules! wire {
-    ($(#[$meta:meta])* $name:ident { $($variant:ident => $wire:literal),+ $(,)? }) => {
-        $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub(crate) enum $name {
-            $($variant),+
-        }
-
-        impl $name {
-            fn read(value: &Value) -> Option<Self> {
-                match value.as_str()? {
-                    $($wire => Some(Self::$variant),)+
-                    _ => None,
-                }
-            }
-        }
-
-        impl Serialize for $name {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.serialize_str(match self {
-                    $(Self::$variant => $wire),+
-                })
-            }
-        }
-    };
-}
-
-wire! {
-    /// The colours of the page.
-    Theme { System => "system", Light => "light", Dark => "dark" }
-}
-
-wire! {
-    /// The sidebar, whole or as a rail of icons.
-    Sidebar { Full => "full", Rail => "rail" }
-}
-
-wire! {
-    /// What draws the terminal.
-    Engine { Xterm => "xterm", Ghostty => "ghostty" }
-}
-
-wire! {
-    /// The colours of the terminal.
-    TerminalTheme {
-        Nika => "nika",
-        CatppuccinLatte => "catppuccin-latte",
-        CatppuccinFrappe => "catppuccin-frappe",
-        CatppuccinMacchiato => "catppuccin-macchiato",
-        CatppuccinMocha => "catppuccin-mocha",
-        TokyoNightNight => "tokyo-night-night",
-        TokyoNightStorm => "tokyo-night-storm",
-        TokyoNightMoon => "tokyo-night-moon",
-        TokyoNightDay => "tokyo-night-day",
-    }
-}
 
 /// The model of each role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -163,6 +111,9 @@ pub(crate) struct Ui {
     pub(crate) theme: Theme,
     pub(crate) single_key_shortcuts: bool,
     pub(crate) sidebar: Sidebar,
+    pub(crate) page_width: PageWidth,
+    pub(crate) density: Density,
+    pub(crate) session_view: SessionView,
 }
 
 impl Default for Ui {
@@ -171,6 +122,9 @@ impl Default for Ui {
             theme: Theme::System,
             single_key_shortcuts: true,
             sidebar: Sidebar::Full,
+            page_width: PageWidth::Compact,
+            density: Density::Comfortable,
+            session_view: SessionView::Split,
         }
     }
 }
@@ -270,6 +224,8 @@ pub(crate) struct Settings {
     pub(crate) compaction: Compaction,
     pub(crate) attachments: Attachments,
     pub(crate) terminal: Terminal,
+    pub(crate) host: Host,
+    pub(crate) notifications: Notifications,
 }
 
 impl Default for Settings {
@@ -285,6 +241,8 @@ impl Default for Settings {
             compaction: Compaction::default(),
             attachments: Attachments::default(),
             terminal: Terminal::default(),
+            host: Host::default(),
+            notifications: Notifications::default(),
         }
     }
 }
@@ -509,7 +467,14 @@ fn rules(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> Rules {
 }
 
 fn ui(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> Ui {
-    let keys = ["theme", "singleKeyShortcuts", "sidebar"];
+    let keys = [
+        "theme",
+        "singleKeyShortcuts",
+        "sidebar",
+        "pageWidth",
+        "density",
+        "sessionView",
+    ];
     let mut group = Group::open(doc, "ui", &keys, problems);
     let d = Ui::default();
     Ui {
@@ -520,6 +485,35 @@ fn ui(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> Ui {
         sidebar: group.field("sidebar", d.sidebar, |v| {
             Sidebar::read(v).ok_or("must be full or rail")
         }),
+        page_width: group.field("pageWidth", d.page_width, |v| {
+            PageWidth::read(v).ok_or("must be full or compact")
+        }),
+        density: group.field("density", d.density, |v| {
+            Density::read(v).ok_or("must be comfortable or compact")
+        }),
+        session_view: group.field("sessionView", d.session_view, |v| {
+            SessionView::read(v).ok_or("must be chat, split or terminal")
+        }),
+    }
+}
+
+fn host(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> Host {
+    let mut group = Group::open(doc, "host", &["afterRestart"], problems);
+    let d = Host::default();
+    Host {
+        after_restart: group.field("afterRestart", d.after_restart, |v| {
+            AfterRestart::read(v).ok_or("must be ask, resume or nothing")
+        }),
+    }
+}
+
+fn notifications(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> Notifications {
+    let keys = ["needsYou", "workflowFailed"];
+    let mut group = Group::open(doc, "notifications", &keys, problems);
+    let d = Notifications::default();
+    Notifications {
+        needs_you: group.field("needsYou", d.needs_you, bool_of),
+        workflow_failed: group.field("workflowFailed", d.workflow_failed, bool_of),
     }
 }
 
@@ -601,6 +595,8 @@ fn read(doc: &Map<String, Value>, problems: &mut Vec<Problem>) -> Settings {
         compaction: compaction(doc, problems),
         attachments: attachments(doc, problems),
         terminal: terminal(doc, problems),
+        host: host(doc, problems),
+        notifications: notifications(doc, problems),
     }
 }
 

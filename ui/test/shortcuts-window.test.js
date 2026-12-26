@@ -224,6 +224,7 @@ test('(+) the window lists the groups, shows the setting and gives the focus bac
         ['Show or hide the sidebar', ['⌘', '\\']],
         ['Zoom in, zoom out, normal size', ['⌘', '=', '⌘', '-', '⌘', '0']],
         ['Close the window', ['⌘', 'W']],
+        ['Quit nika', ['⌘', 'Q']],
       ],
     ],
     ['Help', [['Keyboard shortcuts', ['?', '⌘', '/']]]],

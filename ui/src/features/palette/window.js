@@ -112,12 +112,13 @@ function createList({ input, list, note, status }, all, run) {
 
 /**
  * Opens the palette over what `store` holds now and gives `{ close() }`. `actions` are those of `entries` without
- * `go`, which is `router`'s. The focus goes back to `opener`.
+ * `go`, which is `router`'s. `shown` is as in `entries`. The focus goes back to `opener`.
  */
-export function openPalette({ doc, store, router, actions, opener }) {
+export function openPalette({ doc, store, router, actions, opener, shown }) {
   const { snapshot, settings, link } = store.get();
   const all = entries({
     snapshot,
+    shown,
     // A theme can be saved only over the link, and only beside settings that were read.
     settings: link.state === 'online' ? settings : null,
     actions: { ...actions, go: (href) => router.go(href) },

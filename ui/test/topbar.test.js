@@ -56,7 +56,7 @@ async function start({ scenario = 'busy', hash = '', awaits = true, answer = nul
 /** A group of `n` sessions of each state in `states`. */
 function group(states, { key = 'a'.repeat(16), kind = 'project', name = 'web-shop' } = {}) {
   const sessions = Object.entries(states).flatMap(([state, n]) =>
-    Array.from({ length: n }, () => ({ state, agent: null })),
+    Array.from({ length: n }, (_, i) => ({ session: `${state}-${i}`, state, agent: null })),
   );
   return { key, kind, name, sessions };
 }
@@ -94,7 +94,7 @@ test('(+) a count above 99 reads 99+', async () => {
   const { push } = await start();
   push(group({ attention: 120, working: 100 }));
   assert.deepEqual(texts(), ['99+ need you', '99+ working · 1 project']);
-  assert.deepEqual(names(), ['120 need you', '100 working · 1 project']);
+  assert.deepEqual(names(), ['99+ need you, 120 in all', '99+ working · 1 project, 100 in all']);
 });
 
 test('(+) sidebar, topbar and page show the same number', async () => {
@@ -120,6 +120,8 @@ test('(+) offline keeps the last counts and says so', async () => {
     }
   }
   link('online');
+  // Last known until the new snapshot is there.
+  await settle();
   assert.deepEqual(names(), ['2 need you', '5 working · 3 projects']);
   assert.equal(needsPill().getAttribute('title'), null);
   assert.ok(!needsPill().className.includes('pill-stale'));
@@ -234,7 +236,13 @@ test('(+) page width follows the setting', async () => {
 });
 
 test('(−) a missing pageWidth key or no settings is compact', async () => {
-  await start({ awaits: false });
+  // A host that is older than the key.
+  const answer = async (op, _args, real) => {
+    const view = await real();
+    if (op === 'settings.get') delete view.settings.ui.pageWidth;
+    return view;
+  };
+  await start({ answer });
   assert.equal(main().className, 'compact');
   running.splice(0)[0].stop();
   document.body.replaceChildren(h('div', { id: 'app' }));

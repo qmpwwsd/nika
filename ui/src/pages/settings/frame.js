@@ -1,6 +1,6 @@
 // The Settings page: the line under its title, the list of sections beside one panel, and the save bar. It follows its
 // own section, so the frame draws it once; the edits live in the draft of the window.
-import { h, icon, routeHref, select, setChildren, tablist } from '../../shared/index.js';
+import { h, icon, routeHref, scoped, select, setChildren, tablist } from '../../shared/index.js';
 import { pageState } from '../../widgets/page-state/index.js';
 import { attempt } from '../../widgets/sidebar/index.js';
 import { createSaveBar } from './bar.js';
@@ -9,6 +9,7 @@ import { pageOf, SECTIONS } from './sections.js';
 
 const INTRO = "Defaults for every project. A project's own settings win over these.";
 const READING = 'Reading your settings.';
+const BROKEN = 'Something in nika went wrong while drawing it.';
 
 const stopRows = (rows) => {
   for (const row of rows) row.stop();
@@ -127,7 +128,7 @@ function createMover({ sections, router, panel, list }) {
 /** The list, the panel, the notes and the bar over settings that are there: `{ el, stop() }`. */
 function createLayout({ ctx, sections }) {
   const { draft, store, router, bridge, readShell, win, say } = ctx;
-  const panel = createPanel({ sections, ctx: { draft, store, bridge, readShell } });
+  const panel = createPanel({ sections, ctx: { draft, store, bridge, readShell, say } });
   const notes = createNotes();
   const list = createList({ sections, onPick: (id) => mover.pick(id) });
   const mover = createMover({ sections, router, panel, list });
@@ -184,15 +185,41 @@ export function renderSettings(ctx) {
   let mode = null;
   let layout = null;
 
+  /** The layout over the settings, or null and the error state when drawing a section throws. */
+  function layoutOrError() {
+    const scope = scoped(ctx);
+    try {
+      const made = createLayout({ ctx: scope.ctx, sections });
+      scope.keep();
+      return made;
+    } catch (error) {
+      scope.end();
+      globalThis.reportError?.(error);
+      const onAction = () => {
+        mode = null;
+        draw();
+      };
+      setChildren(body, pageState('error', { detail: { text: BROKEN }, onAction }));
+      return null;
+    }
+  }
+
   function draw() {
     const next = modeOf(store.get());
     if (next === mode) return;
     mode = next;
     const held = el.contains(document.activeElement);
     layout?.stop();
-    layout = next === 'ready' ? createLayout({ ctx, sections }) : null;
-    setChildren(body, layout ? layout.el : stateOf(next, ctx));
-    if (held) layout?.focusHeading();
+    layout = null;
+    if (next !== 'ready') setChildren(body, stateOf(next, ctx));
+    else {
+      layout = layoutOrError();
+      if (layout) setChildren(body, layout.el);
+    }
+    if (!held) return;
+    // Without the sections the focus goes to the title of the page: what had it is gone.
+    if (layout) layout.focusHeading();
+    else el.closest('main')?.querySelector('h1')?.focus();
   }
 
   draw();

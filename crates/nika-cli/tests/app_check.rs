@@ -18,6 +18,7 @@ use nika_kernel::error::ErrorCode;
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{CallerKind, ClientKind, HelloArgs, HelloReply, PROTO};
 use nika_platform::channel::{Conn, Endpoint};
+use nika_platform::host_place::HostPlace;
 use nika_platform::procinfo::own_exe_realpath;
 use serde_json::{Value, json};
 
@@ -194,6 +195,75 @@ fn pos_app_beside_the_host_binary_is_the_verified_app() -> TestResult {
         "{closed:?}"
     );
     assert!(record.connect().is_err());
+    Ok(())
+}
+
+#[test]
+fn pos_a_copy_of_both_programs_in_another_folder_works() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    // Both programs as an install has them, side by side in a folder of their own.
+    let folder = sandbox.root().join("Applications");
+    let nika = copy_program(Path::new(env!("CARGO_BIN_EXE_nika")), &folder, "nika")?;
+    let app = copy_program(&std::env::current_exe()?, &folder, "nika-app")?;
+    // No `app_exe`: the host takes the `nika-app` beside its own program.
+    let test_config = json!({"idle_ms": NEVER_IDLE_MS}).to_string();
+    let mut host = sandbox.host_from(&nika, &test_config)?;
+    let record = sandbox.wait_for(&mut host)?;
+
+    let mut helper = Command::new(&app);
+    helper
+        .args([
+            "--ignored",
+            "--exact",
+            "helper_is_the_app_that_finds_its_host",
+            "--nocapture",
+        ])
+        .env_clear()
+        // The environment of the test's host, so the app computes the same place.
+        .envs(
+            sandbox
+                .nika(&[])
+                .get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        )
+        .env(ENDPOINT_VAR, &record.endpoint);
+    let ran = output_of(&mut helper)?;
+
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(
+        ran.status.success() && said.contains(SHUT_DOWN),
+        "{}: {said}{}",
+        ran.status,
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    host.exits_cleanly()
+}
+
+/// The copy of this binary that is the app of an install: it finds its host itself, as the desktop
+/// app does. It does nothing when no endpoint is given.
+#[test]
+#[ignore = "helper process of pos_a_copy_of_both_programs_in_another_folder_works, which starts it"]
+fn helper_is_the_app_that_finds_its_host() -> TestResult {
+    let Some(expected) = std::env::var_os(ENDPOINT_VAR) else {
+        return Ok(());
+    };
+    let place = HostPlace::beside(&own_exe_realpath()?)?;
+    // Before anything is opened: the place is the test host's, never the machine's.
+    let found = match place.endpoint() {
+        Endpoint::Unix(path) => path.into_os_string(),
+        Endpoint::Pipe(name) => name.into(),
+    };
+    assert_eq!(found, expected);
+    // `connect` starts no host.
+    let conn = place.connect()?;
+    conn.set_read_timeout(Some(DEADLINE))?;
+    let mut app = HostClient::new(conn);
+
+    let reply = hello_as(&mut app, ClientKind::App)?;
+
+    assert_eq!(reply.caller.kind, CallerKind::User);
+    assert_eq!(shutdown(&mut app)?, json!({}));
+    writeln!(io::stdout(), "{SHUT_DOWN}")?;
     Ok(())
 }
 

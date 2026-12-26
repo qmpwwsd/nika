@@ -5,7 +5,7 @@
 //! lock, and the umask is left alone because it belongs to the whole process.
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::mem::size_of;
 use std::net::Shutdown;
 use std::os::fd::{AsRawFd, RawFd};
@@ -16,10 +16,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use self::wait::{recv_now, wait_readable};
 use super::{Accepted, ChannelError, Conn as PublicConn, PeerCred, wait_millis};
 use crate::private_fs::{FileId, file_identity};
 use crate::procinfo::{PinnedPeer, clock_now};
 use crate::user::Owner;
+
+mod wait;
 
 /// The mode of the socket file.
 const SOCKET_MODE: u32 = 0o600;
@@ -64,7 +67,7 @@ impl Listener {
             PinnedPeer::of_unix_stream(&stream, at).map_err(|e| ChannelError::Peer(e.kind()))?;
         let pid = pin.pid();
         Ok(Accepted {
-            conn: PublicConn(Conn::new(stream)),
+            conn: PublicConn(Conn::new(stream)?),
             peer: PeerCred { pid, owner },
             at,
             pin,
@@ -99,25 +102,38 @@ fn clear_stale_entry(path: &Path) -> Result<(), ChannelError> {
     }
 }
 
-/// One end of a connection, and whether it was shut down, which it shares with its clones. The
-/// socket alone would answer a read after a shutdown with the end of the stream.
+/// One end of a connection. Its clones share all of it, so a connection holds three descriptors
+/// however many handles it has, and the last one to go closes them.
 #[derive(Debug)]
-pub(super) struct Conn {
+pub(super) struct Conn(Arc<Shared>);
+
+/// What the handles of one end share.
+#[derive(Debug)]
+struct Shared {
     stream: UnixStream,
-    closed: Arc<AtomicBool>,
+    /// The two ends of the wake pair: a shutdown ends `wake`, and `woken`, which a read watches
+    /// beside the socket, is readable from then on. No byte ever goes through them.
+    wake: UnixStream,
+    woken: UnixStream,
+    /// Whether this end was shut down. The socket alone would answer a read after a shutdown
+    /// with the end of the stream.
+    closed: AtomicBool,
 }
 
 impl Conn {
-    fn new(stream: UnixStream) -> Self {
-        Self {
+    fn new(stream: UnixStream) -> io::Result<Self> {
+        let (wake, woken) = UnixStream::pair()?;
+        Ok(Self(Arc::new(Shared {
             stream,
-            closed: Arc::default(),
-        }
+            wake,
+            woken,
+            closed: AtomicBool::new(false),
+        })))
     }
 
     pub(super) fn connect(path: &Path) -> Result<Self, ChannelError> {
         match UnixStream::connect(path) {
-            Ok(stream) => Ok(Self::new(stream)),
+            Ok(stream) => Ok(Self::new(stream)?),
             // No socket file, or a socket file nobody listens behind.
             Err(e)
                 if matches!(
@@ -132,47 +148,77 @@ impl Conn {
     }
 
     pub(super) fn server_peer(&self) -> Result<(u32, Owner), ChannelError> {
-        peer_of(&self.stream)
+        peer_of(&self.0.stream)
     }
 
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "same signature as the Windows side, which duplicates a handle"
+    )]
     pub(super) fn try_clone(&self) -> io::Result<Self> {
-        Ok(Self {
-            stream: self.stream.try_clone()?,
-            closed: Arc::clone(&self.closed),
-        })
+        Ok(Self(Arc::clone(&self.0)))
     }
 
-    /// The timeout belongs to the socket, which a clone shares.
+    /// The timeout is kept in the socket, which a clone shares; [`read`](Self::read) asks for it.
     pub(super) fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        self.stream.set_read_timeout(timeout)
+        self.0.stream.set_read_timeout(timeout)
     }
 
     /// The timeout belongs to the socket, which a clone shares.
     pub(super) fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        self.stream.set_write_timeout(timeout)
+        self.0.stream.set_write_timeout(timeout)
     }
 
-    /// Ends both directions of the socket, which wakes a call that waits on it.
+    /// Ends both directions of the socket, which wakes a write that waits on it, then the wake
+    /// pair, which wakes a read.
     pub(super) fn shutdown(&self) -> io::Result<()> {
-        self.closed.store(true, Ordering::SeqCst);
-        match self.stream.shutdown(Shutdown::Both) {
-            // macOS says so for a socket that has ended already.
-            Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
-            done => done,
-        }
+        self.0.closed.store(true, Ordering::SeqCst);
+        let socket = end(&self.0.stream, Shutdown::Both);
+        end(&self.0.wake, Shutdown::Write).and(socket)
     }
 
     /// `NotConnected` once this end was shut down.
     fn check_open(&self) -> io::Result<()> {
-        if self.closed.load(Ordering::SeqCst) {
+        if self.0.closed.load(Ordering::SeqCst) {
             return Err(io::ErrorKind::NotConnected.into());
         }
         Ok(())
     }
 
+    /// Waits in [`wait_readable`], never in the socket. A read that a shutdown of this end woke
+    /// answers with the end of the stream.
     pub(super) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.check_open()?;
-        self.stream.read(buf).map_err(timed_out)
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let socket = self.0.stream.as_raw_fd();
+        // A limit too long for the clock is none.
+        let deadline = self
+            .0
+            .stream
+            .read_timeout()?
+            .and_then(|limit| Instant::now().checked_add(limit));
+        loop {
+            if !wait_readable(socket, self.0.woken.as_raw_fd(), deadline)? {
+                return Ok(0);
+            }
+            match recv_now(socket, buf) {
+                // A clone took the bytes first, or a signal came.
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                done => return done,
+            }
+        }
+    }
+
+    /// The socket and the two ends of the wake pair.
+    #[cfg(test)]
+    pub(super) fn descriptors(&self) -> [RawFd; 3] {
+        [&self.0.stream, &self.0.wake, &self.0.woken].map(AsRawFd::as_raw_fd)
     }
 
     /// Without a timeout the socket's own blocking write. With one, a single blocking write is
@@ -182,16 +228,25 @@ impl Conn {
     /// room; the socket's timeout then still ends each wait.
     pub(super) fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.check_open()?;
-        let Some(limit) = self.stream.write_timeout()? else {
-            return self.stream.write(buf);
+        let mut stream = &self.0.stream;
+        let Some(limit) = stream.write_timeout()? else {
+            return stream.write(buf);
         };
-        wait_writable(self.stream.as_raw_fd(), limit)?;
+        wait_writable(stream.as_raw_fd(), limit)?;
         let piece = &buf[..buf.len().min(WRITABLE_ROOM)];
-        self.stream.write(piece).map_err(timed_out)
+        stream.write(piece).map_err(timed_out)
     }
 
     pub(super) fn flush(&mut self) -> io::Result<()> {
-        self.stream.flush()
+        (&self.0.stream).flush()
+    }
+}
+
+/// Shuts `stream` down; one that has ended already is no error (macOS says `NotConnected`).
+fn end(stream: &UnixStream, how: Shutdown) -> io::Result<()> {
+    match stream.shutdown(how) {
+        Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
+        done => done,
     }
 }
 

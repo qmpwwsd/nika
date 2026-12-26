@@ -18,6 +18,15 @@ export class HostError extends Error {
   }
 }
 
+/** Whether the call was not answered, late or cut off: what was asked for may still have been done. */
+export const unanswered = (error) => error?.code === 'unavailable' && ['timeout', 'closed'].includes(error.reason);
+
+/** Whether a save was made and the document that shows it could not be read. */
+export const unread = (error) => error?.code === 'unavailable' && error.reason === 'unread';
+export const UNREAD_WORDS = 'Saved, but nika could not read the settings back.';
+
+export const BUSY_WORDS = 'nika is busy. Try again in a moment.';
+
 function hostError(raw) {
   const code = word(raw?.code);
   if (code === null) return new HostError('internal');

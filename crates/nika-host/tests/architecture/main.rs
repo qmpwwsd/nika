@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use nika_platform::testing::TempDir;
 use rules::Violation;
 
+mod direct_deps;
 mod edges_tests;
 mod fakes_tests;
 mod lock_tests;

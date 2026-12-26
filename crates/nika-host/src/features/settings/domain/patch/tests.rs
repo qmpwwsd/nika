@@ -39,7 +39,10 @@ fn pos_a_group_merges_one_level_deep_and_a_value_replaces() {
 
     assert_eq!(
         got["ui"],
-        json!({"theme": "dark", "singleKeyShortcuts": true, "sidebar": "rail"})
+        json!({
+            "theme": "dark", "singleKeyShortcuts": true, "sidebar": "rail",
+            "pageWidth": "compact", "density": "comfortable", "sessionView": "split",
+        })
     );
     assert_eq!(got["permissionMode"], json!("auto"));
     assert_eq!(got["defaults"]["plugins"], json!({"a@b": "on"}));

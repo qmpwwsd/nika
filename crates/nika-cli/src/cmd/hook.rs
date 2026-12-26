@@ -18,10 +18,11 @@ use nika_kernel::ids::{AgentToken, HookToken};
 use nika_kernel::ops::OpName;
 use nika_kernel::proto::{ClientKind, HelloArgs, PROTO};
 use nika_platform::channel::{Endpoint, ServerCheck, connect_checked};
+use nika_platform::host_place::HostPlace;
 use nika_platform::user::Owner;
 use serde_json::{Map, Value, from_slice, json};
 
-use crate::cmd::link::{AGENT_TOKEN_VAR, HostPlace, limit_holds};
+use crate::cmd::link::{AGENT_TOKEN_VAR, limit_holds};
 use crate::{exit, out};
 
 /// The most of a hook's body that is read: 1 MiB.
@@ -55,8 +56,8 @@ pub(crate) fn run(args: &[OsString]) -> u8 {
         io::stdin().lock(),
         &|name| std::env::var_os(name),
         |call| {
-            let place = HostPlace::of_this_environment().ok()?;
-            deliver(&place.endpoint(), &place.me, &place.check, call)
+            let place = HostPlace::of_this_program().ok()?;
+            deliver(&place.endpoint(), place.me(), place.check(), call)
         },
     );
     print_reply(&mut io::stdout().lock(), reply.as_ref());
