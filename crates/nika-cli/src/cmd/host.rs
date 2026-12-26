@@ -1,20 +1,12 @@
 //! `nika _host`: be the one host of this user's state folder until it is idle.
 
-#[cfg(all(windows, not(feature = "test-fakes")))]
 use std::io;
 
 use nika_host::{HostConfig, HostError, RunOutcome, default_app_exe, run as run_host};
-use nika_platform::channel::{Endpoint, SiblingExeCheck};
+use nika_platform::channel::SiblingExeCheck;
+use nika_platform::host_place::{EndpointFault, endpoint_for};
 use nika_platform::paths::Paths;
-#[cfg(all(windows, not(feature = "test-fakes")))]
-use nika_platform::paths::pipe_base_name;
-#[cfg(unix)]
-use nika_platform::paths::{SocketFallback, unix_socket_path};
-#[cfg(all(windows, not(feature = "test-fakes")))]
-use nika_platform::private_fs::FsError;
 use nika_platform::procinfo::own_exe_realpath;
-#[cfg(all(windows, not(feature = "test-fakes")))]
-use nika_platform::user::{Owner, current_owner};
 
 use crate::args::Timing;
 use crate::{exit, out};
@@ -44,7 +36,7 @@ pub(crate) fn run(timing: Timing) -> u8 {
 /// Runs a host for this environment's folders, with `check` to tell whether a host still runs.
 fn host(timing: Timing, check: SiblingExeCheck) -> Result<RunOutcome, HostError> {
     let paths = Paths::from_process_env()?;
-    let endpoint = endpoint_for(&paths)?;
+    let endpoint = endpoint_for(&paths).map_err(host_error)?;
     let config = HostConfig {
         paths,
         endpoint,
@@ -64,44 +56,30 @@ fn host(timing: Timing, check: SiblingExeCheck) -> Result<RunOutcome, HostError>
     run_host(config, Box::new(check))
 }
 
-/// Where the host of `paths` listens: the one place that decides it, for the host and for every
-/// client. On Unix the socket is in the run folder, or in a private fallback folder when that path
-/// is too long.
-///
-/// # Errors
-///
-/// No path fits, or (Windows) the user's identity cannot be read.
-#[cfg(unix)]
-pub(crate) fn endpoint_for(paths: &Paths) -> Result<Endpoint, HostError> {
-    let socket = unix_socket_path(paths, &SocketFallback::detect())?;
-    Ok(Endpoint::Unix(socket))
-}
-
-/// Where the host of `paths` listens: the one place that decides it, for the host and for every
-/// client. The pipe is named for the user.
-///
-/// # Errors
-///
-/// The user's identity cannot be read.
-#[cfg(all(windows, not(feature = "test-fakes")))]
-pub(crate) fn endpoint_for(_paths: &Paths) -> Result<Endpoint, HostError> {
-    match current_owner().map_err(FsError::from)? {
-        Owner::Sid(sid) => Ok(Endpoint::Pipe(pipe_base_name(&sid))),
-        Owner::Uid(_) => Err(HostError::Channel(io::ErrorKind::Unsupported)),
+/// The host's own error for an endpoint that cannot be named, with the same words.
+fn host_error(fault: EndpointFault) -> HostError {
+    match fault {
+        EndpointFault::Paths(e) => HostError::Paths(e),
+        EndpointFault::Owner(e) => HostError::Fs(e),
+        EndpointFault::NotASid => HostError::Channel(io::ErrorKind::Unsupported),
     }
 }
 
-/// Where the host of `paths` listens: the one place that decides it, for the host and for every
-/// client. A test build names the pipe for the state folder.
-///
-/// # Errors
-///
-/// None; the signature is the one of the release build.
-#[cfg(all(windows, feature = "test-fakes"))]
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "every build of this function has the same signature"
-)]
-pub(crate) fn endpoint_for(paths: &Paths) -> Result<Endpoint, HostError> {
-    Ok(Endpoint::Pipe(crate::cmd::host_fakes::pipe_base(paths)))
+#[cfg(test)]
+mod tests {
+    use nika_platform::paths::PathsError;
+    use nika_platform::private_fs::FsError;
+
+    use super::*;
+
+    #[test]
+    fn neg_an_endpoint_fault_keeps_its_words_as_a_host_error() {
+        for fault in [
+            EndpointFault::Paths(PathsError::NoHome),
+            EndpointFault::Owner(FsError::Link),
+            EndpointFault::NotASid,
+        ] {
+            assert_eq!(host_error(fault).to_string(), fault.to_string());
+        }
+    }
 }

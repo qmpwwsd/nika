@@ -20,11 +20,11 @@ function places(go) {
   ];
 }
 
-/** The actions whose function is there. Without settings there is no theme to change, and the one that is on has none. */
-function deeds(settings, { theme, sidebar, shortcuts }) {
+/** The actions whose function is there. Without settings there is no theme to change, and the one shown has none. */
+function deeds(settings, shown, { theme, sidebar, shortcuts }) {
   const action = (id, label, icon, fn, run) =>
     typeof fn === 'function' ? [entry(id, 'action', label, icon, run)] : [];
-  const others = settings ? THEMES.filter(([name]) => name !== settings.ui?.theme) : [];
+  const others = settings ? THEMES.filter(([name]) => name !== (shown ?? settings.ui?.theme)) : [];
   return [
     ...others.flatMap(([name, label]) => action(`theme:${name}`, label, 'eye', theme, () => theme(name))),
     ...action('sidebar', 'Show or hide the sidebar', 'panel', sidebar, () => sidebar()),
@@ -48,8 +48,9 @@ function projects(snapshot, go) {
 
 /**
  * `[{ id, kind, label, detail, icon, run }]`: the pages, the pages of Settings, the actions and the projects. `actions`
- * holds `go(href)`, `theme(name)`, `sidebar()` and `shortcuts(opener)`; `run(opener)` calls one of them.
+ * holds `go(href)`, `theme(name)`, `sidebar()` and `shortcuts(opener)`; `run(opener)` calls one of them. `shown` is the
+ * theme the page shows when it is not the saved one.
  */
-export function entries({ snapshot, settings, actions }) {
-  return [...places(actions.go), ...deeds(settings, actions), ...projects(snapshot, actions.go)];
+export function entries({ snapshot, settings, actions, shown }) {
+  return [...places(actions.go), ...deeds(settings, shown, actions), ...projects(snapshot, actions.go)];
 }

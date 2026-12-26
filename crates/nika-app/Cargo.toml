@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # The fake window: the page of ui/dev over its own fake host, with no code path to a host (debug builds only).
-test-fakes = []
+test-fakes = ["nika-host/test-fakes", "nika-platform/test-fakes"]
 # What a bundle turns on, so the page is the embedded one and never a dev server's.
 custom-protocol = ["tauri/custom-protocol"]
 
@@ -20,14 +20,29 @@ custom-protocol = ["tauri/custom-protocol"]
 name = "nika-app"
 path = "src/main.rs"
 
+# The fake's fixtures against a real host, which it starts as a child of its own.
+[[test]]
+name = "wire"
+required-features = ["test-fakes"]
+
 [dependencies]
 nika-kernel.workspace = true
-nika-platform.workspace = true
+nika-platform = { workspace = true, features = ["press-and-hold"] }
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
+# Start at login. Used from Rust: the page gets no permission for it.
+tauri-plugin-autostart.workspace = true
+# The native folder picker. Used from Rust: the page gets no permission for it.
+tauri-plugin-dialog.workspace = true
+# The desktop message that an agent needs the user. Used from Rust: the page gets no permission for it.
+tauri-plugin-notification.workspace = true
+# A second start only shows the window. Used from Rust: the page gets no permission for it.
+tauri-plugin-single-instance.workspace = true
 
 [dev-dependencies]
+# The tests of the link run a real host.
+nika-host.workspace = true
 tauri = { workspace = true, features = ["test"] }
 
 [build-dependencies]

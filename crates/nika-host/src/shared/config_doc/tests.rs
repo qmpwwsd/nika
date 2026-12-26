@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::*;
 use crate::shared::clock::FakeClock;
+use crate::shared::log::{HostLog, write_failures};
 
 const NOT_AN_OBJECT: &str = "config.json is not a JSON object; defaults are used and nothing is \
                              saved until you fix or remove the file";
@@ -122,7 +123,38 @@ impl Setup {
 
     fn store_over(paths: &Paths, sections: Vec<Arc<dyn Section>>) -> ConfigStore {
         let owner = current_owner().unwrap();
-        ConfigStore::new(paths, owner, sections, Arc::new(FakeClock::new()))
+        ConfigStore::new(
+            paths,
+            owner,
+            sections,
+            Arc::new(FakeClock::new()),
+            Arc::new(|_, _| {}),
+        )
+    }
+
+    /// A store that writes its failed writes to the host's log, as the host's does.
+    fn logging(&self) -> ConfigStore {
+        let log = Arc::new(HostLog::open(&self.paths).unwrap());
+        ConfigStore::new(
+            &self.paths,
+            current_owner().unwrap(),
+            vec![Arc::new(Num), Arc::new(Txt), Arc::new(List)],
+            Arc::new(FakeClock::new()),
+            write_failures(log),
+        )
+    }
+
+    /// The lines of the log that say a write failed, without their time.
+    fn write_failed_lines(&self) -> Vec<String> {
+        let text = fs::read_to_string(self.paths.state.join("logs").join("host.log")).unwrap();
+        text.lines()
+            .filter_map(|line| line.split_once(' ').map(|(_, rest)| rest.to_owned()))
+            .filter(|line| line.starts_with("write_failed"))
+            .collect()
+    }
+
+    fn notice(&self) -> PathBuf {
+        self.paths.migration_dir().join("notice.json")
     }
 
     /// The store of the next start of the host, over the same folders.
@@ -133,7 +165,7 @@ impl Setup {
         )
     }
 
-    /// The names of the backup folders of the migration.
+    /// The names of the backup folders of the migration: everything there but the notice.
     fn sets(&self) -> Vec<String> {
         let dir = self.paths.migration_dir();
         if !dir.is_dir() {
@@ -142,6 +174,7 @@ impl Setup {
         let mut names: Vec<String> = fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != "notice.json")
             .collect();
         names.sort();
         names
@@ -538,7 +571,8 @@ fn neg_a_second_load_and_a_second_start_migrate_nothing() {
 
     let again = s.next_start();
     assert_eq!(again.load().state, FileState::Read);
-    assert_eq!(again.notices(), [] as [&str; 0]);
+    // Nothing is migrated, and the first migration is still to be shown.
+    assert_eq!(again.notices(), [NOTICE]);
     assert_eq!(s.text(), MIGRATED_TEXT);
     assert_eq!(s.sets().len(), 1);
 }
@@ -832,8 +866,8 @@ fn pos_the_warnings_of_a_migration_are_given_by_every_later_load() {
     assert_eq!(later.state, FileState::Read);
     assert_eq!(later.warnings, [LOST]);
     assert_eq!(s.store.load().warnings, [LOST]);
-    // A new start of the host knows nothing of it.
-    assert_eq!(s.next_start().load().warnings, Vec::<String>::new());
+    // A new start of the host is told as well, as long as the app has not shown it.
+    assert_eq!(s.next_start().load().warnings, [LOST]);
 }
 
 #[test]
@@ -919,4 +953,278 @@ fn neg_the_remembered_warnings_are_capped_apart_from_the_files_own() {
     assert_eq!(warnings[50], "and 10 more problems in config.json");
     assert_eq!(warnings[51], "unknown key k0000 dropped");
     assert_eq!(warnings[101], "and 2 more problems in config.json");
+}
+
+// --- the migration notice that outlives the host ------------------------------------------------
+
+/// A 0.x file that drops a setting and cannot carry another one over.
+const BOTH_FILE: &str = r#"{"n":99,"old":true}"#;
+
+/// The notice file of a host that migrated [`BOTH_FILE`] and stopped.
+fn after_a_migration() -> Setup {
+    let s = Setup::new();
+    s.write(BOTH_FILE);
+    s.store.load();
+    s
+}
+
+#[test]
+fn pos_the_next_host_still_tells_the_migration() {
+    let s = after_a_migration();
+
+    let next = s.next_start();
+
+    assert_eq!(next.load().warnings, [LOST]);
+    assert_eq!(next.notices(), [NOTICE, LOSS_NOTICE]);
+    // And the one after it.
+    assert_eq!(s.next_start().notices(), [NOTICE, LOSS_NOTICE]);
+}
+
+#[test]
+fn pos_the_notice_file_is_private_and_of_version_1() {
+    let s = after_a_migration();
+
+    let file: Value = serde_json::from_slice(&fs::read(s.notice()).unwrap()).unwrap();
+
+    assert_eq!(file, json!({"v": 1, "dropped": true, "warnings": [LOST]}));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(s.notice()).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o600);
+    }
+}
+
+#[test]
+fn neg_a_migration_with_nothing_to_tell_writes_no_notice_file() {
+    let s = Setup::new();
+    s.write(r#"{"n":3}"#);
+
+    s.store.load();
+
+    assert!(!s.notice().exists());
+    assert_eq!(s.next_start().notices(), [] as [&str; 0]);
+}
+
+#[test]
+fn pos_seen_ends_it_for_every_later_host() {
+    let s = after_a_migration();
+    let next = s.next_start();
+
+    next.notices_seen().unwrap();
+
+    assert!(!s.notice().exists());
+    for store in [&next, &s.next_start()] {
+        assert_eq!(store.notices(), [] as [&str; 0]);
+        assert_eq!(store.load().warnings, Vec::<String>::new());
+    }
+    // The host that migrated says no more either.
+    assert_eq!(s.store.notices(), [] as [&str; 0]);
+}
+
+#[test]
+fn pos_seen_twice_is_fine() {
+    let s = after_a_migration();
+    s.store.notices_seen().unwrap();
+
+    assert_eq!(s.store.notices_seen(), Ok(()));
+    // Where there never was a migration, too.
+    assert_eq!(Setup::new().store.notices_seen(), Ok(()));
+}
+
+#[test]
+fn neg_a_command_that_reads_settings_does_not_end_it() {
+    let s = after_a_migration();
+    let next = s.next_start();
+
+    next.load();
+    next.notices();
+    next.update(&|_| Ok(())).unwrap();
+    next.update(&|d| {
+        d.insert("n".to_owned(), json!(5));
+        Ok(())
+    })
+    .unwrap();
+
+    assert_eq!(s.next_start().notices(), [NOTICE, LOSS_NOTICE]);
+}
+
+#[test]
+fn pos_a_later_migration_keeps_what_was_dropped_and_replaces_the_warnings() {
+    let s = after_a_migration();
+    s.write(r#"{"t":"c","zz":1}"#);
+
+    let next = s.next_start();
+
+    assert_eq!(next.load().warnings, ["unknown key zz dropped"]);
+    assert_eq!(s.next_start().notices(), [NOTICE, LOSS_NOTICE]);
+}
+
+#[test]
+fn neg_a_broken_notice_file_gives_the_general_notice() {
+    let lines = vec!["x"; 52];
+    let broken = [
+        "not json".to_owned(),
+        "[]".to_owned(),
+        json!({"v": 2, "dropped": false, "warnings": []}).to_string(),
+        json!({"v": 1, "dropped": "no", "warnings": []}).to_string(),
+        json!({"v": 1, "dropped": false, "warnings": [1]}).to_string(),
+        json!({"v": 1, "dropped": false, "warnings": lines}).to_string(),
+        json!({"v": 1, "dropped": false, "warnings": ["a".repeat(65_536)]}).to_string(),
+    ];
+    for text in broken {
+        let s = after_a_migration();
+        fs::write(s.notice(), &text).unwrap();
+        let next = s.next_start();
+
+        assert_eq!(next.notices(), [NOTICE], "{text:.80}");
+        assert_eq!(next.load().warnings, Vec::<String>::new(), "{text:.80}");
+        // It is a regular file of the user, so seeing it removes it.
+        next.notices_seen().unwrap();
+        assert!(!s.notice().exists(), "{text:.80}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn neg_a_linked_notice_file_is_never_followed_or_removed() {
+    let s = after_a_migration();
+    let other = s.paths.config.with_file_name("other.json");
+    let text = json!({"v": 1, "dropped": false, "warnings": ["from the other file"]}).to_string();
+    fs::write(&other, &text).unwrap();
+    fs::remove_file(s.notice()).unwrap();
+    std::os::unix::fs::symlink(&other, s.notice()).unwrap();
+    let next = s.next_start();
+
+    assert_eq!(next.notices(), [NOTICE]);
+    assert_eq!(next.load().warnings, Vec::<String>::new());
+    assert_eq!(
+        next.notices_seen().unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+    assert!(fs::symlink_metadata(s.notice()).unwrap().is_symlink());
+    assert_eq!(fs::read_to_string(&other).unwrap(), text);
+    assert_eq!(next.notices(), [NOTICE]);
+}
+
+#[test]
+fn neg_a_notice_with_a_second_link_is_not_read_or_removed() {
+    let s = after_a_migration();
+    let other = s.paths.config.with_file_name("other.json");
+    fs::hard_link(s.notice(), &other).unwrap();
+    let next = s.next_start();
+
+    assert_eq!(next.load().warnings, Vec::<String>::new());
+    assert_eq!(next.notices(), [NOTICE]);
+    assert_eq!(
+        next.notices_seen().unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+    assert!(s.notice().exists() && other.exists());
+}
+
+#[test]
+fn neg_a_folder_where_the_notice_belongs_is_not_removed() {
+    let s = after_a_migration();
+    fs::remove_file(s.notice()).unwrap();
+    fs::create_dir(s.notice()).unwrap();
+    let next = s.next_start();
+
+    assert_eq!(next.notices(), [NOTICE]);
+    assert_eq!(
+        next.notices_seen().unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+    assert!(s.notice().is_dir());
+}
+
+#[test]
+fn neg_a_hostile_key_of_the_old_file_is_cleaned() {
+    let s = Setup::new();
+    s.write("{\"\\u001b[31mk\\u202e\":1}");
+    s.store.load();
+
+    let file = fs::read_to_string(s.notice()).unwrap();
+    let next = s.next_start();
+
+    assert_eq!(next.load().warnings, ["unknown key k dropped"]);
+    assert!(
+        !file.contains('\u{202e}') && !file.contains("\\u001b"),
+        "{file}"
+    );
+}
+
+#[test]
+fn neg_hostile_text_put_into_the_notice_file_is_cleaned() {
+    let s = after_a_migration();
+    let lines = ["a\u{1b}[31mb\u{202e}\nc", "\u{1b}"];
+    let text = json!({"v": 1, "dropped": false, "warnings": lines}).to_string();
+    fs::write(s.notice(), text).unwrap();
+
+    assert_eq!(s.next_start().load().warnings, ["ab c"]);
+}
+
+#[test]
+fn neg_a_notice_that_cannot_be_written_is_given_from_memory_and_logged() {
+    let s = Setup::new();
+    s.write(BOTH_FILE);
+    let owner = current_owner().unwrap();
+    ensure_private_dir(&s.paths.state, &owner).unwrap();
+    ensure_private_dir(&s.paths.migration_dir(), &owner).unwrap();
+    fs::create_dir(s.notice()).unwrap();
+    let store = s.logging();
+
+    assert!(matches!(store.load().state, FileState::Migrated { .. }));
+
+    assert_eq!(store.notices(), [NOTICE, LOSS_NOTICE]);
+    assert_eq!(store.load().warnings, [LOST]);
+    assert_eq!(
+        s.write_failed_lines(),
+        ["write_failed file=notice.json why=not-regular"]
+    );
+}
+
+#[test]
+fn pos_a_failed_config_write_is_one_log_line() {
+    let s = Setup::new();
+    let store = s.logging();
+
+    // A folder where the file belongs, put there between the read and the write.
+    let error = store
+        .update(&|d| {
+            fs::create_dir(s.file()).unwrap();
+            d.insert("n".to_owned(), json!(2));
+            Ok(())
+        })
+        .unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::Unavailable);
+    assert_eq!(
+        s.write_failed_lines(),
+        ["write_failed file=config.json why=not-regular"]
+    );
+    let log = fs::read_to_string(s.paths.state.join("logs").join("host.log")).unwrap();
+    let folder = s.paths.config.parent().unwrap();
+    assert!(!log.contains(folder.to_str().unwrap()), "{log}");
+}
+
+#[test]
+fn neg_a_refused_change_writes_no_line() {
+    let s = Setup::new();
+    let store = s.logging();
+    let invalid = store.update(&|d| {
+        d.insert("zz".to_owned(), json!(1));
+        Ok(())
+    });
+    let full = store.update(&|d| {
+        d.insert("t".to_owned(), json!("a".repeat(262_144)));
+        Ok(())
+    });
+    s.write("{");
+    let unusable = store.update(&|_| Ok(()));
+
+    for result in [invalid, full, unusable] {
+        assert!(result.is_err());
+    }
+    assert_eq!(s.write_failed_lines(), [] as [&str; 0]);
 }

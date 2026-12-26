@@ -11,10 +11,19 @@
     "limits": { "maxAgents": 5 },
     "defaults": { "plugins": {}, "skills": {} },
     "rules": { "localTemplate": null },
-    "ui": { "theme": "system", "singleKeyShortcuts": true, "sidebar": "full" },
+    "ui": {
+      "theme": "system",
+      "singleKeyShortcuts": true,
+      "sidebar": "full",
+      "pageWidth": "compact",
+      "density": "comfortable",
+      "sessionView": "split"
+    },
     "compaction": { "enabled": true, "pct": 80, "window": 400000 },
     "attachments": { "keepDays": 7 },
-    "terminal": { "engine": "xterm", "theme": "nika" }
+    "terminal": { "engine": "xterm", "theme": "nika" },
+    "host": { "afterRestart": "ask" },
+    "notifications": { "needsYou": true, "workflowFailed": true }
   },
   "warnings": [],
   "notices": []

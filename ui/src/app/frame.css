@@ -18,6 +18,30 @@
   grid-row: 1 / -1;
 }
 
+/* The live region takes no cell of the grid. */
+#app > #say {
+  position: absolute;
+}
+
+/* A refused press is seen too. In a dialog it is a line of the dialog's box. */
+.said-seen {
+  position: fixed;
+  inset-inline-end: var(--sp-4);
+  inset-block-end: var(--sp-4);
+  z-index: 20;
+  max-width: 24rem;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-control);
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+.dialog-say > .said-seen {
+  position: static;
+  display: block;
+}
+
 #app > main {
   position: relative;
   grid-column: 2;

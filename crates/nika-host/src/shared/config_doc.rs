@@ -10,10 +10,13 @@
 //!
 //! A JSON object with no version is a 0.x file. Loading it carries it over: a byte copy of it
 //! goes to a new folder below the state folder, then version 2 is written over it. What could not
-//! be carried over is told again by every later load of this process. When the copy or the write
+//! be carried over is told again by every later load, of this host or a later one, until the app
+//! has shown it (see [`notice`]). When the copy or the write
 //! fails, no 0.x file is tried again until the process ends: each one loads as
 //! [`FileState::MigrationFailed`] and every write over it is refused. A file the user fixed,
 //! replaced or removed since then is judged as what it is now.
+
+mod notice;
 
 use std::io;
 use std::path::PathBuf;
@@ -30,8 +33,13 @@ use serde_json::{Map, Value, json};
 
 use crate::shared::clock::Clock;
 use crate::shared::fields;
+use crate::shared::log::{OnWriteFailed, OwnFile};
 use crate::shared::own_file::write_own_file;
 use crate::shared::pipeline::{conflict, refusal};
+
+#[cfg(test)]
+pub(crate) use notice::MIGRATION_NOTICE;
+use notice::Notice;
 
 /// The most bytes `config.json` may have.
 pub(crate) const CONFIG_MAX: u64 = 262_144;
@@ -56,16 +64,6 @@ const UNKNOWN_VERSION: &str = "config.json has a version this nika does not know
 const NOT_MIGRATED: &str = "config.json from nika 0.x could not be copied or rewritten; it was \
                             left as it is, and nothing is saved until nika starts again and \
                             carries it over";
-
-/// What the user is told once, after a 0.x file with settings that no longer exist was carried
-/// over.
-pub(crate) const MIGRATION_NOTICE: &str = "Your nika 0.x settings were carried over. Fit and \
-                                           pane placement no longer exist and were removed.";
-
-/// What the user is told after a 0.x file that could not be carried over whole.
-const MIGRATION_LOSS_NOTICE: &str = "Some nika 0.x settings could not be carried over; the \
-                                     warnings name them. The old file is kept in the migration \
-                                     folder of nika's state folder.";
 
 /// The most warnings that are given one by one.
 const WARNINGS_MAX: usize = 50;
@@ -147,10 +145,8 @@ impl FileState {
 struct Memory {
     /// A 0.x file could not be carried over, and no 0.x file is tried again.
     failed: bool,
-    /// A migration left a setting out.
-    dropped_some: bool,
-    /// The capped warnings of the latest migration: what it could not carry over.
-    lost: Vec<String>,
+    /// The notice of a migration whose file could not be written.
+    unwritten: Option<Notice>,
 }
 
 /// What one read of the file gave.
@@ -177,10 +173,12 @@ impl Found {
 pub(crate) struct Loaded {
     /// The keys of every section, every value valid.
     pub(crate) doc: Map<String, Value>,
-    /// What was dropped or replaced, and why a file was not used: first what a migration of this
-    /// process could not carry over, then this read's own. Each of the two is at most
-    /// [`WARNINGS_MAX`] lines and then one that counts its rest.
+    /// What was dropped or replaced, and why a file was not used: first what a migration that
+    /// has not been shown yet could not carry over, then this read's own. Each of the two is at
+    /// most [`WARNINGS_MAX`] lines and then one that counts its rest.
     pub(crate) warnings: Vec<String>,
+    /// How many of the first `warnings` are of that earlier migration and not of this read.
+    pub(crate) remembered: usize,
     /// What was found at the path.
     pub(crate) state: FileState,
 }
@@ -201,6 +199,8 @@ pub(crate) struct ConfigStore {
     /// Held for each load and each update, so that two changes cannot lose one another and a
     /// migration runs once.
     lock: Mutex<Memory>,
+    /// Told of a file of nika's own that could not be written.
+    on_failed: OnWriteFailed,
 }
 
 impl ConfigStore {
@@ -209,8 +209,10 @@ impl ConfigStore {
         owner: Owner,
         sections: Vec<Arc<dyn Section>>,
         clock: Arc<dyn Clock>,
+        on_failed: OnWriteFailed,
     ) -> Self {
         Self {
+            on_failed,
             dir: paths.config.clone(),
             file: paths.config_file(),
             owner,
@@ -225,18 +227,6 @@ impl ConfigStore {
     /// fails: a file nika cannot use gives the defaults, one warning and the state that says why.
     pub(crate) fn load(&self) -> Loaded {
         self.load_held(&mut self.hold())
-    }
-
-    /// What the user is to be told once about a migration this process made.
-    pub(crate) fn notices(&self) -> Vec<&'static str> {
-        let memory = self.hold();
-        [
-            (memory.dropped_some, MIGRATION_NOTICE),
-            (!memory.lost.is_empty(), MIGRATION_LOSS_NOTICE),
-        ]
-        .into_iter()
-        .filter_map(|(holds, notice)| holds.then_some(notice))
-        .collect()
     }
 
     /// Reads the file again, lets `change` alter it and writes it, all under the lock. A change
@@ -288,14 +278,19 @@ impl ConfigStore {
         let mut lines = Vec::new();
         let (doc, dropped) = self.normalize(&found.object, found.old.is_some(), &mut lines);
         // Taken before a migration replaces them: the load that migrates gives its own once.
-        let mut told = memory.lost.clone();
+        let before = self.current(memory);
+        let dropped_before = before.as_ref().is_some_and(|notice| notice.dropped);
+        let mut told = before.map_or_else(Vec::new, |notice| notice.warnings);
         let state = match found.old {
             None => found.state,
             Some(_) if memory.failed => FileState::MigrationFailed,
             Some(bytes) => {
                 if self.migrate(&bytes, &doc) {
-                    memory.dropped_some |= !dropped.is_empty();
-                    memory.lost = capped(lines.clone());
+                    let notice = Notice {
+                        dropped: dropped_before || !dropped.is_empty(),
+                        warnings: capped(lines.clone()),
+                    };
+                    self.keep(memory, notice);
                     told.clear();
                     FileState::Migrated { dropped }
                 } else {
@@ -306,9 +301,11 @@ impl ConfigStore {
         };
         let mut warnings: Vec<String> = state.warning().map(str::to_owned).into_iter().collect();
         warnings.append(&mut lines);
+        let remembered = told.len();
         told.extend(capped(warnings));
         Loaded {
             doc,
+            remembered,
             warnings: told,
             state,
         }
@@ -412,8 +409,10 @@ impl ConfigStore {
             let detail = json!({"max": CONFIG_MAX});
             return Err(conflict(ConflictReason::ConfigFull, Some(detail)));
         }
-        write_own_file(&self.dir, FILE_NAME, &bytes, &self.owner)
-            .map_err(|_| refusal(ErrorCode::Unavailable))
+        write_own_file(&self.dir, FILE_NAME, &bytes, &self.owner).map_err(|error| {
+            (self.on_failed)(OwnFile::Config, &error);
+            refusal(ErrorCode::Unavailable)
+        })
     }
 }
 

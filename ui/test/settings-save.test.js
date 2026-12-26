@@ -227,7 +227,7 @@ test('(−) a save that is out holds back the next one, also after leaving and c
   theme(app);
   save().click();
   win.open('#/reports');
-  pressable('Discard and leave').click();
+  pressable('Leave').click();
   win.open('#/settings');
   app.draft.set('limits.maxAgents', 3);
   assert.match(save().textContent, /Saving…/);

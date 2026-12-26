@@ -1,11 +1,11 @@
-// The line at the foot of the sidebar: whether the host runs.
+// The line at the foot of the sidebar: whether the host can be reached.
 import { h, safeText, setChildren } from '../../shared/index.js';
 import { onChange } from './parts.js';
 
 /** The words and the status colour of each link state. */
 const LINKS = {
   online: ['Host running', 'working'],
-  offline: ['Host not running', 'ended'],
+  offline: ['Host not reachable', 'ended'],
   mismatch: ['Host is an older version', 'waiting'],
   connecting: ['Connecting…', 'waiting'],
 };

@@ -142,10 +142,15 @@ fn full() -> Value {
             "skills": {"s1": "name-only", "s2": "user-invocable-only"}
         },
         "rules": {"localTemplate": "base.md"},
-        "ui": {"theme": "light", "singleKeyShortcuts": false, "sidebar": "rail"},
+        "ui": {
+            "theme": "light", "singleKeyShortcuts": false, "sidebar": "rail",
+            "pageWidth": "full", "density": "compact", "sessionView": "chat"
+        },
         "compaction": {"enabled": false, "pct": 55, "window": "model"},
         "attachments": {"keepDays": 3},
-        "terminal": {"engine": "ghostty", "theme": "tokyo-night-day"}
+        "terminal": {"engine": "ghostty", "theme": "tokyo-night-day"},
+        "host": {"afterRestart": "resume"},
+        "notifications": {"needsYou": false, "workflowFailed": false}
     })
 }
 
@@ -190,16 +195,21 @@ fn pos_defaults() {
             "limits": {"maxAgents": 5},
             "defaults": {"plugins": {}, "skills": {}},
             "rules": {"localTemplate": null},
-            "ui": {"theme": "system", "singleKeyShortcuts": true, "sidebar": "full"},
+            "ui": {
+                "theme": "system", "singleKeyShortcuts": true, "sidebar": "full",
+                "pageWidth": "compact", "density": "comfortable", "sessionView": "split"
+            },
             "compaction": {"enabled": true, "pct": 80, "window": 400_000},
             "attachments": {"keepDays": 7},
-            "terminal": {"engine": "xterm", "theme": "nika"}
+            "terminal": {"engine": "xterm", "theme": "nika"},
+            "host": {"afterRestart": "ask"},
+            "notifications": {"needsYou": true, "workflowFailed": true}
         })
     );
 }
 
 #[test]
-fn pos_the_keys_are_the_ten_of_the_table() {
+fn pos_the_keys_are_the_twelve_of_the_table() {
     let mut keys = SETTINGS_KEYS;
     keys.sort_unstable();
     let written = settings_to(&Settings::default());
@@ -216,7 +226,9 @@ fn pos_the_keys_are_the_ten_of_the_table() {
             "ui",
             "compaction",
             "attachments",
-            "terminal"
+            "terminal",
+            "host",
+            "notifications"
         ]
     );
 }

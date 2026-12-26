@@ -155,7 +155,7 @@ test('(+) the badge counts what needs you and is in the name, not read by itself
   assert.equal(part('.side-badge').textContent, '2');
   assert.equal(part('.side-badge').getAttribute('aria-hidden'), 'true');
   const asking = (n) => {
-    const sessions = Array.from({ length: n }, () => ({ state: 'attention', agent: null }));
+    const sessions = Array.from({ length: n }, (_, i) => ({ session: `s${i}`, state: 'attention', agent: null }));
     host.push({ ev: 'agents', data: snapshotOf({ ...groupOf('web-shop'), sessions }) });
   };
   asking(1);
@@ -184,15 +184,15 @@ test('(+) a project row says its counts in words', async () => {
 });
 
 test('(+) two sessions that need you say so', async () => {
-  const sessions = [1, 2].map(() => ({ state: 'attention', agent: null }));
-  sessions.push({ state: 'working', agent: null }, { state: 'waiting', agent: null });
+  const sessions = [1, 2].map((i) => ({ session: `s${i}`, state: 'attention', agent: null }));
+  sessions.push({ session: 's3', state: 'working', agent: null }, { session: 's4', state: 'waiting', agent: null });
   const { host } = await start();
   host.push({ ev: 'agents', data: snapshotOf({ ...groupOf('web-shop'), sessions }) });
   assert.deepEqual(names(rows()), ['web-shop, 2 need you, 4 live']);
 });
 
 test('(+) a failed project has the failed icon; folders are not listed', async () => {
-  const failed = [{ state: 'ended', agent: { status: 'failed' } }];
+  const failed = [{ session: 's1', state: 'ended', agent: { status: 'failed' } }];
   const { host } = await start();
   const folder = { ...groupOf('tmp', TIDE), kind: 'folder' };
   host.push({ ev: 'agents', data: snapshotOf({ ...groupOf('atlas'), sessions: failed }, folder) });
@@ -269,7 +269,7 @@ test('(+) the host box says each link state in words', async () => {
   const state = () => [box().textContent, box().querySelector('.side-dot').className];
   assert.deepEqual(state(), ['Host running · 1.0.0', 'side-dot side-dot-working']);
   const cases = [
-    ['offline', 'Host not running', 'ended'],
+    ['offline', 'Host not reachable', 'ended'],
     ['mismatch', 'Host is an older version', 'waiting'],
     ['connecting', 'Connecting…', 'waiting'],
   ];
@@ -425,7 +425,7 @@ test('(−) after stop a refused save with a later choice draws, says and sends 
 
 test('(+) a project row says its state in words, and shows them in its title', async () => {
   const { host } = await start();
-  const session = (state, status = null) => ({ state, agent: status && { status } });
+  const session = (state, status = null) => ({ session: 's1', state, agent: status && { status } });
   const cases = [
     ['web-shop', [session('ended', 'failed'), session('working'), session('working'), session('waiting')]],
     ['atlas', [session('working'), session('working'), session('waiting')]],
@@ -487,7 +487,13 @@ test('(+) the width button follows ui.pageWidth and saves the other one', async 
 });
 
 test('(−) a missing pageWidth key disables the width button with a reason', async () => {
-  const { saves } = await start({ awaits: false });
+  // A host that is older than the key.
+  const answer = async (op, _args, real) => {
+    const view = await real();
+    if (op === 'settings.get') delete view.settings.ui.pageWidth;
+    return view;
+  };
+  const { saves } = await start({ answer });
   const width = tool('Full width');
   assert.equal(isOff(width), true);
   assert.equal(width.disabled, false, 'it stays in the tab order');
@@ -640,6 +646,101 @@ test('(−) a refused folder picker is said', async () => {
   await settle();
   assert.equal(said(), 'That did not work. Try again.');
   assert.equal(isOff(tool('Add a project')), false);
+});
+
+test('(+) + adds a project and says its name', async () => {
+  for (const [added, words] of [
+    [true, 'Added tide.'],
+    [false, 'tide is already in the list.'],
+  ]) {
+    const answer = { project: { key: TIDE, name: 'tide', dir: '/demo/tide' }, added };
+    const command = (name, real) => (name === 'pick_folder' ? Promise.resolve(answer) : real());
+    await start({ command });
+    tool('Add a project').click();
+    await settle();
+    assert.equal(said(), words);
+  }
+});
+
+const FULL = 'The project list is full. Remove a project first.';
+const UNREACHABLE = 'The host is not reachable. Try again.';
+const NOT_WRITTEN = 'nika cannot change its settings file. Check it in Settings.';
+const GENERIC = 'That did not work. Try again.';
+
+/** The code and reason of each refusal of the picker, and what the page says to it. */
+const REFUSALS = [
+  ['not_found', undefined, 'That folder is not there.'],
+  ['invalid', undefined, 'nika cannot use that folder. Choose another one.'],
+  ['conflict', 'limit', FULL],
+  ['conflict', 'config-full', "nika's settings file is full. The folder was not added."],
+  ['conflict', 'dialog-open', 'A folder window is already open.'],
+  ['conflict', undefined, GENERIC],
+  ['unavailable', 'no-program', UNREACHABLE],
+  ['unavailable', 'not-running', UNREACHABLE],
+  ['unavailable', 'not-nika', UNREACHABLE],
+  ['unavailable', 'setup', UNREACHABLE],
+  ['unavailable', 'connecting', UNREACHABLE],
+  ['unavailable', 'busy', 'nika is busy. Try again in a moment.'],
+  ['unavailable', undefined, NOT_WRITTEN],
+  ['unavailable', 'something-else', GENERIC],
+  ['unavailable', 'timeout', 'No answer yet. Look in the list before you try again.'],
+  ['unsupported', 'proto', GENERIC],
+];
+
+test('(−) a refused folder says why and changes nothing', async () => {
+  for (const [code, reason, words] of REFUSALS) {
+    const command = (name, real) => (name === 'pick_folder' ? Promise.reject({ code, reason }) : real());
+    await start({ command });
+    const before = names(rows());
+    tool('Add a project').click();
+    await settle();
+    assert.equal(said(), words, `${code} ${reason}`);
+    assert.deepEqual(names(rows()), before);
+    assert.equal(isOff(tool('Add a project')), false);
+  }
+});
+
+test('(+) the first-run button says the added name, and why a folder is refused', async () => {
+  const added = { project: { key: TIDE, name: 'tide', dir: '/demo/tide' }, added: true };
+  for (const [outcome, words] of [
+    [() => Promise.resolve(added), 'Added tide.'],
+    [() => Promise.reject({ code: 'conflict', reason: 'limit' }), FULL],
+    [() => Promise.reject({ code: 'internal' }), GENERIC],
+    [() => Promise.resolve(null), ''],
+  ]) {
+    const command = (name, real) => (name === 'pick_folder' ? outcome() : real());
+    await start({ scenario: 'empty', command });
+    const first = part('main')
+      .querySelectorAll('button')
+      .find((el) => el.textContent.includes('Add a project'));
+    first.click();
+    await settle();
+    assert.equal(said(), words);
+  }
+});
+
+test('(+) the first run keeps the added name said, whenever the new list comes', async () => {
+  const added = { project: { key: TIDE, name: 'tide', dir: '/demo/tide' }, added: true };
+  const listed = { ev: 'agents', seq: 99, data: snapshotOf(groupOf('tide', TIDE)) };
+  for (const listFirst of [true, false]) {
+    let push;
+    const command = (name, real) => {
+      if (name !== 'pick_folder') return real();
+      if (listFirst) push(listed);
+      return Promise.resolve(added);
+    };
+    const { host } = await start({ scenario: 'empty', command });
+    push = host.push;
+    part('main')
+      .querySelectorAll('button')
+      .find((el) => el.textContent.includes('Add a project'))
+      .click();
+    await settle();
+    if (!listFirst) push(listed);
+    await settle();
+    assert.equal(rows().length, 1);
+    assert.equal(said(), 'Added tide.', `list first: ${listFirst}`);
+  }
 });
 
 test('(−) after stop the window and a late save change nothing', async () => {

@@ -4,14 +4,17 @@ use std::sync::Arc;
 
 use nika_kernel::error::ErrorCode;
 use nika_kernel::ops::OpName;
+use nika_platform::user::current_owner;
 use serde_json::{Value, json};
 
 use super::lists_of;
 use crate::features::settings::api::{register, register_lists};
 use crate::features::settings::app::SettingsService;
 use crate::features::settings::infra::section::SettingsSection;
+use crate::features::settings::{KindsFile, OsTemplates, lists};
 use crate::shared::clock::FakeClock;
 use crate::shared::config_fixture::{ConfigDir, run};
+use crate::shared::log::{HostLog, write_failures};
 use crate::shared::optable::OpTable;
 
 fn table(dir: &ConfigDir) -> OpTable {
@@ -33,10 +36,15 @@ fn view(theme: &str, warnings: &Value, notices: &Value) -> Value {
             "limits": {"maxAgents": 5},
             "defaults": {"plugins": {}, "skills": {}},
             "rules": {"localTemplate": null},
-            "ui": {"theme": theme, "singleKeyShortcuts": true, "sidebar": "full"},
+            "ui": {
+                "theme": theme, "singleKeyShortcuts": true, "sidebar": "full",
+                "pageWidth": "compact", "density": "comfortable", "sessionView": "split",
+            },
             "compaction": {"enabled": true, "pct": 80, "window": 400_000},
             "attachments": {"keepDays": 7},
             "terminal": {"engine": "xterm", "theme": "nika"},
+            "host": {"afterRestart": "ask"},
+            "notifications": {"needsYou": true, "workflowFailed": true},
         },
         "warnings": warnings,
         "notices": notices,
@@ -131,6 +139,69 @@ fn pos_after_a_migration_both_ops_say_what_was_lost() {
         ),
         Ok(view("dark", &warnings, &notices))
     );
+}
+
+#[test]
+fn pos_notices_seen_answers_empty_and_ends_them_for_the_next_host() {
+    let dir = ConfigDir::new();
+    dir.write_config(json!({"fit": {}}).to_string().as_bytes());
+    let first = table(&dir);
+    run(&first, OpName::SettingsGet, json!({})).unwrap();
+    let next = table(&dir);
+    let told = run(&next, OpName::SettingsGet, json!({})).unwrap();
+    assert_eq!(told["notices"].as_array().map(Vec::len), Some(1));
+
+    for _ in 0..2 {
+        assert_eq!(run(&next, OpName::NoticesSeen, json!({})), Ok(json!({})));
+    }
+
+    let seen = run(&table(&dir), OpName::SettingsGet, json!({})).unwrap();
+    assert_eq!(seen["notices"], json!([]));
+    assert_eq!(seen["warnings"], json!([]));
+}
+
+#[test]
+fn neg_notices_seen_takes_no_argument() {
+    let dir = ConfigDir::new();
+    let table = table(&dir);
+    for args in [json!({"x": 1}), json!([])] {
+        assert_eq!(
+            run(&table, OpName::NoticesSeen, args.clone()),
+            Err(ErrorCode::Invalid),
+            "{args}"
+        );
+    }
+}
+
+#[test]
+fn pos_a_failed_kinds_write_is_one_log_line() {
+    let dir = ConfigDir::new();
+    let log = Arc::new(HostLog::open(&dir.paths).unwrap());
+    let owner = current_owner().unwrap();
+    let templates = OsTemplates::new(dir.paths.templates_dir(), owner.clone());
+    let kinds = KindsFile::new(&dir.paths, owner, write_failures(log));
+    let table = register_lists(OpTable::new(), &lists(templates, kinds));
+    // With no config folder the file is missing, and its write fails.
+    std::fs::remove_dir(&dir.paths.config).unwrap();
+
+    assert_eq!(
+        run(&table, OpName::KindsSave, json!({"kinds": []})),
+        Err(ErrorCode::Unavailable)
+    );
+    // A request that is refused writes no line.
+    assert_eq!(
+        run(&table, OpName::KindsSave, json!({"kinds": [3]})),
+        Err(ErrorCode::Invalid)
+    );
+
+    let text = std::fs::read_to_string(dir.paths.state.join("logs").join("host.log")).unwrap();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|l| l.1)
+        .collect();
+    assert_eq!(lines, ["write_failed file=kinds.json why=io"]);
+    assert!(!text.contains(dir.tmp.path().to_str().unwrap()), "{text}");
 }
 
 /// The table of the lists' ops, over the real adapters in the folders of `dir`.

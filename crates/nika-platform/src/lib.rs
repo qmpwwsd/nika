@@ -8,8 +8,11 @@ pub mod channel;
 pub mod console;
 pub mod fsrules;
 pub mod hardening;
+pub mod host_place;
 pub mod lock;
 pub mod paths;
+#[cfg(feature = "press-and-hold")]
+pub mod press_and_hold;
 pub mod private_fs;
 pub mod process;
 pub mod procinfo;

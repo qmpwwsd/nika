@@ -130,6 +130,9 @@ fn pos_a_reason_from_the_reading_side_reaches_the_sending_one() {
             |output, ended: &Receiver<&str>| {
                 let reason = ended.recv_timeout(WAIT).ok();
                 assert!(output.send(&json!(reason)));
+                // A Windows pipe drops what the client has not read at the close, so wait until
+                // the reading side is done, as the product's `say_end` does.
+                while ended.recv_timeout(WAIT).is_ok() {}
             },
         );
     });

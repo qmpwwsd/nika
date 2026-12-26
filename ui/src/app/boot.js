@@ -10,6 +10,10 @@ const initialState = (route) => ({
   route,
   link: { state: 'connecting', reason: null, agents: null },
   snapshot: null,
+  // The groups and rows of the snapshot that could not be read and are not shown.
+  missing: 0,
+  // Why the snapshot may be old although the link is there: 'waiting' for a new one, 'missed', or null.
+  behind: null,
   seq: -1,
   settings: null,
   warnings: null,
@@ -22,7 +26,12 @@ const initialState = (route) => ({
 });
 
 /** What of the feed the frame and its pages call. */
-const hostCalls = ({ saveSettings, readSettings, readShell }) => ({ saveSettings, readSettings, readShell });
+const hostCalls = ({ saveSettings, readSettings, readShell, seeNotices }) => ({
+  saveSettings,
+  readSettings,
+  readShell,
+  seeNotices,
+});
 
 /**
  * Keeps the theme of `doc`. A saved theme is applied, stored and told to the shell; the one of the draft shows at once,
@@ -67,14 +76,16 @@ export async function boot({ bridge, doc, win, storage = null, fake = null, acti
   store.subscribe((state, prev) => {
     if (state.settings !== prev.settings) draft.rebase(state.settings);
   });
-  const unguard = guardLeaving({ doc, router, draft });
+  const unguard = guardLeaving({ doc, win, router, draft });
   const ctx = { store, bridge, router, clock, theme, inbox, draft, win, sections, ...hostCalls(feed) };
+  // Before the frame, so a page it draws for a new route reads that route from the store.
+  router.subscribe((route) => store.set({ route }));
   const frame = createFrame({ doc, win, ctx, retry: feed.readSnapshot, fake, actions });
   const untip = attachTooltips({ doc, win });
-  router.subscribe((route) => store.set({ route }));
   const unfollow = followTheme({ doc, store, draft, theme });
   await feed.ready;
-  feed.readShell();
+  // Without an answer the page stays as it is.
+  feed.readShell().catch(() => {});
   const stop = () => {
     unfollow();
     feed.stop();

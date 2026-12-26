@@ -1,4 +1,5 @@
 // The bell of the top bar: how many things are unread, and the popover that lists what needs you.
+import { lastKnown } from '../../entities/host/index.js';
 import { badge } from '../../entities/session/index.js';
 import { ago, button, createPopover, h } from '../../shared/index.js';
 import { createPanel } from './panel.js';
@@ -23,7 +24,7 @@ function createButton() {
 }
 
 /** Whether the link is lost over data. Without data there is nothing that was known before. */
-const staleOf = ({ link, snapshot }) => link.state !== 'online' && snapshot !== null;
+const staleOf = (state) => state.snapshot !== null && lastKnown(state);
 
 /** What the panel shows now; see createPanel. */
 function viewOf({ store, inbox, clock }) {
@@ -89,7 +90,8 @@ export function createBell({ doc, win, store, inbox, router, clock }) {
   const offInbox = inbox.subscribe(draw);
   const offStore = store.subscribe((state, prev) => {
     // A first snapshot with nothing in it changes no item, so the inbox says nothing of it.
-    if (state.link !== prev.link || (prev.snapshot === null && state.snapshot !== null)) draw();
+    const first = prev.snapshot === null && state.snapshot !== null;
+    if (state.link !== prev.link || state.behind !== prev.behind || first) draw();
   });
   drawFace();
 

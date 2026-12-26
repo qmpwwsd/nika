@@ -9,6 +9,7 @@ use nika_platform::user::current_owner;
 use crate::features::settings::{KindsFile, Lists, OsTemplates, lists};
 use crate::shared::config_fixture::ConfigDir;
 
+mod app_keys;
 mod commands;
 mod items;
 mod ops;
@@ -19,6 +20,6 @@ fn lists_of(dir: &ConfigDir) -> Arc<Lists> {
     let owner = current_owner().unwrap();
     lists(
         OsTemplates::new(dir.paths.templates_dir(), owner.clone()),
-        KindsFile::new(&dir.paths, owner),
+        KindsFile::new(&dir.paths, owner, Arc::new(|_, _| {})),
     )
 }

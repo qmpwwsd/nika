@@ -43,7 +43,8 @@ impl ConfigDir {
         sections: Vec<Arc<dyn Section>>,
         clock: Arc<dyn Clock>,
     ) -> ConfigStore {
-        ConfigStore::new(&self.paths, current_owner().unwrap(), sections, clock)
+        let owner = current_owner().unwrap();
+        ConfigStore::new(&self.paths, owner, sections, clock, Arc::new(|_, _| {}))
     }
 
     pub(crate) fn write_config(&self, content: &[u8]) {

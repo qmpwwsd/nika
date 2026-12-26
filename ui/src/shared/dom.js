@@ -62,9 +62,10 @@ export function setChildren(el, ...children) {
   el.replaceChildren(...nodes(children));
 }
 
-// Controls (C0, DEL, C1), bidi controls, zero-width characters and line separators. The joiner U+200D is not one of
-// them: joined emoji need it.
-const UNSAFE = /[\p{Cc}\p{Bidi_Control}\u200B\u200C\u2060\uFEFF\u2028\u2029]/gu;
+// Controls (C0, DEL, C1), bidi controls, zero-width and other unseen characters (soft hyphen, fillers, invisible
+// operators, tags) and line separators. The joiner U+200D is not one of them: joined emoji need it.
+const UNSAFE =
+  /[\p{Cc}\p{Bidi_Control}\u00AD\u115F\u1160\u180E\u200B\u200C\u2028\u2029\u2060-\u2064\u206A-\u206F\u3164\uFEFF\uFFA0\u{E0000}-\u{E007F}]/gu;
 
 /** `value` as one safe line of at most `max` code points; a longer one ends in "…". */
 export function safeText(value, max = 200) {

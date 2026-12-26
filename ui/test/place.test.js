@@ -1,7 +1,7 @@
 // Where a floating box goes: numbers in, numbers out.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { place } from '../src/shared/index.js';
+import { place } from '../src/shared/ui/place.js';
 
 const space = { left: 0, right: 800, top: 0, bottom: 600 };
 const at = (left, right, top = 100, bottom = 130) => ({ left, right, top, bottom });

@@ -12,7 +12,7 @@ import { fakeWindow } from './fake-window.js';
 
 const SRC = new URL('../src', import.meta.url).href;
 const ROLES = ['button', 'menuitem', 'switch', 'radio', 'tab', 'link'];
-const HIDDEN = ['sr-only', 'visually-hidden'];
+const HIDDEN = ['visually-hidden'];
 
 const isControl = (el) => el.tag === 'button' || el.tag === 'a' || ROLES.includes(el.getAttribute('role'));
 
@@ -42,7 +42,7 @@ test('(−) the audit finds one without', () => {
     'div',
     null,
     h('button', { class: 'bare', 'data-tip': 'Tip', title: 'Title' }, h('span', { 'aria-hidden': 'true' }, 'x')),
-    h('a', { href: '#/a', class: 'quiet' }, h('span', { class: 'sr-only' }, 'x')),
+    h('a', { href: '#/a', class: 'quiet' }, h('span', { class: 'visually-hidden' }, 'x')),
     h('div', { role: 'menuitem', class: 'blank', 'aria-label': '  ' }),
     h('button', { 'aria-label': 'Named' }),
     h('button', null, 'Words'),

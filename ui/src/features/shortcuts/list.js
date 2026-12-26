@@ -23,6 +23,7 @@ export const SHORTCUTS = Object.freeze([
   entry('Window', ZOOM, 'zoom-out', same(['-']), ANYWHERE),
   entry('Window', ZOOM, 'zoom-reset', same(['0']), ANYWHERE),
   entry('Window', 'Close the window', 'close', { mac: native([['Meta', 'W']]), other: [['Control', 'W']] }, ANYWHERE),
+  entry('Window', 'Quit nika', 'quit', { mac: native([['Meta', 'Q']]), other: [['Control', 'Q']] }, ANYWHERE),
   entry('Help', 'Keyboard shortcuts', 'shortcuts', {
     mac: [['?'], ['Meta', '/']],
     other: [['?'], ['Control', '/']],

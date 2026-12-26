@@ -1,7 +1,17 @@
 // A stand-in for the shell and the host, over made-up data. It is a test tool: nothing of ui/src imports it, and it
 // is never shipped. It answers `invoke` and sends events the way Tauri does.
 
-export const SCENARIOS = ['busy', 'empty', 'many', 'offline', 'mismatch', 'loading'];
+export const SCENARIOS = [
+  'busy',
+  'empty',
+  'many',
+  'offline',
+  'not-nika',
+  'no-program',
+  'mismatch',
+  'notices',
+  'loading',
+];
 
 /** The time the fixtures are written at. */
 const BASE = 1_700_000_000_000;
@@ -9,8 +19,16 @@ const BASE = 1_700_000_000_000;
 const TIMES = new Set(['since', 'started_at', 'last_activity', 'at']);
 
 const ONLINE = { state: 'online', reason: null, agents: null };
+const offline = (reason) => ({ state: 'offline', reason, agents: null });
+/** What a first start after moving from the old nika would tell, until `notices.seen`. */
+const MOVED = {
+  notices: ['nika moved your settings to the new format. A copy of the old file is in its state folder.'],
+  warnings: ['A setting that nika does not know was left out.'],
+};
 const LINKS = {
-  offline: { state: 'offline', reason: 'no-host', agents: null },
+  offline: offline('not-running'),
+  'not-nika': offline('not-nika'),
+  'no-program': offline('no-program'),
   mismatch: { state: 'mismatch', reason: 'proto', agents: 3 },
 };
 const SNAPSHOTS = { empty: 'snapshot-empty.json', many: 'snapshot-many.json' };
@@ -19,6 +37,7 @@ const SHELL_STATE = {
   version: '1.0.0',
   fake: true,
   login_item: null,
+  login_error: false,
   zoom: 1,
   config_dir: '~/.config/nika',
   state_dir: '~/.local/state/nika',
@@ -39,6 +58,8 @@ const oneOf =
   (...names) =>
   (value) =>
     names.includes(value);
+const bool = oneOf(true, false);
+const NOT_A_BOOL = 'must be true or false';
 
 /** The values the host checks, in the order of its keys, with its words: copies of `schema.rs`. */
 const VALUES = [
@@ -49,6 +70,9 @@ const VALUES = [
     'must be empty or a prefix of a-z, 0-9 and -',
   ],
   ['limits', 'maxAgents', within(1, 8), 'must be an integer from 1 to 8'],
+  ['ui', 'pageWidth', oneOf('full', 'compact'), 'must be full or compact'],
+  ['ui', 'density', oneOf('comfortable', 'compact'), 'must be comfortable or compact'],
+  ['ui', 'sessionView', oneOf('chat', 'split', 'terminal'), 'must be chat, split or terminal'],
   ['compaction', 'pct', within(20, 95), 'must be an integer from 20 to 95'],
   ['attachments', 'keepDays', within(1, 30), 'must be an integer from 1 to 30'],
   ['terminal', 'engine', oneOf('xterm', 'ghostty'), 'must be xterm or ghostty'],
@@ -68,6 +92,9 @@ const VALUES = [
     ),
     'unknown theme',
   ],
+  ['host', 'afterRestart', oneOf('ask', 'resume', 'nothing'), 'must be ask, resume or nothing'],
+  ['notifications', 'needsYou', bool, NOT_A_BOOL],
+  ['notifications', 'workflowFailed', bool, NOT_A_BOOL],
 ];
 
 /** Why the host would refuse `patch` over the settings `doc`, or null. */
@@ -93,6 +120,7 @@ export function createFakeHost({ fixtures, ops, now = Date.now, scenario = 'busy
   let seq = 0;
   const saved = {};
   let nextFault = null;
+  let seen = false;
   const link = () => LINKS[current] ?? ONLINE;
 
   const read = (name) =>
@@ -114,7 +142,9 @@ export function createFakeHost({ fixtures, ops, now = Date.now, scenario = 'busy
 
   function settings(view) {
     lay(known(view).settings, saved);
-    return view;
+    // What `notices.seen` ended is told no more.
+    if (seen) return { ...view, warnings: [], notices: [] };
+    return current === 'notices' ? { ...view, ...MOVED } : view;
   }
 
   /** `settings.set`: all of the patch is remembered, or none of it. */
@@ -132,6 +162,10 @@ export function createFakeHost({ fixtures, ops, now = Date.now, scenario = 'busy
     const entry = entryOf(op);
     if (!entry) return refuse('unsupported');
     if (op === 'ping') return Promise.resolve({});
+    if (op === 'notices.seen') {
+      seen = true;
+      return Promise.resolve({});
+    }
     if (op === 'subscribe') return Promise.resolve({ topics: args?.topics ?? [] });
     if (op === 'snapshot.get') return Promise.resolve(read(SNAPSHOTS[current] ?? entry.fixture));
     // What was saved is remembered for the reads that follow.

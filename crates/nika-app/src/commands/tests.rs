@@ -1,7 +1,16 @@
 //! The commands through a mock window, with the capability and the context of the app.
 
+mod alerts;
+mod life;
+mod links;
+mod page;
+// The temporary folders come with the fakes.
+#[cfg(feature = "test-fakes")]
+mod pick;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -12,7 +21,9 @@ use tauri::{App, Listener, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use super::*;
 use crate::PAGE_COMMANDS;
-use crate::link::NoHost;
+use crate::link::{LinkState, NoHost, PageEvent};
+use crate::pick::NoDialog;
+use crate::policy::{PageMay, page_may};
 
 const APP_URL: &str = if cfg!(windows) {
     "http://tauri.localhost"
@@ -49,13 +60,39 @@ impl HostLink for Silent {
         }
         Ok(Value::Null)
     }
+
+    fn state(&self) -> LinkState {
+        LinkState::Online
+    }
+
+    fn restart_host(&self) -> Result<(), ErrorBody> {
+        Ok(())
+    }
+
+    fn tell(&self) {}
 }
 
-struct Echo;
+/// Answers each call with what it was asked, and counts how often it is told to send its state.
+#[derive(Default)]
+struct Echo {
+    told: AtomicUsize,
+}
 
 impl HostLink for Echo {
     fn call(&self, op: &str, args: Value) -> Result<Value, ErrorBody> {
         Ok(json!({ "op": op, "args": args }))
+    }
+
+    fn state(&self) -> LinkState {
+        LinkState::Online
+    }
+
+    fn restart_host(&self) -> Result<(), ErrorBody> {
+        Ok(())
+    }
+
+    fn tell(&self) {
+        self.told.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -76,7 +113,7 @@ fn window_of(app: &App<MockRuntime>, label: &str) -> WebviewWindow<MockRuntime> 
 }
 
 fn shell_over(opener: Arc<Recorded>) -> Shell {
-    Shell::new(Arc::new(NoHost), opener, false)
+    Shell::new(Arc::new(NoHost), opener, Arc::new(NoDialog), false)
 }
 
 fn send(
@@ -148,7 +185,7 @@ fn pos_the_main_window_may_call_each_page_command() {
     let refused = refusal(main_asks("pick_folder", json!({})));
     assert_eq!(
         refused,
-        json!({ "code": "unavailable", "reason": "no-host" })
+        json!({ "code": "unavailable", "reason": "not-running" })
     );
 }
 
@@ -219,40 +256,55 @@ fn neg_an_unknown_window_action_is_refused() {
     }
 }
 
-/// The events `host_event` that the window `main` received while `actions` ran on it.
-fn events_for(actions: &[&str]) -> Vec<Value> {
+/// How often the link was told to send its state while `actions` ran on the window `main`.
+fn told_by(actions: &[&str]) -> usize {
+    let link = Arc::new(Echo::default());
+    let shared: Arc<dyn HostLink> = link.clone();
+    let opener = Arc::new(Recorded::default());
+    let app = app_with(Shell::new(shared, opener, Arc::new(NoDialog), false));
+    let window = window_of(&app, "main");
+    for action in actions {
+        let body = json!({ "action": action });
+        ok(send(&window, APP_URL, "window", body));
+    }
+    link.told.load(Ordering::SeqCst)
+}
+
+#[test]
+fn pos_each_state_call_tells_the_link_once() {
+    assert_eq!(told_by(&["state", "state"]), 2);
+}
+
+#[test]
+fn neg_the_other_actions_do_not_tell_the_link() {
+    let actions = ["minimize", "zoom-in", "zoom-out", "zoom-reset", "close"];
+    assert_eq!(told_by(&actions), 0);
+}
+
+#[test]
+fn pos_a_page_event_reaches_the_main_window_once_the_app_is_up() {
     let app = app_with(shell_over(Arc::default()));
     let window = window_of(&app, "main");
     let (tx, rx) = mpsc::channel();
     window.listen("host_event", move |event| {
         let _ = tx.send(event.payload().to_owned());
     });
-    for action in actions {
-        let body = json!({ "action": action });
-        ok(send(&window, APP_URL, "window", body));
-    }
-    rx.try_iter()
+    let handle = Arc::new(OnceLock::new());
+    let to_page = page_of(Arc::clone(&handle));
+    let event = PageEvent {
+        ev: "agents".to_owned(),
+        seq: 7,
+        data: json!({}),
+    };
+    // Before the app is up there is no page to tell.
+    to_page(event.clone());
+    let _ = handle.set(app.handle().clone());
+    to_page(event);
+    let got: Vec<Value> = rx
+        .try_iter()
         .map(|payload| ok(serde_json::from_str(&payload)))
-        .collect()
-}
-
-#[test]
-fn pos_a_state_call_is_followed_by_the_link_event() {
-    let data = json!({ "state": "offline", "reason": "no-host", "agents": null });
-    let events = events_for(&["state", "state"]);
-    assert_eq!(
-        events,
-        [
-            json!({ "ev": "shell.link", "seq": 1, "data": data }),
-            json!({ "ev": "shell.link", "seq": 2, "data": data }),
-        ]
-    );
-}
-
-#[test]
-fn neg_the_other_actions_send_no_event() {
-    let actions = ["minimize", "zoom-in", "zoom-out", "zoom-reset", "close"];
-    assert_eq!(events_for(&actions), Vec::<Value>::new());
+        .collect();
+    assert_eq!(got, [json!({ "ev": "agents", "seq": 7, "data": {} })]);
 }
 
 #[test]
@@ -270,52 +322,14 @@ fn neg_another_theme_is_refused() {
     }
 }
 
-fn open(url: &str, opener: &Arc<Recorded>) -> (Result<Value, String>, Vec<String>) {
-    let app = app_with(shell_over(Arc::clone(opener)));
-    let window = window_of(&app, "main");
-    let answer = send(&window, APP_URL, "open_link", json!({ "url": url }));
-    let links = opener.links.lock().map(|links| links.clone());
-    (answer, links.unwrap_or_default())
-}
-
-#[test]
-fn neg_a_refused_link_never_reaches_the_opener() {
-    let long = format!("https://claude.ai/code/session_{}", "a".repeat(65));
-    for url in [
-        "http://claude.ai/code/session_aaaa",
-        "https://claude.ai/code/session_aaaa?x=1",
-        long.as_str(),
-        "file:///etc/hosts",
-        "calc.exe",
-    ] {
-        let (answer, links) = open(url, &Arc::default());
-        assert_eq!(refusal(answer), json!({ "code": "invalid" }), "{url}");
-        assert!(links.is_empty(), "{url}");
-    }
-}
-
-#[test]
-fn pos_a_session_link_reaches_the_opener_once() {
-    let url = "https://claude.ai/code/session_aaaa";
-    let (answer, links) = open(url, &Arc::default());
-    assert_eq!(answer, Ok(Value::Null));
-    assert_eq!(links, [url]);
-}
-
-#[test]
-fn neg_an_opener_that_fails_is_unavailable() {
-    let opener = Arc::new(Recorded {
-        refuses: true,
-        ..Recorded::default()
-    });
-    let (answer, links) = open("https://claude.ai/code/session_aaaa", &opener);
-    assert_eq!(refusal(answer), json!({ "code": "unavailable" }));
-    assert_eq!(links.len(), 1);
-}
-
 #[test]
 fn pos_a_host_call_reaches_the_link_with_its_op_and_args() {
-    let shell = Shell::new(Arc::new(Echo), Arc::new(Recorded::default()), false);
+    let shell = Shell::new(
+        Arc::new(Echo::default()),
+        Arc::new(Recorded::default()),
+        Arc::new(NoDialog),
+        false,
+    );
     let app = app_with(shell);
     let body = json!({ "op": "settings.set", "args": { "patch": {} } });
     let answer = send(&window_of(&app, "main"), APP_URL, "host_call", body.clone());
@@ -328,6 +342,7 @@ fn neg_a_link_that_never_answers_is_a_timeout() {
     let mut shell = Shell::new(
         Arc::new(Silent(Mutex::new(wait))),
         Arc::new(Recorded::default()),
+        Arc::new(NoDialog),
         false,
     );
     shell.limit = Duration::from_millis(10);
