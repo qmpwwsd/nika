@@ -111,6 +111,8 @@ pub enum ConflictReason {
     InputUnreadable,
     /// The typed command did not read back.
     NotAtPrompt,
+    /// The notes field of a question is open.
+    NotesOpen,
 }
 
 impl ConflictReason {
@@ -150,6 +152,7 @@ impl ConflictReason {
             Self::InputNotEmpty => "input-not-empty",
             Self::InputUnreadable => "input-unreadable",
             Self::NotAtPrompt => "not-at-prompt",
+            Self::NotesOpen => "notes-open",
         }
     }
 }
@@ -184,7 +187,8 @@ mod tests {
         (ErrorCode::Internal, "internal"),
     ];
 
-    const REASONS: [(ConflictReason, &str); 32] = [
+    const REASONS: [(ConflictReason, &str); 33] = [
+        (ConflictReason::NotesOpen, "notes-open"),
         (ConflictReason::InputNotEmpty, "input-not-empty"),
         (ConflictReason::InputUnreadable, "input-unreadable"),
         (ConflictReason::NotAtPrompt, "not-at-prompt"),

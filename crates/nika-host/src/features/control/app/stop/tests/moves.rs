@@ -154,6 +154,28 @@ fn neg_the_wait_for_unread_output_ends_with_the_time_limit() {
 }
 
 #[test]
+fn pos_the_second_escape_has_its_first_round_after_the_time_is_over() {
+    let agent = Agent::with(insert());
+    let clock = Arc::clone(&agent.rig.clock);
+    agent.rig.after_readings(&writer(&agent), move |n| match n {
+        1..=4 => {
+            clock.advance(Duration::from_millis(500));
+            Some(typed("x"))
+        }
+        5 => {
+            // The screen is calm now, and the first Escape goes out when the 3 s are over.
+            clock.advance(Duration::from_millis(1000));
+            None
+        }
+        _ => None,
+    });
+
+    assert_eq!(stop(&agent), stopped(2));
+
+    assert_eq!(log(&agent), b"\x1b\x1b");
+}
+
+#[test]
 fn pos_a_claude_that_writes_every_10_ms_is_stopped() {
     // In a test build one reading of the real model takes most of the 10 ms.
     let agent = Agent::over(Rig::reads_fast(busy()));

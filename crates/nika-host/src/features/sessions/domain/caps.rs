@@ -19,6 +19,7 @@ pub(crate) const fn allowed(caller: &Caller, op: OpName) -> bool {
         // nesting; the projects come from the app's picker or the command line.
         OpName::Ping
         | OpName::SessionStop
+        | OpName::SessionEnd
         | OpName::AgentSpawn
         | OpName::ProjectsList
         | OpName::ProjectsAdd
@@ -143,7 +144,7 @@ mod tests {
     const ATTACH_OPS: [OpName; 1] = [OpName::SessionAttach];
 
     /// What the app and the command line do with a running agent.
-    const CONTROL_OPS: [OpName; 1] = [OpName::SessionStop];
+    const CONTROL_OPS: [OpName; 2] = [OpName::SessionStop, OpName::SessionEnd];
 
     /// One cell for each of `callers` with each of `ops`.
     fn rows(callers: &[Caller], ops: &[OpName]) -> Vec<(Caller, OpName)> {
@@ -395,9 +396,9 @@ mod tests {
             .chain(ATTACH_OPS)
             .chain(CONTROL_OPS)
             .collect();
-        assert_eq!(ops.len(), 46);
+        assert_eq!(ops.len(), 47);
         let cells: Vec<(Caller, OpName)> = yes().into_iter().chain(no()).collect();
-        assert_eq!(cells.len(), 322);
+        assert_eq!(cells.len(), 329);
         for caller in &callers {
             for &op in &ops {
                 let listed = cells.iter().filter(|(c, o)| c == caller && *o == op);

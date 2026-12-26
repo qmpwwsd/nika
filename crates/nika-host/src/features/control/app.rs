@@ -14,12 +14,17 @@ use crate::shared::caller::Caller;
 use crate::shared::pipeline::{RequestCtx, conflict, refusal};
 
 mod activity;
+#[cfg(test)]
+#[cfg(feature = "test-fakes")]
+mod drawn_tests;
+mod end;
 mod input;
 mod keys;
 mod stop;
 mod stream;
 
 pub(crate) use activity::Activity;
+pub(super) use end::EndBy;
 pub(super) use keys::KeysAsk;
 
 /// The error answer of a refusal of the guarded writer.

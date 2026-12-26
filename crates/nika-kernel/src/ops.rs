@@ -96,6 +96,8 @@ pub enum OpName {
     SessionInput,
     /// Interrupt the turn an agent is working on.
     SessionStop,
+    /// End an agent's session the clean way, with `/exit`.
+    SessionEnd,
 }
 
 impl OpName {
@@ -150,6 +152,7 @@ impl OpName {
             "session.keys" => Some(Self::SessionKeys),
             "session.input" => Some(Self::SessionInput),
             "session.stop" => Some(Self::SessionStop),
+            "session.end" => Some(Self::SessionEnd),
             _ => None,
         }
     }
@@ -204,6 +207,7 @@ impl OpName {
             Self::SessionKeys => "session.keys",
             Self::SessionInput => "session.input",
             Self::SessionStop => "session.stop",
+            Self::SessionEnd => "session.end",
         }
     }
 }
@@ -212,7 +216,8 @@ impl OpName {
 mod tests {
     use super::*;
 
-    const ALL: [(OpName, &str); 46] = [
+    const ALL: [(OpName, &str); 47] = [
+        (OpName::SessionEnd, "session.end"),
         (OpName::SessionStop, "session.stop"),
         (OpName::SessionInput, "session.input"),
         (OpName::SessionKeys, "session.keys"),

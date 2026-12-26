@@ -33,7 +33,6 @@ const SLOT_LOOK: Duration = Duration::from_millis(5);
 /// Why the command did not go, and whether nika's own text may still be in the terminal.
 /// `left == false`: nika had typed nothing, or the box read empty. It is no proof that Claude
 /// draws nothing later.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by E5.1 T10b"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Untyped {
     pub(crate) why: Refused,
@@ -46,7 +45,6 @@ pub(crate) struct Untyped {
 /// # Errors
 ///
 /// [`Untyped`]: Enter did not go out.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by E5.1 T10b"))]
 pub(crate) fn type_command(
     hands: &Held<'_>,
     command: &str,
@@ -218,7 +216,6 @@ fn may_start(on: &Reading) -> Result<(), Refused> {
 }
 
 /// Whether the box holds only the start of `own`. Spaces do not count: a wrap may drop one.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by E5.1 T10b"))]
 fn own_start(on: &Reading, own: &str) -> bool {
     let squash = |text: &str| text.replace([' ', '\u{a0}'], "");
     let held = on.input.as_ref().filter(|input| !input.shell);

@@ -12,7 +12,7 @@ pub(crate) use crate::shared::caller::AgentRole;
 pub(crate) use crate::shared::caller::Caller;
 pub(crate) use app::{CHUNK_MAX, ClaimError, EndReason, Next, VIEWERS_MAX, Viewer, WatchError};
 pub(crate) use app::{Caps, Identity, Rate, Sessions, StartLog, StartPorts};
-pub(crate) use app::{GuardedWriter, Hands, Held, Interrupt, OwnStroke, Wait};
+pub(crate) use app::{GuardedWriter, Hands, Held, Interrupt, OwnStroke, Wait, type_command};
 #[cfg(all(test, feature = "test-fakes"))]
 pub(crate) use app::{Rig, Terminal, Waits};
 #[cfg(test)]

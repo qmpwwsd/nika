@@ -56,33 +56,37 @@ impl ControlService {
 
 fn stop_turn(writer: &GuardedWriter) -> Result<u8, Unstopped> {
     writer.count_request()?;
-    interrupt_turn(&writer.interrupt()?)
+    interrupt_turn(&writer.interrupt()?, &|_| Ok(()))
 }
+
+/// A check of the caller's own on each reading that the first Escape would rest on, on top of
+/// those of Stop. It runs first, so that the reason of a refusal is the caller's.
+pub(super) type Also<'a> = &'a dyn Fn(&Reading) -> Result<(), Refused>;
 
 /// Interrupts the turn and gives the number of Escapes that went out. It never sends a third.
 ///
 /// # Errors
 ///
 /// [`Unstopped`], with the number of Escapes that went out: none, or the first one alone.
-pub(super) fn interrupt_turn(hands: &Interrupt<'_>) -> Result<u8, Unstopped> {
+pub(super) fn interrupt_turn(hands: &Interrupt<'_>, also: Also<'_>) -> Result<u8, Unstopped> {
     let until = hands.now() + ROUNDS_TIME;
-    if first_escape(hands, until)? {
+    if first_escape(hands, until, also)? {
         second_escape(hands, until).map_err(|why| Unstopped { why, presses: 1 })
     } else {
         Ok(1)
     }
 }
 
-/// The rounds of one Escape, of which none begins after `until`.
+/// The rounds of one Escape: the first one, and no other one that would begin after `until`.
 fn rounds(hands: &Interrupt<'_>, until: Instant) -> impl Iterator<Item = u8> {
-    (0..ROUNDS).take_while(move |_| hands.now() < until)
+    (0..ROUNDS).take_while(move |&round| round == 0 || hands.now() < until)
 }
 
 /// Sends the first Escape; whether it found vim's insert mode, which takes it for itself.
-fn first_escape(hands: &Interrupt<'_>, until: Instant) -> Result<bool, Refused> {
+fn first_escape(hands: &Interrupt<'_>, until: Instant, also: Also<'_>) -> Result<bool, Refused> {
     for _ in rounds(hands, until) {
         let on = hands.read()?;
-        may_stop(&on)?;
+        also(&on).and_then(|()| may_stop(&on))?;
         let insert = in_insert(&on);
         match hands.end_turn(on, until) {
             Err(Refused::Why(ConflictReason::ScreenChanged)) => {}

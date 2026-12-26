@@ -1,6 +1,7 @@
 //! The hands that send: the holder of the lock and the interrupt, what they read and what goes
 //! out with no reading. Each of their sends ends in the writer's gate.
 
+use std::cell::Cell;
 use std::ops::Deref;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
@@ -11,6 +12,9 @@ use super::{GuardedWriter, Hand, Terminal};
 use crate::features::sessions::domain::press::{NamedKey, Stroke, needs_reading};
 use crate::features::sessions::domain::reading::Reading;
 use crate::features::sessions::domain::refused::Refused;
+
+/// How far apart the two looks of [`Hands::read_idle`] are.
+const IDLE_APART: Duration = Duration::from_millis(150);
 
 /// What Claude's input editor is, as far as nika has seen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -101,6 +105,21 @@ pub(crate) trait Hands {
             }
         }
         Ok(None)
+    }
+
+    /// Two readings [`IDLE_APART`] apart that both say Claude waits for a message, with the same
+    /// `sig` (D-56); gives the second one. Nothing changes a state on one look alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`read`](Self::read).
+    fn read_idle(&self) -> Result<Option<Taken>, Refused> {
+        let last = Cell::new(None);
+        self.read_until(2, IDLE_APART, |on| {
+            let idle = on.idle().then(|| on.sig.clone());
+            let before = last.replace(idle.clone());
+            idle.is_some() && before == idle
+        })
     }
 
     /// Sends `stroke`, which `on` was read for, when the gate finds nothing against it.

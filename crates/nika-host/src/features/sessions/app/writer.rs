@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 
 use nika_kernel::error::ConflictReason;
 
+pub(crate) use self::command::type_command;
 use self::gap::Gap;
 pub(super) use self::gap::Stamp;
 pub(crate) use self::hands::{Editor, Hands, Held, Interrupt, OwnStroke, Taken};
@@ -43,6 +44,7 @@ use crate::features::sessions::domain::terminal::TermIoError;
 use crate::shared::clock::Clock;
 
 mod command;
+mod exit;
 mod gap;
 mod hands;
 mod lock;
@@ -170,6 +172,8 @@ pub(crate) struct GuardedWriter {
     locks: Locks,
     rate: Rate,
     editor: Mutex<Editor>,
+    /// When `/exit` last went out.
+    exit_at: Mutex<Option<Instant>>,
     #[cfg(test)]
     hooks: hooks::Hooks,
 }
@@ -195,6 +199,7 @@ impl GuardedWriter {
             locks: Locks::default(),
             rate: Rate::default(),
             editor: Mutex::new(Editor::Unknown),
+            exit_at: Mutex::default(),
             #[cfg(test)]
             hooks: hooks::Hooks::default(),
         }

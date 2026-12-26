@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use nika_kernel::ids::AgentId;
 
@@ -12,6 +14,9 @@ use super::state::locked;
 use crate::features::sessions::app::Sessions;
 use crate::features::sessions::app::writer::GuardedWriter;
 use crate::shared::clock::Clock;
+
+/// How often the wait for an exit looks.
+const EXIT_LOOK: Duration = Duration::from_millis(5);
 
 /// The terminals of the agents, by id, each with its one writer.
 #[derive(Default)]
@@ -35,6 +40,23 @@ impl Sessions {
     /// The writer of the agent `id`.
     pub(crate) fn writer(&self, id: &AgentId) -> Option<Arc<GuardedWriter>> {
         locked(&self.terminals.by_id).get(id).cloned()
+    }
+
+    /// Waits until the process of the agent `id` has ended, `limit` at most on the writer's
+    /// clock; whether it has. The process's exit counts, never the screen.
+    pub(crate) fn wait_end(&self, id: &AgentId, limit: Duration) -> bool {
+        // The writer goes with the agent, so it is taken before the wait.
+        let Some(writer) = self.writer(id) else {
+            return !self.is_live(id);
+        };
+        let since = writer.now();
+        while self.is_live(id) {
+            if writer.now().saturating_duration_since(since) >= limit {
+                return false;
+            }
+            thread::sleep(EXIT_LOOK);
+        }
+        true
     }
 
     /// Whether the table has an agent `id`, live or ended.

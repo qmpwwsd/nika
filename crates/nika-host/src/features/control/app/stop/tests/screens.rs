@@ -6,26 +6,17 @@ use fake_claude::machine::ModeLine;
 use nika_kernel::ids::AgentId;
 
 use super::*;
+use crate::features::control::app::drawn_tests::{SELECT, imports, question, rule, show, unread};
 use crate::features::control::app::{Activity, ControlService};
 use crate::features::sessions::{Ask, FakeScreen, Reading, Sessions, Terminal};
 use crate::shared::clock::{Clock, FakeClock};
 use crate::shared::events::EventBus;
 
-const SPINNER: &str = "\u{273b} Kneading\u{2026} (3s \u{b7} \u{2193} 12 tokens)";
 const LIST: [&str; 3] = [
     "",
     "  \u{23fa} main",
     "  \u{25ef} Explore  scan the repo  5s",
 ];
-
-/// Puts `rows` below the row of a running turn on the screen, as output of the program.
-fn show(agent: &Agent, rows: &[&str]) {
-    let all = [&[SPINNER], rows].concat();
-    let drawn = format!("\x1b[2J\x1b[H{}", all.join("\r\n"));
-    agent.rig.terminal.feed(drawn.as_bytes());
-    // A reading that a client may see is there before the Stop.
-    agent.rig.terminal.fresh().unwrap();
-}
 
 /// Stop is refused for `why` at `rows`, which read as `premise` says, and nothing goes out.
 fn refused_at(name: &str, rows: &[&str], premise: impl Fn(&Reading) -> bool, why: &str) {
@@ -39,10 +30,6 @@ fn refused_at(name: &str, rows: &[&str], premise: impl Fn(&Reading) -> bool, why
     assert_eq!(log(&agent), b"", "{name}");
 }
 
-fn rule() -> String {
-    "\u{2500}".repeat(120)
-}
-
 fn is_dialog(reading: &Reading) -> bool {
     matches!(reading.ask, Some(Ask::Dialog { .. }))
 }
@@ -50,26 +37,6 @@ fn is_dialog(reading: &Reading) -> bool {
 fn is_unread(reading: &Reading) -> bool {
     matches!(reading.ask, Some(Ask::Unread { .. }))
 }
-
-/// A question step with `footer` as its last row.
-fn question<'a>(rule: &'a str, footer: &'a str) -> Vec<&'a str> {
-    vec![
-        rule,
-        "\x1b[7m \u{2610} Project \x1b[0m",
-        "",
-        "Which project should I open?",
-        "",
-        "\u{276f} 1. acme-api",
-        "  2. web-shop",
-        "  3. \x1b[2mType something.\x1b[0m",
-        rule,
-        "  4. Chat about this",
-        "",
-        footer,
-    ]
-}
-
-const SELECT: &str = "Enter to select \u{b7} \u{2191}/\u{2193} to navigate \u{b7} Esc to cancel";
 
 #[test]
 fn neg_a_prompt_gets_nothing_whether_a_turn_runs_or_not() {
@@ -97,65 +64,17 @@ fn neg_a_question_gets_nothing_also_with_a_list_of_subagents() {
 
 #[test]
 fn neg_a_dialog_that_nika_cannot_read_gets_nothing() {
-    let rule = rule();
-    let title = format!("  {}", "\u{2500}".repeat(116));
-    let exit = [
-        "Done planning.",
-        "",
-        &title,
-        "   Exit plan mode?",
-        "",
-        "    Claude wants to exit plan mode",
-        "",
-        "    \u{276f} 1. Yes, and switch to default (ask each time) for this session",
-        "      2. No",
-    ];
-    let nudge = [
-        &rule,
-        "  Teach auto mode about your environment?",
-        "",
-        "  Auto mode works better when it knows your environment.",
-        "",
-        "  \u{276f} 1. Yes",
-        "    2. Not now",
-        "    3. Don't show again",
-        "",
-        "  Enter to confirm \u{b7} Esc to cancel",
-        &rule,
-        "\u{276f}",
-        &rule,
-        "  -- INSERT -- \u{23f5}\u{23f5} auto mode on (shift+tab to cycle)",
-    ];
-    let cut = [
-        "  3. Type something.",
-        &rule,
-        "  4. Chat about this",
-        "",
-        SELECT,
-    ];
-    for (name, rows) in [
-        ("the exit question", &exit[..]),
-        ("the nudge", &nudge),
-        ("a question cut off", &cut),
-    ] {
-        refused_at(name, rows, is_unread, "screen-unclear");
+    for (name, rows) in unread() {
+        let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+        refused_at(name, &rows, is_unread, "screen-unclear");
     }
 }
 
 #[test]
 fn neg_claudes_own_confirm_question_gets_nothing() {
     let rule = rule();
-    let rows = [
-        rule.as_str(),
-        "  Allow external CLAUDE.md file imports?",
-        "  External imports:",
-        "    /work/shared/rules/one.md",
-        "  \u{276f} No, disable external imports",
-        "    Yes, allow external imports",
-        "  enter to confirm \u{b7} esc to disable",
-    ];
     let confirms = |r: &Reading| r.ask == Some(Ask::Confirm);
-    refused_at("imports", &rows, confirms, "screen-unclear");
+    refused_at("imports", &imports(&rule), confirms, "screen-unclear");
 }
 
 #[test]

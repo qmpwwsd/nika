@@ -25,7 +25,10 @@ mod terminal;
 mod viewers;
 #[cfg_attr(
     not(all(test, feature = "test-fakes")),
-    expect(dead_code, reason = "End is E5.1 T10's and the rating E5.2 T12's")
+    expect(
+        dead_code,
+        reason = "Force end is E5.1 T11's and the rating E5.2 T12's"
+    )
 )]
 mod writer;
 
@@ -36,7 +39,7 @@ pub(crate) use terminal::{Terminal, Waits};
 pub(crate) use viewers::{CHUNK_MAX, ClaimError, EndReason, Next, VIEWERS_MAX, Viewer, WatchError};
 #[cfg(all(test, feature = "test-fakes"))]
 pub(crate) use writer::tests::Rig;
-pub(crate) use writer::{GuardedWriter, Hands, Held, Interrupt, OwnStroke, Wait};
+pub(crate) use writer::{GuardedWriter, Hands, Held, Interrupt, OwnStroke, Wait, type_command};
 
 /// The agents the host started, kept after they end so `status` can still list them.
 ///

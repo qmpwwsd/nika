@@ -1,6 +1,6 @@
 //! `session.view`, `session.resize` and `session.attach` on the wire: checks their arguments and
 //! maps them to the [`ControlService`]. `session.keys` and `session.input` are in `keys`,
-//! `session.stop` is in `stop`.
+//! `session.stop` and `session.end` are in `stop`.
 
 use std::sync::Arc;
 
