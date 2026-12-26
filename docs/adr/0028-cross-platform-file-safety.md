@@ -264,15 +264,17 @@ Starting an agent.
 
 ## Rule wording
 
-Accepted by the owner on 2026-12-23 and added to `rules/project-rules.md`. The 0.x text of each rule stays in force for
-the 0.x code; each block below stands after it, in the same rule.
+Accepted by the owner on 2026-12-23 and added to `rules/project-rules.md`; the migration notice in rule 4 and the login
+entry in rule 11 on 2026-12-26. The 0.x text of each rule stays in force for the 0.x code; each block below stands after
+it, in the same rule.
 
 **Rule 4, addition.**
 
 > **1.0.** The read list above holds for the host without the tmux tags and the pane capture, and with the Windows
-> paths. For its config and file layer it is: its own `config.json` and `kinds.json`; the files in its `templates/`
-> folder, each opened to check that it is a regular single-link file of the user; a project file, to back it up before
-> a write; and the folders and files that the path and trust checks look at.
+> paths. For its config and file layer it is: its own `config.json` and `kinds.json`; its own migration notice,
+> `<state>/migration/notice.json`; the files in its `templates/` folder, each opened to check that it is a regular
+> single-link file of the user; a project file, to back it up before a write; and the folders and files that the path
+> and trust checks look at.
 
 **Rule 8, addition.**
 
@@ -290,8 +292,9 @@ the 0.x code; each block below stands after it, in the same rule.
 **Rule 11, addition.**
 
 > **1.0.** nika writes its own files only through `private_fs` (0700 folders and 0600 files; on Windows a user-only
-> DACL) and project files only through `project_fs`, after a backup. A project write checks every folder from the root
+> DACL) and project files only through `project_fs`, after a backup. The one exception is the login entry, which the
+> autostart library writes when the user switches Start at login on. A project write checks every folder from the root
 > down, goes through a temp file and a rename, and afterwards the target must be the written file and below the root,
-> else the write fails (`Escaped`); only the file nika wrote is removed. `config.json` has version 2 and at most
-> 256 KiB; a 0.x file is migrated with a byte copy in the state folder. A `config.json` or `kinds.json` that is unsafe,
-> too large, garbage or of an unknown version loads as defaults and is never replaced.
+> else the write fails (`Escaped`); only the file nika wrote is removed. `config.json` has version 2 and at most 256
+> KiB; a 0.x file is migrated with a byte copy in the state folder. A `config.json` or `kinds.json` that is unsafe, too
+> large, garbage or of an unknown version loads as defaults and is never replaced.
