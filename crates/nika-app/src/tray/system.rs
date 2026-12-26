@@ -224,7 +224,13 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             let app = app.clone();
             // The question waits for the user: never on the main thread.
             let ask = move || {
-                let _ = life::end_then_quit(&app.state::<Shell>());
+                let done = life::end_then_quit(&app.state::<Shell>());
+                // On macOS the open question hangs on the window, which may be hidden.
+                if cfg!(target_os = "macos")
+                    && done.is_err_and(|no| no.reason.as_deref() == Some(life::QUESTION_OPEN))
+                {
+                    window::show(&app);
+                }
             };
             let _ = thread::Builder::new().spawn(ask);
         }

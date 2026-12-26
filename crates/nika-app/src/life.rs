@@ -34,6 +34,8 @@ const FAILED: &str = "The agents could not be ended. nika stays open.";
 const NAMED: usize = 10;
 const END_YES: &str = "End agents and quit";
 const RESTART_YES: &str = "Restart and end agents";
+/// The reason of a refusal while another question is open.
+pub(crate) const QUESTION_OPEN: &str = "question-open";
 /// How long a host that failed a call has to be seen gone, and the pause between two looks.
 const GONE_WAIT: Duration = Duration::from_secs(2);
 const GONE_PAUSE: Duration = Duration::from_millis(100);
@@ -269,7 +271,7 @@ fn question(shell: &Shell) -> Result<crate::policy::Slot, ErrorBody> {
     shell
         .questions
         .claim()
-        .ok_or_else(|| refusal(ErrorCode::Conflict, Some("question-open")))
+        .ok_or_else(|| refusal(ErrorCode::Conflict, Some(QUESTION_OPEN)))
 }
 
 /// "Quit and end all agents…". It waits for the user: not for the main thread.

@@ -35,17 +35,30 @@ impl Ask for SystemAsk {
         let Some(app) = self.0.get() else {
             return false;
         };
-        let (safe, destructive, other) = buttons(yes);
-        // The first button is the default one; a dialog that is closed answers with the last.
-        let result = app
+        let (keep, destructive, cancel) = buttons(yes);
+        let question = app
             .dialog()
             .message(message(text))
             .title(title)
-            .kind(MessageDialogKind::Warning)
+            .kind(MessageDialogKind::Warning);
+        // On macOS a question of the window is an `NSAlert`: Return is its first button, Escape
+        // one named "Cancel", and `yes` has no key. Without a window macOS draws the question
+        // itself and does not say what Escape answers.
+        #[cfg(target_os = "macos")]
+        let question = {
+            let Some(window) = app.get_webview_window(window::MAIN) else {
+                return false;
+            };
+            // It hangs on the window, so it is seen only with it.
+            window::show(app);
+            question.parent(&window)
+        };
+        // The first button is the default one; a dialog that is closed answers with the last.
+        let result = question
             .buttons(MessageDialogButtons::YesNoCancelCustom(
-                safe,
+                keep,
                 destructive,
-                other,
+                cancel,
             ))
             .blocking_show_with_result();
         answered_yes(&result, yes)

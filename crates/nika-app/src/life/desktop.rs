@@ -76,15 +76,15 @@ pub(crate) fn dialog_text(text: &str, linux: bool) -> String {
     }
 }
 
-/// The dialog's buttons: the safe one, which is the default, then `yes`, then a second safe one.
-/// A dialog closed without a choice answers with the last.
+/// The dialog's buttons: a safe one, which is the default, then `yes`, then "Cancel". macOS gives
+/// Escape to the button of that name. A dialog closed without a choice answers with the last.
 pub(crate) fn buttons(yes: &str) -> (String, String, String) {
-    let (no, keep) = if yes == RESTART_YES {
-        ("Not now", "Keep agents running")
+    let keep = if yes == RESTART_YES {
+        "Keep agents running"
     } else {
-        ("Cancel", "Keep nika open")
+        "Keep nika open"
     };
-    (no.to_owned(), yes.to_owned(), keep.to_owned())
+    (keep.to_owned(), yes.to_owned(), "Cancel".to_owned())
 }
 
 /// Only the button `yes` itself is a yes.

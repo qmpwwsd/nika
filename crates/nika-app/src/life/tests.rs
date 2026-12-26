@@ -277,17 +277,16 @@ fn pos_only_the_yes_button_itself_is_a_yes() {
 }
 
 #[test]
-fn pos_the_third_button_keeps_what_its_question_is_about() {
-    let (safe, _, other) = buttons("End agents and quit");
-    assert_eq!(
-        (safe.as_str(), other.as_str()),
-        ("Cancel", "Keep nika open")
-    );
-    let (safe, _, other) = buttons("Restart and end agents");
-    assert_eq!(
-        (safe.as_str(), other.as_str()),
-        ("Not now", "Keep agents running")
-    );
+fn pos_the_first_button_keeps_things_as_they_are_and_the_last_is_cancel() {
+    // macOS gives Return to the first button and Escape to the one named "Cancel".
+    for (yes, keep) in [
+        ("End agents and quit", "Keep nika open"),
+        ("Restart and end agents", "Keep agents running"),
+    ] {
+        let (first, second, last) = buttons(yes);
+        assert_eq!((first.as_str(), second.as_str()), (keep, yes));
+        assert_eq!(last, "Cancel");
+    }
 }
 
 #[test]
