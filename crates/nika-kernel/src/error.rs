@@ -113,6 +113,8 @@ pub enum ConflictReason {
     NotAtPrompt,
     /// The notes field of a question is open.
     NotesOpen,
+    /// No `/exit` of nika's has had ten seconds to end the agent, so it may not be forced.
+    NotEndedYet,
 }
 
 impl ConflictReason {
@@ -153,6 +155,7 @@ impl ConflictReason {
             Self::InputUnreadable => "input-unreadable",
             Self::NotAtPrompt => "not-at-prompt",
             Self::NotesOpen => "notes-open",
+            Self::NotEndedYet => "not-ended-yet",
         }
     }
 }
@@ -187,7 +190,8 @@ mod tests {
         (ErrorCode::Internal, "internal"),
     ];
 
-    const REASONS: [(ConflictReason, &str); 33] = [
+    const REASONS: [(ConflictReason, &str); 34] = [
+        (ConflictReason::NotEndedYet, "not-ended-yet"),
         (ConflictReason::NotesOpen, "notes-open"),
         (ConflictReason::InputNotEmpty, "input-not-empty"),
         (ConflictReason::InputUnreadable, "input-unreadable"),

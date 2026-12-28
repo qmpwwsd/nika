@@ -7,11 +7,13 @@
 
 use std::sync::Arc;
 
+use nika_kernel::error::ConflictReason;
 use nika_kernel::ids::{AgentId, AgentName, ProjectKey};
 
 use crate::features::sessions::app::Sessions;
 use crate::features::sessions::app::terminal::{Terminal, Waits};
 use crate::features::sessions::domain::agent::AgentRecord;
+use crate::features::sessions::domain::refused::Refused;
 use crate::features::sessions::domain::runtime::{
     AgentRuntime, ExitObserver, LaunchPlan, LaunchSpecBuilder,
 };
@@ -61,7 +63,8 @@ impl Sessions {
     ///
     /// [`StartError::Mint`] when an id or a token cannot be made, [`StartError::Spec`] when the
     /// spec is incomplete, [`StartError::NameTaken`] when a live agent of `project` has `name`,
-    /// and [`StartError::Spawn`] when the program cannot be started.
+    /// [`StartError::Closed`] when the host is shutting down, and [`StartError::Spawn`] when the
+    /// program cannot be started.
     pub(crate) fn start(
         self: &Arc<Self>,
         ports: &StartPorts,
@@ -93,7 +96,10 @@ impl Sessions {
             hook_token,
             state: AgentState::started(ports.clock.unix_ms()),
         };
-        self.insert(record).map_err(|_| StartError::NameTaken)?;
+        self.insert(record).map_err(|refused| match refused {
+            Refused::Why(ConflictReason::NameTaken) => StartError::NameTaken,
+            _ => StartError::Closed,
+        })?;
         (ports.log)(LogEvent::AgentStarted {
             id: id.clone(),
             project,

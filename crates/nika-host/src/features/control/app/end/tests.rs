@@ -14,9 +14,10 @@ use super::EndBy;
 use crate::features::control::app::ControlService;
 use crate::features::control::app::keys::tests::{Agent, refusal};
 use crate::features::sessions::{
-    AgentEvent, AgentRecord, AgentRole, AgentState, GuardedWriter, Rig, Waits, read,
+    AgentEvent, AgentRecord, AgentRole, AgentState, GuardedWriter, Rig, Wait, Waits, read,
 };
 
+mod force;
 mod refused;
 mod road;
 mod turns;

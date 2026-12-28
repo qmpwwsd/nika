@@ -7,12 +7,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use nika_kernel::error::ConflictReason;
 use nika_kernel::ids::AgentId;
 
 use super::Terminal;
 use super::state::locked;
 use crate::features::sessions::app::Sessions;
 use crate::features::sessions::app::writer::GuardedWriter;
+use crate::features::sessions::domain::refused::Refused;
 use crate::shared::clock::Clock;
 
 /// How often the wait for an exit looks.
@@ -57,6 +59,20 @@ impl Sessions {
             thread::sleep(EXIT_LOOK);
         }
         true
+    }
+
+    /// Ends the program of the agent `id` by force: its process group, or its job on Windows.
+    /// Nothing is typed, and neither the agent's lock nor its interrupt slot is taken.
+    ///
+    /// # Errors
+    ///
+    /// [`ConflictReason::Ended`] when the agent has no terminal, and [`Refused::Unavailable`]
+    /// when there is nothing to end its program with or the signal fails.
+    pub(crate) fn force_end(&self, id: &AgentId) -> Result<(), Refused> {
+        let gone = Refused::Why(ConflictReason::Ended);
+        let terminal = self.terminal(id).ok_or(gone)?;
+        let program = terminal.program_end().ok_or(Refused::Unavailable)?;
+        program.end().map_err(|_| Refused::Unavailable)
     }
 
     /// Whether the table has an agent `id`, live or ended.

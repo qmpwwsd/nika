@@ -35,7 +35,7 @@
 
 use std::fmt;
 use std::io;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -46,7 +46,7 @@ pub(crate) use self::table::Terminals;
 use super::writer::{Gate, Permit, Stamp};
 use crate::features::sessions::domain::reading::Reading;
 use crate::features::sessions::domain::terminal::{
-    ScreenModel, TermInput, TermIoError, TermResize, TerminalSink,
+    ProgramEnd, ScreenModel, TermInput, TermIoError, TermResize, TerminalSink,
 };
 
 mod claims;
@@ -106,6 +106,15 @@ pub(crate) struct Terminal {
     shared: Arc<Shared>,
     /// Kept by the writer: what has gone through its gate.
     gate: Gate,
+    /// What ends the program by force, once the adapter has said.
+    program_end: OnceLock<Arc<dyn ProgramEnd>>,
+}
+
+impl Terminal {
+    /// What ends the program by force, once the start road has told it.
+    pub(crate) fn program_end(&self) -> Option<Arc<dyn ProgramEnd>> {
+        self.program_end.get().cloned()
+    }
 }
 
 impl fmt::Debug for Terminal {
@@ -154,6 +163,7 @@ impl Terminal {
         let terminal = Self {
             shared: Arc::clone(&shared),
             gate: Gate::default(),
+            program_end: OnceLock::new(),
         };
         let parser = Arc::clone(&shared);
         starter(
@@ -352,6 +362,11 @@ impl TerminalSink for Terminal {
         };
         work::discard(spare);
         self.shared.apply_size();
+    }
+
+    fn program(&self, end: Arc<dyn ProgramEnd>) {
+        // The first one stays, as with the ports.
+        let _ = self.program_end.set(end);
     }
 
     fn feed(&self, bytes: &[u8]) {

@@ -33,6 +33,10 @@ use nika_platform::testing::TempDir;
 #[path = "pty/resize_and_end.rs"]
 mod resize_and_end;
 
+/// Ending a program by force.
+#[path = "pty/end.rs"]
+mod end;
+
 /// What a helper writes when it is ready, and what the one that only prints writes.
 const READY: &str = "PTY-READY-MARK";
 const OUTPUT: &str = "PTY-OUTPUT-MARK";

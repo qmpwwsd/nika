@@ -99,9 +99,10 @@ impl HostService {
     /// The reply to `shutdown`, which `caps` lets only the verified app ask. The server stops the
     /// host once it has sent a reply that allows it. While an agent runs and `end_agents` is not
     /// set, the answer is `conflict` `not-idle` and the host keeps running (T8-2): the agents and
-    /// the holds the host keeps for them stay as they are.
+    /// the holds the host keeps for them stay as they are. An allowed shutdown takes no new agent
+    /// from the count on, so no start slips in while the host stops.
     pub(crate) fn shutdown(&self, args: ShutdownArgs) -> Result<Value, ErrorBody> {
-        domain::shutdown_reply(self.sessions.agent_count(), args)
+        domain::shutdown_reply(self.sessions.close_door(args.end_agents), args)
     }
 }
 
@@ -366,5 +367,31 @@ pub(super) mod tests {
         };
         assert_eq!(kept, Err(not_idle));
         assert_eq!(ended, Ok(json!({})));
+    }
+
+    #[test]
+    fn neg_a_start_after_the_door_closed_is_refused_and_a_refused_shutdown_leaves_it_open() {
+        let sessions = Arc::new(Sessions::new());
+        sessions.insert(running_agent()).unwrap();
+        let info = HostInfo {
+            version: "1.0.0-dev.1".to_owned(),
+            pid: 4242,
+        };
+        let service = HostService::new(info, Arc::clone(&sessions), PROTO);
+        let another = |n: u8| AgentRecord {
+            id: AgentId::from_bytes([n; 8]),
+            name: AgentName::parse(&format!("demo-{n}")).unwrap(),
+            ..running_agent()
+        };
+
+        service
+            .shutdown(ShutdownArgs { end_agents: false })
+            .expect_err("an agent lives");
+        let after_refusal = sessions.insert(another(2));
+        service.shutdown(ShutdownArgs { end_agents: true }).unwrap();
+        let after_shutdown = sessions.insert(another(3));
+
+        assert_eq!(after_refusal, Ok(()));
+        assert!(after_shutdown.is_err());
     }
 }

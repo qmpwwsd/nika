@@ -5,6 +5,7 @@
 //! fixes the connection's caller from that reading for as long as the connection lasts. `caps`
 //! applies the role table of `domain::caps` to every request, and `rate` counts it for the caller.
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use nika_kernel::error::ConflictReason;
@@ -14,10 +15,12 @@ use nika_kernel::proto::{AgentRow, AgentStatus};
 
 use crate::features::sessions::domain::agent::AgentRecord;
 use crate::features::sessions::domain::identity::{AgentLookup, AgentRoot};
+use crate::features::sessions::domain::refused::Refused;
 use crate::features::sessions::domain::runtime::{AgentRuntime, HookOutcome, RawHook};
 use crate::features::sessions::domain::status::{AgentEvent, AgentState, next_state};
 use crate::shared::caller::{AgentRole, Caller};
 
+mod door;
 mod owned;
 mod stages;
 mod start;
@@ -25,10 +28,7 @@ mod terminal;
 mod viewers;
 #[cfg_attr(
     not(all(test, feature = "test-fakes")),
-    expect(
-        dead_code,
-        reason = "Force end is E5.1 T11's and the rating E5.2 T12's"
-    )
+    expect(dead_code, reason = "the rating is E5.2 T12's")
 )]
 mod writer;
 
@@ -51,8 +51,12 @@ pub(crate) use writer::{GuardedWriter, Hands, Held, Interrupt, OwnStroke, Wait, 
 /// revoked it.
 pub(crate) struct Sessions {
     slots: Mutex<Vec<Slot>>,
+    /// Set once no new agent is taken; see [`close_door`](Self::close_door).
+    closed: AtomicBool,
     /// The agents' terminals, under a lock of their own.
     terminals: terminal::Terminals,
+    #[cfg(test)]
+    hook: door::DoorHook,
 }
 
 /// An agent of the table, and whether its tokens were taken back.
@@ -73,7 +77,10 @@ impl Sessions {
     pub(crate) fn new() -> Self {
         Self {
             slots: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
             terminals: terminal::Terminals::default(),
+            #[cfg(test)]
+            hook: door::DoorHook::default(),
         }
     }
 
@@ -91,18 +98,24 @@ impl Sessions {
     ///
     /// # Errors
     ///
+    /// [`Refused::Unavailable`] once the door is closed (see [`close_door`](Self::close_door)).
     /// [`ConflictReason::NameTaken`] when a live agent of the same project has the same name, and
     /// when the table knows the id already, which would be a mistake of the caller.
-    pub(crate) fn insert(&self, record: AgentRecord) -> Result<(), ConflictReason> {
+    pub(crate) fn insert(&self, record: AgentRecord) -> Result<(), Refused> {
         let mut slots = self.slots();
+        if self.is_closed() {
+            return Err(Refused::Unavailable);
+        }
         let taken = slots.iter().any(|slot| {
             let known = &slot.record;
             known.id == record.id
                 || (known.is_live() && known.project == record.project && known.name == record.name)
         });
         if taken {
-            return Err(ConflictReason::NameTaken);
+            return Err(Refused::Why(ConflictReason::NameTaken));
         }
+        #[cfg(test)]
+        self.at_door(door::Step::Start);
         slots.push(Slot {
             record,
             revoked: false,

@@ -2,6 +2,7 @@
 //! the input and size of the program. `app::terminal` guards and drives them.
 
 use std::fmt;
+use std::sync::Arc;
 
 use super::reading::Reading;
 
@@ -113,6 +114,12 @@ pub(crate) trait TermResize: Send {
     fn resize(&mut self, size: TermSize) -> Result<(), TermIoError>;
 }
 
+/// Ends the program of a terminal by force.
+pub(crate) trait ProgramEnd: Send + Sync {
+    /// Ends the program and all it started; `Ok` when it had ended already.
+    fn end(&self) -> Result<(), TermIoError>;
+}
+
 /// Makes the screen of a new terminal.
 pub(crate) trait Screens: Send + Sync {
     /// A new screen of the default size.
@@ -123,6 +130,8 @@ pub(crate) trait Screens: Send + Sync {
 pub(crate) trait TerminalSink: Send + Sync {
     /// The program has started: its input and size.
     fn connect(&self, input: Box<dyn TermInput>, resize: Box<dyn TermResize>);
+    /// What ends the program by force.
+    fn program(&self, end: Arc<dyn ProgramEnd>);
     /// Output of the program, in order. It may wait for room.
     fn feed(&self, bytes: &[u8]);
     /// The terminal has ended. It never waits.

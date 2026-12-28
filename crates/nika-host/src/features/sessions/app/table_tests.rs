@@ -185,7 +185,7 @@ fn neg_second_live_agent_with_the_same_name_in_a_project_is_name_taken() {
     let sessions = table_with_demo();
     assert_eq!(
         sessions.insert(record(2, PROJECT, "demo")),
-        Err(ConflictReason::NameTaken)
+        Err(Refused::Why(ConflictReason::NameTaken))
     );
     assert_eq!(sessions.rows(&Caller::User).len(), 1);
     assert_eq!(sessions.agent_count(), 1);
@@ -194,7 +194,7 @@ fn neg_second_live_agent_with_the_same_name_in_a_project_is_name_taken() {
     sessions.apply(&id(1), stop, Some("Stop"), 1_500);
     assert_eq!(
         sessions.insert(record(2, PROJECT, "demo")),
-        Err(ConflictReason::NameTaken)
+        Err(Refused::Why(ConflictReason::NameTaken))
     );
 }
 
@@ -219,13 +219,13 @@ fn neg_a_second_insert_of_a_known_id_is_refused_even_under_a_new_name() {
     let sessions = table_with_demo();
     assert_eq!(
         sessions.insert(record(1, PROJECT, "other")),
-        Err(ConflictReason::NameTaken)
+        Err(Refused::Why(ConflictReason::NameTaken))
     );
     // Also once the agent has ended: the id names one record for as long as the host runs.
     exit(&sessions, 1, Some(0));
     assert_eq!(
         sessions.insert(record(1, PROJECT, "other")),
-        Err(ConflictReason::NameTaken)
+        Err(Refused::Why(ConflictReason::NameTaken))
     );
     assert_eq!(sessions.rows(&Caller::User).len(), 1);
 }
@@ -534,7 +534,7 @@ fn pos_the_table_is_a_lookup_that_many_threads_share() {
 #[test]
 fn neg_threads_inserting_one_name_let_exactly_one_in() {
     let sessions = Sessions::new();
-    let results: Vec<Result<(), ConflictReason>> = thread::scope(|scope| {
+    let results: Vec<Result<(), Refused>> = thread::scope(|scope| {
         let tasks: Vec<_> = (1..=8_u8)
             .map(|n| {
                 let sessions = &sessions;
@@ -548,7 +548,7 @@ fn neg_threads_inserting_one_name_let_exactly_one_in() {
         results
             .iter()
             .filter(|r| r.is_err())
-            .all(|r| *r == Err(ConflictReason::NameTaken))
+            .all(|r| *r == Err(Refused::Why(ConflictReason::NameTaken)))
     );
     assert_eq!(sessions.rows(&Caller::User).len(), 1);
 }

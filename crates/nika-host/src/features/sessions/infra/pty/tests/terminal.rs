@@ -1,13 +1,11 @@
 //! What the terminal of a program is told: its input and size, its output and its end.
 
-#[cfg(unix)]
-use std::sync::Arc;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::*;
 use crate::features::sessions::domain::terminal::{
-    TermInput, TermIoError, TermResize, TermSize, TerminalSink,
+    ProgramEnd, TermInput, TermIoError, TermResize, TermSize, TerminalSink,
 };
 use crate::features::sessions::infra::pty::{DRAIN_MAX, Progress, resize_error, write_error};
 
@@ -17,6 +15,7 @@ pub(super) struct Told {
     pub(super) input: Option<Box<dyn TermInput>>,
     pub(super) resize: Option<Box<dyn TermResize>>,
     pub(super) connects: u32,
+    pub(super) program: Option<Arc<dyn ProgramEnd>>,
     pub(super) fed: Vec<u8>,
     pub(super) ends: u32,
     /// What a new size got at the end: `Closed` once the program's terminal is dropped.
@@ -44,6 +43,10 @@ impl TerminalSink for Sink {
         told.connects += 1;
         told.input = Some(input);
         told.resize = Some(resize);
+    }
+
+    fn program(&self, end: Arc<dyn ProgramEnd>) {
+        self.told().program = Some(end);
     }
 
     fn feed(&self, bytes: &[u8]) {
