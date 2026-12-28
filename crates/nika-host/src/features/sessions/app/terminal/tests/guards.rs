@@ -50,7 +50,7 @@ fn neg_a_reading_that_waited_for_the_model_gives_the_parser_its_turn_back() {
     until("the model is in the call", || !read(&record).fed.is_empty());
     let (done, answer) = mpsc::channel();
     let asker = Arc::clone(&terminal);
-    thread::spawn(move || done.send(asker.fresh_facts()));
+    thread::spawn(move || done.send(asker.fresh()));
     until("the reading waits for the model", || {
         terminal.shared.screen().readers == 1
     });
@@ -101,7 +101,7 @@ fn neg_a_queue_that_stays_full_loses_the_screen_and_frees_the_reader() {
     drop(release);
 
     answer.recv_timeout(WAIT).expect("the reader is freed");
-    assert_eq!(terminal.last_facts(), None);
+    assert_eq!(terminal.last(), None);
     assert_eq!(
         next.recv_timeout(WAIT).expect("the viewer is answered"),
         Next::End(EndReason::Unavailable)
@@ -116,10 +116,10 @@ fn neg_a_write_that_panics_closes_the_input_and_not_the_screen() {
     let input = FakeInput::new(&record).on_write(|_| panic!("the write broke"));
     terminal.connect(Box::new(input), Box::new(FakeResize::new(&record)));
 
-    assert_eq!(terminal.type_raw(b"x"), Ok(()));
+    assert_eq!(terminal.person_typed(b"x"), Ok(()));
 
     until("the input is closed", || {
-        terminal.type_raw(b"y") == Err(TermIoError::Closed)
+        terminal.person_typed(b"y") == Err(TermIoError::Closed)
     });
     until("the input is dropped", || read(&record).input_dropped);
     assert!(fresh(&terminal).is_ok());
@@ -177,10 +177,10 @@ fn neg_an_input_that_has_closed_refuses_what_is_typed() {
     let input = FakeInput::new(&record).refusing(TermIoError::Closed);
     terminal.connect(Box::new(input), Box::new(FakeResize::new(&record)));
 
-    assert_eq!(terminal.type_raw(b"x"), Ok(()));
+    assert_eq!(terminal.person_typed(b"x"), Ok(()));
 
     until("typing is refused", || {
-        terminal.type_raw(b"y") == Err(TermIoError::Closed)
+        terminal.person_typed(b"y") == Err(TermIoError::Closed)
     });
     until("the input is dropped", || read(&record).input_dropped);
     terminal.end();

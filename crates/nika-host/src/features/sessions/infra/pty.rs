@@ -18,12 +18,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nika_kernel::ids::AgentId;
-use nika_platform::pty::{PtyChild, PtyCommand, PtyResizer, PtySize, spawn_pty};
+use nika_platform::pty::{PtyChild, PtyCommand, PtyEnder, PtyResizer, PtySize, spawn_pty};
 
 use crate::features::sessions::domain::runtime::LaunchPlan;
 use crate::features::sessions::domain::start::{OnExit, PtySpawn, SpawnError, Spawned};
 use crate::features::sessions::domain::terminal::{
-    TermInput, TermIoError, TermResize, TermSize, TerminalSink,
+    ProgramEnd, TermInput, TermIoError, TermResize, TermSize, TerminalSink,
 };
 #[cfg(windows)]
 use crate::features::sessions::infra::peer::JobRegistry;
@@ -152,6 +152,7 @@ impl PtySpawn for PortablePtySpawn {
             Box::new(PtyInput(child.take_writer())),
             Box::new(PtySizer(child.resizer())),
         );
+        terminal.program(Arc::new(PtyEnd(child.ender())));
         // The waiter has gone already (it panicked before it asked): the child comes back.
         if let Err(mpsc::SendError(child)) = hand_over.send(child) {
             end_unwatched(child);
@@ -280,6 +281,15 @@ impl TermInput for PtyInput {
     fn write(&mut self, bytes: &[u8]) -> Result<(), TermIoError> {
         let written = self.0.write_all(bytes).and_then(|()| self.0.flush());
         written.map_err(|error| write_error(&error))
+    }
+}
+
+/// What ends a program by force: its process group, or its job on Windows.
+struct PtyEnd(PtyEnder);
+
+impl ProgramEnd for PtyEnd {
+    fn end(&self) -> Result<(), TermIoError> {
+        self.0.end().map_err(|_| TermIoError::Closed)
     }
 }
 

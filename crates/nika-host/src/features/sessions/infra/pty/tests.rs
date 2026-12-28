@@ -26,6 +26,8 @@ use super::PortablePtySpawn;
 use super::Starter;
 use crate::features::sessions::domain::runtime::LaunchPlan;
 use crate::features::sessions::domain::start::{PtySpawn, SpawnError, Spawned};
+#[cfg(unix)]
+use crate::features::sessions::domain::terminal::TerminalSink;
 use crate::features::sessions::infra::peer::OsPeerIdentity;
 
 mod terminal;
@@ -109,6 +111,29 @@ fn pos_a_program_that_ends_with_a_code_tells_on_exit_that_code_once() {
         rx.recv_timeout(Duration::from_millis(200)),
         Err(RecvTimeoutError::Disconnected)
     );
+}
+
+#[test]
+#[cfg(unix)]
+fn pos_the_terminal_gets_what_ends_the_program_by_force() {
+    let dir = TempDir::new().unwrap();
+    let sink = Arc::new(Sink::default());
+    let (tx, rx) = mpsc::channel();
+    let started = spawner().spawn(
+        &sh("exec sleep 30", dir.path(), &[]),
+        id(),
+        Arc::clone(&sink) as Arc<dyn TerminalSink>,
+        Box::new(move |code| {
+            let _ = tx.send(code);
+        }),
+    );
+    started.unwrap();
+    let end = sink.told().program.clone().expect("what ends the program");
+
+    assert_eq!(end.end(), Ok(()));
+
+    // Well before the program would end by itself: a signal, so no code.
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(None));
 }
 
 #[test]

@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 
 use portable_pty::{Child, MasterPty, SlavePty, native_pty_system};
 
+pub use self::end::PtyEnder;
 use self::resize::Master;
 pub use self::resize::PtyResizer;
 #[cfg(windows)]
@@ -37,6 +38,7 @@ use crate::procinfo::ProcStart;
 
 #[cfg(any(windows, test))]
 mod cursor_reply;
+mod end;
 // Linux only in a build; on the other Unixes its tests run too, over a socket pair.
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod linux_io;
@@ -161,6 +163,8 @@ pub struct PtyChild {
     /// The terminal itself: it ends when this and the slave are dropped. A [`PtyResizer`] holds
     /// it only for as long as one of its calls runs.
     master: Arc<Master>,
+    /// Told before the program is reaped, so that nothing signals its id after.
+    ender: PtyEnder,
     /// Closing it ends the reader and a write that waits (Linux).
     #[cfg(target_os = "linux")]
     _closing: io::PipeWriter,
@@ -197,6 +201,12 @@ impl PtyChild {
     #[must_use]
     pub fn resizer(&self) -> PtyResizer {
         PtyResizer::new(Arc::downgrade(&self.master))
+    }
+
+    /// What ends this program and all it started by force.
+    #[must_use]
+    pub fn ender(&self) -> PtyEnder {
+        self.ender.clone()
     }
 
     /// What the program prints, once. The terminal turns line feeds into carriage return and line
@@ -247,7 +257,10 @@ impl PtyChild {
     ///
     /// [`PtyError::Wait`] when the OS cannot say.
     pub fn wait(&mut self) -> Result<Option<i32>, PtyError> {
-        let status = self.child.wait().map_err(PtyError::Wait)?;
+        let status = self
+            .ender
+            .reap(self.child.as_mut())
+            .map_err(PtyError::Wait)?;
         if status.signal().is_some() {
             return Ok(None);
         }
@@ -255,7 +268,8 @@ impl PtyChild {
     }
 
     /// Ends the program by force (a kill signal on Unix, `TerminateProcess` on Windows), for a
-    /// caller that cannot go on with it. It ends only the program, not what the program started.
+    /// caller that cannot go on with it. It ends only the program, not what the program started
+    /// ([`PtyChild::ender`] ends that too).
     /// The program is over once [`PtyChild::wait`] returns: until then it may be a zombie, which
     /// only a wait removes. On macOS that wait needs a running reader, or it can wait for ever.
     ///
@@ -264,7 +278,7 @@ impl PtyChild {
     /// The OS's error when the signal cannot be sent (it may also be one for a program that has
     /// ended already).
     pub fn kill(&mut self) -> io::Result<()> {
-        self.child.kill()
+        self.ender.kill(self.child.as_mut())
     }
 
     /// The job this program, and everything it starts, is in (Windows).
@@ -335,7 +349,12 @@ pub fn spawn_pty(cmd: &PtyCommand, size: PtySize) -> Result<PtyChild, PtyError> 
             return Err(PtyError::Job(error));
         }
     };
+    #[cfg(unix)]
+    let ender = PtyEnder::of_child(pid);
+    #[cfg(windows)]
+    let ender = PtyEnder::of_job(&job);
     Ok(PtyChild {
+        ender,
         child,
         pid,
         start,

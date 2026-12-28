@@ -26,6 +26,7 @@ use ::windows::Win32::System::Threading::{
 use ::windows::core::{BOOL, Owned, PCWSTR, PWSTR};
 
 use super::{ProcError, ProcStart, filetime_since_1601};
+mod terminate;
 
 /// The longest path Windows allows, in UTF-16 units, with the terminating NUL.
 const PATH_UNITS: usize = 32_768;
@@ -112,8 +113,7 @@ pub(super) fn start_of_handle(handle: HANDLE) -> Result<ProcStart, ProcError> {
     Ok(ProcStart(filetime_to_u64(created)))
 }
 
-/// The real path of the program the process `handle` is for runs. `handle` needs the query
-/// right.
+/// The real path of the program the process `handle` is for runs. `handle` needs the query right.
 #[allow(
     unsafe_code,
     reason = "QueryFullProcessImageNameW fills a caller-owned UTF-16 buffer"

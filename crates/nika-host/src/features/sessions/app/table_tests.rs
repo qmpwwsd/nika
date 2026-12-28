@@ -1,16 +1,21 @@
 //! Tests of the agent table: what `Sessions` keeps, who sees which row and which token finds which
 //! agent. Ids, tokens and session ids are synthetic values made at run time.
 
+use std::sync::Arc;
 use std::thread;
 
-use nika_kernel::ids::{HookToken, ModelId, SessionId};
+use nika_kernel::error::ErrorCode;
+use nika_kernel::ids::{AgentToken, HookToken, ModelId, SessionId};
+use nika_kernel::ops::OpName;
 use nika_kernel::proto::{AgentStatus, Request};
 use serde_json::json;
 
 use super::*;
-use crate::features::sessions::domain::identity::ChainResult;
+use crate::features::sessions::domain::identity::{
+    AcceptedView, ChainResult, PeerFacts, PeerIdentity,
+};
 use crate::features::sessions::domain::status::StatusReason;
-use crate::shared::pipeline::ConnInfo;
+use crate::shared::pipeline::{ConnInfo, RequestCtx, Stage, StageResult, refusal};
 
 const PROJECT: &str = "2222222222222222";
 const OTHER_PROJECT: &str = "3333333333333333";
@@ -180,7 +185,7 @@ fn neg_second_live_agent_with_the_same_name_in_a_project_is_name_taken() {
     let sessions = table_with_demo();
     assert_eq!(
         sessions.insert(record(2, PROJECT, "demo")),
-        Err(ConflictReason::NameTaken)
+        Err(Refused::Why(ConflictReason::NameTaken))
     );
     assert_eq!(sessions.rows(&Caller::User).len(), 1);
     assert_eq!(sessions.agent_count(), 1);
@@ -189,7 +194,7 @@ fn neg_second_live_agent_with_the_same_name_in_a_project_is_name_taken() {
     sessions.apply(&id(1), stop, Some("Stop"), 1_500);
     assert_eq!(
         sessions.insert(record(2, PROJECT, "demo")),
-        Err(ConflictReason::NameTaken)
+        Err(Refused::Why(ConflictReason::NameTaken))
     );
 }
 
@@ -214,13 +219,13 @@ fn neg_a_second_insert_of_a_known_id_is_refused_even_under_a_new_name() {
     let sessions = table_with_demo();
     assert_eq!(
         sessions.insert(record(1, PROJECT, "other")),
-        Err(ConflictReason::NameTaken)
+        Err(Refused::Why(ConflictReason::NameTaken))
     );
     // Also once the agent has ended: the id names one record for as long as the host runs.
     exit(&sessions, 1, Some(0));
     assert_eq!(
         sessions.insert(record(1, PROJECT, "other")),
-        Err(ConflictReason::NameTaken)
+        Err(Refused::Why(ConflictReason::NameTaken))
     );
     assert_eq!(sessions.rows(&Caller::User).len(), 1);
 }
@@ -529,7 +534,7 @@ fn pos_the_table_is_a_lookup_that_many_threads_share() {
 #[test]
 fn neg_threads_inserting_one_name_let_exactly_one_in() {
     let sessions = Sessions::new();
-    let results: Vec<Result<(), ConflictReason>> = thread::scope(|scope| {
+    let results: Vec<Result<(), Refused>> = thread::scope(|scope| {
         let tasks: Vec<_> = (1..=8_u8)
             .map(|n| {
                 let sessions = &sessions;
@@ -543,7 +548,7 @@ fn neg_threads_inserting_one_name_let_exactly_one_in() {
         results
             .iter()
             .filter(|r| r.is_err())
-            .all(|r| *r == Err(ConflictReason::NameTaken))
+            .all(|r| *r == Err(Refused::Why(ConflictReason::NameTaken)))
     );
     assert_eq!(sessions.rows(&Caller::User).len(), 1);
 }

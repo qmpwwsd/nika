@@ -48,5 +48,5 @@ fn a_resize_keeps_it_usable(model: &mut dyn ScreenModel) {
 }
 
 fn an_empty_screen_needs_nobody(model: &dyn ScreenModel) {
-    assert!(!model.facts().needs_you);
+    assert!(!model.reading().asks());
 }

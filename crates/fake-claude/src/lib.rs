@@ -9,6 +9,7 @@
 
 mod args;
 mod hooks;
+pub mod machine;
 mod net;
 mod out;
 mod scenario;

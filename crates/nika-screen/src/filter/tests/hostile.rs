@@ -79,6 +79,13 @@ fn neg_c1_controls_are_dropped_and_start_nothing() {
 }
 
 #[test]
+fn neg_the_old_format_characters_are_dropped() {
+    for c in '\u{206a}'..='\u{206f}' {
+        assert_eq!(attach(&format!("a{c}b")), "ab", "{c:?}");
+    }
+}
+
+#[test]
 fn neg_c0_controls_del_and_bidi_controls_are_dropped() {
     let noise = "\0\x07\x08\t\r\x0b\x0c\x0e\x0f\x18\x1a\x7f\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}";
     assert_eq!(

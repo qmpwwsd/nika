@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::{manifest, scan};
 
+mod typing;
+
 /// One broken rule.
 #[derive(Debug)]
 pub(crate) struct Violation {
@@ -52,6 +54,9 @@ const TEST_HOOK: &str = "test-config";
 
 /// The attribute that keeps a module out of a release build.
 const FAKES_GATE: &str = r#"#[cfg(feature = "test-fakes")]"#;
+
+/// The attributes that keep a module out of every build but a test's, as their line begins.
+const TEST_GATES: [&str; 2] = ["#[cfg(test)]", "#[cfg(all(test"];
 
 /// The name of the modules that hold the adapters only a test build has.
 const FAKES_MODULE: &str = "fakes";
@@ -125,6 +130,7 @@ pub(crate) fn check_workspace(root: &Path) -> Vec<Violation> {
         crate_edges(root, &crates),
         lf_only(root),
         test_fakes_only(root, &sources),
+        typing::typing(root, &sources),
     ]
     .into_iter()
     .flatten()
@@ -477,7 +483,8 @@ fn crate_edges(root: &Path, crates: &[String]) -> Vec<Violation> {
 /// release build.
 fn test_fakes_only(root: &Path, sources: &[Source]) -> Vec<Violation> {
     let mut out = Vec::new();
-    for source in sources.iter().filter(|s| !is_gated(root, sources, s)) {
+    let shipped = |s: &&Source| !is_gated(root, sources, s, &[FAKES_GATE]);
+    for source in sources.iter().filter(shipped) {
         let text = fs::read_to_string(root.join(&source.file)).unwrap_or_default();
         let named = text.lines().enumerate();
         for (n, _) in named.filter(|(_, line)| line.contains(TEST_HOOK)) {
@@ -493,7 +500,7 @@ fn test_fakes_only(root: &Path, sources: &[Source]) -> Vec<Violation> {
 fn ungated_fakes_modules(root: &Path, sources: &[Source]) -> Vec<Violation> {
     let mut out = Vec::new();
     for parent in sources {
-        let open = declarations_at(root, parent, FAKES_MODULE)
+        let open = declarations_at(root, parent, FAKES_MODULE, &[FAKES_GATE])
             .into_iter()
             .filter(|(_, gated)| !gated);
         for (i, _) in open {
@@ -504,30 +511,24 @@ fn ungated_fakes_modules(root: &Path, sources: &[Source]) -> Vec<Violation> {
     out
 }
 
-/// Whether the source is a module, or lies below one, that every declaration gates. A crate root
-/// is never gated.
-fn is_gated(root: &Path, sources: &[Source], source: &Source) -> bool {
+/// Whether the source is a module, or lies below one, that every declaration puts behind one of
+/// `gates`. A crate root is never gated.
+fn is_gated(root: &Path, sources: &[Source], source: &Source, gates: &[&str]) -> bool {
     let path = module(&source.parts);
     (1..path.len()).any(|depth| {
-        let gates: Vec<bool> = sources
+        let found: Vec<bool> = sources
             .iter()
             .filter(|s| s.krate == source.krate && module(&s.parts) == path[..depth])
-            .flat_map(|s| declarations(root, s, path[depth]))
+            .flat_map(|s| declarations_at(root, s, path[depth], gates))
+            .map(|(_, gated)| gated)
             .collect();
-        !gates.is_empty() && gates.iter().all(|gated| *gated)
+        !found.is_empty() && found.iter().all(|gated| *gated)
     })
 }
 
-/// One entry for each `mod name;` of `parent`: whether [`FAKES_GATE`] stands on it.
-fn declarations(root: &Path, parent: &Source, name: &str) -> Vec<bool> {
-    declarations_at(root, parent, name)
-        .into_iter()
-        .map(|(_, gated)| gated)
-        .collect()
-}
-
-/// [`declarations`] with the index (from 0) of the line that declares each module.
-fn declarations_at(root: &Path, parent: &Source, name: &str) -> Vec<(usize, bool)> {
+/// One entry for each `mod name;` of `parent`: the index (from 0) of its line, and whether one of
+/// `gates` stands on it.
+fn declarations_at(root: &Path, parent: &Source, name: &str, gates: &[&str]) -> Vec<(usize, bool)> {
     let text = fs::read_to_string(root.join(&parent.file)).unwrap_or_default();
     let raw: Vec<&str> = text.lines().map(str::trim).collect();
     let code: Vec<&str> = parent.code.lines().map(str::trim).collect();
@@ -536,10 +537,11 @@ fn declarations_at(root: &Path, parent: &Source, name: &str) -> Vec<(usize, bool
         .filter(|&i| declares(code[i], name))
         .map(|i| {
             let above = (0..i).rev().take_while(|&j| is_attribute(j));
-            let gated = std::iter::once(i)
+            let on = |line: &&str| gates.iter().any(|gate| line.starts_with(gate));
+            let found = std::iter::once(i)
                 .chain(above)
-                .any(|j| raw.get(j).is_some_and(|line| line.starts_with(FAKES_GATE)));
-            (i, gated)
+                .any(|j| raw.get(j).is_some_and(on));
+            (i, found)
         })
         .collect()
 }

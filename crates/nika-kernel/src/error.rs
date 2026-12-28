@@ -91,6 +91,30 @@ pub enum ConflictReason {
     Ended,
     /// No app view of the agent is open.
     NoView,
+    /// Another op holds the agent's lock.
+    BusySwitching,
+    /// The screen or the terminal's input changed since the reading.
+    ScreenChanged,
+    /// A rating can still be undone, so nika sends no Escape.
+    SurveyUndo,
+    /// The footer cannot be read, and the window mentions bypass or there is no box.
+    ScreenUnclear,
+    /// A paste of several lines while Claude has no bracketed paste.
+    PasteMode,
+    /// Claude works on nothing that could be interrupted.
+    NotBusy,
+    /// The screen does not show which mode the input editor is in.
+    ModeUnknown,
+    /// The input box holds text, so nika types no command over it.
+    InputNotEmpty,
+    /// The input box cannot be read.
+    InputUnreadable,
+    /// The typed command did not read back.
+    NotAtPrompt,
+    /// The notes field of a question is open.
+    NotesOpen,
+    /// No `/exit` of nika's has had ten seconds to end the agent, so it may not be forced.
+    NotEndedYet,
 }
 
 impl ConflictReason {
@@ -120,6 +144,18 @@ impl ConflictReason {
             Self::FileRefused => "file-refused",
             Self::Ended => "ended",
             Self::NoView => "no-view",
+            Self::BusySwitching => "busy-switching",
+            Self::ScreenChanged => "screen-changed",
+            Self::SurveyUndo => "survey-undo",
+            Self::ScreenUnclear => "screen-unclear",
+            Self::PasteMode => "paste-mode",
+            Self::NotBusy => "not-busy",
+            Self::ModeUnknown => "mode-unknown",
+            Self::InputNotEmpty => "input-not-empty",
+            Self::InputUnreadable => "input-unreadable",
+            Self::NotAtPrompt => "not-at-prompt",
+            Self::NotesOpen => "notes-open",
+            Self::NotEndedYet => "not-ended-yet",
         }
     }
 }
@@ -154,7 +190,19 @@ mod tests {
         (ErrorCode::Internal, "internal"),
     ];
 
-    const REASONS: [(ConflictReason, &str); 22] = [
+    const REASONS: [(ConflictReason, &str); 34] = [
+        (ConflictReason::NotEndedYet, "not-ended-yet"),
+        (ConflictReason::NotesOpen, "notes-open"),
+        (ConflictReason::InputNotEmpty, "input-not-empty"),
+        (ConflictReason::InputUnreadable, "input-unreadable"),
+        (ConflictReason::NotAtPrompt, "not-at-prompt"),
+        (ConflictReason::NotBusy, "not-busy"),
+        (ConflictReason::ModeUnknown, "mode-unknown"),
+        (ConflictReason::PasteMode, "paste-mode"),
+        (ConflictReason::BusySwitching, "busy-switching"),
+        (ConflictReason::ScreenChanged, "screen-changed"),
+        (ConflictReason::SurveyUndo, "survey-undo"),
+        (ConflictReason::ScreenUnclear, "screen-unclear"),
         (ConflictReason::Ended, "ended"),
         (ConflictReason::NoView, "no-view"),
         (ConflictReason::ConfigFull, "config-full"),

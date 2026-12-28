@@ -28,7 +28,7 @@ fn neg_a_second_connect_changes_nothing_and_drops_what_it_brought() {
     // Dropped before `connect` returned.
     assert!(read(&second).input_dropped);
     assert!(read(&second).resize_dropped);
-    terminal.type_raw(b"x").unwrap();
+    terminal.person_typed(b"x").unwrap();
     set_size(&terminal, size(80, 24));
     until("the first input has it", || read(&first).written == b"x");
     assert_eq!(read(&first).sizes, [TermSize::DEFAULT, size(80, 24)]);
@@ -112,7 +112,7 @@ fn neg_a_reading_that_waited_does_not_answer_from_the_old_size() {
     let asker = Arc::clone(&terminal);
     let seen = Arc::clone(&record);
     thread::spawn(move || {
-        let facts = asker.fresh_facts();
+        let facts = asker.fresh();
         done.send((facts, read(&seen).read_at.last().copied()))
     });
     until("the reading waits for the model", || {
@@ -143,7 +143,7 @@ fn neg_a_reading_right_after_a_resize_is_of_the_new_size() {
         (0..200_u16).find(|turn| {
             let claimed = size(80 + turn % 2, 24);
             asker.set_size(claimed);
-            asker.fresh_facts().unwrap();
+            asker.fresh().unwrap();
             read(&record).read_at.last() != Some(&Some(claimed))
         })
     });

@@ -10,7 +10,7 @@ use serde_json::Map;
 use super::*;
 
 /// Every op with what the page gets for it: `None` is asked of the host.
-const ROWS: [(&str, Option<&str>); 43] = [
+const ROWS: [(&str, Option<&str>); 47] = [
     ("notices.seen", None),
     ("hello", Some("shell")),
     ("ping", None),
@@ -48,6 +48,10 @@ const ROWS: [(&str, Option<&str>); 43] = [
     ("hidden.list", None),
     ("session.remove", None),
     ("session.unhide", None),
+    ("session.keys", None),
+    ("session.input", None),
+    ("session.stop", None),
+    ("session.end", None),
     ("group.remove", None),
     ("group.unhide", None),
     ("usage.summary", None),

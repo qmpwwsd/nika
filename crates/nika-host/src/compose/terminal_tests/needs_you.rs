@@ -5,7 +5,7 @@ use std::time::Instant;
 use nika_kernel::view::{RowState, SessionRow, Snapshot};
 use serde_json::from_value;
 
-use super::{Agents, WAIT};
+use super::{Agents, WAIT, type_as_person};
 use crate::compose::index_tests::Wire;
 
 /// Reads `agents` events until the row of the agent is `wanted`, for [`WAIT`] at most.
@@ -39,7 +39,7 @@ fn pos_the_app_sees_needs_you_for_a_trust_dialog() {
     });
     assert!(asks, "no list said that the agent asks");
 
-    terminal.type_raw(b"\r").unwrap();
+    type_as_person(&terminal, b"\r").unwrap();
     let answered = pushed(agents.app.as_mut().unwrap(), |row| {
         row.state != RowState::Attention && row.attention.is_none()
     });

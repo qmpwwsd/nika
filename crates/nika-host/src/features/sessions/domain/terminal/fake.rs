@@ -5,9 +5,8 @@
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::{
-    Output, ScreenFacts, ScreenModel, Screens, TermInput, TermIoError, TermResize, TermSize, View,
-};
+use super::{Output, ScreenModel, Screens, TermInput, TermIoError, TermResize, TermSize, View};
+use crate::features::sessions::domain::reading::{Ask, Reading, idle_reading};
 
 /// What a fake screen was told.
 #[derive(Debug, Default)]
@@ -61,6 +60,7 @@ pub(crate) struct FakeScreen {
     app_suffix: &'static [u8],
     in_frame: bool,
     needs_you: bool,
+    panic_on_reading: bool,
 }
 
 impl FakeScreen {
@@ -72,6 +72,12 @@ impl FakeScreen {
     /// Panics when fed `pattern`, with the fed text in the message.
     pub(crate) fn panic_on(mut self, pattern: &'static [u8]) -> Self {
         self.panic_on = Some(pattern);
+        self
+    }
+
+    /// Panics in every reading of the screen.
+    pub(crate) fn panic_on_reading(mut self) -> Self {
+        self.panic_on_reading = true;
         self
     }
 
@@ -152,12 +158,14 @@ impl ScreenModel for FakeScreen {
         }
     }
 
-    fn facts(&self) -> ScreenFacts {
+    fn reading(&self) -> Reading {
+        assert!(!self.panic_on_reading, "the reader broke");
         let mut record = read(&self.record);
         let size = record.sizes.last().copied();
         record.read_at.push(size);
-        ScreenFacts {
-            needs_you: self.needs_you,
+        Reading {
+            ask: self.needs_you.then_some(Ask::Confirm),
+            ..idle_reading()
         }
     }
 

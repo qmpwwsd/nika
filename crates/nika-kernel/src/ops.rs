@@ -90,6 +90,14 @@ pub enum OpName {
     SessionResize,
     /// Attach the user's own terminal to an agent's; the connection then carries its stream.
     SessionAttach,
+    /// Send the user's own keys, text and pastes to an agent.
+    SessionKeys,
+    /// Type what a person types live into an agent's terminal view.
+    SessionInput,
+    /// Interrupt the turn an agent is working on.
+    SessionStop,
+    /// End an agent's session the clean way, with `/exit`.
+    SessionEnd,
 }
 
 impl OpName {
@@ -141,6 +149,10 @@ impl OpName {
             "session.view" => Some(Self::SessionView),
             "session.resize" => Some(Self::SessionResize),
             "session.attach" => Some(Self::SessionAttach),
+            "session.keys" => Some(Self::SessionKeys),
+            "session.input" => Some(Self::SessionInput),
+            "session.stop" => Some(Self::SessionStop),
+            "session.end" => Some(Self::SessionEnd),
             _ => None,
         }
     }
@@ -192,6 +204,10 @@ impl OpName {
             Self::SessionView => "session.view",
             Self::SessionResize => "session.resize",
             Self::SessionAttach => "session.attach",
+            Self::SessionKeys => "session.keys",
+            Self::SessionInput => "session.input",
+            Self::SessionStop => "session.stop",
+            Self::SessionEnd => "session.end",
         }
     }
 }
@@ -200,7 +216,11 @@ impl OpName {
 mod tests {
     use super::*;
 
-    const ALL: [(OpName, &str); 43] = [
+    const ALL: [(OpName, &str); 47] = [
+        (OpName::SessionEnd, "session.end"),
+        (OpName::SessionStop, "session.stop"),
+        (OpName::SessionInput, "session.input"),
+        (OpName::SessionKeys, "session.keys"),
         (OpName::NoticesSeen, "notices.seen"),
         (OpName::SessionAttach, "session.attach"),
         (OpName::SessionView, "session.view"),
@@ -311,7 +331,7 @@ mod tests {
 
     #[test]
     fn neg_unknown_op_name() {
-        assert_eq!(OpName::parse("session.send"), None);
+        assert_eq!(OpName::parse("session.nope"), None);
         assert_eq!(OpName::parse("Hello"), None);
     }
 

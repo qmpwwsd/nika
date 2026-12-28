@@ -73,6 +73,25 @@ fn neg_an_ended_agent_never_needs_you() {
 }
 
 #[test]
+fn neg_a_resumed_session_waits_for_the_registrys_word_and_not_for_a_start_dialog() {
+    let mut agent = owned(S1);
+    agent.row.status = AgentStatus::Ended;
+    let mut resumed = live(S1);
+    resumed.started_at = Some(NOW + 1);
+    resumed.status = Some("permission".to_owned());
+    let facts = Facts {
+        owned: vec![agent],
+        live: vec![resumed],
+        ..Facts::default()
+    };
+
+    let row = only(&facts);
+
+    assert_eq!(row.wire.state, RowState::Attention);
+    assert_eq!(row.wire.attention.as_deref(), Some("permission"));
+}
+
+#[test]
 fn pos_an_owned_row_has_the_agents_name_before_a_reports() {
     let facts = Facts {
         owned: vec![owned(S1)],

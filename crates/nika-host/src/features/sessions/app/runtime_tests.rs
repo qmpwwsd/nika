@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use nika_kernel::ids::{HookToken, ModelId, SessionId};
+use nika_kernel::ids::{AgentToken, HookToken, ModelId, SessionId};
 use nika_kernel::proto::AgentStatus;
 use serde_json::json;
 

@@ -129,7 +129,7 @@ pub(crate) fn read_client(
             Ok(Up::Size { cols, rows }) => viewer.resize(TermSize::new(cols, rows)?),
             // The next frame is read only when this one has been taken: input keeps its order.
             Ok(Up::In { data }) if attached && data.len() <= IN_MAX => {
-                if viewer.typed(&data) == Err(TermIoError::Full) {
+                if viewer.type_from_view(&data) == Err(TermIoError::Full) {
                     return Some(END_INPUT_BLOCKED);
                 }
                 // A closed terminal has ended, which the pump says.

@@ -25,7 +25,7 @@ use serde_json::json;
 use serde_json::to_vec;
 
 use super::control_view::{Client, sized};
-use super::{Agents, WAIT, shows, wait_for, watch_until};
+use super::{Agents, WAIT, shows, type_as_person, wait_for, watch_until};
 use crate::compose::hooks::tests::{agent, record};
 use crate::compose::index_tests::{Wire, agent_facts, app_facts, user_facts};
 use crate::features::sessions::{
@@ -148,7 +148,7 @@ fn neg_a_client_that_reads_nothing_does_not_hold_the_end() {
     for n in 0..100 {
         line.truncate(500);
         line.extend(format!("-{n}\r").bytes());
-        terminal.type_raw(&line).unwrap();
+        type_as_person(&terminal, &line).unwrap();
     }
     let mut term = Term::new(Size::DEFAULT);
     // Only the setup, and slow on a loaded host in a debug build: several `WAIT`s.
@@ -266,7 +266,7 @@ fn neg_an_input_frame_over_the_limit_ends_the_attach_and_types_nothing() {
 
     assert!(client.is_closed(), "the attach stayed");
     // What the frame held would be on the screen before this marker.
-    terminal.type_raw(b"marker\r").unwrap();
+    type_as_person(&terminal, b"marker\r").unwrap();
     let viewer = terminal.watch(View::Attach, TermSize::DEFAULT).unwrap();
     let mut term = Term::new(Size::DEFAULT);
     let (marked, _) = watch_until(&viewer, &mut term, |term| shows(term, "you typed: marker"));

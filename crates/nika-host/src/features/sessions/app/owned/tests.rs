@@ -13,6 +13,7 @@ use crate::features::sessions::domain::status::{AgentEvent, AgentState};
 use crate::features::sessions::domain::terminal::TerminalSink;
 use crate::features::sessions::domain::terminal::fake::FakeScreen;
 use crate::shared::caller::AgentRole;
+use crate::shared::clock::SystemClock;
 
 /// The longest a test waits for something that must happen.
 const WAIT: Duration = Duration::from_secs(5);
@@ -51,7 +52,7 @@ fn terminal(sessions: &Sessions, screen: FakeScreen) -> Arc<Terminal> {
         ..Waits::default()
     };
     let terminal = Terminal::start(&id(), Box::new(screen), waits).unwrap();
-    sessions.add_terminal(id(), Arc::clone(&terminal));
+    sessions.add_terminal(id(), Arc::clone(&terminal), Arc::new(SystemClock));
     terminal
 }
 
@@ -81,10 +82,23 @@ fn neg_after_the_first_hook_the_screen_no_longer_decides() {
         .unwrap();
 
     assert!(!needs_you(&sessions));
-    assert!(
-        terminal.last_facts().unwrap().needs_you,
-        "the screen still asks"
-    );
+    assert!(terminal.last().unwrap().asks(), "the screen still asks");
+}
+
+/// The list shows a resumed session from this answer and the registry: no dialog of the ended
+/// process may stay in it.
+#[test]
+fn neg_an_ended_agent_whose_screen_still_asks_does_not_need_you() {
+    let sessions = table();
+    let terminal = terminal(&sessions, FakeScreen::default());
+    terminal.feed(b"?");
+    until("the dialog is seen", || needs_you(&sessions));
+
+    let exit = AgentEvent::Exited { code: Some(0) };
+    sessions.apply(&id(), exit, None, 2_000).unwrap();
+
+    assert!(!needs_you(&sessions));
+    assert!(terminal.last().unwrap().asks(), "the screen still asks");
 }
 
 #[test]
@@ -97,7 +111,7 @@ fn neg_an_unknown_or_unavailable_screen_does_not_need_you() {
 
     terminal.feed(b"BREAK");
 
-    until("the screen is lost", || terminal.last_facts().is_none());
+    until("the screen is lost", || terminal.is_lost());
     assert!(!needs_you(&sessions));
 }
 

@@ -71,6 +71,10 @@ pub(crate) fn page_may(op: OpName) -> PageMay {
         | OpName::HiddenList
         | OpName::SessionRemove
         | OpName::SessionUnhide
+        | OpName::SessionKeys
+        | OpName::SessionInput
+        | OpName::SessionStop
+        | OpName::SessionEnd
         | OpName::GroupRemove
         | OpName::GroupUnhide => PageMay::Ask,
     }
