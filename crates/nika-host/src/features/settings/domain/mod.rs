@@ -4,6 +4,7 @@
 pub(crate) mod catalog;
 pub(crate) mod choices;
 pub(crate) mod commands;
+pub(crate) mod compact_launch;
 pub(crate) mod context;
 pub(crate) mod items;
 pub(crate) mod kinds;

@@ -12,7 +12,7 @@ pub(crate) const UNKNOWN_WINDOW: u64 = 200_000;
 /// The first generation whose unlisted models count as [`NEW_UNKNOWN_WINDOW`].
 const NEW_GENERATION: u8 = 5;
 /// The tokens Claude keeps free below its window: it compacts there at the latest.
-const BUFFER: u64 = 33_000;
+pub(super) const BUFFER: u64 = 33_000;
 /// The most characters of a label made from an unlisted id.
 const LABEL_MAX: usize = 80;
 
@@ -47,16 +47,22 @@ pub(crate) fn compact_point(model: &str, setting: &Compaction) -> Option<Compact
     if !setting.enabled {
         return None;
     }
+    let (window, target) = window_and_target(model, setting);
+    Some(CompactPoint {
+        window,
+        at: target.min(window.saturating_sub(BUFFER)),
+    })
+}
+
+/// The window a session on `model` compacts against, and the tokens that are `setting`'s share of
+/// it, before Claude's own cap. The meter and the launch both start from these two.
+pub(super) fn window_and_target(model: &str, setting: &Compaction) -> (u64, u64) {
     let own = model_window(model);
     let window = match setting.window {
         CompactWindow::Tokens(tokens) => own.min(u64::from(tokens)),
         CompactWindow::Model => own,
     };
-    let share = window.saturating_mul(u64::from(setting.pct)) / 100;
-    Some(CompactPoint {
-        window,
-        at: share.min(window.saturating_sub(BUFFER)),
-    })
+    (window, window.saturating_mul(u64::from(setting.pct)) / 100)
 }
 
 /// The `<major>` of `claude-<family>-<major>`, followed by the end or `-`.
@@ -75,6 +81,7 @@ fn generation(id: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::model_window;
+    use super::window_and_target;
     use super::{CompactPoint, NEW_UNKNOWN_WINDOW, UNKNOWN_WINDOW, compact_point, model_label};
     use crate::features::settings::domain::schema::{CompactWindow, Compaction};
 
@@ -153,6 +160,21 @@ mod tests {
                 "{model} {pct}"
             );
         }
+    }
+
+    #[test]
+    fn pos_the_window_and_the_target_before_claudes_cap() {
+        // The target is not cut at what Claude keeps free: the meter and the launch each do
+        // their own thing with a target above it.
+        let setting = on(95, CompactWindow::Tokens(400_000));
+        assert_eq!(
+            window_and_target("claude-sonnet-5-6", &setting),
+            (400_000, 380_000)
+        );
+        assert_eq!(
+            window_and_target("claude-haiku-4-5", &setting),
+            (200_000, 190_000)
+        );
     }
 
     #[test]

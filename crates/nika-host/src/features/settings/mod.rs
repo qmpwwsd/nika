@@ -12,6 +12,8 @@ mod tests;
 
 pub(crate) use api::{register, register_lists};
 pub(crate) use app::{Lists, SettingsService};
+#[expect(unused_imports, reason = "used by E6.1 T7")]
+pub(crate) use domain::compact_launch::{CompactPair, compact_launch};
 pub(crate) use domain::context::{compact_point, model_label, model_window};
 pub(crate) use domain::items::effective;
 #[cfg(test)]
