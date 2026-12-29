@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use nika_host::{DEFAULT_CONN_IDLE, DEFAULT_HOLD_TIMEOUT, Transport};
+use nika_kernel::commands::COMMANDS;
 #[cfg(feature = "test-fakes")]
 use nika_kernel::ids::ProjectKey;
 use nika_kernel::proto::{PROTO, Proto};
@@ -77,10 +78,23 @@ pub(crate) enum Command {
     Hook(Vec<OsString>),
 }
 
+/// Whether `word` is one of the command table's.
+pub(crate) fn is_word(word: &str) -> bool {
+    COMMANDS.iter().any(|command| command.word == word)
+}
+
 /// Reads the arguments after the program's name; `None` is a usage error.
 pub(crate) fn parse(args: &[OsString]) -> Option<Command> {
     let (command, rest) = args.split_first()?;
-    match command.to_str()? {
+    let word = command.to_str()?;
+    // A flag, not a word of the table.
+    if word == "--version" {
+        return rest.is_empty().then_some(Command::Version);
+    }
+    if !is_word(word) {
+        return None;
+    }
+    match word {
         "_host" if rest.is_empty() => Some(Command::Host(Timing::default())),
         "_host" => extras(rest).map(Command::Host),
         "status" => match rest {
@@ -103,7 +117,6 @@ pub(crate) fn parse(args: &[OsString]) -> Option<Command> {
         "projects" => projects(rest).map(Command::Projects),
         "hook" => Some(Command::Hook(rest.to_vec())),
         "help" if rest.is_empty() => Some(Command::Help),
-        "--version" if rest.is_empty() => Some(Command::Version),
         _ => None,
     }
 }
@@ -223,6 +236,48 @@ mod tests {
 
             assert_eq!(parsed, Some(Command::Projects(command)), "{args:?}");
         }
+    }
+
+    /// One command line that `parse` takes for each word of the table.
+    fn sample(word: &str) -> &'static [&'static str] {
+        match word {
+            "status" => &["status"],
+            "spawn" => &["spawn", "demo", "claude-haiku-5-5", "-"],
+            "attach" => &["attach", "demo"],
+            "projects" => &["projects", "list"],
+            "help" => &["help"],
+            "hook" => &["hook"],
+            "_host" => &["_host"],
+            _ => &[],
+        }
+    }
+
+    #[test]
+    fn pos_parse_answers_to_every_word_of_the_table() {
+        for command in COMMANDS {
+            let word = command.word;
+            assert!(is_word(word), "{word}");
+            assert!(parse(&words(sample(word))).is_some(), "{word}");
+        }
+    }
+
+    #[test]
+    fn neg_parse_answers_to_no_word_outside_the_table() {
+        for word in ["serve", "tmux", "Status", "", "_run-agent"] {
+            assert!(!is_word(word), "{word:?}");
+            assert_eq!(parse(&words(&[word])), None, "{word:?}");
+        }
+    }
+
+    #[test]
+    fn pos_help_lists_every_public_word_and_no_hidden_one() {
+        let help = crate::help_text();
+        for command in COMMANDS {
+            let line = format!("  nika {}", command.word);
+            assert_eq!(help.contains(&line), command.usage.is_some(), "{line}");
+        }
+        assert!(help.contains("  nika --version"), "{help}");
+        assert!(!help.contains("_host"), "{help}");
     }
 
     #[test]

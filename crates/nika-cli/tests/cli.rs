@@ -153,6 +153,36 @@ fn pos_help_lists_the_e1_commands() -> TestResult {
     Ok(())
 }
 
+/// What `nika help` printed before its lines came from the command table.
+const HELP_TEXT: &str = "\
+nika: the agents of this machine, from a terminal
+
+usage:
+  nika status [--json]   list the agents; starts the host when none runs
+  nika spawn <name> <model> <brief>
+                         start an agent in the project of this folder;
+                         <brief> is a file, or - to read stdin
+  nika attach <name>     show the running agent <name> of this folder's project in this
+                         terminal and type to it; Ctrl-] leaves, the agent goes on
+  nika projects list [--json]
+                         list the projects nika knows
+  nika projects add <dir>
+                         add a folder as a project
+  nika projects remove <key>
+                         take a project off the list; its folder stays
+  nika help              show this text
+  nika --version         show the version
+";
+
+#[test]
+fn pos_help_is_the_same_text_byte_for_byte() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let ran = run(&sandbox, &["help"])?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(ran.stdout, HELP_TEXT);
+    Ok(())
+}
+
 /// The command gets no terminal: its stdin is null and its output goes to files.
 #[test]
 fn neg_attach_without_a_terminal_is_refused_and_starts_nothing() -> TestResult {

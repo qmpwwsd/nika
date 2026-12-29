@@ -3,6 +3,7 @@
 
 pub mod base64;
 pub mod client;
+pub mod commands;
 pub mod error;
 pub mod frame;
 pub mod ids;

@@ -9,6 +9,8 @@ mod out;
 use std::ffi::OsString;
 use std::process::ExitCode;
 
+use nika_kernel::commands::COMMANDS;
+
 use crate::args::Command;
 
 /// What a usage error says: one line.
@@ -16,31 +18,24 @@ const USAGE_LINE: &str = "usage: nika <status [--json] | spawn <name> <model> <b
                           attach <name> | projects <list [--json] | add <dir> | remove <key>> | \
                           help | --version>";
 
-/// What `nika help` prints.
-const HELP: &str = "\
-nika: the agents of this machine, from a terminal
+/// The first lines of `nika help`; the command table's lines follow.
+const HELP_HEAD: &str = "nika: the agents of this machine, from a terminal\n\nusage:\n";
 
-usage:
-  nika status [--json]   list the agents; starts the host when none runs
-  nika spawn <name> <model> <brief>
-                         start an agent in the project of this folder;
-                         <brief> is a file, or - to read stdin
-  nika attach <name>     show the running agent <name> of this folder's project in this
-                         terminal and type to it; Ctrl-] leaves, the agent goes on
-  nika projects list [--json]
-                         list the projects nika knows
-  nika projects add <dir>
-                         add a folder as a project
-  nika projects remove <key>
-                         take a project off the list; its folder stays
-  nika help              show this text
-  nika --version         show the version
-";
+/// The last line of `nika help`: a flag, which is no word of the table.
+const HELP_VERSION: &str = "  nika --version         show the version\n";
+
+/// What `nika help` prints.
+fn help_text() -> String {
+    let mut text = String::from(HELP_HEAD);
+    text.extend(COMMANDS.iter().filter_map(|command| command.usage));
+    text.push_str(HELP_VERSION);
+    text
+}
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let code = match args::parse(&args) {
-        Some(Command::Help) => out::stdout(|w| w.write_all(HELP.as_bytes())),
+        Some(Command::Help) => out::stdout(|w| w.write_all(help_text().as_bytes())),
         Some(Command::Version) => {
             out::stdout(|w| writeln!(w, "nika {}", env!("CARGO_PKG_VERSION")))
         }
@@ -56,4 +51,44 @@ fn main() -> ExitCode {
         }
     };
     ExitCode::from(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{COMMANDS, USAGE_LINE};
+
+    /// The first word of each alternative of `nika <a | b | …>`; a `|` inside an alternative's
+    /// own brackets does not split it.
+    fn named_words(line: &str) -> Vec<&str> {
+        let inner = line
+            .strip_prefix("usage: nika <")
+            .and_then(|rest| rest.strip_suffix('>'))
+            .expect("the usage line is `usage: nika <…>`");
+        let mut depth = 0_i32;
+        inner
+            .split(|c| {
+                match c {
+                    '<' | '[' => depth += 1,
+                    '>' | ']' => depth -= 1,
+                    _ => {}
+                }
+                c == '|' && depth == 0
+            })
+            .filter_map(|part| part.split_whitespace().next())
+            .collect()
+    }
+
+    #[test]
+    fn pos_the_usage_line_names_every_public_word_of_the_table_and_no_hidden_one() {
+        let mut named = named_words(USAGE_LINE);
+        // A flag, which is no word of the table.
+        named.retain(|word| *word != "--version");
+        let public: Vec<_> = COMMANDS
+            .iter()
+            .filter(|command| command.usage.is_some())
+            .map(|command| command.word)
+            .collect();
+
+        assert_eq!(named, public);
+    }
 }
