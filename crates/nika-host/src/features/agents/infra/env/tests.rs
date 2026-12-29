@@ -19,6 +19,13 @@ use crate::features::agents::domain::{AgentEnv, AgentEnvBuilder, BinRefused, Env
 
 const ACCOUNT: &str = "agent-user";
 
+/// A home folder that is absolute on this OS: only such a `HOME` is kept.
+const AGENT_HOME: &str = if cfg!(windows) {
+    r"C:\srv\agent-home"
+} else {
+    "/srv/agent-home"
+};
+
 #[cfg(unix)]
 #[test]
 fn neg_loose_or_escaped_bin_folder_is_untrusted() {
@@ -62,7 +69,7 @@ fn value<'a>(base: &'a [(OsString, OsString)], name: &str) -> Option<&'a OsStr> 
 fn unix_host() -> Vec<(&'static str, &'static str)> {
     vec![
         ("PATH", "/opt/tool/bin:/usr/bin"),
-        ("HOME", "/srv/agent-home"),
+        ("HOME", AGENT_HOME),
         ("USER", ACCOUNT),
         ("LOGNAME", ACCOUNT),
         ("SHELL", "/bin/zsh"),
@@ -108,7 +115,7 @@ fn pos_unix_base_list_names() {
         base,
         pairs(&[
             ("PATH", "/opt/tool/bin:/usr/bin"),
-            ("HOME", "/srv/agent-home"),
+            ("HOME", AGENT_HOME),
             ("USER", ACCOUNT),
             ("LOGNAME", ACCOUNT),
             ("SHELL", "/bin/zsh"),
@@ -459,24 +466,64 @@ fn pos_the_pathed_env_of_this_process_puts_the_bin_folder_first_in_path() {
     }
 }
 
+/// `path`, a Unix-style one, as a folder that is absolute on this OS.
+fn abs(path: &str) -> String {
+    if cfg!(windows) {
+        format!("C:{}", path.replace('/', "\\"))
+    } else {
+        path.to_owned()
+    }
+}
+
+#[test]
+fn neg_a_home_that_is_not_absolute_is_left_out_and_never_filled_in() {
+    for home in [".", "home", ""] {
+        let base = base_of(
+            Platform::Unix,
+            &[("HOME", home), ("PATH", "/usr/bin")],
+            Some(ACCOUNT),
+        )
+        .unwrap();
+        assert_eq!(value(&base, "HOME"), None, "{home:?}");
+        assert_eq!(names(&base), ["PATH", "SHELL", "TERM"], "{home:?}");
+    }
+}
+
+#[test]
+fn neg_relative_and_empty_path_entries_are_dropped() {
+    let (bin, usr) = (abs("/bin"), abs("/usr/bin"));
+    let cases = [
+        (
+            os_paths(&[&bin, "", "rel", &usr]),
+            vec![bin_dir(), PathBuf::from(&bin), PathBuf::from(&usr)],
+        ),
+        (os_paths(&["rel", ".", "", "../up"]), vec![bin_dir()]),
+    ];
+    for (own, expected) in cases {
+        let env = agent_env(vec![(OsString::from("PATH"), own)], &bin_dir()).unwrap();
+        assert_eq!(path_entries(&env), expected);
+    }
+}
+
+#[test]
+fn neg_an_unset_user_stays_unset() {
+    let base = base_of(Platform::Unix, &[("PATH", "/usr/bin")], Some(ACCOUNT)).unwrap();
+    assert_eq!(value(&base, "USER"), None);
+    assert_eq!(value(&base, "LOGNAME"), None);
+}
+
 #[test]
 fn pos_path_starts_with_the_agent_bin_folder() {
+    let (tool, usr) = (abs("/opt/tool/bin"), abs("/usr/bin"));
     let base = vec![
         (OsString::from("HOME"), OsString::from("/srv/agent-home")),
-        (
-            OsString::from("PATH"),
-            os_paths(&["/opt/tool/bin", "/usr/bin"]),
-        ),
+        (OsString::from("PATH"), os_paths(&[&tool, &usr])),
         (OsString::from("TERM"), OsString::from("xterm-256color")),
     ];
     let env = agent_env(base, &bin_dir()).unwrap();
     assert_eq!(
         path_entries(&env),
-        [
-            bin_dir(),
-            PathBuf::from("/opt/tool/bin"),
-            PathBuf::from("/usr/bin"),
-        ]
+        [bin_dir(), PathBuf::from(&tool), PathBuf::from(&usr)]
     );
     // Everything else stays as it was, in its place, and `PATH` stays where it was.
     assert_eq!(names(&env), ["HOME", "PATH", "TERM"]);
@@ -495,7 +542,7 @@ fn pos_a_base_without_a_path_gets_the_agent_bin_folder_alone() {
 #[test]
 fn neg_empty_entries_of_the_base_path_are_not_kept() {
     // An empty entry of a `PATH` means the current folder, which is the project's.
-    for own in [os_paths(&["", "/usr/bin", ""]), OsString::new()] {
+    for own in [os_paths(&["", &abs("/usr/bin"), ""]), OsString::new()] {
         let base = vec![(OsString::from("PATH"), own)];
         let env = agent_env(base, &bin_dir()).unwrap();
         let entries = path_entries(&env);
@@ -610,13 +657,16 @@ fn neg_agent_bin_folder_that_is_empty_or_relative_is_refused() {
 fn pos_windows_replaces_a_path_entry_of_any_case_and_unix_does_not() {
     let base = || {
         vec![
-            (OsString::from("Path"), os_paths(&["/tools"])),
+            (OsString::from("Path"), os_paths(&[&abs("/tools")])),
             (OsString::from("HOME"), OsString::from("/srv/agent-home")),
         ]
     };
     let windows = agent_env_on(Platform::Windows, base(), &bin_dir()).unwrap();
     assert_eq!(names(&windows), ["PATH", "HOME"]);
-    assert_eq!(path_entries(&windows), [bin_dir(), PathBuf::from("/tools")]);
+    assert_eq!(
+        path_entries(&windows),
+        [bin_dir(), PathBuf::from(abs("/tools"))]
+    );
     // On Unix `Path` is another variable: it stays, and a `PATH` is added. Only on a Unix host: a
     // Windows host's absolute folder holds a drive colon, which Unix refuses as an entry (the
     // decision is tested directly above), so this half cannot run there.
@@ -631,12 +681,15 @@ fn pos_windows_replaces_a_path_entry_of_any_case_and_unix_does_not() {
 #[test]
 fn neg_a_second_path_entry_is_not_kept() {
     let base = vec![
-        (OsString::from("PATH"), os_paths(&["/usr/bin"])),
-        (OsString::from("path"), os_paths(&["/elsewhere"])),
+        (OsString::from("PATH"), os_paths(&[&abs("/usr/bin")])),
+        (OsString::from("path"), os_paths(&[&abs("/elsewhere")])),
     ];
     let env = agent_env_on(Platform::Windows, base, &bin_dir()).unwrap();
     assert_eq!(names(&env), ["PATH"]);
-    assert_eq!(path_entries(&env), [bin_dir(), PathBuf::from("/usr/bin")]);
+    assert_eq!(
+        path_entries(&env),
+        [bin_dir(), PathBuf::from(abs("/usr/bin"))]
+    );
 }
 
 #[test]
@@ -680,7 +733,7 @@ mod run_bin {
 
     use nika_platform::paths::Paths;
     use nika_platform::testing::TempDir;
-    use nika_platform::trust::Untrusted;
+    use nika_platform::trust::{Untrusted, trusted_chain};
     use nika_platform::user::{Owner, current_owner};
 
     use super::super::{RunBinNika, sweep_strays};
@@ -699,7 +752,21 @@ mod run_bin {
     }
 
     fn fixture() -> Fixture {
-        let temp = TempDir::new().unwrap();
+        fixture_in(&std::env::temp_dir())
+    }
+
+    /// The first of the system temp folder and the folder of this test program that passes the
+    /// platform's own check: on Linux it refuses a world-writable `/tmp`.
+    fn trusted_parent() -> PathBuf {
+        let own = std::env::current_exe().unwrap();
+        [std::env::temp_dir(), own.parent().unwrap().to_path_buf()]
+            .into_iter()
+            .find(|parent| trusted_chain(parent, &me()).is_ok())
+            .expect("the temp folder or the test program's folder is trusted")
+    }
+
+    fn fixture_in(parent: &Path) -> Fixture {
+        let temp = TempDir::new_in(parent).unwrap();
         let install = temp.path().join("install");
         fs::create_dir(&install).unwrap();
         let own_exe = install.join("nika");
@@ -1022,16 +1089,14 @@ mod run_bin {
 
     #[test]
     fn neg_the_real_check_refuses_a_world_writable_state_folder() {
-        let f = fixture();
+        let f = fixture_in(&trusted_parent());
         fs::create_dir_all(&f.paths.run).unwrap();
         fs::set_permissions(&f.paths.run, fs::Permissions::from_mode(0o777)).unwrap();
         // Not `with_trust`: the platform's own check decides.
         let bin = RunBinNika::new(f.paths.clone(), f.own_exe.clone(), me());
-        let refused = bin.paths();
-        assert!(
-            matches!(refused, Err(BinRefused::Untrusted(_))),
-            "{refused:?}"
-        );
+        // The run folder is the one that is refused, named as it is on disk.
+        let run = fs::canonicalize(&f.paths.run).unwrap();
+        assert_eq!(bin.paths(), Err(BinRefused::Untrusted(run)));
         assert!(!f.bin.join("nika").exists());
     }
 
