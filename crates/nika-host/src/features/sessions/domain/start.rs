@@ -87,6 +87,8 @@ pub(crate) struct Started {
 pub(crate) enum StartError {
     /// A live agent of the project has the name already.
     NameTaken,
+    /// The host takes no new agent: it is shutting down.
+    Closed,
     /// The launch spec could not be built.
     Spec(LaunchSpecError),
     /// An id or a secret could not be made.

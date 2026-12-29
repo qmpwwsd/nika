@@ -29,8 +29,13 @@ pub(super) fn register(table: OpTable, service: &Arc<ControlService>) -> OpTable
             OpName::SessionEnd,
             check_end,
             Box::new(move |ctx| {
-                let id = end_args(args(ctx)?)?;
-                ends.end(&id, end_by(ctx.caller.as_ref())?)
+                let (id, force) = end_args(args(ctx)?)?;
+                let by = end_by(ctx.caller.as_ref())?;
+                if force {
+                    ends.force_end(&id, by)
+                } else {
+                    ends.end(&id, by)
+                }
             }),
         )
 }
@@ -39,17 +44,19 @@ fn check_end(args: &Value) -> Result<(), ErrorBody> {
     end_args(args).map(drop)
 }
 
-/// The agent, from `args`. `force` may only be `false` until Force end is there.
-fn end_args(args: &Value) -> Result<AgentId, ErrorBody> {
+/// The agent and whether to force the end, from `args`.
+fn end_args(args: &Value) -> Result<(AgentId, bool), ErrorBody> {
     let fields = only(
         args,
         &["agent", "force"],
         "must be an object of agent and force",
     )?;
-    match fields.get("force") {
-        None | Some(Value::Bool(false)) => agent(fields),
-        Some(_) => Err(invalid_field("force", "must be false")),
-    }
+    let force = match fields.get("force") {
+        None => false,
+        Some(Value::Bool(force)) => *force,
+        Some(_) => return Err(invalid_field("force", "must be true or false")),
+    };
+    Ok((agent(fields)?, force))
 }
 
 /// How `caller` ends a session: the app's user has confirmed, the command line's has not.
@@ -70,6 +77,11 @@ fn stop_args(args: &Value) -> Result<AgentId, ErrorBody> {
     agent(only(args, &["agent"], "must be an object of agent")?)
 }
 
+// Two attributes: clippy knows test code by `cfg(test)` alone.
+#[cfg(test)]
+#[cfg(feature = "test-fakes")]
+mod force_tests;
+
 #[cfg(test)]
 mod tests {
     use nika_kernel::error::ErrorCode;
@@ -85,24 +97,25 @@ mod tests {
     }
 
     #[test]
-    fn pos_end_takes_an_agent_and_a_force_that_is_false() {
-        for args in [
-            json!({"agent": "3333333333333333"}),
-            json!({"agent": "3333333333333333", "force": false}),
+    fn pos_end_takes_an_agent_and_a_force_that_is_true_or_false() {
+        for (args, force) in [
+            (json!({"agent": "3333333333333333"}), false),
+            (json!({"agent": "3333333333333333", "force": false}), false),
+            (json!({"agent": "3333333333333333", "force": true}), true),
         ] {
             assert_eq!(
                 end_args(&args),
-                Ok(AgentId::from_bytes([0x33; 8])),
+                Ok((AgentId::from_bytes([0x33; 8]), force)),
                 "{args}"
             );
         }
     }
 
     #[test]
-    fn neg_end_has_no_force_yet_and_no_other_field() {
+    fn neg_end_takes_no_force_that_is_no_bool_and_no_other_field() {
         for args in [
             json!({}),
-            json!({"agent": "3333333333333333", "force": true}),
+            json!({"agent": "3333333333333333", "force": 1}),
             json!({"agent": "3333333333333333", "force": "canary"}),
             json!({"agent": "3333333333333333", "force": null}),
             json!({"agent": "3333333333333333", "canary": true}),

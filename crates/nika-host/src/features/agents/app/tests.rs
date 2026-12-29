@@ -311,6 +311,17 @@ fn neg_a_terminal_that_does_not_start_is_unavailable_and_the_record_is_failed_sp
 }
 
 #[test]
+fn neg_a_spawn_after_the_door_closed_is_unavailable_and_starts_no_program() {
+    let rig = Rig::working();
+    rig.sessions.close_door(false);
+
+    assert_eq!(rig.spawn(PROJECT, "demo"), Err(SpawnRefused::Unavailable));
+
+    assert_eq!(rig.pty.spawned(), 0);
+    assert_eq!(rig.rows(), []);
+}
+
+#[test]
 fn pos_the_end_of_the_program_ends_the_record_through_the_start_road() {
     let rig = Rig::working();
     rig.spawn(PROJECT, "demo").unwrap();

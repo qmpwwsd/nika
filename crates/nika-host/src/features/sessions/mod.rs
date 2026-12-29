@@ -39,6 +39,8 @@ pub(crate) use domain::start::{OnExit, PtySpawn, SpawnError, Spawned};
 pub(crate) use domain::start::{StartError, Started};
 #[cfg(test)]
 pub(crate) use domain::status::{AgentEvent, AgentState};
+#[cfg(all(test, feature = "test-fakes"))]
+pub(crate) use domain::terminal::ProgramEnd;
 pub(crate) use domain::terminal::TermIoError;
 #[cfg(test)]
 pub(crate) use domain::terminal::TerminalSink;

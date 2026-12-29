@@ -6,11 +6,14 @@
 //!
 //! It presses Enter only on a reading that shows no turn. A turn that shows only between that
 //! reading and the write of the Enter is not seen: Claude then queues the `/exit`.
+//!
+//! When Claude stays after `/exit`, the app's user may force the end: the program's process
+//! group, or its job on Windows, is ended (see `force_end`).
 
 use std::thread;
 use std::time::Duration;
 
-use nika_kernel::error::{ConflictReason, ErrorBody};
+use nika_kernel::error::{ConflictReason, ErrorBody, ErrorCode};
 use nika_kernel::ids::AgentId;
 use serde_json::{Map, Value, json};
 
@@ -20,6 +23,7 @@ use crate::features::sessions::{
     Ask, FooterRead, GuardedWriter, Hands, Held, Interrupt, NamedKey, Reading, Refused, Stroke,
     Wait, type_command,
 };
+use crate::shared::pipeline::refusal;
 
 /// How often the screen is read for an Escape while it changes under it.
 const ROUNDS: u8 = 5;
@@ -30,6 +34,9 @@ const LOOK: Duration = Duration::from_millis(5);
 
 /// How long the process has to end after `/exit`.
 const EXIT_WAIT: Duration = Duration::from_secs(3);
+
+/// How long after the last `/exit` a program that is still there may be ended by force.
+const FORCE_AFTER: Duration = Duration::from_secs(10);
 
 /// Who asks to end a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +95,32 @@ impl ControlService {
         writer.count_request().map_err(refused)?;
         let held = writer.hold(Wait::No).map_err(refused)?;
         self.end_held(id, &writer, held, by)
+    }
+
+    /// Ends the program of the agent `id` by force: `{"ended": bool}`, which is true only when
+    /// its process has ended. Only the app may ask, and only once [`FORCE_AFTER`] has passed
+    /// since the last `/exit` that this host typed into the agent. It types nothing and takes
+    /// neither the agent's lock nor the interrupt slot, so it works while an End still waits.
+    ///
+    /// A program that left the agent's process group (`setsid`, `setpgid`) is not reached and
+    /// lives on.
+    pub(crate) fn force_end(&self, id: &AgentId, by: EndBy) -> Result<Value, ErrorBody> {
+        if by != EndBy::App {
+            return Err(refusal(ErrorCode::Forbidden));
+        }
+        let writer = self.sessions.writer(id).ok_or_else(|| self.absent(id))?;
+        writer.count_request().map_err(refused)?;
+        let due = writer
+            .exit_typed_at()
+            .is_some_and(|at| writer.now().saturating_duration_since(at) >= FORCE_AFTER);
+        if !due {
+            return Err(refused(Refused::Why(ConflictReason::NotEndedYet)));
+        }
+        if !self.sessions.is_live(id) {
+            return Err(refused(Refused::Why(ConflictReason::Ended)));
+        }
+        self.sessions.force_end(id).map_err(refused)?;
+        Ok(json!({"ended": self.sessions.wait_end(id, EXIT_WAIT)}))
     }
 
     /// [`end`](Self::end) with the lock `held`, which it keeps until it answers.

@@ -92,7 +92,7 @@ impl AgentSpawner {
             .start(&self.start, spec, project, name)
             .map_err(|error| match error {
                 StartError::NameTaken => SpawnRefused::NameTaken,
-                StartError::Spec(_) | StartError::Mint | StartError::Spawn => {
+                StartError::Closed | StartError::Spec(_) | StartError::Mint | StartError::Spawn => {
                     SpawnRefused::Unavailable
                 }
             })
